@@ -125,7 +125,7 @@ fn deliver_signal(client: &mut Client, slot: NodeSlot, from: &DeviceIdentity, si
 }
 
 fn datagram(sequence: u16, x: f32) -> PeerDatagram {
-    PeerDatagram::Pose { sequence, pose: pose_at(x) }
+    PeerDatagram::Pose { sequence, time_ms: T, interval_ms: 125, pose: pose_at(x) }
 }
 
 fn announces(outputs: &[ClientOutput]) -> Vec<(NodeSlot, Vec3)> {
@@ -958,8 +958,12 @@ fn joined_clients_see_each_others_poses() {
     pair.alice.set_pose(pose_at(1.0), T + 200);
     pair.bob.set_pose(pose_at(5.0), T + 200);
     pair.pump(T + 200);
-    assert!(pair.bob_saw.contains(&event(ClientEvent::PeerPose { peer: alice_key, pose: pose_at(1.0) })));
-    assert!(pair.alice_saw.contains(&event(ClientEvent::PeerPose { peer: bob_key, pose: pose_at(5.0) })));
+    // Each first pose is sent before the other's position is known, so at the slowest interval.
+    let (time_ms, interval_ms) = (T + 200, 1000);
+    let from_alice = ClientEvent::PeerPose { peer: alice_key, pose: pose_at(1.0), time_ms, interval_ms };
+    let from_bob = ClientEvent::PeerPose { peer: bob_key, pose: pose_at(5.0), time_ms, interval_ms };
+    assert!(pair.bob_saw.contains(&event(from_alice)));
+    assert!(pair.alice_saw.contains(&event(from_bob)));
     assert_eq!(pair.alice.peers()[0].pose, Some(pose_at(5.0)));
     assert_eq!(pair.bob.peers()[0].pose, Some(pose_at(1.0)));
 
@@ -1130,7 +1134,8 @@ fn datagrams_from_a_peer_that_has_not_joined_are_ignored() {
     client.link_reliable(peer.key.public(), hello(&peer), T);
     drain(&mut client);
     client.link_datagram(peer.key.public(), datagram(0, 1.0), T);
-    assert_eq!(drain(&mut client), vec![event(ClientEvent::PeerPose { peer: peer.key.public(), pose: pose_at(1.0) })]);
+    let reported = ClientEvent::PeerPose { peer: peer.key.public(), pose: pose_at(1.0), time_ms: T, interval_ms: 125 };
+    assert_eq!(drain(&mut client), vec![event(reported)]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1145,7 +1150,7 @@ fn the_first_pose_goes_out_when_both_a_join_and_a_pose_exist() {
     assert_eq!(drain(&mut client), vec![]);
     client.set_pose(pose_at(1.0), T + 5001);
     let outputs = drain(&mut client);
-    let message = PeerDatagram::Pose { sequence: 0, pose: pose_at(1.0) };
+    let message = PeerDatagram::Pose { sequence: 0, time_ms: T + 5001, interval_ms: 1000, pose: pose_at(1.0) };
     assert!(outputs.contains(&ClientOutput::SendDatagram { peer: peer.key.public(), message }));
 
     // Pose first, joined later.
@@ -1156,6 +1161,7 @@ fn the_first_pose_goes_out_when_both_a_join_and_a_pose_exist() {
     client.link_opened(peer.key.public(), T + 1);
     drain(&mut client);
     client.link_reliable(peer.key.public(), hello(&peer), T + 2);
+    let message = PeerDatagram::Pose { sequence: 0, time_ms: T, interval_ms: 1000, pose: pose_at(1.0) };
     assert_eq!(
         drain(&mut client),
         vec![
@@ -1174,12 +1180,16 @@ fn poses_go_out_at_the_interval_of_each_distance_tier() {
         let (mut client, peer) = client_with_joined_peer(true);
         client.set_pose(pose_at(0.0), T);
         assert_eq!(pose_sequences(&drain(&mut client)), vec![0]);
+        // Until the peer's position is known the interval is the slowest. Learning it changes the interval
+        // for the two nearer tiers, and a change is told with a pose at once.
         client.link_datagram(peer.key.public(), datagram(0, apart), T + 1);
-        drain(&mut client);
+        let changed = interval != POSE_INTERVAL_SLOWEST_MS;
+        assert_eq!(pose_sequences(&drain(&mut client)), if changed { vec![1] } else { vec![] });
 
         let times = pose_times(&mut client, T + 1, T + 4000);
         assert!(times.len() >= 4);
-        assert_eq!(times[0], T + u64::from(interval), "the tier applies from the pose already sent");
+        let last_sent = if changed { T + 1 } else { T };
+        assert_eq!(times[0], last_sent + u64::from(interval), "the interval counts from the last pose sent");
         assert!(gaps(&times).iter().all(|gap| *gap == u64::from(interval)), "at {apart} m: {:?}", gaps(&times));
     }
     assert!(tiers[0] < tiers[1] && tiers[1] < tiers[2]);
@@ -1224,24 +1234,31 @@ fn the_cadence_follows_the_flag_and_the_distance_as_they_change() {
     drain(&mut client);
     assert_eq!(client.next_deadline_ms(), Some(T + 1000));
 
-    // The node flags `send`: the wait since the last pose is already longer than the fast
-    // interval, so one goes out now.
+    // Every change of interval is told with a pose at once, and the new interval counts from that pose.
+    // The node flags `send`: the fast interval.
     introduce(&mut client, N0, &peer, true, true, T + 400);
     assert_eq!(pose_sequences(&drain(&mut client)), vec![1]);
     assert_eq!(client.next_deadline_ms(), Some(T + 400 + 125));
 
-    // The peer moves far away: back to the slowest interval, counted from the last pose sent.
+    // The peer moves far away: back to the slowest interval.
     client.link_datagram(peer.key.public(), datagram(1, far), T + 410);
-    assert_eq!(client.next_deadline_ms(), Some(T + 400 + 1000));
-
-    // We walk over to it: fast again, and a pose is overdue at once.
-    client.set_pose(pose_at(far - near), T + 900);
     assert_eq!(pose_sequences(&drain(&mut client)), vec![2]);
+    assert_eq!(client.next_deadline_ms(), Some(T + 410 + 1000));
+
+    // We walk over to it: fast again.
+    client.set_pose(pose_at(far - near), T + 900);
+    assert_eq!(pose_sequences(&drain(&mut client)), vec![3]);
     assert_eq!(client.next_deadline_ms(), Some(T + 900 + 125));
 
     // The node drops the flag: slow again.
     introduce(&mut client, N0, &peer, true, false, T + 910);
-    assert_eq!(client.next_deadline_ms(), Some(T + 900 + 1000));
+    assert_eq!(pose_sequences(&drain(&mut client)), vec![4]);
+    assert_eq!(client.next_deadline_ms(), Some(T + 910 + 1000));
+
+    // Nothing changes: nothing is sent ahead of the interval.
+    client.set_pose(pose_at(far - near + 0.5), T + 950);
+    client.link_datagram(peer.key.public(), datagram(2, far + 0.5), T + 960);
+    assert_eq!(pose_sequences(&drain(&mut client)), vec![]);
 }
 
 #[test]
@@ -1257,14 +1274,15 @@ fn the_interval_in_use_is_passed_back_for_hysteresis() {
     let (mut client, peer) = client_with_joined_peer(true);
     client.set_pose(pose_at(0.0), T);
     client.link_datagram(peer.key.public(), datagram(0, sticky), T + 1);
-    assert_eq!(client.next_deadline_ms(), Some(T + u64::from(slower)));
+    assert_ne!(slower, 1000, "the pair's interval changed, so a pose went out at T + 1");
+    assert_eq!(client.next_deadline_ms(), Some(T + 1 + u64::from(slower)));
 
     // A pair that was fast stays fast there.
     let (mut client, peer) = client_with_joined_peer(true);
     client.set_pose(pose_at(0.0), T);
     client.link_datagram(peer.key.public(), datagram(0, distance_in_tier(125)), T + 1);
     client.link_datagram(peer.key.public(), datagram(1, sticky), T + 2);
-    assert_eq!(client.next_deadline_ms(), Some(T + 125));
+    assert_eq!(client.next_deadline_ms(), Some(T + 1 + 125));
 }
 
 #[test]
@@ -1275,12 +1293,12 @@ fn a_late_tick_sends_one_pose_not_a_burst() {
     drain(&mut client);
 
     client.tick(T + 10_000);
-    assert_eq!(pose_sequences(&drain(&mut client)), vec![1]);
+    assert_eq!(pose_sequences(&drain(&mut client)), vec![2]);
     client.tick(T + 10_000);
     client.tick(T + 10_124);
     assert_eq!(pose_sequences(&drain(&mut client)), vec![]);
     client.tick(T + 10_125);
-    assert_eq!(pose_sequences(&drain(&mut client)), vec![2]);
+    assert_eq!(pose_sequences(&drain(&mut client)), vec![3]);
 }
 
 #[test]
@@ -1318,8 +1336,41 @@ fn every_link_has_its_own_sequence_and_a_new_link_starts_again_at_zero() {
     client.tick(T + 4500);
     join(&mut client, &first, T + 4500);
     let outputs = drain(&mut client);
-    let message = PeerDatagram::Pose { sequence: 0, pose: pose_at(0.0) };
+    // The pose is the one set at T, and says so; `send` is not flagged, so the interval is the slowest.
+    let message = PeerDatagram::Pose { sequence: 0, time_ms: T, interval_ms: 1000, pose: pose_at(0.0) };
     assert!(outputs.contains(&ClientOutput::SendDatagram { peer: first.key.public(), message }));
+}
+
+#[test]
+fn a_pose_carries_the_time_it_was_set_and_the_interval_it_is_sent_at() {
+    let (mut client, peer) = client_with_joined_peer(true);
+    let key = peer.key.public();
+    let sent = |outputs: Vec<ClientOutput>| -> Vec<(u64, u16)> {
+        outputs
+            .iter()
+            .filter_map(|output| match output {
+                ClientOutput::SendDatagram { message: PeerDatagram::Pose { time_ms, interval_ms, .. }, .. } => {
+                    Some((*time_ms, *interval_ms))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    // The peer's position is unknown: the slowest interval.
+    client.set_pose(pose_at(0.0), T + 10);
+    assert_eq!(sent(drain(&mut client)), vec![(T + 10, 1000)]);
+
+    // The peer turns out to be next to this avatar: the pose that goes out at once, because it is overdue at
+    // the fastest interval, is still the one set at T + 10 and says so.
+    client.link_datagram(key, datagram(0, 1.0), T + 500);
+    assert_eq!(sent(drain(&mut client)), vec![(T + 10, 125)]);
+
+    // A pose set between sends goes out when the next is due, with the time it was set.
+    client.set_pose(pose_at(0.5), T + 600);
+    assert_eq!(sent(drain(&mut client)), vec![]);
+    client.tick(T + 625);
+    assert_eq!(sent(drain(&mut client)), vec![(T + 600, 125)]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1334,7 +1385,9 @@ fn only_newer_poses_are_kept_and_reported() {
     for (sequence, x) in [(10, 1.0), (10, 2.0), (9, 3.0), (12, 4.0), (11, 5.0), (13, 6.0)] {
         client.link_datagram(key, datagram(sequence, x), T);
         for output in drain(&mut client) {
-            let ClientOutput::Event(ClientEvent::PeerPose { peer, pose }) = output else { panic!("unexpected output") };
+            let ClientOutput::Event(ClientEvent::PeerPose { peer, pose, .. }) = output else {
+                panic!("unexpected output")
+            };
             assert_eq!(peer, key);
             kept.push(pose.position[0]);
         }

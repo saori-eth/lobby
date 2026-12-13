@@ -193,6 +193,10 @@ pub enum ClientEvent {
         peer: PeerKey,
         /// Its pose.
         pose: Pose,
+        /// The peer's clock when it was in that pose ([`PeerDatagram::Pose::time_ms`]).
+        time_ms: u64,
+        /// The interval the peer is sending its poses at ([`PeerDatagram::Pose::interval_ms`]).
+        interval_ms: u16,
     },
     /// A joined peer is gone (link closed, or no longer introduced). Emitted only after
     /// `PeerJoined`, exactly once per join.
@@ -245,6 +249,8 @@ pub struct Client {
     key: PeerKey,
     /// The local avatar's latest pose, once [`Client::set_pose`] has been called.
     pose: Option<Pose>,
+    /// When that pose was set.
+    pose_at_ms: u64,
     /// Every node connection the caller has reported and that has not ended.
     nodes: BTreeMap<NodeSlot, Node>,
     /// Every introduced peer: the union of what the signed-in nodes list.
@@ -341,7 +347,8 @@ struct Joined {
     since_ms: u64,
     /// The [`PeerDatagram::Pose`] sequence number the next pose sent on this link will carry.
     next_sequence: u16,
-    /// When the last pose was sent on this link.
+    /// When the last pose was sent on this link. `None` means one is due at once: none has been sent
+    /// yet, or the interval has changed since.
     sent_at_ms: Option<u64>,
     /// The interval between poses in use for this pair, which is also the `previous` passed to
     /// `mv_interest::pose_interval_ms` for hysteresis.
@@ -363,6 +370,7 @@ impl Client {
             identity,
             key,
             pose: None,
+            pose_at_ms: 0,
             nodes: BTreeMap::new(),
             peers: BTreeMap::new(),
             signal_floor: None,
@@ -497,7 +505,7 @@ impl Client {
         let message = PeerReliable::Hello { cert: self.identity.cert.clone() };
         self.outputs.push_back(ClientOutput::SendReliable { peer, message });
         if let Some(identity) = proven {
-            entry.join(peer, identity, self.pose.as_ref(), now_ms, &mut self.outputs);
+            entry.join(peer, identity, self.pose.as_ref(), self.pose_at_ms, now_ms, &mut self.outputs);
         }
     }
 
@@ -521,7 +529,7 @@ impl Client {
                 };
                 *proven = Some(identity);
                 if *opened {
-                    entry.join(peer, identity, self.pose.as_ref(), now_ms, &mut self.outputs);
+                    entry.join(peer, identity, self.pose.as_ref(), self.pose_at_ms, now_ms, &mut self.outputs);
                 }
             }
         }
@@ -534,16 +542,16 @@ impl Client {
     /// this link (see [`sequence_newer`]).
     pub fn link_datagram(&mut self, peer: PeerKey, message: PeerDatagram, now_ms: u64) {
         match message {
-            PeerDatagram::Pose { sequence, pose } => {
+            PeerDatagram::Pose { sequence, time_ms, interval_ms, pose } => {
                 let Some(entry) = self.peers.get_mut(&peer) else { return };
                 let Link::Joined(joined) = &mut entry.link else { return };
                 if joined.received.is_some_and(|(last, _)| !sequence_newer(sequence, last)) {
                     return;
                 }
                 joined.received = Some((sequence, pose));
-                self.outputs.push_back(ClientOutput::Event(ClientEvent::PeerPose { peer, pose }));
+                self.outputs.push_back(ClientOutput::Event(ClientEvent::PeerPose { peer, pose, time_ms, interval_ms }));
                 entry.refresh_interval(self.pose.as_ref());
-                entry.service_pose(peer, self.pose.as_ref(), now_ms, &mut self.outputs);
+                entry.service_pose(peer, self.pose.as_ref(), self.pose_at_ms, now_ms, &mut self.outputs);
             }
         }
     }
@@ -571,12 +579,13 @@ impl Client {
     /// interval has passed.
     pub fn set_pose(&mut self, pose: Pose, now_ms: u64) {
         self.pose = Some(pose);
+        self.pose_at_ms = now_ms;
         for (slot, node) in &mut self.nodes {
             node.service_announce(*slot, Some(&pose), &self.timing, now_ms, &mut self.outputs);
         }
         for (key, peer) in &mut self.peers {
             peer.refresh_interval(Some(&pose));
-            peer.service_pose(*key, Some(&pose), now_ms, &mut self.outputs);
+            peer.service_pose(*key, Some(&pose), now_ms, now_ms, &mut self.outputs);
         }
     }
 
@@ -616,7 +625,7 @@ impl Client {
                 Link::Backoff { retry_at_ms } if now_ms >= retry_at_ms => {
                     peer.open(*key, &self.key, &self.timing, now_ms, &mut self.outputs);
                 }
-                Link::Joined(_) => peer.service_pose(*key, pose, now_ms, &mut self.outputs),
+                Link::Joined(_) => peer.service_pose(*key, pose, self.pose_at_ms, now_ms, &mut self.outputs),
                 Link::Connecting { .. } | Link::Backoff { .. } => {}
             }
         }
@@ -730,7 +739,7 @@ impl Client {
                 if entry.flags != flags {
                     entry.flags = flags;
                     entry.refresh_interval(self.pose.as_ref());
-                    entry.service_pose(peer, self.pose.as_ref(), now_ms, &mut self.outputs);
+                    entry.service_pose(peer, self.pose.as_ref(), self.pose_at_ms, now_ms, &mut self.outputs);
                 }
             }
             None => {
@@ -841,6 +850,7 @@ impl Peer {
         key: PeerKey,
         identity: IdentityId,
         pose: Option<&Pose>,
+        pose_at_ms: u64,
         now_ms: u64,
         out: &mut VecDeque<ClientOutput>,
     ) {
@@ -853,7 +863,7 @@ impl Peer {
             received: None,
         });
         out.push_back(ClientOutput::Event(ClientEvent::PeerJoined { peer: key, identity }));
-        self.service_pose(key, pose, now_ms, out);
+        self.service_pose(key, pose, pose_at_ms, now_ms, out);
     }
 
     /// The current link attempt or link is over, and the peer is still introduced: drop the link's
@@ -890,23 +900,36 @@ impl Peer {
     /// Works out the interval between poses to a joined peer again, as [`PeerDatagram::Pose`]
     /// defines it: `mv_interest::pose_interval_ms` for the distance between the two avatars if a
     /// node flagged [`PeerUpdate::send`] and the peer's position is known, the slowest interval
-    /// otherwise. Called whenever the flag or either position changes.
+    /// otherwise. Called whenever the flag or either position changes. A change of interval makes a
+    /// pose due at once, as [`PeerDatagram::Pose`] asks; the caller sends it with `service_pose`.
     fn refresh_interval(&mut self, pose: Option<&Pose>) {
         let Link::Joined(joined) = &mut self.link else { return };
         let apart = match (pose, joined.received) {
             (Some(own), Some((_, theirs))) if self.flags.send => Some(distance(own.position, theirs.position)),
             _ => None,
         };
-        joined.interval_ms = match apart {
+        let interval_ms = match apart {
             Some(apart) if apart.is_finite() => pose_interval_ms(apart, Some(joined.interval_ms)),
             _ => POSE_INTERVAL_SLOWEST_MS,
         }
         .max(1);
+        if interval_ms != joined.interval_ms {
+            joined.interval_ms = interval_ms;
+            joined.sent_at_ms = None;
+        }
     }
 
     /// Sends a joined peer the local pose if one is due. Never sends more than one, however late
-    /// the call.
-    fn service_pose(&mut self, key: PeerKey, pose: Option<&Pose>, now_ms: u64, out: &mut VecDeque<ClientOutput>) {
+    /// the call. `pose_at_ms` is when the pose was set: the pose says where the avatar was then, not
+    /// where it is as this is sent.
+    fn service_pose(
+        &mut self,
+        key: PeerKey,
+        pose: Option<&Pose>,
+        pose_at_ms: u64,
+        now_ms: u64,
+        out: &mut VecDeque<ClientOutput>,
+    ) {
         let (Link::Joined(joined), Some(pose)) = (&mut self.link, pose) else { return };
         if now_ms < joined.pose_due_ms() {
             return;
@@ -914,7 +937,9 @@ impl Peer {
         let sequence = joined.next_sequence;
         joined.next_sequence = sequence.wrapping_add(1);
         joined.sent_at_ms = Some(now_ms);
-        out.push_back(ClientOutput::SendDatagram { peer: key, message: PeerDatagram::Pose { sequence, pose: *pose } });
+        let interval_ms = u16::try_from(joined.interval_ms).unwrap_or(u16::MAX);
+        let message = PeerDatagram::Pose { sequence, time_ms: pose_at_ms, interval_ms, pose: *pose };
+        out.push_back(ClientOutput::SendDatagram { peer: key, message });
     }
 }
 

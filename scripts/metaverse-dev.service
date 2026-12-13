@@ -1,4 +1,5 @@
 # A user service that keeps the development world running: scripts/dev.sh.
+# The node version in PATH is the one nvm has installed on this machine.
 #
 #   systemctl --user enable --now "$PWD/scripts/metaverse-dev.service"   install and start
 #   journalctl --user -u metaverse-dev -f                                follow its log
@@ -9,13 +10,13 @@
 # `systemctl --user edit metaverse-dev`.
 
 [Unit]
-Description=metaverse dev world: one node and a bot swarm, rebuilt on change (port 7700)
+Description=metaverse dev world: node (7700), bot swarm and web client (7701), rebuilt on change
 After=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h/projects/metaverse
-Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=%h/.cargo/bin:%h/.nvm/versions/node/v26.5.0/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/projects/metaverse/scripts/dev.sh
 Restart=always
 RestartSec=5

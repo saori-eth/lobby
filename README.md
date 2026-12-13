@@ -14,8 +14,10 @@ A peer-to-peer world: light nodes introduce people to each other, and their clie
 | `crates/sim` | Many clients and nodes in one process on a simulated network. |
 | `crates/ws` | WebSocket links between clients and nodes. |
 | `crates/rtc` | WebRTC data-channel links between peers. |
+| `crates/client-web` | `client-core` compiled to WASM for the browser. |
 | `apps/node` | The node server. |
 | `apps/bot` | A headless client, alone or as a swarm. |
+| `apps/web` | The browser client: the page does the I/O (WebSocket, WebRTC, three.js) around the WASM client. `src/avatar` holds the shared skeleton, the mesh writer, the base humanoid and the animations. |
 | `scripts/` | The development world: `dev.sh` and the user service that runs it. |
 | `ref/` | Reference codebases (not in git). Read the matching one before designing a piece. |
 
@@ -26,11 +28,17 @@ The two `-core` crates hold all protocol behaviour and never touch a socket or a
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+scripts/build-wasm.sh                              # the browser client's WASM, into apps/web/src/wasm
+(cd apps/web && pnpm install && pnpm exec tsc --noEmit -p .)
 ```
+
+The WASM build needs `rustup target add wasm32-unknown-unknown` and `cargo install wasm-bindgen-cli --version 0.2.130 --locked`.
 
 ## The development world
 
-A user service keeps one node and twelve bots running on this machine, and rebuilds and restarts them a few seconds after any source file changes. A build that fails leaves the previous build running.
+A user service keeps one node, twelve bots and the web client's dev server running on this machine. A few seconds after any Rust source file changes it rebuilds everything, restarts the node and bots, and the open page reloads with the new WASM; a change to the page's own files reloads it at once. A build that fails leaves the previous build running.
+
+The web client is at `http://127.0.0.1:7701`: open it and you are standing among the bots. It signs in to the node on port 7700 of whatever host served the page, or to the one named by `?node=<id>@<ws url>`.
 
 ```bash
 journalctl --user -u metaverse-dev -f          # follow the log (a counter line every 30 s)
@@ -45,6 +53,6 @@ The node listens on `ws://127.0.0.1:7700` with the fixed id `abab…ab` (`ab` 32
 cargo run -p mv-bot --release -- --node $(printf 'ab%.0s' {1..32})@ws://127.0.0.1:7700 --count 5
 ```
 
-A plain web request to the node's port is answered with a small page naming its id and protocol version (JSON if the request accepts `application/json`). That is also what lets devhub recognise the port and expose it on the tailnet as `https://<machine>.ts.net:7700`, where a WebSocket client connects with `wss://`. Only the node is reachable that way: the bots' peer links still advertise `127.0.0.1`, so a client on another machine can sign in but cannot yet link to them.
+A plain web request to the node's port is answered with a small page naming its id and protocol version (JSON if the request accepts `application/json`). That is also what lets devhub recognise the port and expose it on the tailnet as `https://<machine>.ts.net:7700`, where a WebSocket client connects with `wss://`; the web client is exposed the same way on 7701. Peer links are UDP straight between peers and cannot be forwarded like that, so the bots take theirs on this machine's Tailscale address (reachable from the tailnet only), or on `127.0.0.1` if there is none.
 
 Settings such as the number of bots are environment variables listed at the top of `scripts/dev.sh`. The service builds into `target/dev-service`, so it never blocks a cargo command run by hand. `scripts/dev.sh` also runs in the foreground without the service.

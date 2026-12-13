@@ -41,6 +41,12 @@ Agreed on 2026-12-13.
 18. **Render code:** runs in each visitor's browser with low-level GPU access (shaders, buffers, draw calls). The worst it may do is crash the tab.
 19. **Render sandbox constraints:** isolated from the identity key, drawn into the shared graphics context clipped to the bubble's box, and unloaded by the visitor's client when it blows the frame budget. Outside the threshold a visitor sees a cheap static preview.
 
+## Avatars
+
+20. **One base humanoid:** everybody has the same body until they bring their own: a plain adult form with no face, clothes or hair, drawn as a shadow with a lit edge in a colour taken from the person's identity. There is no built-in wardrobe and there are no options to pick from. (Decided 2026-12-13, after a blocky Roblox-style figure with clothes and hair was tried and dropped: a half-styled default with arbitrary variations is worse than a neutral one.)
+21. **Custom avatars are generated, not chosen:** a person who wants to look like something has their coding agent write the avatar. There are no model files; an avatar is code that writes vertices through the mesh writer, as the base humanoid itself is written. The method follows `ref/swing` (lofted cross-sections, weights from position), but none of its character designs or painted style.
+22. **One skeleton is the contract:** every avatar is bound to the same joints, the VRM humanoid's (required bones plus chest and neck), resting in a T-pose in which every joint is unrotated. An animation is code that turns those joints, so any animation works on any avatar. The head and tracked hands from the network pose override the animation; a desktop sends no hands.
+
 ## Working assumptions (proposed, not yet confirmed)
 
 - A shared core in Rust, native for the node and host, compiled to WASM for the browser.
@@ -65,6 +71,14 @@ Found by the simulator and the end-to-end tests. One node behaves correctly; the
 9. **Interest recomputation is the part that scales worst:** 3.7 ms per flush at 600 clients, 14.7 ms at 2000.
 10. **The ML-DSA crate has never been independently audited** (its own README says so).
 
+## Open questions on avatars (2026-12-13)
+
+1. **How a generated avatar reaches other people.** Candidates: send the code and run it in each visitor's render sandbox (decision 19 already describes one); or send the finished mesh, addressed by hash like other content. Nothing is sent yet: everybody draws the base humanoid.
+2. **Limits on a generated avatar** (vertices, bounds, cost to build), and what a visitor sees when one is over them. Presumably the base humanoid.
+3. **Animations and emotes over the network.** Animations are local code today, and nothing says "this person is waving".
+4. **Height.** The base humanoid's eyes are at 1.6 m and the desktop camera and the bots are set to match. A headset wearer of another height will crouch or float until avatars are scaled to the person.
+5. **Teleports** are drawn as a fast slide; blockspace sends a teleport counter with each pose.
+
 ## Deferred
 
-Voice, spawn point, map and friends, incentives for node operators beyond volunteering, moderation beyond local block and mute, avatar format, pinning content while offline, any blockchain, crowds beyond the nearest N peers, licence.
+Voice, spawn point, map and friends, incentives for node operators beyond volunteering, moderation beyond local block and mute, pinning content while offline, any blockchain, crowds beyond the nearest N peers, licence.

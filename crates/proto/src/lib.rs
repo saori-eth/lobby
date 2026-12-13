@@ -283,10 +283,25 @@ pub enum PeerDatagram {
     /// interval follows `mv_interest::pose_interval_ms` for the distance to the receiver's last
     /// known position. Otherwise, and while the receiver's position is unknown, it is the slowest
     /// interval: that trickle is how the other side learns the distance.
+    ///
+    /// When the interval changes, the sender sends a pose at once and counts the new interval from it. The
+    /// receiver then learns the new interval straight away; left to find out with the next pose, it would
+    /// have waited for a pose at the old interval that was no longer coming, and its avatar of the sender
+    /// would have stalled and then jumped. (blockspace's `ServerNetwork` announces a change of tier the
+    /// same way.)
     Pose {
         /// Counts up by one for each pose the sender sends on this link, wrapping. A receiver
         /// drops a pose that is not newer than the last it kept (see [`sequence_newer`]).
         sequence: u16,
+        /// The sender's clock, in milliseconds, when its avatar was in this pose. A receiver uses it only to
+        /// place the sender's poses in time relative to each other, so that the avatar moves as evenly as it
+        /// did for the sender however unevenly the poses were sent or arrived. The clock therefore need not
+        /// be right, only steady: a sender whose clock steps looks wrong to its receivers and to nobody else.
+        time_ms: u64,
+        /// The interval, in milliseconds, at which the sender is now sending this receiver its pose. A
+        /// receiver draws the avatar about one and a half intervals in the past, so that there is nearly
+        /// always a later pose to move towards, and uses this to know how far back that is.
+        interval_ms: u16,
         /// The pose.
         pose: Pose,
     },
@@ -309,6 +324,9 @@ pub struct Pose {
 }
 
 /// A position and an orientation.
+///
+/// The axes are WebXR's: right-handed, with +Y up. Something that is not rotated faces along -Z with +X to
+/// its right.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Transform {
     /// Position in metres.
@@ -459,13 +477,14 @@ mod tests {
         let hello = PeerReliable::Hello { cert: device.cert.clone() };
         assert_eq!(PeerReliable::decode(&hello.encode()), Ok(hello));
 
-        let datagram = PeerDatagram::Pose { sequence: 65535, pose: pose() };
+        let datagram = PeerDatagram::Pose { sequence: 65535, time_ms: u64::MAX, interval_ms: 65535, pose: pose() };
         assert_eq!(PeerDatagram::decode(&datagram.encode()), Ok(datagram));
     }
 
     #[test]
     fn a_full_pose_fits_well_inside_one_datagram() {
-        let encoded = PeerDatagram::Pose { sequence: 65535, pose: pose() }.encode();
+        let encoded =
+            PeerDatagram::Pose { sequence: 65535, time_ms: u64::MAX, interval_ms: 65535, pose: pose() }.encode();
         assert!(encoded.len() <= 128, "pose datagram is {} bytes", encoded.len());
     }
 

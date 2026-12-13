@@ -6,14 +6,9 @@
 
 use mv_proto::{Pose, Transform};
 
-/// How high above the avatar's position its head is, in metres.
-pub const HEAD_HEIGHT: f32 = 1.7;
-
-/// How high above the avatar's position its hands hang, in metres.
-const HAND_HEIGHT: f32 = 1.0;
-
-/// How far to each side of the avatar's position its hands hang, in metres.
-const HAND_SPREAD: f32 = 0.25;
+/// How high above the avatar's position its head is, in metres: the eye height of the base humanoid
+/// (`EYE_HEIGHT` in `apps/web/src/avatar/skeleton.ts`), so that a bot's avatar stands straight.
+pub const HEAD_HEIGHT: f32 = 1.6;
 
 /// How a bot moves over the ground. Points are `[x, z]` in metres.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,22 +143,21 @@ impl Mover {
         self.pose()
     }
 
-    /// The avatar's pose where it stands now: head above the position, hands at its sides.
+    /// The avatar's pose where it stands now: its head above the position, looking the way it faces. Like a
+    /// person at a desk, a bot has no tracked hands: whoever draws its avatar animates the arms.
     pub fn pose(&self) -> Pose {
         let [x, z] = self.at;
-        let (sin, cos) = self.facing.sin_cos();
-        // Facing along `[sin, cos]` on the ground; `[cos, -sin]` is to its side.
-        let rotation = [0.0, (self.facing / 2.0).sin(), 0.0, (self.facing / 2.0).cos()];
-        let hand = |side: f32| Transform {
-            position: [x + side * HAND_SPREAD * cos, HAND_HEIGHT, z - side * HAND_SPREAD * sin],
-            rotation,
-        };
+        // Facing along `[sin, cos]` of `facing` on the ground. An unrotated head looks along -Z (see
+        // `Transform`), which is facing half a turn, so the turn about Y that makes the head look where the
+        // bot faces is `facing` plus half a turn.
+        let half = (self.facing + std::f32::consts::PI) / 2.0;
+        let rotation = [0.0, half.sin(), 0.0, half.cos()];
         Pose {
             position: [x, 0.0, z],
             velocity: [self.velocity[0], 0.0, self.velocity[1]],
             head: Transform { position: [x, HEAD_HEIGHT, z], rotation },
-            left_hand: Some(hand(-1.0)),
-            right_hand: Some(hand(1.0)),
+            left_hand: None,
+            right_hand: None,
         }
     }
 
@@ -263,14 +257,7 @@ mod tests {
             let norm = rotation.iter().map(|part| part * part).sum::<f32>().sqrt();
             assert!((norm - 1.0).abs() < 1e-4, "the head's rotation is a unit quaternion");
             assert_eq!(pose.head.position[1] - pose.position[1], HEAD_HEIGHT);
-            for hand in [pose.left_hand.unwrap(), pose.right_hand.unwrap()] {
-                let reach = length([
-                    hand.position[0] - pose.position[0],
-                    hand.position[1] - pose.head.position[1],
-                    hand.position[2] - pose.position[2],
-                ]);
-                assert!(reach < 1.0, "a hand is within arm's reach of the head");
-            }
+            assert!(pose.left_hand.is_none() && pose.right_hand.is_none(), "a bot's hands are not tracked");
             assert!(pose.position.iter().chain(&pose.velocity).all(|part| part.is_finite()));
         }
     }

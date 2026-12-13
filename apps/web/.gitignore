@@ -1,0 +1,4 @@
+node_modules/
+dist/
+# Generated from crates/client-web by scripts/build-wasm.sh.
+src/wasm/

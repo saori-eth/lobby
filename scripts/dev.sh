@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Keeps a local world running during development: one node and a swarm of bots, rebuilt and
-# restarted whenever the source changes.
+# Keeps a local world running during development: one node, a swarm of bots and the web client's
+# dev server. The node, the bots and the web client's WASM are rebuilt whenever the Rust source
+# changes, and the node and bots restarted; the web client reloads itself in the browser as its
+# files (the WASM among them) change.
 #
 #   scripts/dev.sh            run in the foreground (Ctrl-C stops everything)
 #
@@ -11,6 +13,12 @@
 #   MV_DEV_BOTS   how many bots walk around                     [12]
 #   MV_DEV_AREA   side of the square they walk in, in metres    [100]
 #   MV_DEV_STATS  seconds between counter lines in the log      [30]
+#   MV_DEV_WEB_PORT  port the web client is served on, on 127.0.0.1 only   [7701]
+#   MV_DEV_RTC_IP    address the bots take peer links on   [this machine's Tailscale address, else 127.0.0.1]
+#
+# Peer links are UDP straight between peers, so nothing can forward them the way the two TCP
+# ports are forwarded. For a browser on another machine to see the bots, the bots must listen on
+# an address that machine can reach; the Tailscale address is reachable from the tailnet only.
 #
 # The node's id is fixed, so a client can be pointed at it by a constant address:
 #   abab...ab@ws://127.0.0.1:7700
@@ -22,7 +30,10 @@ PORT="${MV_DEV_PORT:-7700}"
 BOTS="${MV_DEV_BOTS:-12}"
 AREA="${MV_DEV_AREA:-100}"
 STATS="${MV_DEV_STATS:-30}"
+export MV_DEV_WEB_PORT="${MV_DEV_WEB_PORT:-7701}"
 NODE_ID="$(printf 'ab%.0s' {1..32})"
+RTC_IP="${MV_DEV_RTC_IP:-$(tailscale ip -4 2>/dev/null | head -n1)}"
+RTC_IP="${RTC_IP:-127.0.0.1}"
 
 # A build directory of its own, so this never waits on, or blocks, a cargo command run by hand.
 export CARGO_TARGET_DIR="$PWD/target/dev-service"
@@ -33,6 +44,9 @@ STAMP="$CARGO_TARGET_DIR/.dev-stamp"
 
 NODE_PID=""
 BOT_PID=""
+WEB_PID=""
+
+CARGO_NOISE='^\s*(Compiling|Downloaded|Downloading|Locking|Updating)\b'
 
 log() { echo "dev: $*"; }
 
@@ -47,7 +61,9 @@ build() {
     mkdir -p "$CARGO_TARGET_DIR"
     touch "$STAMP"
     log "building"
-    cargo build --release -p mv-node -p mv-bot 2>&1 | grep -vE '^\s*(Compiling|Downloaded|Downloading|Locking|Updating)\b'
+    cargo build --release -p mv-node -p mv-bot 2>&1 | grep -vE "$CARGO_NOISE"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
+    scripts/build-wasm.sh 2>&1 | grep -vE "$CARGO_NOISE"
     return "${PIPESTATUS[0]}"
 }
 
@@ -78,12 +94,23 @@ start_all() {
         kill -0 "$NODE_PID" 2>/dev/null || break
         sleep 0.1
     done
-    "$BIN/mv-bot" --node "$NODE_ID@ws://127.0.0.1:$PORT" --count "$BOTS" --area "$AREA" --seconds 0 --stats "$STATS" &
+    "$BIN/mv-bot" --node "$NODE_ID@ws://127.0.0.1:$PORT" --count "$BOTS" --area "$AREA" --seconds 0 --stats "$STATS" \
+        --rtc-bind "$RTC_IP:0" &
     BOT_PID=$!
-    log "running: node $NODE_PID on ws://127.0.0.1:$PORT, $BOTS bots $BOT_PID in a $AREA m square"
+    log "running: node $NODE_PID on ws://127.0.0.1:$PORT, $BOTS bots $BOT_PID in a $AREA m square, peer links on $RTC_IP"
 }
 
-trap 'log "stopping"; stop_all; exit 0' INT TERM
+# The web client's dev server. It watches its own files, so it only needs starting once.
+start_web() {
+    command -v pnpm >/dev/null || { log "pnpm not found; the web client is not served"; return 0; }
+    (cd apps/web && { [ -d node_modules ] || pnpm install; } && exec pnpm exec vite) &
+    WEB_PID=$!
+    log "running: web client $WEB_PID on http://127.0.0.1:$MV_DEV_WEB_PORT"
+}
+
+trap 'log "stopping"; stop_all; stop_one "$WEB_PID"; exit 0' INT TERM
+
+start_web
 
 until build; do
     log "build failed; waiting for a change"
@@ -107,6 +134,10 @@ while true; do
         else
             log "build failed; the previous build keeps running"
         fi
+    elif [ -n "$WEB_PID" ] && ! kill -0 "$WEB_PID" 2>/dev/null; then
+        log "the web client's server exited; restarting it"
+        sleep 1
+        start_web
     elif ! kill -0 "$NODE_PID" 2>/dev/null || ! kill -0 "$BOT_PID" 2>/dev/null; then
         log "a process exited; restarting both"
         stop_all

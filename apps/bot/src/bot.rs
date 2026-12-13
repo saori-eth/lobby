@@ -63,7 +63,9 @@ pub struct BotConfig {
     pub client: ClientConfig,
     /// How long the bot's certificate is valid, counted from when it starts.
     pub cert_lifetime: Duration,
-    /// How often the bot moves and hands the client a new pose. At least a millisecond.
+    /// The longest the bot goes without moving and handing the client a new pose. It moves more often than
+    /// this whenever something else wakes it, and always just before the client sends a pose. At least a
+    /// millisecond.
     pub pose_step: Duration,
     /// The wait before the first attempt to reconnect to a node. It doubles with every attempt
     /// that fails, up to `reconnect_max`, and each wait is varied by a quarter either way so that
@@ -275,6 +277,7 @@ impl Bot {
             mover,
             rng,
             next_step: Instant::now(),
+            moved_at: Instant::now(),
             joined: HashSet::new(),
             poses_from: HashMap::new(),
             stats: BotStats::default(),
@@ -363,8 +366,10 @@ struct Driver {
     nodes: Vec<NodeLink>,
     mover: Mover,
     rng: Rng,
-    /// When the bot next moves.
+    /// When the bot next moves if nothing wakes it sooner.
     next_step: Instant,
+    /// When the bot last moved.
+    moved_at: Instant,
     /// Peers joined now, by the client's events.
     joined: HashSet<PeerKey>,
     /// Poses received from each joined peer since it joined.
@@ -375,14 +380,19 @@ struct Driver {
     shared: Arc<Mutex<Shared>>,
 }
 
+/// The shortest time worth moving the avatar for. Over less, the distance walked is too small for the
+/// velocity worked out from it to be exact.
+const MOVE_MIN: Duration = Duration::from_millis(2);
+
+/// The longest time the avatar is moved for in one go.
+const MOVE_MAX: Duration = Duration::from_secs(1);
+
 impl Driver {
     async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Command>) {
         loop {
             let now = self.clock.now_ms();
             self.connect_where_due();
-            if Instant::now() >= self.next_step {
-                self.step(now);
-            }
+            self.advance(now);
             self.client.tick(now);
             self.act(Acting::Time);
             self.publish();
@@ -392,8 +402,7 @@ impl Driver {
                 command = inbox.recv() => match command {
                     Some(Command::Move(movement)) => {
                         self.mover.set(movement);
-                        // Move at once, so that a jump is announced without waiting out a step.
-                        self.next_step = Instant::now();
+                        // The next pass of the loop moves it, so a jump is announced at once.
                     }
                     // A handle that was dropped leaves no way to stop the bot later, so it stops now.
                     Some(Command::Stop) | None => return self.leave().await,
@@ -422,15 +431,29 @@ impl Driver {
         wake
     }
 
-    /// Moves the avatar one step and hands the client its pose.
-    fn step(&mut self, now_ms: u64) {
-        let pose = self.mover.step(self.config.pose_step.as_secs_f32());
+    /// Moves the avatar to where it has walked by now and hands the client its pose.
+    ///
+    /// This runs on every pass of the loop, and the loop wakes for each of the client's deadlines, so a pose
+    /// the client sends says where the avatar is at that moment. That is how Hyperfy's `PlayerLocal` does it
+    /// (it reads the position when it sends), and it matters: a bot that moved on a timer of its own, every
+    /// 100 ms, and sent every 125 ms had three poses in four carry one step and the fourth carry two, which
+    /// a viewer sees as the avatar slowing and then jolting forward.
+    fn advance(&mut self, now_ms: u64) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.moved_at);
+        if elapsed < MOVE_MIN {
+            return;
+        }
+        self.moved_at = now;
+        // A bot that fell far behind does not make up for the time it lost.
+        let pose = self.mover.step(elapsed.min(MOVE_MAX).as_secs_f32());
         self.client.set_pose(pose, now_ms);
-        // A bot that fell behind does not make up for lost steps.
-        let (next, now) = (self.next_step + self.config.pose_step, Instant::now());
-        self.next_step = if next > now { next } else { now + self.config.pose_step };
         lock(&self.shared).position = pose.position;
-        self.peers_changed = true;
+        // The list of peers the handle shows is only brought up to date once a step: it is costly to build.
+        if now >= self.next_step {
+            self.next_step = now + self.config.pose_step;
+            self.peers_changed = true;
+        }
     }
 
     /// Starts connecting to every node whose wait is over.

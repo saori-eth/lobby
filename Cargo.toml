@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*"]
+members = ["crates/*", "apps/node", "apps/bot"]
 
 [workspace.package]
 version = "0.0.0"
@@ -19,7 +19,7 @@ mv-ws = { path = "crates/ws" }
 
 blake3 = "1.8"
 ed25519-dalek = "3"
-ml-dsa = "0.1"
+ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
