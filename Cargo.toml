@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+mv-identity = { path = "crates/identity" }
+mv-proto = { path = "crates/proto" }
+mv-interest = { path = "crates/interest" }
+mv-node-core = { path = "crates/node-core" }
+mv-client-core = { path = "crates/client-core" }
+mv-rtc = { path = "crates/rtc" }
+mv-ws = { path = "crates/ws" }
+
+blake3 = "1.8"
+ed25519-dalek = "3"
+ml-dsa = "0.1"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+getrandom = "0.4"
+tokio = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# ML-DSA is generic code compiled inside mv-identity, so it needs optimising there too.
+[profile.dev.package.mv-identity]
+opt-level = 2

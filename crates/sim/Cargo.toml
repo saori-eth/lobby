@@ -1,0 +1,22 @@
+[package]
+name = "mv-sim"
+description = "Many clients and nodes in one process on a simulated network."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mv-sim"
+path = "src/main.rs"
+
+[dependencies]
+blake3.workspace = true
+mv-client-core.workspace = true
+mv-identity.workspace = true
+mv-interest.workspace = true
+mv-node-core.workspace = true
+mv-proto.workspace = true
+
+[lints]
+workspace = true

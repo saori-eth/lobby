@@ -1,0 +1,285 @@
+//! The bot's command line: a swarm of headless clients walking around a square.
+
+use std::net::{IpAddr, SocketAddr};
+use std::time::{Duration, Instant};
+
+use mv_bot::{BotConfig, BotStats, Movement, NodeAddr, Summary, Swarm};
+
+const USAGE: &str = "\
+mv-bot: headless metaverse clients
+
+USAGE:
+    mv-bot --node <id>@<url> [--node ...] [--count <n>] [--seed <n>] [--area <metres>] [--center <x,z>]
+           [--speed <m/s>] [--seconds <n>] [--stats <seconds>] [--expect-joined <n>]
+           [--rtc-bind <addr:port>] [--rtc-advertise <addr>]
+
+OPTIONS:
+    --node <id>@<url>        A node to connect to: its 64 hex digit name, an @, and ws://host:port.
+                             Repeat it to connect every bot to several nodes.
+    --count <n>              How many bots to run [default: 1]
+    --seed <n>               Decides every bot's identity and path, so a run can be repeated [default: 1]
+    --area <metres>          The bots walk inside a square with sides this long [default: 50]
+    --center <x,z>           The middle of the square [default: 0,0]
+    --speed <m/s>            Walking speed; 0 makes the bots stand [default: 1.4]
+    --seconds <n>            Leave and exit after this long; 0 runs until Ctrl-C [default: 0]
+    --stats <seconds>        Print a line of counters this often; 0 turns it off [default: 5]
+    --expect-joined <n>      Exit with status 1 unless every bot has at least this many peers joined at the end
+    --rtc-bind <addr:port>   Where each bot binds the UDP socket for its peer links; port 0 gives each
+                             bot a port of its own [default: 127.0.0.1:0]
+    --rtc-advertise <addr>   The address peers are told to send to, if it is not the bound one
+";
+
+struct Args {
+    nodes: Vec<NodeAddr>,
+    count: u32,
+    seed: u64,
+    area: f32,
+    center: [f32; 2],
+    speed: f32,
+    seconds: u64,
+    stats: u64,
+    expect_joined: Option<u64>,
+    rtc_bind: SocketAddr,
+    rtc_advertise: Option<IpAddr>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut args = Args {
+        nodes: Vec::new(),
+        count: 1,
+        seed: 1,
+        area: 50.0,
+        center: [0.0, 0.0],
+        speed: 1.4,
+        seconds: 0,
+        stats: 5,
+        expect_joined: None,
+        rtc_bind: "127.0.0.1:0".parse().unwrap(),
+        rtc_advertise: None,
+    };
+    let mut words = std::env::args().skip(1);
+    while let Some(flag) = words.next() {
+        let mut value = || words.next().ok_or_else(|| format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--node" => args.nodes.push(NodeAddr::parse(&value()?).map_err(|e| format!("--node: {e}"))?),
+            "--count" => args.count = value()?.parse().map_err(|e| format!("--count: {e}"))?,
+            "--seed" => args.seed = value()?.parse().map_err(|e| format!("--seed: {e}"))?,
+            "--area" => args.area = parse_metres(&value()?).ok_or("--area must be a number of metres, 0 or more")?,
+            "--center" => args.center = parse_point(&value()?).ok_or("--center is written x,z in metres")?,
+            "--speed" => args.speed = parse_metres(&value()?).ok_or("--speed must be a number, 0 or more")?,
+            "--seconds" => args.seconds = value()?.parse().map_err(|e| format!("--seconds: {e}"))?,
+            "--stats" => args.stats = value()?.parse().map_err(|e| format!("--stats: {e}"))?,
+            "--expect-joined" => args.expect_joined = Some(value()?.parse().map_err(|e| format!("{flag}: {e}"))?),
+            "--rtc-bind" => args.rtc_bind = value()?.parse().map_err(|e| format!("--rtc-bind: {e}"))?,
+            "--rtc-advertise" => args.rtc_advertise = Some(value()?.parse().map_err(|e| format!("{flag}: {e}"))?),
+            "-h" | "--help" => return Err(String::new()),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    if args.nodes.is_empty() {
+        return Err("at least one --node is needed".into());
+    }
+    if args.nodes.len() > usize::from(u16::MAX) {
+        return Err("too many nodes".into());
+    }
+    Ok(args)
+}
+
+/// A distance or speed: a number that is not negative, infinite or missing.
+fn parse_metres(text: &str) -> Option<f32> {
+    text.parse::<f32>().ok().filter(|value| value.is_finite() && *value >= 0.0)
+}
+
+/// A point on the ground, written `x,z`.
+fn parse_point(text: &str) -> Option<[f32; 2]> {
+    let (x, z) = text.split_once(',')?;
+    let point = [x.trim().parse::<f32>().ok()?, z.trim().parse::<f32>().ok()?];
+    point.iter().all(|part| part.is_finite()).then_some(point)
+}
+
+fn main() {
+    let args = match parse_args() {
+        Ok(args) => args,
+        Err(message) => {
+            if !message.is_empty() {
+                eprintln!("error: {message}\n");
+            }
+            eprint!("{USAGE}");
+            std::process::exit(if message.is_empty() { 0 } else { 2 });
+        }
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime starts");
+    let status = runtime.block_on(run(args));
+    // Bots that vanished or connections still closing must not hold the exit up.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    std::process::exit(status);
+}
+
+async fn run(args: Args) -> i32 {
+    let movement = Movement::RandomWalk { center: args.center, size: args.area, speed: args.speed };
+    let configs = (0..args.count).map(|index| {
+        let mut config = BotConfig::new(args.nodes.clone(), args.seed, index);
+        config.movement = movement;
+        config.rtc_bind = args.rtc_bind;
+        config.rtc_advertise = args.rtc_advertise;
+        config
+    });
+    let started = Instant::now();
+    let cpu_at_start = cpu_seconds();
+    let swarm = match Swarm::spawn(configs).await {
+        Ok(swarm) => swarm,
+        Err(error) => {
+            eprintln!("error: cannot start the bots: {error}");
+            return 1;
+        }
+    };
+    println!(
+        "mv-bot: {} bots, seed {}, a {} m square around {},{} at {} m/s, {} node(s); started in {:.1} s",
+        args.count,
+        args.seed,
+        args.area,
+        args.center[0],
+        args.center[1],
+        args.speed,
+        args.nodes.len(),
+        started.elapsed().as_secs_f32()
+    );
+
+    let mut ticker = tokio::time::interval(Duration::from_secs(args.stats.max(1)));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker.tick().await;
+    let deadline = async {
+        match args.seconds {
+            0 => std::future::pending().await,
+            seconds => tokio::time::sleep(Duration::from_secs(seconds)).await,
+        }
+    };
+    tokio::pin!(deadline);
+    let stop = stop_signal();
+    tokio::pin!(stop);
+    let mut last = (Instant::now(), swarm.summary().total, cpu_seconds());
+    loop {
+        tokio::select! {
+            _ = ticker.tick(), if args.stats > 0 => {
+                let (now, summary, cpu) = (Instant::now(), swarm.summary(), cpu_seconds());
+                print_line(started.elapsed(), &summary, &last.1, now - last.0, args.nodes.len(), cpu.zip(last.2));
+                last = (now, summary.total, cpu);
+            }
+            () = &mut deadline => break,
+            () = &mut stop => break,
+        }
+    }
+
+    // The check is made before the bots leave: afterwards nobody is joined to anybody.
+    let before_leaving = swarm.stats();
+    let elapsed = started.elapsed();
+    let cpu = cpu_seconds().zip(cpu_at_start).map(|(end, start)| end - start);
+    println!("mv-bot: leaving");
+    swarm.stop().await;
+    print_table(&before_leaving, elapsed, cpu);
+
+    if let Some(expected) = args.expect_joined {
+        let short: Vec<_> = before_leaving.iter().enumerate().filter(|(_, bot)| bot.joined_now < expected).collect();
+        if !short.is_empty() {
+            let (index, worst) = short.iter().min_by_key(|(_, bot)| bot.joined_now).expect("not empty");
+            eprintln!(
+                "error: {} of {} bots have fewer than {expected} peers joined (bot {index} has {})",
+                short.len(),
+                before_leaving.len(),
+                worst.joined_now
+            );
+            return 1;
+        }
+        println!("every bot has at least {expected} peers joined");
+    }
+    0
+}
+
+/// One line of counters. Rates are over the time since the previous line.
+fn print_line(
+    elapsed: Duration,
+    summary: &Summary,
+    before: &BotStats,
+    since: Duration,
+    nodes: usize,
+    cpu: Option<(f64, f64)>,
+) {
+    let total = &summary.total;
+    let seconds = since.as_secs_f64().max(0.001);
+    let rate = |now: u64, then: u64| now.saturating_sub(then) as f64 / seconds;
+    let per_bot = |now: u64, then: u64| rate(now, then) / summary.bots.max(1) as f64;
+    let cpu = cpu.map_or(String::new(), |(now, then)| format!(" | cpu {:.0}%", (now - then) / seconds * 100.0));
+    println!(
+        "{:>5.0}s | nodes ready {}/{} | introduced {} joined {} (per bot {}..{}) | poses/s out {:.0} in {:.0} | \
+         B/s per bot out: node {:.0} reliable {:.0} datagram {:.0} | links opened {} failed {} | reconnects {}{cpu}",
+        elapsed.as_secs_f64(),
+        total.nodes_ready_now,
+        summary.bots * nodes,
+        total.introduced_now,
+        total.joined_now,
+        summary.min.joined_now,
+        summary.max.joined_now,
+        rate(total.poses_sent, before.poses_sent),
+        rate(total.poses_received, before.poses_received),
+        per_bot(total.node_bytes_sent, before.node_bytes_sent),
+        per_bot(total.reliable_bytes_sent, before.reliable_bytes_sent),
+        per_bot(total.datagram_bytes_sent, before.datagram_bytes_sent),
+        total.link_opens,
+        total.link_failures,
+        total.node_reconnects,
+    );
+}
+
+/// The final table: every counter added up, and per bot its mean, smallest and largest.
+fn print_table(stats: &[BotStats], elapsed: Duration, cpu: Option<f64>) {
+    let summary = Summary::of(stats);
+    let bots = summary.bots.max(1) as f64;
+    let seconds = elapsed.as_secs_f64().max(0.001);
+    println!();
+    println!("{} bots after {:.1} s", summary.bots, seconds);
+    println!("{:<26} {:>14} {:>12} {:>10} {:>10}", "", "total", "mean/bot", "min/bot", "max/bot");
+    let rows = summary.total.fields().into_iter().zip(summary.min.fields()).zip(summary.max.fields());
+    for (((name, total), (_, min)), (_, max)) in rows {
+        println!("{name:<26} {total:>14} {:>12.1} {min:>10} {max:>10}", total as f64 / bots);
+    }
+    println!(
+        "bytes per second per bot: sent {:.0}, received {:.0}",
+        summary.total.bytes_sent() as f64 / seconds / bots,
+        summary.total.bytes_received() as f64 / seconds / bots
+    );
+    if let Some(cpu) = cpu {
+        println!(
+            "processor time: {cpu:.1} s, {:.0}% of one core on average, {:.2}% per bot",
+            cpu / seconds * 100.0,
+            cpu / seconds * 100.0 / bots
+        );
+    }
+}
+
+/// Processor time this process has used, user and system, in seconds. Only known on Linux.
+fn cpu_seconds() -> Option<f64> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The second field is the program's name in brackets and may hold spaces; count from its end.
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let user: f64 = fields.nth(11)?.parse().ok()?;
+    let system: f64 = fields.next()?.parse().ok()?;
+    // The kernel reports these in ticks of 1/100 s on every common platform.
+    Some((user + system) / 100.0)
+}
+
+/// Resolves when the process is asked to stop: Ctrl-C, or the terminate signal a service manager
+/// sends.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}

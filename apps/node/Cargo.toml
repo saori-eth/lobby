@@ -1,0 +1,17 @@
+[package]
+name = "mv-node"
+description = "The node server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+mv-node-core.workspace = true
+mv-proto.workspace = true
+mv-ws.workspace = true
+getrandom.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "time", "signal", "sync"] }
+
+[lints]
+workspace = true

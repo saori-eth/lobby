@@ -1,0 +1,25 @@
+# A user service that keeps the development world running: scripts/dev.sh.
+#
+#   systemctl --user enable --now "$PWD/scripts/metaverse-dev.service"   install and start
+#   journalctl --user -u metaverse-dev -f                                follow its log
+#   systemctl --user restart metaverse-dev                               restart it
+#   systemctl --user disable --now metaverse-dev                         stop and remove it
+#
+# To change the settings (see scripts/dev.sh), add lines such as `Environment=MV_DEV_BOTS=50` with
+# `systemctl --user edit metaverse-dev`.
+
+[Unit]
+Description=metaverse dev world: one node and a bot swarm, rebuilt on change (port 7700)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/metaverse
+Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/projects/metaverse/scripts/dev.sh
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

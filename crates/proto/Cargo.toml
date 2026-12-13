@@ -1,0 +1,16 @@
+[package]
+name = "mv-proto"
+description = "The wire protocol: every message, how it is encoded and what it means."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+mv-identity.workspace = true
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,25 @@
+[package]
+name = "mv-bot"
+description = "A headless client, alone or as a swarm."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+mv-client-core.workspace = true
+mv-proto.workspace = true
+mv-rtc.workspace = true
+mv-ws.workspace = true
+blake3.workspace = true
+serde = { workspace = true }
+serde_json = "1"
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "signal", "sync"] }
+
+[dev-dependencies]
+mv-interest.workspace = true
+mv-node = { path = "../node" }
+mv-node-core.workspace = true
+
+[lints]
+workspace = true
