@@ -169,16 +169,16 @@ export class Avatar {
     whole.add('spine', -lean(step.dot(forwards)), 0, -lean(step.dot(rightwards)));
     whole.apply(rig);
 
-    // Keep the lower boot on the floor through the stride. The y row of each
+    // Keep the lower foot on the floor through the stride. The y row of each
     // foot matrix gives the height of either end of the sole without allocating
     // vectors. A run still has a short airborne phase between contacts.
     let clearance = Infinity;
     for (const side of SIDES) {
-      const boot = bones[foot(side)];
-      boot.updateWorldMatrix(true, false);
-      const e = boot.matrixWorld.elements;
-      const heel = e[9] * 0.085;
-      const toe = e[9] * -0.184;
+      const ankle = bones[foot(side)];
+      ankle.updateWorldMatrix(true, false);
+      const e = ankle.matrixWorld.elements;
+      const heel = e[9] * 0.058;
+      const toe = e[9] * -0.142;
       clearance = Math.min(clearance, e[13] - e[5] * measure.joints[JOINT[foot(side)]].y + Math.min(heel, toe));
     }
     const gap = clearance - input.position.y;

@@ -21,8 +21,8 @@ avatarMaterial.fragmentNode = Fn(() => {
   return vec4(display(surface(attribute('dye', 'vec3'), stored.x, stored.y)), 1);
 })();
 
-// One translucent quad per suit. The dark centre anchors the boots, and the
-// wider pool picks up the wearer's colour even on the unlit parts of the grid.
+// One translucent quad per avatar. The dark centre anchors the feet, and the
+// wider pool picks up the avatar's colour even on the unlit parts of the grid.
 export const contactMaterial = new THREE.NodeMaterial();
 contactMaterial.transparent = true;
 contactMaterial.depthWrite = false;
