@@ -25,5 +25,19 @@ loaded and writes one line for each thing that is wrong, naming the file.
 The dev world's bubbles are as small as 6 by 6 m and 3 m high, so everything here stays inside
 that. A thing that reaches out of the bubble it is served in is cut off there by visitors.
 
-The modules are placeholders: what a module's code is handed, and how it draws, is not settled
-yet. Each says so in a comment.
+Each module is one file that exports `build(mesh, entity)` and draws its thing through the mesh
+writer it is handed. The four here are short and commented, and are the ones to copy: a slab
+with a lit edge (`floor.js`), a prism that reads its params (`pillar.js`), a lamp that reads an
+asset (`parts/lamp.js`) and a sign that is turned and scaled by the scene file (`parts/sign.js`).
+
+What a module may rely on (the entry point, the frame, every drawing call, every limit, what a
+failure looks like) is the contract, and it is printed by
+
+    cargo run -p mv-bot -- validate --api
+
+Check a folder before it is served, as every visitor will:
+
+    cargo run -p mv-bot -- validate dev/bubbles/sample
+
+It builds every entity with no browser and says what is wrong by file, line and entity. A running
+host makes the same check on every load and keeps serving the last good scene when it fails.

@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # Keeps a local world running during development: one node, a swarm of bots and the web client's
-# dev server. The node, the bots and the web client's WASM are rebuilt whenever the Rust source
+# dev server. The node, the bots and the web client's WASM are rebuilt whenever their source
 # changes, and the node and bots restarted; the web client reloads itself in the browser as its
 # files (the WASM among them) change.
+#
+# Their source is every Rust file and manifest under crates/ and apps/, and the JavaScript that
+# a crate compiles in (crates/*/js): what surrounds a blueprint's module is in
+# crates/blueprint/js, the bots hold it for their check of what they serve, and a bot that kept
+# the old text would pass what a visitor's page, which reads the same files, refuses.
 #
 #   scripts/dev.sh            run in the foreground (Ctrl-C stops everything)
 #
@@ -63,10 +68,12 @@ CARGO_NOISE='^\s*(Compiling|Downloaded|Downloading|Locking|Updating)\b'
 
 log() { echo "dev: $*"; }
 
-# Prints one changed source file if anything changed since the last build, else nothing.
+# Prints one changed source file if anything changed since the last build, else nothing. The
+# JavaScript is looked for under crates/*/js only: the web client's own files are the dev
+# server's to watch, and the WASM bindings a build writes among them must not start another.
 changed() {
     find crates apps Cargo.toml Cargo.lock rust-toolchain.toml \
-        -type f \( -name '*.rs' -o -name '*.toml' -o -name 'Cargo.lock' \) \
+        -type f \( -name '*.rs' -o -name '*.toml' -o -name 'Cargo.lock' -o -path 'crates/*/js/*' \) \
         -newer "$STAMP" -print -quit 2>/dev/null
 }
 

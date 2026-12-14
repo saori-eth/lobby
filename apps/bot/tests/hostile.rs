@@ -339,7 +339,7 @@ async fn a_peer_that_talks_nonsense_is_dropped_and_the_bot_carries_on() {
 async fn a_host_serves_its_scene_to_a_visitor_that_checks_every_byte_and_to_nobody_else() {
     // A folder of one thing whose module reads a file of ten chunks and a bit.
     let folder = Folder::new("served-by-the-rules");
-    let module = b"// a thing\n// PLACEHOLDER: how a module is called is not settled yet.\nexport {};\n".to_vec();
+    let module = b"// a thing\nexport function build(mesh) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n}\n".to_vec();
     let big = noise(6, 10 * BLOB_CHUNK_LEN + 77);
     folder.write("thing.js", &module);
     folder.write("big.bin", &big);

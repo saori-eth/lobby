@@ -164,7 +164,11 @@ fn the_order_and_layout_of_the_scene_file_and_the_names_of_the_files_change_noth
          "rotation":[0,0,0,1],"scale":1}
     ]}"#;
     let renamed: Files<'_> = &[("b/column.mjs", PILLAR), ("a/l", LAMP), ("a/g", GLOW)];
-    assert_eq!(scene_of(other_way, renamed), expected);
+    let other = scene_of(other_way, renamed);
+    assert_eq!((&other.manifest, &other.blobs), (&expected.manifest, &expected.blobs));
+    // The names are the host's own: they say which file each entity's module is, in the order of the ids.
+    assert_eq!(expected.modules, ["pillar.js", "pillar.js", "parts/lamp.js"]);
+    assert_eq!(other.modules, ["b/column.mjs", "b/column.mjs", "a/l"]);
 }
 
 #[test]
@@ -622,10 +626,12 @@ fn the_sample_folder_loads_and_fits_the_smallest_bubble_a_hosting_bot_claims() {
         );
     }
 
-    // Every module says that it is a placeholder.
+    // Every module is one written against the contract, and none is a placeholder any more. That
+    // each builds is for `tests/validate.rs` to say.
     for blueprint in &scene.manifest.blueprints {
         let module = String::from_utf8_lossy(&scene.blobs[usize::from(blueprint.render)]);
-        assert!(module.contains("PLACEHOLDER"), "a module does not say it is a placeholder:\n{module}");
+        assert!(module.contains("export function build(mesh, entity)"), "a module exports no build:\n{module}");
+        assert!(!module.contains("PLACEHOLDER"), "a module still says it is a placeholder:\n{module}");
     }
 }
 
@@ -691,13 +697,14 @@ fn a_pipe_or_a_socket_is_refused_without_being_opened() {
     // Opening a pipe nobody writes to never returns, so the folder is read on a thread of its own.
     let (done, read) = std::sync::mpsc::channel();
     let folder = dir.0.clone();
-    let reading = std::thread::spawn(move || done.send(load_dir(&folder)));
+    // Nobody may be left to hear of it: the test has then failed by the wait already.
+    let reading = std::thread::spawn(move || done.send(load_dir(&folder)).is_ok());
     let loaded = read.recv_timeout(std::time::Duration::from_secs(5));
     if loaded.is_err() {
         // Lets the thread go: a writer opens the pipe and closes it again.
         drop(std::fs::OpenOptions::new().write(true).open(dir.0.join("pipe.js")));
     }
-    reading.join().unwrap().ok();
+    reading.join().unwrap();
     let loaded = loaded.expect("reading the folder waited for the pipe");
 
     let not_a_file = |file: &str| FolderError { file: file.into(), reason: Reason::File(Unusable::NotAFile) };

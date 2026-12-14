@@ -1,7 +1,9 @@
 // Checks the page in a real browser against what a peer and a changing world can do to it.
 //
-// Launches headless Chromium and a private node with nobody on it, and opens the page as a dev server serves
-// it: the checks reach into the page through `window.mv`, which only a dev build has (see src/main.ts).
+// Launches headless Chromium, a private node with nobody on it and a dev server of its own on a free port,
+// and opens the page as that server serves it: the checks reach into the page through `window.mv`, which
+// only a dev build has (see src/main.ts). The cases that need what a bubble holds start a bot that hosts
+// one, and have it serve a copy of dev/bubbles/sample, so that a case can edit the folder.
 //
 // Cases:
 //   text      A second page sends the first one text message on each channel of their link. Every message is
@@ -15,30 +17,45 @@
 //             renderer builds nothing for them and gives nothing up (`World.keep` in src/world.ts): its count
 //             of shader programs stays what it was before the first of them came. The longest frame of each
 //             arrival is printed and not judged, since it depends on the machine.
+//   geometry  The sample bubble, served by a real host: every entity is built in the sandbox and drawn as
+//             triangles, as many vertices and triangles as `mv-bot validate` counts for the same folder. No
+//             box of a drawn entity shows, the panel says so, and nothing is drawn outside the bubble: with
+//             the bubble's box made narrower, a picture of the part that was cut off is the same with the
+//             meshes and without them.
+//   reload    The host's folder is edited while the page is inside. In every frame until the new meshes are
+//             in, all that was drawn before is still drawn, and afterwards no sandbox frame is left in the
+//             document.
+//   safemode  With `?safemode` no blueprint's code runs: no worker, no frame, every entity keeps its box,
+//             and the panel says why.
 //
-// Run from the repository root, with the web client's dev server running (scripts/dev.sh runs one), after
-// building the node:
+// Run from the repository root, after building the node, the bot and what the page runs as WebAssembly:
 //
-//   cargo build -p mv-node
+//   cargo build -p mv-node -p mv-bot && scripts/build-wasm.sh
 //   node apps/web/tests/page.mjs [case ...]
 //
 // With no case named, all of them run.
 //
 // Environment:
-//   MV_WEB_URL    where the dev server serves the page. Default: http://127.0.0.1:7701/. Add `?webgl` to have
-//                 the page draw with WebGL 2 where the browser has WebGPU.
+//   MV_WEB_URL    where a dev server that already runs serves the page, e.g. http://127.0.0.1:7701/. Without
+//                 it the test starts a server of its own, which is the way to run it beside the dev world.
+//   MV_WEB_QUERY  what to add to the page's address, e.g. `webgl` to have the page draw with WebGL 2 where
+//                 the browser has WebGPU.
 //   MV_NODE       path of the built node. Default: target/debug/mv-node under CARGO_TARGET_DIR or the
 //                 repository root.
+//   MV_BOT        path of the built bot, likewise. Only the cases with a real host need it.
+//   MV_SHOTS      a directory. If set, the case `geometry` saves pictures there, at two device pixels to a
+//                 CSS pixel: from outside the bubble, from inside it, and with the bubble cut narrower.
 //   NODE_PATH     must lead to a `playwright` package if Node cannot find one from this directory.
 //   CHROMIUM_ARGS extra Chromium flags, space separated, e.g. --enable-unsafe-webgpu --use-angle=vulkan
 //
 // Exits 0 if every case passes, 1 otherwise.
 
-import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
-import { dirname, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
@@ -53,7 +70,8 @@ if (!existsSync(nodeBin)) {
   console.error(`node not found at ${nodeBin}; run: cargo build -p mv-node`);
   process.exit(1);
 }
-const webUrl = process.env.MV_WEB_URL ?? 'http://127.0.0.1:7701/';
+const botBin = process.env.MV_BOT ?? resolve(targetDir, 'debug/mv-bot');
+const shots = process.env.MV_SHOTS;
 
 // How long the page may take to come up, and a link to open.
 const WAIT_MS = 30_000;
@@ -89,6 +107,73 @@ async function startNode() {
   return { child, address: `${NODE_ID}@ws://127.0.0.1:${port}` };
 }
 
+/**
+ * Where the page is served: by the dev server MV_WEB_URL names, or else by one started here, on a free
+ * port and with a cache of its own, so that it shares nothing with a dev server that runs beside it. It
+ * watches no files: nothing may reload the page in the middle of a case.
+ */
+async function startWeb() {
+  const given = process.env.MV_WEB_URL;
+  if (given) return { url: given, close: async () => {} };
+  const { createServer: createVite } = await import('vite');
+  const web = resolve(here, '..');
+  const cacheDir = mkdtempSync(join(tmpdir(), 'mv-page-test-'));
+  // A local tool probes loopback ports with a plain GET and publishes those that answer. Its probes get no answer.
+  const unpublished = {
+    name: 'mv-test-unpublished',
+    configureServer(server) {
+      server.middlewares.use((request, _response, next) => (request.headers['user-agent'] === 'devhub' ? request.socket.destroy() : next()));
+    },
+  };
+  const vite = await createVite({
+    root: web,
+    configFile: join(web, 'vite.config.ts'),
+    cacheDir,
+    logLevel: 'error',
+    plugins: [unpublished],
+    server: { port: await freePort(), strictPort: true, watch: null },
+  });
+  await vite.listen();
+  const close = async () => {
+    await vite.close();
+    rmSync(cacheDir, { recursive: true, force: true });
+  };
+  return { url: `http://127.0.0.1:${vite.config.server.port}/`, close };
+}
+
+/** What the case that is running has started besides pages: each is a function that ends one of them. */
+const started = [];
+
+/**
+ * Starts a bot that stands still and hosts a bubble around itself, serving a copy of dev/bubbles/sample.
+ * Gives the copy's directory, which the case may edit: the host looks at it once a second. The bot
+ * stands in the middle of the cell the page starts at a corner of, so that the bubble, which must lie
+ * within one cell, is not pushed off the bot.
+ */
+function startHost(node) {
+  check(existsSync(botBin), `bot not found at ${botBin}; run: cargo build -p mv-bot`);
+  const dir = mkdtempSync(join(tmpdir(), 'mv-page-test-bubble-'));
+  cpSync(resolve(root, 'dev/bubbles/sample'), dir, { recursive: true });
+  const args = ['--node', node, '--count', '1', '--area', '10', '--center', '32,32', '--speed', '0', '--stats', '0', '--host', '1', '--max-visitors', '8', '--bubble-dir', dir];
+  const child = spawn(botBin, args, { stdio: ['ignore', 'ignore', 'inherit'] });
+  started.push(() => {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+/** What `mv-bot validate` counts for a bubble folder: its entities, and the vertices and triangles the bubble draws. */
+function validated(dir) {
+  const { status, stdout } = spawnSync(botBin, ['validate', dir], { encoding: 'utf8' });
+  check(status === 0, `mv-bot validate ${dir} ended with ${status}:\n${stdout}`);
+  const found = /(\d+) entities: (\d+) ok.* draws (\d+) of \d+ vertices and (\d+) of \d+ triangles/.exec(stdout);
+  check(found, `the last line of mv-bot validate is not understood:\n${stdout}`);
+  const [entities, ok, vertices, triangles] = found.slice(1).map(Number);
+  check(entities === ok, `validate found ${ok} of ${entities} entities ok`);
+  return { entities, vertices, triangles };
+}
+
 // Runs in the page before anything of its own: keeps every data channel and the client's WASM memory within
 // reach of the checks.
 function reachIn() {
@@ -117,22 +202,26 @@ const opened = [];
 
 /**
  * Opens the page on the private node, as a person of its own, and waits for its first frames. Collects what
- * it throws.
+ * it throws, and apart from that what it writes to the console as an error. `query` is added to its
+ * address, and `scale` is how many device pixels its pictures have to a CSS pixel.
  */
-async function openPage(browser, node) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+async function openPage(browser, node, { query = '', scale = 1 } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: scale });
   opened.push(context);
   const page = await context.newPage();
   const errors = [];
+  const complaints = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => message.type() === 'error' && complaints.push(message.text()));
   await page.addInitScript(reachIn);
   const url = new URL(webUrl);
+  for (const [name, value] of new URLSearchParams([process.env.MV_WEB_QUERY ?? '', query].join('&'))) url.searchParams.set(name, value);
   url.searchParams.set('node', node);
   await page.goto(url.href);
   await page.waitForFunction(() => window.mv && document.getElementById('hud').textContent.includes('fps'), null, {
     timeout: WAIT_MS,
   });
-  return { page, errors };
+  return { page, errors, complaints, context };
 }
 
 /** Waits until the page's panel says it has one open link and one joined peer. */
@@ -287,7 +376,333 @@ async function arrivals(browser, node) {
   return `${rounds[0].empty.programs} programs throughout, longest frames ${rounds.map((round) => round.longest).join(', ')} ms`;
 }
 
-const cases = { text, boxes, arrivals };
+// ---- a real host ----
+
+/**
+ * Puts the page's person in front of the one bubble there is, `back` metres outside its side of highest z
+ * and `along` metres from its lowest x. The person faces -z as the page starts, which is into the bubble.
+ */
+async function standBefore(page, back, along) {
+  await page.waitForFunction(() => window.mv.bubbles.count() > 0, null, { timeout: WAIT_MS });
+  await page.evaluate(
+    ([back, along]) => {
+      const [bubble] = window.mv.bubbles.list();
+      window.mv.world.rig.position.set(bubble.min.x + (along ?? bubble.size.x / 2), 0, bubble.min.z + bubble.size.z + back);
+    },
+    [back, along],
+  );
+}
+
+/** Walks the page's person forward with the keyboard until they stand `depth` metres inside the bubble. */
+async function walkIn(page, depth) {
+  await page.keyboard.down('KeyW');
+  const inside = (depth) => {
+    const { bubbles, world } = window.mv;
+    const [bubble] = bubbles.list();
+    return bubbles.at(world.rig.position) !== null && world.rig.position.z <= bubble.min.z + bubble.size.z - depth;
+  };
+  await page.waitForFunction(inside, depth, { timeout: WAIT_MS });
+  await page.keyboard.up('KeyW');
+}
+
+/**
+ * Waits until every blob of the host's scene has arrived and every entity's build has ended one way or
+ * another. `not` is the name of a manifest that does not count: the scene before an edit.
+ */
+function settled(page, not = '') {
+  const done = (not) => {
+    const [info] = window.mv.content.list();
+    if (!info?.scene || !info.complete || info.scene.manifest === not) return false;
+    const { waiting, building, drawn, failed, over } = info.states;
+    return waiting + building === 0 && drawn + failed + over === info.scene.entities.length;
+  };
+  return page.waitForFunction(done, not, { timeout: WAIT_MS });
+}
+
+/** What the page knows and draws of the one visited bubble's content. */
+function seenInside(page) {
+  return page.evaluate(() => {
+    const { content, bubbles, world } = window.mv;
+    const [info] = content.list();
+    const [bubble] = bubbles.list();
+    const group = world.scene.getObjectByName(`inside ${info.host}`);
+    const boxes = group?.getObjectByName(`content ${info.host}`);
+    const lights = boxes ? Array.from(boxes.geometry.getAttribute('light').array) : [];
+    // How far the chunks' vertices reach, in the bubble's frame.
+    const low = [Infinity, Infinity, Infinity];
+    const high = [-Infinity, -Infinity, -Infinity];
+    for (const chunk of group?.children.filter((child) => child.name.startsWith('chunk ')) ?? []) {
+      const { array, count } = chunk.geometry.getAttribute('position');
+      for (let at = 0; at < count * 3; at += 1) {
+        low[at % 3] = Math.min(low[at % 3], array[at]);
+        high[at % 3] = Math.max(high[at % 3], array[at]);
+      }
+    }
+    return {
+      backend: world.backend,
+      manifest: info.scene?.manifest,
+      entities: info.scene?.entities.length,
+      blobs: info.scene?.blobs.length,
+      states: info.states,
+      failures: info.failures,
+      chunks: info.chunks,
+      vertices: info.vertices,
+      triangles: info.triangles,
+      boxes: info.drawn,
+      // A box has 24 corners, all as bright as each other.
+      lit: lights.filter((light) => light > 0).length / 24,
+      low,
+      high,
+      size: [bubble.size.x, bubble.size.y, bubble.size.z],
+      panel: document.getElementById('hud').textContent.split('\n').find((line) => line.startsWith('content')) ?? '',
+      frames: document.querySelectorAll('iframe').length,
+    };
+  });
+}
+
+/**
+ * Counts the pixels in which two pictures of one size differ, left and right of `margin` pixels either side
+ * of the middle. A browser page decodes the pictures, so that the test needs no package for it.
+ */
+async function differing(context, first, second, margin) {
+  const page = await context.newPage();
+  const counted = await page.evaluate(
+    async ([first, second, margin]) => {
+      const read = async (base64) => {
+        const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
+        const pen = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+        pen.drawImage(bitmap, 0, 0);
+        return pen.getImageData(0, 0, bitmap.width, bitmap.height);
+      };
+      const [a, b] = [await read(first), await read(second)];
+      const counted = { left: 0, right: 0 };
+      for (let at = 0; at < a.data.length; at += 4) {
+        // A step of a few in 255 is the renderer's dither or the compositor, not a thing that is drawn.
+        const differs = [0, 1, 2].some((channel) => Math.abs(a.data[at + channel] - b.data[at + channel]) > 8);
+        if (!differs) continue;
+        const x = (at / 4) % a.width;
+        if (x < a.width / 2 - margin) counted.left += 1;
+        else if (x >= a.width / 2 + margin) counted.right += 1;
+      }
+      return counted;
+    },
+    [first.toString('base64'), second.toString('base64'), margin],
+  );
+  await page.close();
+  return counted;
+}
+
+/**
+ * One more picture for a person to look at: the sign's face, which is turned to the bubble's lowest
+ * corner. The pointer is locked with a real click, and the view is then turned round with mouse moves
+ * that are made up in the page, since how far a locked pointer moves when Playwright moves the mouse
+ * is the browser's business. Where the browser does not lock the pointer no picture is taken.
+ */
+async function shootSign(page, shoot) {
+  await page.mouse.click(640, 360);
+  const locked = await page.waitForFunction(() => document.pointerLockElement !== null, null, { timeout: 2000 }).then(() => true, () => false);
+  if (!locked) return;
+  for (let step = 0; step < 3; step += 1) {
+    await page.evaluate(() => {
+      const { world, bubbles } = window.mv;
+      const [bubble] = bubbles.list();
+      for (const id of ['hud', 'hint']) document.getElementById(id).style.visibility = 'hidden';
+      world.rig.position.set(bubble.min.x + 2.0, 0, bubble.min.z + 0.2);
+      // Facing +x and +z, and a little down: 0.0022 radians to a pixel (src/controls.ts).
+      const { x, y, z } = world.camera.getWorldDirection(world.camera.position.clone());
+      const turn = Math.atan2(-x, -z) + 0.75 * Math.PI;
+      const tilt = Math.asin(y) + 0.25;
+      const move = { movementX: Math.atan2(Math.sin(turn), Math.cos(turn)) / 0.0022, movementY: tilt / 0.0022 };
+      document.dispatchEvent(new MouseEvent('mousemove', move));
+    });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  }
+  await page.waitForTimeout(300);
+  await shoot('sign');
+}
+
+async function geometry(browser, node) {
+  const dir = startHost(node);
+  const expected = validated(dir);
+  const { page, errors, complaints, context } = await openPage(browser, node, { scale: shots ? 2 : 1 });
+  const shoot = async (name) => {
+    if (!shots) return;
+    mkdirSync(shots, { recursive: true });
+    const backend = await page.evaluate(() => window.mv.world.backend);
+    await page.screenshot({ path: join(shots, `${name}-${backend}.png`) });
+  };
+  await standBefore(page, 4);
+  await settled(page);
+  // The panel is written twice a second.
+  await page.waitForFunction(() => /content.* drawn/.test(document.getElementById('hud').textContent), null, { timeout: WAIT_MS });
+  const seen = await seenInside(page);
+  const { entities, vertices, triangles } = expected;
+  check(seen.entities === entities, `the scene has ${seen.entities} entities, and validate counts ${entities}`);
+  check(seen.states.drawn === entities, `${seen.states.drawn} of ${entities} entities are drawn: ${JSON.stringify(seen.states)} ${JSON.stringify(seen.failures)}`);
+  check(seen.chunks > 0, 'no chunk is drawn');
+  check(seen.vertices === vertices && seen.triangles === triangles, `${seen.vertices} vertices and ${seen.triangles} triangles are drawn, and validate counts ${vertices} and ${triangles}`);
+  check(seen.boxes === entities && seen.lit === 0, `${seen.lit} of ${seen.boxes} boxes still show`);
+  const within = seen.low.every((value) => value >= -0.001) && seen.high.every((value, axis) => value <= seen.size[axis] + 0.001);
+  check(within, `the sample reaches from ${seen.low} to ${seen.high}, out of a bubble of ${seen.size}`);
+  const line = new RegExp(`^content\\s+\\S+ ${seen.blobs} of ${seen.blobs} blobs, .*, ${entities} of ${entities} drawn$`);
+  check(line.test(seen.panel), `the panel says: ${seen.panel}`);
+  check(page.workers().length > 0, 'the page has no worker');
+  await shoot('outside');
+
+  await walkIn(page, 0.6);
+  for (let count = 0; count < 20; count += 1) await page.evaluate(() => new Promise(requestAnimationFrame));
+  const visiting = await page.evaluate(() => window.mv.bubbles.at(window.mv.world.rig.position)?.visit);
+  check(visiting === 'visiting', `the person walked in, and their visit stands at: ${visiting}`);
+  await shoot('inside');
+
+  // Nothing is drawn outside the bubble. The page is told of a narrower box for the same bubble, as a
+  // node would tell it, which cuts the sample through its middle. Seen from in front of the cut, all
+  // that was cut off lies right of the middle of the picture, and there the picture must be the same
+  // with the meshes and without them. The panel and the host's avatar change by themselves, so the one
+  // is hidden and the other is taken out as if the host had left.
+  const cut = 3;
+  await standBefore(page, 4, cut);
+  await page.evaluate(() => window.mv.avatars.leave(window.mv.bubbles.list()[0].host));
+  const frames = (count) => page.evaluate(async (count) => {
+    for (let frame = 0; frame < count; frame += 1) await new Promise(requestAnimationFrame);
+  }, count);
+  const narrow = (wide) => page.evaluate(([wide, width]) => {
+    const { bubbles, content } = window.mv;
+    const [bubble] = bubbles.list();
+    window.__whole ??= { ...bubble.size };
+    const { x, y, z } = window.__whole;
+    bubbles.seen(bubble.host, bubble.owner, Int32Array.from([bubble.min.x, bubble.min.z, wide ? x : width, z, y, bubble.maxVisitors]));
+    content.placed(bubble.host);
+    for (const id of ['hud', 'hint']) document.getElementById(id).style.visibility = 'hidden';
+  }, [wide, cut]);
+  const meshes = (visible) => page.evaluate((visible) => {
+    const { content, world } = window.mv;
+    const group = world.scene.getObjectByName(`inside ${content.list()[0].host}`);
+    for (const child of group.children) if (child.name.startsWith('chunk ')) child.visible = visible;
+  }, visible);
+  const picture = async () => {
+    // A bubble's box takes on a new look over a moment.
+    await frames(60);
+    return page.screenshot({ scale: 'css' });
+  };
+  await narrow(true);
+  const whole = await picture();
+  await meshes(false);
+  const wholeWithout = await picture();
+  await narrow(false);
+  const without = await picture();
+  await meshes(true);
+  const cutOff = await picture();
+  await shoot('cut');
+  await narrow(true);
+  const MARGIN = 12;
+  // The check can fail: in the whole bubble the meshes do show right of the middle.
+  const control = await differing(context, whole, wholeWithout, MARGIN);
+  const outside = await differing(context, cutOff, without, MARGIN);
+  check(control.right > 500, `only ${control.right} pixels of the meshes show right of the middle in the whole bubble: the check sees nothing`);
+  check(outside.left > 500, `only ${outside.left} pixels of the meshes show left of the cut`);
+  check(outside.right === 0, `${outside.right} pixels of the meshes are drawn outside the narrowed bubble`);
+  if (shots) await shootSign(page, shoot);
+
+  check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
+  check(complaints.length === 0, `the page's console has errors: ${complaints.join('; ')}`);
+  return `${seen.backend}: ${seen.states.drawn} of ${entities} drawn as ${seen.chunks} chunk of ${seen.vertices} vertices and ${seen.triangles} triangles, as validate counts; no box shows; cut narrower, ${outside.left} pixels of it show inside and 0 outside (${control.right} there in the whole bubble)`;
+}
+
+async function reload(browser, node) {
+  const dir = startHost(node);
+  const { page, errors, complaints } = await openPage(browser, node);
+  await standBefore(page, 2);
+  await walkIn(page, 0.6);
+  await settled(page);
+  const before = await seenInside(page);
+  check(before.states.drawn === before.entities, `before the edit ${before.states.drawn} of ${before.entities} entities are drawn`);
+
+  // Every frame from here on is written down: what is drawn, how the builds stand and how many frames the
+  // document holds.
+  await page.evaluate(() => {
+    window.__frames = [];
+    const note = (time) => {
+      const [info] = window.mv.content.list();
+      if (info) {
+        const { chunks, vertices, triangles, states } = info;
+        window.__frames.push({ time, chunks, vertices, triangles, bad: states.failed + states.over });
+      }
+      requestAnimationFrame(note);
+    };
+    requestAnimationFrame(note);
+    // A sandbox's frame may come and go within one frame of the picture, so the document is watched for it.
+    window.__sandboxes = { made: 0, most: 0 };
+    const count = () => {
+      const now = document.querySelectorAll('iframe').length;
+      if (now > window.__sandboxes.now) window.__sandboxes.made += now - window.__sandboxes.now;
+      window.__sandboxes.now = now;
+      window.__sandboxes.most = Math.max(window.__sandboxes.most, now);
+    };
+    window.__sandboxes.now = document.querySelectorAll('iframe').length;
+    new MutationObserver(count).observe(document.documentElement, { childList: true, subtree: true });
+  });
+  // The pillar gets a band around its middle: one more box in each of the four pillars.
+  const file = join(dir, 'pillar.js');
+  const source = readFileSync(file, 'utf8');
+  const edited = source.replace('  mesh.push(0, 0, 0,', '  mesh.box(0, h / 2, 0, w, foot, d, { colour: 0xffb000, kind: \'glow\' });\n  mesh.push(0, 0, 0,');
+  check(edited !== source, 'pillar.js of the sample is no longer what this case edits');
+  writeFileSync(file, edited);
+  const expected = validated(dir);
+  check(expected.vertices > before.vertices, 'the edit adds no vertices');
+
+  await settled(page, before.manifest);
+  // The states of the scene before the edit stand until the worker reports on the new one, so the new
+  // meshes are waited for by their size as well. The sandbox's frame is taken away when the worker
+  // says the pass is done, a moment after the last state.
+  const arrived = (vertices) => window.mv.content.list()[0].vertices === vertices && document.querySelectorAll('iframe').length === 0;
+  await page.waitForFunction(arrived, expected.vertices, { timeout: WAIT_MS }).catch(() => {});
+  await settled(page, before.manifest);
+  const after = await seenInside(page);
+  const frames = await page.evaluate(() => window.__frames);
+  const sandboxes = await page.evaluate(() => window.__sandboxes);
+  check(after.states.drawn === after.entities, `after the edit ${after.states.drawn} of ${after.entities} entities are drawn: ${JSON.stringify(after.failures)}`);
+  check(after.vertices === expected.vertices && after.triangles === expected.triangles, `after the edit ${after.vertices} vertices and ${after.triangles} triangles are drawn, and validate counts ${expected.vertices} and ${expected.triangles}`);
+  check(after.lit === 0, `${after.lit} boxes show after the edit`);
+  // The old mesh stays until the new one is in: no frame draws less than was drawn before, or less than the frame before it.
+  let last = before;
+  for (const [at, frame] of frames.entries()) {
+    check(frame.chunks >= 1 && frame.vertices >= last.vertices && frame.triangles >= last.triangles, `frame ${at} of ${frames.length} after the edit draws ${frame.vertices} vertices in ${frame.chunks} chunks, after ${last.vertices}`);
+    check(frame.bad === 0, `in frame ${at} after the edit a build had failed`);
+    last = frame;
+  }
+  check(sandboxes.made >= 1, 'no sandbox frame was made for the edited module');
+  check(sandboxes.most <= 1, `${sandboxes.most} sandbox frames were in the document at once`);
+  check(after.frames === 0, `${after.frames} frames are left in the document`);
+  const steps = [...new Set(frames.map((frame) => frame.vertices))];
+  const took = Math.round(frames[frames.length - 1].time - frames[0].time);
+  check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
+  check(complaints.length === 0, `the page's console has errors: ${complaints.join('; ')}`);
+  return `${after.backend}: over ${frames.length} frames (${took} ms) the vertices drawn went ${steps.join(', ')}, never fewer; ${sandboxes.made} sandbox frame made, none left`;
+}
+
+async function safemode(browser, node) {
+  const dir = startHost(node);
+  const { entities } = validated(dir);
+  const { page, errors, complaints } = await openPage(browser, node, { query: 'safemode' });
+  await standBefore(page, 2);
+  await walkIn(page, 0.6);
+  await page.waitForFunction(() => window.mv.content.list()[0]?.complete, null, { timeout: WAIT_MS });
+  await page.waitForFunction(() => /content.* safe mode/.test(document.getElementById('hud').textContent), null, { timeout: WAIT_MS });
+  // Long enough for a build to have been made, if one were.
+  await page.waitForTimeout(1000);
+  const seen = await seenInside(page);
+  const reported = Object.values(seen.states).reduce((sum, count) => sum + count, 0);
+  check(reported === 0 && seen.chunks === 0, `in safe mode ${reported} builds are reported and ${seen.chunks} chunks drawn`);
+  check(seen.boxes === entities && seen.lit === entities, `in safe mode ${seen.lit} of ${entities} boxes show`);
+  check(seen.frames === 0 && page.workers().length === 0, `in safe mode the page has ${seen.frames} frames and ${page.workers().length} workers`);
+  check(/, safe mode$/.test(seen.panel), `the panel says: ${seen.panel}`);
+  check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
+  check(complaints.length === 0, `the page's console has errors: ${complaints.join('; ')}`);
+  return `${seen.lit} of ${entities} boxes show, no worker, no frame, and the panel ends "safe mode"`;
+}
+
+const cases = { text, boxes, arrivals, geometry, reload, safemode };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {
@@ -297,6 +712,8 @@ for (const name of named) {
 }
 
 const node = await startNode();
+const web = await startWeb();
+const webUrl = web.url;
 const browser = await chromium.launch({ args: (process.env.CHROMIUM_ARGS ?? '').split(' ').filter(Boolean) });
 let failed = false;
 for (const [name, run] of Object.entries(cases)) {
@@ -309,7 +726,9 @@ for (const [name, run] of Object.entries(cases)) {
   }
   // A page left open goes on drawing, and would slow the frames of the next case.
   for (const context of opened.splice(0)) await context.close();
+  for (const end of started.splice(0)) end();
 }
 await browser.close();
+await web.close();
 node.child.kill();
 process.exit(failed ? 1 : 0);

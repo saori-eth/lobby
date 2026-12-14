@@ -10,6 +10,9 @@ const USAGE: &str = "\
 mv-bot: headless metaverse clients
 
 USAGE:
+    mv-bot validate <dir>    Build and check a bubble folder as a visitor would; exits with 0 if
+                             every entity is ok, 1 if one is not, 2 if the folder does not load
+    mv-bot validate --api    Print the contract a blueprint's module is written against
     mv-bot --node <id>@<url> [--node ...] [--count <n>] [--seed <n>] [--area <metres>] [--center <x,z>]
            [--speed <m/s>] [--seconds <n>] [--stats <seconds>] [--expect-joined <n>]
            [--host <n>] [--bubble-seconds <n>] [--max-visitors <n>] [--bubble-dir <path>]
@@ -35,9 +38,9 @@ OPTIONS:
     --max-visitors <n>       The most visitors a hosting bot says it will serve; the node admits no
                              more to its bubble [default: 16]
     --bubble-dir <path>      The bubble folder every hosting bot serves in its bubble: a scene.json
-                             and the files it names. It is read again whenever one of them changes,
-                             and a folder that cannot be used leaves the last good one in force.
-                             Without it the bubbles are empty
+                             and the files it names. It is read and checked again, as validate
+                             checks it, whenever one of them changes, and a folder that cannot be
+                             used leaves the last good one in force. Without it the bubbles are empty
     --rtc-bind <addr:port>   Where each bot binds the UDP socket for its peer links; port 0 gives each
                              bot a port of its own [default: 127.0.0.1:0]
     --rtc-advertise <addr>   The address peers are told to send to, if it is not the bound one
@@ -126,7 +129,12 @@ fn parse_point(text: &str) -> Option<[f32; 2]> {
 }
 
 fn main() {
-    let args = match parse_args(std::env::args().skip(1)) {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if words.first().is_some_and(|word| word == "validate") {
+        let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+        std::process::exit(mv_bot::validate::command(&words[1..], &mut out, &mut err));
+    }
+    let args = match parse_args(words) {
         Ok(args) => args,
         Err(message) => {
             if !message.is_empty() {

@@ -1,0 +1,25 @@
+[package]
+name = "mv-mesh-web"
+description = "The mesh rule compiled for the browser."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mv-mesh.workspace = true
+mv-proto.workspace = true
+# Must match the version of the wasm-bindgen command that scripts/build-wasm.sh runs.
+wasm-bindgen = "=0.2.130"
+
+# The workspace forbids `unsafe`, but the code `#[wasm_bindgen]` generates to cross into JavaScript
+# needs it, so this crate only denies it in what is written by hand.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

@@ -95,6 +95,12 @@
 //! So renaming a file, reordering the scene file or laying it out differently changes nothing,
 //! and changing one file changes the name of that blob and of the manifest and of nothing else.
 //!
+//! # Loading is not the whole check
+//!
+//! A folder that loads holds files that can be named and sent. Whether its modules build is
+//! another question, which [`validate`](crate::validate) answers by running them, and a host asks
+//! both before it serves a folder.
+//!
 //! # Errors
 //!
 //! A folder that breaks a rule gives no scene. Every [`FolderError`] names the file it is about
@@ -131,6 +137,11 @@ pub struct Scene {
     pub manifest: Manifest,
     /// The bytes of each blob, in the order of [`Manifest::blobs`].
     pub blobs: Vec<Vec<u8>>,
+    /// The file each entity names as its module, as its path within the folder, in the order of
+    /// [`Manifest::entities`]. It is the host's own knowledge, for the report of its check
+    /// ([`validate`](crate::validate)): the manifest holds no file names and no visitor is told
+    /// one. Two files with the same bytes are one blob, so the manifest cannot give this back.
+    pub modules: Vec<String>,
 }
 
 /// What became of reading a folder.
@@ -579,13 +590,14 @@ pub fn load(scene_file: &[u8], read: &mut dyn FnMut(&str) -> Result<Vec<u8>, Unu
         return Loaded { files, scene: Err(errors) };
     }
 
-    let manifest = Manifest {
-        blobs: found.blobs,
-        blueprints: found.blueprints,
-        entities: entities.into_iter().map(|listed| listed.entity).collect(),
-    };
+    // An entity's module is the first of its paths, and here every entity has its paths.
+    let (entities, modules) = entities
+        .into_iter()
+        .map(|listed| (listed.entity, listed.paths.and_then(|paths| paths.into_iter().next()).unwrap_or_default()))
+        .unzip();
+    let manifest = Manifest { blobs: found.blobs, blueprints: found.blueprints, entities };
     let scene = match manifest.encode() {
-        Ok(_) => Ok(Scene { manifest, blobs: found.data }),
+        Ok(_) => Ok(Scene { manifest, blobs: found.data, modules }),
         Err(error) => Err(vec![in_scene_file(Reason::Manifest(error))]),
     };
     Loaded { files, scene }

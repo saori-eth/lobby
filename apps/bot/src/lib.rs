@@ -14,6 +14,8 @@
 //!   the bot's index, so runs can be repeated.
 //! * [`folder`] says what a bubble folder is, and reads one into the manifest and blobs a host
 //!   serves, or into a list of what is wrong with it.
+//! * [`validate`] builds and places every entity of a folder as a visitor would, with no
+//!   browser, and is the command `mv-bot validate`.
 //!
 //! # What one bot does
 //!
@@ -54,9 +56,11 @@
 //!   It looks at the folder once a second and reads it again when one of those files has
 //!   changed. Looking and reading wait for the file system, so they run on a thread for blocking
 //!   work and the bot's own task goes on meanwhile; one look runs at a time. A folder that loads
-//!   becomes the bubble's scene and every visitor is pointed at it.
-//!   One that does not leaves the last good scene in force, and what is wrong with it is written
-//!   to standard error and shown by [`BotHandle::folder_errors`].
+//!   is then checked as `mv-bot validate` checks it ([`validate`]): every entity is built and
+//!   placed as a visitor would. A folder that passes becomes the bubble's scene and every visitor
+//!   is pointed at it. One that does not load or does not pass leaves the last good scene in
+//!   force, and what is wrong with it is written to standard error, once for each state of the
+//!   folder, and shown by [`BotHandle::folder_errors`].
 //! * **What a handle shows.** The task writes everything a [`BotHandle`] reads at the end of each
 //!   pass of its loop, in one go: the counters, the lists and the log are handed over as one value
 //!   and written under one hold of the lock, and the task has no other way to write them. So they
@@ -72,6 +76,7 @@ mod links;
 mod movement;
 mod stats;
 mod swarm;
+pub mod validate;
 mod watch;
 
 pub use bot::{Bot, BotConfig, BotHandle, NodeAddr, Vanish, bot_identity, parse_hex32};

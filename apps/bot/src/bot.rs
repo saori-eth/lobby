@@ -30,7 +30,7 @@ use crate::hosting::{HostPlan, bounds_around};
 use crate::links::{PeerLinks, Signalled};
 use crate::movement::{Movement, Mover, Rng};
 use crate::stats::{BotEvent, BotStats, LeftCause, LogEntry, Pass, PeerInfo, Shared};
-use crate::watch::{Reading, Watcher};
+use crate::watch::{Checked, Watcher};
 
 /// The mark the content machine is given for a link's `blob` channel
 /// ([`ContentConfig::backlog_high_bytes`]): it writes to a link only while its count of what the
@@ -643,12 +643,14 @@ impl Driver {
     /// off this task (see [`Watcher`]), so that the bot goes on while the file system is busy.
     ///
     /// A folder that cannot be used changes nothing: the scene it last loaded as stays in force,
-    /// and what is wrong with it is written to standard error and shown to the handle.
-    fn folder_read(&mut self, read: Reading) {
+    /// and what is wrong with it is written to standard error and shown to the handle. That is so
+    /// for a folder that does not load and for one with an entity that does not build or is
+    /// refused once built: the reading was checked before it got here.
+    fn folder_read(&mut self, read: Checked) {
         let Some(folder) = &self.folder else { return };
         let now_ms = self.clock.now_ms();
         let before = self.content.scene();
-        let put = read.map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>()).and_then(|scene| {
+        let put = read.and_then(|scene| {
             // The loader gives only what the machine takes, so this error is not expected.
             self.content.set_scene(&scene.manifest, scene.blobs, now_ms).map_err(|error| vec![error.to_string()])
         });
@@ -1230,7 +1232,7 @@ impl Driver {
 /// Waits for the look at the bubble folder that runs to be over, and returns what it read, if it
 /// read the folder. A bot with no folder waits for ever, as does one whose folder is not being
 /// looked at. Cancel-safe, as [`Watcher::looked`] is.
-async fn folder_looked(folder: &mut Option<Watcher>) -> Option<Reading> {
+async fn folder_looked(folder: &mut Option<Watcher>) -> Option<Checked> {
     match folder {
         Some(folder) => folder.looked().await,
         None => std::future::pending().await,

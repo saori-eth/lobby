@@ -17,6 +17,8 @@ mv-client-core = { path = "crates/client-core" }
 mv-content = { path = "crates/content" }
 mv-rtc = { path = "crates/rtc" }
 mv-ws = { path = "crates/ws" }
+mv-mesh = { path = "crates/mesh" }
+mv-blueprint = { path = "crates/blueprint" }
 
 blake3 = "1.8"
 ed25519-dalek = "3"
@@ -26,6 +28,9 @@ serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 getrandom = "0.4"
 tokio = "1"
+# QuickJS-ng, which runs a blueprint's module at the host (decision 42). `loader` gives the module
+# loader that refuses imports and `array-buffer` the typed arrays a build hands back.
+rquickjs = { version = "0.15", features = ["loader", "array-buffer"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

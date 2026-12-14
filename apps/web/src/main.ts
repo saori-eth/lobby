@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createAvatars, spareAvatar } from './avatars';
+import { spareChunk } from './blueprint/material';
 import { createBubbles, spareBubble, type BubbleInfo } from './bubbles';
 import { createContent, spareContent } from './content';
 import { createControls } from './controls';
@@ -17,9 +18,15 @@ hud('gpu', world.backend);
 const controls = createControls(world.rig, world.camera, world.renderer.domElement);
 const avatars = createAvatars(world.scene);
 const bubbles = createBubbles(world.scene);
-const content = createContent(world.scene, bubbles);
 
 let net: Net | null = null;
+// What stands in a bubble is built from the blobs the state machine holds, which it gives by name once
+// there is one. `?safemode` in the address has no blueprint's code run at all: every thing in a bubble
+// keeps its box, which is the way back in when somebody's code takes the page down.
+const content = createContent(world.scene, bubbles, {
+  blob: (hash) => net?.blob(hash),
+  safemode: new URLSearchParams(location.search).has('safemode'),
+});
 connect({
   nodeReady() {},
   nodeLost() {},
@@ -52,9 +59,10 @@ connect({
   (error) => hud('node', `failed to start: ${error}`),
 );
 
-// What an avatar, a bubble's box and a scene's boxes are drawn with is built before the first frame and
-// kept, so that nobody's arrival costs a long frame (see `World.keep`). The node is being found meanwhile.
-await world.keep(spareAvatar(), spareBubble(), spareContent());
+// What an avatar, a bubble's box, a scene's boxes and a chunk of what stands in them are drawn with is
+// built before the first frame and kept, so that nobody's arrival costs a long frame (see `World.keep`).
+// The node is being found meanwhile.
+await world.keep(spareAvatar(), spareBubble(), spareContent(), spareChunk());
 
 // The local pose, in the layout crates/client-web describes: where the rig stands, how it moves,
 // and the head (the camera) in the world. A desktop has no tracked hands, so both stay unset.
@@ -106,8 +114,9 @@ function bubblesLine(): string {
 // For poking at the running world from the browser's console. `mv.visits` is every bubble this
 // client visits, asks to visit or waits to ask for, with where the visit stands (`VisitStatus` in
 // ./net), read from the state machine as it is asked for. `mv.content.list()` is what is known of the
-// content of each visited bubble (`ContentInfo` in ./content), and `mv.blob(hash)` the bytes of a blob
-// that has arrived.
+// content of each visited bubble (`ContentInfo` in ./content): what has arrived, how the build of its
+// entities stands and why a build failed, which the page shows nowhere else. `mv.blob(hash)` is the bytes
+// of a blob that has arrived.
 if (import.meta.env.DEV) {
   const mv = {
     world,

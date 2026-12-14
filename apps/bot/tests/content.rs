@@ -15,10 +15,15 @@ use mv_bot::{BotEvent, BotHandle, Movement};
 use mv_content::{Progress, SceneStatus, SceneView};
 use mv_proto::{BLOB_CHUNK_LEN, BlobRef, Blueprint, Entity, Manifest};
 
-const PILLAR: &[u8] = b"// a pillar\n// PLACEHOLDER: how a module is called is not settled yet.\nexport {};\n";
-const LAMP: &[u8] = b"// a lamp\n// PLACEHOLDER: how a module is called is not settled yet.\nexport {};\n";
-const BRIGHTER_LAMP: &[u8] =
-    b"// a brighter lamp\n// PLACEHOLDER: how a module is called is not settled yet.\nexport {};\n";
+// A host serves only a folder whose modules build, so these are modules: each fills its box.
+const PILLAR: &[u8] =
+    b"// a pillar\nexport function build(mesh, { size }) {\n  mesh.box(0, size[1] / 2, 0, size[0], size[1], size[2]);\n}\n";
+const LAMP: &[u8] =
+    b"// a lamp\nexport function build(mesh, { size }) {\n  mesh.rod([0, 0, 0], [0, size[1], 0], size[0] / 2, 0xffc040);\n}\n";
+const BRIGHTER_LAMP: &[u8] = b"// a brighter lamp\nexport function build(mesh, { size }) {\n  mesh.rod([0, 0, 0], [0, size[1], 0], size[0] / 2, { colour: 0xffc040, kind: 'glow' });\n}\n";
+/// A lamp whose author made a slip: the module is a file that loads, and its build fails.
+const BROKEN_LAMP: &[u8] =
+    b"// a lamp\nexport function build(mesh, { size }) {\n  mesh.rod([0, 0, 0], [0, size.y, 0], 1);\n}\n";
 
 /// What a folder must load as: its manifest, the manifest's bytes and name, and the bytes of every blob
 /// in the manifest's order.
@@ -450,6 +455,53 @@ async fn a_folder_that_stops_loading_keeps_the_last_good_scene_until_it_loads_ag
     assert_eq!(host.stats().scene_load_failures, 2);
     assert_eq!((guest.stats().scenes_refused, late.stats().scenes_refused), (0, 0));
     assert_eq!(scene_log(&host).last(), Some(&BotEvent::SceneLoaded { manifest: mended.name }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_that_breaks_a_modules_build_is_not_served_and_the_last_good_scene_stays() {
+    let node = start_node(8).await;
+    let folder = Folder::new("broken-build-keeps-last-good");
+    let big = big_blob(8);
+    let good = write_scene(&folder, LAMP, &big, [5.0, 0.0, 5.0]);
+    let (host, guest) = host_and_guest(&node, 4700, &folder).await;
+    let both = [&host, &guest];
+    until("the guest holds the scene", || guest.scenes() == good.complete(&host), || describe_content(&both)).await;
+
+    // The lamp's module is edited into one that loads as a file and fails when it is built. The folder
+    // is in order as a folder, so only the host's own check can know.
+    folder.write("parts/lamp.js", BROKEN_LAMP);
+    until("the host says what is wrong", || !host.folder_errors().is_empty(), || describe_content(&both)).await;
+    let errors = host.folder_errors();
+    assert_eq!(errors.len(), 1, "one line for the one entity that fails: {errors:?}");
+    let expected = "entity 3 (parts/lamp.js): FAILED while running (not-finite): parts/lamp.js:3:27: rod(): b must be \
+                    [x, y, z] with three finite numbers, and is [0, undefined, 0]";
+    assert_eq!(errors[0], expected);
+    stays(
+        "the last good scene is served, to the guest too, and the failure is reported once",
+        Duration::from_millis(2500),
+        || {
+            let stats = host.stats();
+            host.scene() == Some(good.name)
+                && guest.scenes() == good.complete(&host)
+                && (stats.scene_loads, stats.scene_load_failures, stats.scenes_sent) == (1, 1, 1)
+        },
+        || describe_content(&both),
+    )
+    .await;
+    assert_eq!(scene_log(&host), [BotEvent::SceneLoaded { manifest: good.name }, BotEvent::SceneLoadFailed]);
+
+    // The slip is mended, and the folder is served again as a new scene.
+    let mended = write_scene(&folder, BRIGHTER_LAMP, &big, [5.0, 0.0, 5.0]);
+    until(
+        "the mended folder is served",
+        || {
+            host.scene() == Some(mended.name)
+                && host.folder_errors().is_empty()
+                && guest.scenes() == mended.complete(&host)
+        },
+        || describe_content(&both),
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

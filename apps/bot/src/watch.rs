@@ -8,6 +8,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::folder::{FolderError, Loaded, Look, SCENE_FILE, Scene, load_dir_looking, look};
+use crate::validate;
 
 /// How often a hosting bot looks at its bubble folder for a change. A second is short enough
 /// that whoever edits the folder sees the bubble follow, and looking costs one question to the
@@ -16,6 +17,19 @@ pub(crate) const FOLDER_POLL: Duration = Duration::from_secs(1);
 
 /// What reading a folder gave: the scene, or everything wrong with the folder.
 pub(crate) type Reading = Result<Scene, Vec<FolderError>>;
+
+/// What reading a folder and checking it gave: a scene whose every entity builds and is placed,
+/// or one line for each thing wrong with the folder or with an entity.
+pub(crate) type Checked = Result<Scene, Vec<String>>;
+
+/// Checks a folder that was read, as `mv-bot validate` does ([`validate::check`]): a scene with
+/// an entity that does not build, or is refused once built, is no scene to serve. This runs the
+/// folder's modules, so it belongs where the folder is read, off the bot's task.
+fn checked(reading: Reading) -> Checked {
+    let scene = reading.map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+    let report = validate::check(&scene);
+    if report.is_ok() { Ok(scene) } else { Err(report.failures()) }
+}
 
 /// A bubble folder and what it looked like when it was last read.
 ///
@@ -99,7 +113,8 @@ fn names(files: &[String]) -> impl Iterator<Item = &str> {
 ///
 /// Looking at a folder and reading it wait for the file system: for as long as it takes to read
 /// and hash everything the scene file names, and for as long as the file system likes if it is
-/// a slow or a hung one. A bot's task that waited with it would send no pose and answer no node
+/// a slow or a hung one. A folder that was read is then checked ([`checked`]), which runs its
+/// modules for as long as their budgets allow. A bot's task that waited with it would send no pose and answer no node
 /// or peer meanwhile. So the task only starts a look ([`Watcher::look_if_due`]) and is woken
 /// when it is over ([`Watcher::looked`]); one look runs at a time, and the next is due
 /// [`FOLDER_POLL`] after the last began, or as soon as that one is over if it took longer.
@@ -107,8 +122,9 @@ pub(crate) struct Watcher {
     dir: PathBuf,
     /// The watch, while no look runs.
     idle: Option<Watch>,
-    /// The look that runs. It gives the watch back, with what it read if it read the folder.
-    busy: Option<JoinHandle<(Watch, Option<Reading>)>>,
+    /// The look that runs. It gives the watch back, with what it read and checked if it read
+    /// the folder.
+    busy: Option<JoinHandle<(Watch, Option<Checked>)>>,
 }
 
 impl Watcher {
@@ -140,15 +156,15 @@ impl Watcher {
     ) {
         let Some(mut watch) = self.idle.take_if(|watch| now >= watch.next_look()) else { return };
         self.busy = Some(tokio::task::spawn_blocking(move || {
-            let reading = watch.poll_with(now, load);
+            let reading = watch.poll_with(now, load).map(checked);
             (watch, reading)
         }));
     }
 
-    /// Waits for the look that runs to be over, and returns what it read: `None` if the folder
-    /// had not changed. While no look runs this waits for ever, so it is for a `select!` beside
+    /// Waits for the look that runs to be over, and returns what it read and checked: `None` if
+    /// the folder had not changed. While no look runs this waits for ever, so it is for a `select!` beside
     /// whatever else wakes the task. Cancel-safe: dropping the wait loses nothing.
-    pub(crate) async fn looked(&mut self) -> Option<Reading> {
+    pub(crate) async fn looked(&mut self) -> Option<Checked> {
         let Some(look) = &mut self.busy else { return std::future::pending().await };
         let over = look.await;
         self.busy = None;
@@ -208,8 +224,12 @@ mod tests {
     const ONE_PILLAR: &str =
         r#"{"entities": [{"id": 1, "module": "pillar.js", "position": [1, 0, 1], "size": [1, 1, 1]}]}"#;
 
+    /// A module that builds, for the tests in which the folder is also checked.
+    const PILLAR: &str = "export function build(mesh) { mesh.box(0, 0.5, 0, 1, 1, 1); }";
+    const TALLER_PILLAR: &str = "export function build(mesh) { mesh.box(0, 0.5, 0, 0.5, 1, 0.5); }";
+
     /// The module's bytes as the scene has them, if the reading gave a scene.
-    fn module_of(read: Option<Result<Scene, Vec<FolderError>>>) -> Option<Vec<u8>> {
+    fn module_of<E>(read: Option<Result<Scene, E>>) -> Option<Vec<u8>> {
         read?.ok()?.blobs.into_iter().next()
     }
 
@@ -327,7 +347,7 @@ mod tests {
         }
         let dir = TempDir::new();
         dir.write(SCENE_FILE, ONE_PILLAR);
-        dir.write("pillar.js", "// a pillar");
+        dir.write("pillar.js", PILLAR);
         let start = Instant::now();
         let mut watcher = Watcher::new(dir.0.clone(), start);
         assert_eq!(watcher.dir(), dir.0);
@@ -347,7 +367,7 @@ mod tests {
         watcher.look_if_due(start + FOLDER_POLL * 5);
         assert!(!over_soon(&mut watcher).await);
         let_go.send(()).unwrap();
-        assert_eq!(module_of(watcher.looked().await), Some(b"// a pillar".to_vec()));
+        assert_eq!(module_of(watcher.looked().await), Some(PILLAR.as_bytes().to_vec()));
         assert_eq!(
             watcher.next_look(),
             Some(start + FOLDER_POLL),
@@ -363,9 +383,43 @@ mod tests {
         assert_eq!(watcher.next_look(), Some(start + FOLDER_POLL * 2));
 
         // And a change is read at the next look.
-        dir.write("pillar.js", "// a taller pillar");
+        dir.write("pillar.js", TALLER_PILLAR);
         watcher.look_if_due(start + FOLDER_POLL * 2);
-        assert_eq!(module_of(watcher.looked().await), Some(b"// a taller pillar".to_vec()));
+        assert_eq!(module_of(watcher.looked().await), Some(TALLER_PILLAR.as_bytes().to_vec()));
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_loads_is_served_only_if_every_entity_of_it_builds() {
+        let dir = TempDir::new();
+        dir.write(SCENE_FILE, ONE_PILLAR);
+        dir.write("pillar.js", PILLAR);
+        let start = Instant::now();
+        let mut watcher = Watcher::new(dir.0.clone(), start);
+        watcher.look_if_due(start);
+        assert_eq!(module_of(watcher.looked().await), Some(PILLAR.as_bytes().to_vec()));
+
+        // The module is a file like any other, and no module: the folder loads and is not served.
+        dir.write("pillar.js", "// a pillar, later");
+        watcher.look_if_due(start + FOLDER_POLL);
+        let lines = watcher.looked().await.expect("the module changed").expect_err("it exports no build");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("entity 1 (pillar.js): FAILED while running (no-build): pillar.js: "),
+            "{lines:?}"
+        );
+        // The same state of the folder is not checked, and its failure not told, again.
+        watcher.look_if_due(start + FOLDER_POLL * 2);
+        assert!(watcher.looked().await.is_none());
+
+        // A module that draws outside its entity's box is built and then refused.
+        dir.write("pillar.js", "export function build(mesh) { mesh.box(0, 1, 0, 1, 2, 1); }");
+        watcher.look_if_due(start + FOLDER_POLL * 3);
+        let lines = watcher.looked().await.expect("the module changed").expect_err("it reaches out of its box");
+        assert!(lines[0].starts_with("entity 1 (pillar.js): REFUSED after building (mesh-outside): "), "{lines:?}");
+
+        dir.write("pillar.js", TALLER_PILLAR);
+        watcher.look_if_due(start + FOLDER_POLL * 4);
+        assert_eq!(module_of(watcher.looked().await), Some(TALLER_PILLAR.as_bytes().to_vec()));
     }
 
     #[test]

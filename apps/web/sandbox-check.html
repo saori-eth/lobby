@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>metaverse: sandbox check</title>
+    <style>
+      body {
+        margin: 1rem;
+        background: #0a0a12;
+        color: #d8d8e8;
+        font: 16px/1.4 ui-monospace, monospace;
+      }
+      #verdict {
+        font-size: 2rem;
+      }
+      #verdict.ok {
+        color: #4be08a;
+      }
+      #verdict.bad {
+        color: #ff6060;
+      }
+      button {
+        font: inherit;
+        font-size: 1.5rem;
+        padding: 0.5rem 1.5rem;
+        margin: 1rem 0;
+      }
+      canvas {
+        display: block;
+        width: 320px;
+        height: 180px;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Whether blueprints still build on this device, and inside a VR session (decision 42): src/sandbox-check.ts. -->
+    <div id="verdict">starting</div>
+    <pre id="rounds"></pre>
+    <button id="enter" hidden>Enter VR</button>
+    <div id="xr"></div>
+    <script type="module" src="/src/sandbox-check.ts"></script>
+  </body>
+</html>

@@ -7,8 +7,10 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+mv-blueprint.workspace = true
 mv-client-core.workspace = true
 mv-content = { workspace = true }
+mv-mesh.workspace = true
 mv-proto.workspace = true
 mv-rtc.workspace = true
 mv-ws.workspace = true

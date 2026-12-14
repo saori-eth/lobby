@@ -1,0 +1,14 @@
+[package]
+name = "mv-mesh"
+description = "The rule a built mesh is held to: its shape in bytes, every limit, the build key, the check that places it and the merger."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+blake3.workspace = true
+mv-proto.workspace = true
+
+[lints]
+workspace = true
