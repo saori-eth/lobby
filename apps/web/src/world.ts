@@ -18,6 +18,14 @@ export interface World {
   update(): void;
 }
 
+/**
+ * The camera's vertical field of view in degrees. An upright screen gets a taller one, or its narrow
+ * width would show only a slit of the world to either side.
+ */
+function fieldOfView(): number {
+  return window.innerWidth < window.innerHeight ? 88 : 70;
+}
+
 export function createWorld(): World {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -28,7 +36,7 @@ export function createWorld(): World {
   const scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x000205, 60, 420);
 
-  const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 2000);
+  const camera = new THREE.PerspectiveCamera(fieldOfView(), window.innerWidth / window.innerHeight, 0.05, 2000);
   const rig = new THREE.Group();
   rig.add(camera);
   scene.add(rig);
@@ -39,6 +47,7 @@ export function createWorld(): World {
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
+    camera.fov = fieldOfView();
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
   });

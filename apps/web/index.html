@@ -2,27 +2,60 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <title>metaverse</title>
     <style>
-      html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-      canvas { display: block; }
+      html, body {
+        margin: 0; height: 100%; background: #000; overflow: hidden;
+        /* The page is a controller under two thumbs: it never scrolls, bounces, zooms or selects. */
+        overscroll-behavior: none; -webkit-user-select: none; user-select: none;
+        -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+      }
+      canvas { display: block; touch-action: none; }
       #hud {
-        position: fixed; top: 12px; left: 12px; margin: 0; padding: 10px 12px;
+        position: fixed; top: calc(12px + env(safe-area-inset-top)); left: calc(12px + env(safe-area-inset-left));
+        margin: 0; padding: 10px 12px;
         font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #7fe9ff;
         background: rgba(0, 12, 18, 0.72); border: 1px solid rgba(0, 220, 255, 0.35);
         white-space: pre; pointer-events: none; text-shadow: 0 0 6px rgba(0, 220, 255, 0.5);
       }
       #hint {
-        position: fixed; bottom: 14px; left: 0; right: 0; text-align: center;
+        position: fixed; bottom: calc(14px + env(safe-area-inset-bottom)); left: 0; right: 0; text-align: center;
         font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: rgba(127, 233, 255, 0.7);
-        pointer-events: none;
+        pointer-events: none; transition: opacity 0.3s;
       }
+      /* A phone: the panel must leave the view, and the left thumb's half of it, mostly free. */
+      @media (max-width: 700px), (max-height: 500px) {
+        #hud {
+          top: calc(6px + env(safe-area-inset-top)); left: calc(6px + env(safe-area-inset-left));
+          padding: 5px 7px; font-size: 9px; line-height: 1.35; opacity: 0.85;
+          max-width: calc(100vw - 30px); white-space: pre-wrap; overflow-wrap: anywhere;
+        }
+        #hint { font-size: 10px; padding: 0 12px; }
+      }
+      /* The touch stick: it stays in the lower left corner, and src/controls.ts moves the knob. Its
+         sizes are twice the radii named there. It shows where the main pointer is a finger, and
+         elsewhere from the first touch on. */
+      #stick {
+        position: fixed; left: calc(32px + env(safe-area-inset-left)); bottom: calc(44px + env(safe-area-inset-bottom));
+        width: 120px; height: 120px; border-radius: 50%; box-sizing: border-box; display: none;
+        background: rgba(0, 20, 28, 0.35); border: 1px solid rgba(0, 220, 255, 0.35);
+        opacity: 0.6; pointer-events: none; transition: opacity 0.15s;
+      }
+      #stick.held { opacity: 1; }
+      #stick-knob {
+        position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px;
+        border-radius: 50%; background: rgba(127, 233, 255, 0.55); box-shadow: 0 0 12px rgba(0, 220, 255, 0.5);
+        will-change: transform;
+      }
+      body.touch #stick { display: block; }
+      @media (pointer: coarse) { #stick { display: block; } }
     </style>
   </head>
   <body>
     <pre id="hud">starting…</pre>
     <div id="hint">click to look around · WASD to walk · shift to run · esc to release</div>
+    <div id="stick"><div id="stick-knob"></div></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
