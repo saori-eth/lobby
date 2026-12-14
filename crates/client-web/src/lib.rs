@@ -8,6 +8,15 @@
 //! Peers are named by their key as 64 lowercase hex digits, which JavaScript can use as a map key.
 //! Every time is Unix milliseconds, as `Date.now()` gives it.
 //!
+//! # The world's list of nodes
+//!
+//! The page says which nodes make up the world with [`WebClient::set_world`]. The client needs the
+//! list to know whose word about a bubble counts: with it, a bubble listed by a node that does not
+//! arbitrate the cell of its box is dropped, so one bad node cannot redraw the world's bubbles or
+//! draw every visit to itself (see *Whose word about a bubble counts* in the `mv-client-core` docs).
+//! With no list set the client cannot tell, and takes every bubble a node lists. A page that is
+//! given the nodes to connect to takes them to be the whole list, as `apps/bot` does.
+//!
 //! # A pose as numbers
 //!
 //! A pose crosses as 29 floats ([`POSE_FLOATS`]):
@@ -22,9 +31,11 @@
 //! | 21 | 1 if the right hand is tracked, else 0 |
 //! | 22..25, 25..29 | right hand position and rotation |
 
-use mv_client_core::{Client, ClientConfig, ClientEvent, ClientOutput, NodeLostReason, NodeSlot};
+use mv_client_core::{Client, ClientConfig, ClientEvent, ClientOutput, NodeLostReason, NodeSlot, VisitStatus};
 use mv_proto::mv_identity::{Bytes32, DevicePublicKey, RootKey};
-use mv_proto::{ClientToNode, Message, NodeId, NodeToClient, PeerDatagram, PeerKey, PeerReliable, Pose, Transform};
+use mv_proto::{
+    Bubble, Message, NodeId, NodeToClient, PeerDatagram, PeerKey, PeerReliable, Pose, Transform, VisitRefusal,
+};
 use wasm_bindgen::prelude::*;
 
 /// How many floats a pose crosses as. See the crate docs for the layout.
@@ -50,6 +61,23 @@ const CERT_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
 /// | `peer-joined` | `peer`, `text` | show the peer; `text` is its identity in hex |
 /// | `peer-pose` | `peer`, `pose`, `time`, `interval` | move the peer |
 /// | `peer-left` | `peer` | remove the peer |
+/// | `bubble-seen` | `peer`, `text`, `bounds` | show the bubble `peer` hosts, new or changed; `text` is its owner's identity in hex |
+/// | `bubble-gone` | `peer` | remove the bubble `peer` hosted |
+/// | `visit-started` | `peer` | know it is a visitor of the bubble `peer` hosts |
+/// | `visit-refused` | `peer`, `text` | know the bubble `peer` hosts did not admit it; `text` is why: `full`, `too-many` or `no-bubble` |
+/// | `visit-over` | `peer` | know it is no longer a visitor of the bubble `peer` hosts, or has given up a visit that was refused |
+///
+/// The client asks to visit the bubbles its avatar is near by itself (see *Visiting* in the
+/// `mv-client-core` docs), so the page is only told how each visit goes. `visit-refused` is
+/// repeated only when the reason changes or a `visit-over` came in between, and `visit-over` comes
+/// only after a `visit-started` or a `visit-refused` for the same bubble. After `visit-over` the
+/// client may ask again by itself while the avatar stays near. These three say what changed;
+/// [`WebClient::visits`] says where every visit stands, also one that is asked for or waits to be,
+/// which no output tells of.
+///
+/// A client that hosts a bubble is also told how its claim goes and who its visitors are. This one
+/// offers no way to claim (in v1 the browser is a visitor), so the client never has such an event
+/// to report and there is no `kind` for one.
 #[wasm_bindgen]
 pub struct Output {
     kind: &'static str,
@@ -61,6 +89,7 @@ pub struct Output {
     pose: Option<Pose>,
     time: f64,
     interval: u16,
+    bubble: Option<Bubble>,
 }
 
 #[wasm_bindgen]
@@ -95,7 +124,7 @@ impl Output {
         self.initiator
     }
 
-    /// The reason or identity, for the kinds that carry one.
+    /// The reason or identity, for the kinds that carry one. See the table on [`Output`].
     #[wasm_bindgen(getter)]
     pub fn text(&self) -> String {
         self.text.clone()
@@ -119,6 +148,24 @@ impl Output {
     pub fn interval(&self) -> u16 {
         self.interval
     }
+
+    /// The bubble's box and visitor cap, for `bubble-seen`, as six whole numbers: the lowest
+    /// corner's x and z, the size along x and along z, the height, and the most visitors. All but
+    /// the last are metres. See `mv_proto::BubbleBounds`.
+    #[wasm_bindgen(getter)]
+    pub fn bounds(&self) -> Option<js_sys::Int32Array> {
+        let bubble = self.bubble.as_ref()?;
+        let bounds = bubble.bounds;
+        let numbers = [
+            bounds.min[0],
+            bounds.min[1],
+            i32::from(bounds.size[0]),
+            i32::from(bounds.size[1]),
+            i32::from(bounds.height),
+            i32::from(bubble.max_visitors),
+        ];
+        Some(js_sys::Int32Array::from(numbers.as_slice()))
+    }
 }
 
 impl Output {
@@ -133,6 +180,7 @@ impl Output {
             pose: None,
             time: 0.0,
             interval: 0,
+            bubble: None,
         }
     }
 
@@ -236,6 +284,35 @@ impl WebClient {
         }
     }
 
+    /// The world's list of nodes, each by its id in hex: the one list everybody in the world
+    /// shares. An empty list means it is not known.
+    ///
+    /// With a list set, a bubble listed by a node that does not arbitrate the cell of its box is
+    /// dropped; with none, every bubble a node lists is taken (see the crate docs, and
+    /// `Client::set_world` in `mv-client-core`). This applies at once to what the nodes have
+    /// listed already, so poll the outputs afterwards.
+    pub fn set_world(&mut self, node_ids: Vec<String>) -> Result<(), JsError> {
+        let nodes = node_ids_from_hex(&node_ids).ok_or_else(|| JsError::new("a node id is 64 hex digits"))?;
+        self.client.set_world(nodes);
+        Ok(())
+    }
+
+    /// Every bubble the client visits, is asking to visit or waits to ask for, as pairs of
+    /// strings: the key in hex of the peer that hosts the bubble, then where the visit stands.
+    ///
+    /// | Stands | Meaning |
+    /// |---|---|
+    /// | `asking` | the client has asked and the node has not answered yet |
+    /// | `visiting` | the client is a visitor |
+    /// | `full`, `too-many`, `no-bubble` | the node refused, for the reason the `text` of `visit-refused` gives the same way; the client asks again by itself |
+    /// | `waiting` | nothing is asked now and the client asks again by itself: the node ended the visit, or the client asked this host too recently |
+    ///
+    /// See `VisitStatus` in `mv-client-core`.
+    pub fn visits(&self) -> Vec<String> {
+        let visits = self.client.visits();
+        visits.iter().flat_map(|visit| [hex(&visit.host.0.0), visit_status(visit.status).into()]).collect()
+    }
+
     /// The local avatar's latest pose, as [`POSE_FLOATS`] numbers.
     pub fn set_pose(&mut self, pose: &[f32], now_ms: f64) -> Result<(), JsError> {
         let pose = pose_from_floats(pose).ok_or_else(|| JsError::new("a pose is 29 finite numbers"))?;
@@ -260,41 +337,67 @@ impl WebClient {
 
     /// The next thing for the page to do, or nothing.
     pub fn poll(&mut self) -> Option<Output> {
-        Some(match self.client.poll_output()? {
-            ClientOutput::SendNode { node, message } => {
-                Output { bytes: message.encode(), ..Output::for_node("send-node", node) }
+        loop {
+            if let Some(output) = output(self.client.poll_output()?) {
+                return Some(output);
             }
-            ClientOutput::DisconnectNode { node } => Output::for_node("disconnect-node", node),
-            ClientOutput::OpenLink { peer, initiator } => Output { initiator, ..Output::for_peer("open-link", &peer) },
-            ClientOutput::CloseLink { peer } => Output::for_peer("close-link", &peer),
-            ClientOutput::Signal { peer, payload } => Output { bytes: payload, ..Output::for_peer("signal", &peer) },
-            ClientOutput::SendReliable { peer, message } => {
-                Output { bytes: message.encode(), ..Output::for_peer("send-reliable", &peer) }
-            }
-            ClientOutput::SendDatagram { peer, message } => {
-                Output { bytes: message.encode(), ..Output::for_peer("send-datagram", &peer) }
-            }
-            ClientOutput::Event(ClientEvent::NodeReady { node }) => Output::for_node("node-ready", node),
-            ClientOutput::Event(ClientEvent::NodeLost { node, reason }) => {
-                Output { text: lost_reason(reason), ..Output::for_node("node-lost", node) }
-            }
-            ClientOutput::Event(ClientEvent::PeerJoined { peer, identity }) => {
-                Output { text: hex(identity.as_bytes()), ..Output::for_peer("peer-joined", &peer) }
-            }
-            ClientOutput::Event(ClientEvent::PeerPose { peer, pose, time_ms, interval_ms }) => Output {
-                pose: Some(pose),
-                time: time_ms as f64,
-                interval: interval_ms,
-                ..Output::for_peer("peer-pose", &peer)
-            },
-            ClientOutput::Event(ClientEvent::PeerLeft { peer }) => Output::for_peer("peer-left", &peer),
-        })
+        }
     }
 }
 
-/// Keeps a node's message types named in one place for readers of this file.
-#[allow(dead_code)]
-type Wire = (ClientToNode, NodeToClient);
+/// One output of the client as the page takes it, or nothing for one the page has no use for.
+fn output(output: ClientOutput) -> Option<Output> {
+    Some(match output {
+        ClientOutput::SendNode { node, message } => {
+            Output { bytes: message.encode(), ..Output::for_node("send-node", node) }
+        }
+        ClientOutput::DisconnectNode { node } => Output::for_node("disconnect-node", node),
+        ClientOutput::OpenLink { peer, initiator } => Output { initiator, ..Output::for_peer("open-link", &peer) },
+        ClientOutput::CloseLink { peer } => Output::for_peer("close-link", &peer),
+        ClientOutput::Signal { peer, payload } => Output { bytes: payload, ..Output::for_peer("signal", &peer) },
+        ClientOutput::SendReliable { peer, message } => {
+            Output { bytes: message.encode(), ..Output::for_peer("send-reliable", &peer) }
+        }
+        ClientOutput::SendDatagram { peer, message } => {
+            Output { bytes: message.encode(), ..Output::for_peer("send-datagram", &peer) }
+        }
+        ClientOutput::Event(ClientEvent::NodeReady { node }) => Output::for_node("node-ready", node),
+        ClientOutput::Event(ClientEvent::NodeLost { node, reason }) => {
+            Output { text: lost_reason(reason), ..Output::for_node("node-lost", node) }
+        }
+        ClientOutput::Event(ClientEvent::PeerJoined { peer, identity }) => {
+            Output { text: hex(identity.as_bytes()), ..Output::for_peer("peer-joined", &peer) }
+        }
+        ClientOutput::Event(ClientEvent::PeerPose { peer, pose, time_ms, interval_ms }) => Output {
+            pose: Some(pose),
+            time: time_ms as f64,
+            interval: interval_ms,
+            ..Output::for_peer("peer-pose", &peer)
+        },
+        ClientOutput::Event(ClientEvent::PeerLeft { peer }) => Output::for_peer("peer-left", &peer),
+        ClientOutput::Event(ClientEvent::BubbleSeen { bubble }) => Output {
+            text: hex(bubble.owner.as_bytes()),
+            bubble: Some(bubble),
+            ..Output::for_peer("bubble-seen", &bubble.host)
+        },
+        ClientOutput::Event(ClientEvent::BubbleGone { host }) => Output::for_peer("bubble-gone", &host),
+        ClientOutput::Event(ClientEvent::VisitStarted { host }) => Output::for_peer("visit-started", &host),
+        ClientOutput::Event(ClientEvent::VisitRefused { host, reason }) => {
+            Output { text: visit_refusal(reason).into(), ..Output::for_peer("visit-refused", &host) }
+        }
+        ClientOutput::Event(ClientEvent::VisitOver { host }) => Output::for_peer("visit-over", &host),
+        // Only a client that claims is told of a bubble of its own and of visitors to it, and
+        // this one offers no way to claim (see the table on `Output`). The client never produces
+        // these, so nothing is made of them.
+        ClientOutput::Event(
+            ClientEvent::BubbleLive { .. }
+            | ClientEvent::BubbleRefused { .. }
+            | ClientEvent::BubbleSuspended
+            | ClientEvent::VisitorJoined { .. }
+            | ClientEvent::VisitorLeft { .. },
+        ) => return None,
+    })
+}
 
 fn time(now_ms: f64) -> u64 {
     if now_ms.is_finite() && now_ms > 0.0 { now_ms as u64 } else { 0 }
@@ -309,6 +412,31 @@ fn lost_reason(reason: NodeLostReason) -> String {
     }
 }
 
+/// Why a visit was refused, as the `text` of `visit-refused`.
+fn visit_refusal(reason: VisitRefusal) -> &'static str {
+    match reason {
+        VisitRefusal::Full => "full",
+        VisitRefusal::TooMany => "too-many",
+        VisitRefusal::NoBubble => "no-bubble",
+    }
+}
+
+/// Where a visit stands, as [`WebClient::visits`] spells it. A refused visit is spelt as its
+/// reason, which no other state shares a name with.
+fn visit_status(status: VisitStatus) -> &'static str {
+    match status {
+        VisitStatus::Asking => "asking",
+        VisitStatus::Visiting => "visiting",
+        VisitStatus::Refused(reason) => visit_refusal(reason),
+        VisitStatus::Waiting => "waiting",
+    }
+}
+
+/// The nodes these ids in hex name, or nothing if any of them is not an id.
+fn node_ids_from_hex(ids: &[String]) -> Option<Vec<NodeId>> {
+    ids.iter().map(|id| unhex(id).map(|bytes| NodeId(Bytes32(bytes)))).collect()
+}
+
 fn hex(bytes: &[u8]) -> String {
     use core::fmt::Write;
     bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut text, byte| {
@@ -317,8 +445,10 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// The 32 bytes that 64 hex digits spell. Digits only: `u8::from_str_radix` alone would also take
+/// a sign.
 fn unhex(text: &str) -> Option<[u8; 32]> {
-    if text.len() != 64 || !text.is_ascii() {
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let mut bytes = [0u8; 32];
@@ -363,7 +493,186 @@ fn pose_from_floats(floats: &[f32]) -> Option<Pose> {
 
 #[cfg(test)]
 mod tests {
+    use mv_proto::{BubbleBounds, CELL_SIZE_M, SessionParams, cell_owner};
+
     use super::*;
+
+    /// A plausible `Date.now()`.
+    const T: f64 = 1_700_000_000_000.0;
+    /// `visit_retry_ms` of `ClientConfig::default()`, which is what a `WebClient` runs with.
+    const RETRY: f64 = 5_000.0;
+
+    fn node_id(n: u8) -> NodeId {
+        NodeId(Bytes32([n; 32]))
+    }
+
+    fn node_hex(n: u8) -> String {
+        hex(&node_id(n).0.0)
+    }
+
+    /// A client that has not been told the world's list of nodes.
+    fn web_client() -> WebClient {
+        WebClient::new(&[1; 32], &[2; 32], T).expect("both seeds are 32 bytes")
+    }
+
+    /// Signs the client in to node `n` on slot 0 and throws away the outputs.
+    fn sign_in(client: &mut WebClient, n: u8) {
+        client.node_connected(0, &node_hex(n), T).expect("the id is hex");
+        frame(client, NodeToClient::Challenge { node: node_id(n), nonce: Bytes32([0x5a; 32]) }, T);
+        let params =
+            SessionParams { announce_min_interval_ms: 100, announce_max_interval_ms: 1000, session_ttl_ms: 3000 };
+        frame(client, NodeToClient::Welcome(params), T);
+        kinds(client);
+    }
+
+    /// Delivers one message from the node on slot 0, as the bytes the page would be handed.
+    fn frame(client: &mut WebClient, message: NodeToClient, now: f64) {
+        client.node_frame(0, &message.encode(), now);
+    }
+
+    /// Everything the client has for the page: each output's kind, peer and text.
+    fn kinds(client: &mut WebClient) -> Vec<(&'static str, String, String)> {
+        std::iter::from_fn(|| client.poll()).map(|output| (output.kind, output.peer, output.text)).collect()
+    }
+
+    /// The same without the messages to send, which the tests here do not read.
+    fn events(client: &mut WebClient) -> Vec<(&'static str, String, String)> {
+        kinds(client).into_iter().filter(|(kind, ..)| *kind != "send-node").collect()
+    }
+
+    /// A bubble of four metres each way, hosted by device `n`, with its lowest corner at `min`.
+    fn bubble(n: u8, min: [i32; 2]) -> Bubble {
+        let host = RootKey::from_seed(&[n; 32]).device(&[n; 32], u64::MAX);
+        let bounds = BubbleBounds { min, size: [4, 4], height: 3 };
+        Bubble { host: host.key.public(), owner: host.id(), bounds, max_visitors: 2 }
+    }
+
+    fn listed(client: &mut WebClient, bubbles: &[Bubble]) {
+        frame(client, NodeToClient::Bubbles { updates: bubbles.to_vec(), gone: vec![] }, T);
+    }
+
+    /// The avatar stands still at this point on the ground.
+    fn stand_at(client: &mut WebClient, x: f32, z: f32, now: f64) {
+        let mut floats = [0.0; POSE_FLOATS];
+        (floats[0], floats[2]) = (x, z);
+        client.set_pose(&floats, now).expect("the pose is 29 finite numbers");
+    }
+
+    fn peer_hex(bubble: &Bubble) -> String {
+        hex(&bubble.host.0.0)
+    }
+
+    #[test]
+    fn the_visits_are_listed_as_host_and_standing_through_asking_visiting_waiting_and_refused() {
+        let mut client = web_client();
+        sign_in(&mut client, 1);
+        let near = bubble(9, [10, 10]);
+        let host = peer_hex(&near);
+        listed(&mut client, &[near]);
+        assert_eq!(client.visits(), Vec::<String>::new(), "no pose yet, so nothing is near");
+
+        stand_at(&mut client, 8.0, 12.0, T);
+        assert_eq!(client.visits(), [host.clone(), "asking".into()]);
+        assert_eq!(events(&mut client), [("bubble-seen", host.clone(), hex(near.owner.as_bytes()))]);
+
+        frame(&mut client, NodeToClient::Visiting { host: near.host }, T);
+        assert_eq!(client.visits(), [host.clone(), "visiting".into()]);
+        assert_eq!(events(&mut client), [("visit-started", host.clone(), String::new())]);
+
+        // The node ends the visit. The bubble is still listed and near, so the client waits to
+        // ask again, and no output says so.
+        frame(&mut client, NodeToClient::VisitEnded { host: near.host }, T + 1.0);
+        assert_eq!(client.visits(), [host.clone(), "waiting".into()]);
+        assert_eq!(events(&mut client), [("visit-over", host.clone(), String::new())]);
+
+        client.tick(T + 1.0 + RETRY);
+        assert_eq!(client.visits(), [host.clone(), "asking".into()]);
+        frame(&mut client, NodeToClient::VisitRefused { host: near.host, reason: VisitRefusal::Full }, T + 1.0 + RETRY);
+        assert_eq!(client.visits(), [host.clone(), "full".into()]);
+        assert_eq!(events(&mut client), [("visit-refused", host, "full".into())]);
+    }
+
+    #[test]
+    fn every_standing_of_a_visit_has_a_spelling_of_its_own() {
+        let all = [
+            VisitStatus::Asking,
+            VisitStatus::Visiting,
+            VisitStatus::Refused(VisitRefusal::Full),
+            VisitStatus::Refused(VisitRefusal::TooMany),
+            VisitStatus::Refused(VisitRefusal::NoBubble),
+            VisitStatus::Waiting,
+        ];
+        let spelt: Vec<&str> = all.into_iter().map(visit_status).collect();
+        assert_eq!(spelt, ["asking", "visiting", "full", "too-many", "no-bubble", "waiting"]);
+    }
+
+    /// Two bubbles in a world of nodes 1 and 2: one in a cell node 1 arbitrates and one in a cell
+    /// node 2 arbitrates.
+    fn one_bubble_for_each_of_two_nodes() -> (Bubble, Bubble) {
+        let world = [node_id(1), node_id(2)];
+        let in_a_cell_of = |n: u8| {
+            (0..64)
+                .map(|x| bubble(10 + n, [x * CELL_SIZE_M + 10, 10]))
+                .find(|bubble| cell_owner(bubble.bounds.cell(), &world) == Some(node_id(n)))
+                .expect("each of two nodes arbitrates some cell out of 64")
+        };
+        (in_a_cell_of(1), in_a_cell_of(2))
+    }
+
+    #[test]
+    fn with_the_world_set_a_bubble_from_a_node_that_does_not_arbitrate_its_cell_is_not_shown() {
+        let (own, others) = one_bubble_for_each_of_two_nodes();
+        let mut client = web_client();
+        client.set_world(vec![node_hex(1), node_hex(2)]).expect("both ids are hex");
+        sign_in(&mut client, 1);
+        listed(&mut client, &[own, others]);
+        assert_eq!(events(&mut client), [("bubble-seen", peer_hex(&own), hex(own.owner.as_bytes()))]);
+    }
+
+    #[test]
+    fn with_no_world_set_every_bubble_is_shown_and_setting_it_takes_back_what_does_not_count() {
+        let (own, others) = one_bubble_for_each_of_two_nodes();
+        let mut client = web_client();
+        sign_in(&mut client, 1);
+        listed(&mut client, &[own, others]);
+        let seen: Vec<String> =
+            events(&mut client).into_iter().map(|(kind, peer, _)| format!("{kind} {peer}")).collect();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.contains(&format!("bubble-seen {}", peer_hex(&own))));
+        assert!(seen.contains(&format!("bubble-seen {}", peer_hex(&others))));
+
+        client.set_world(vec![node_hex(1), node_hex(2)]).expect("both ids are hex");
+        assert_eq!(events(&mut client), [("bubble-gone", peer_hex(&others), String::new())]);
+    }
+
+    #[test]
+    fn a_world_list_is_taken_only_if_every_id_in_it_is_one() {
+        assert_eq!(node_ids_from_hex(&[]), Some(vec![]));
+        assert_eq!(node_ids_from_hex(&[node_hex(1), node_hex(2)]), Some(vec![node_id(1), node_id(2)]));
+        assert_eq!(node_ids_from_hex(&[node_hex(1), "ab".into()]), None);
+    }
+
+    #[test]
+    fn nothing_about_hosting_is_an_output_for_the_page() {
+        let bounds = BubbleBounds { min: [10, 10], size: [4, 4], height: 3 };
+        let peer = bubble(9, [10, 10]).host;
+        for event in [
+            ClientEvent::BubbleLive { bounds },
+            ClientEvent::BubbleRefused { bounds, reason: mv_proto::ClaimRefusal::Taken },
+            ClientEvent::BubbleSuspended,
+            ClientEvent::VisitorJoined { peer },
+            ClientEvent::VisitorLeft { peer },
+        ] {
+            assert!(output(ClientOutput::Event(event)).is_none());
+        }
+        // And the client has none to report: it holds no claim, so what a node says of visitors
+        // is ignored.
+        let mut client = web_client();
+        sign_in(&mut client, 1);
+        frame(&mut client, NodeToClient::VisitorJoined { peer }, T);
+        frame(&mut client, NodeToClient::VisitorLeft { peer }, T);
+        assert!(client.poll().is_none());
+    }
 
     #[test]
     fn a_pose_survives_the_trip_through_numbers() {
@@ -391,5 +700,7 @@ mod tests {
         assert_eq!(unhex(&hex(&bytes)), Some(bytes));
         assert_eq!(unhex("abc"), None);
         assert_eq!(unhex(&"zz".repeat(32)), None);
+        // A sign is not a digit, though Rust reads "+f" as a number.
+        assert_eq!(unhex(&"+f".repeat(32)), None);
     }
 }

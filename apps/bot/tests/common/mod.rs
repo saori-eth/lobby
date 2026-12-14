@@ -3,13 +3,19 @@
 //!
 //! Nothing here sleeps to let something happen. A test waits by asking again every few
 //! milliseconds until a condition holds, and fails if it has not within [`PATIENCE`].
+//!
+//! A test may wait for one thing a [`BotHandle`] shows and then read another, such as a list and
+//! then a counter or the log: a bot shows them all in one go, so what is read later tells at least
+//! of what was seen first. A bot's task has no way to show them apart (see `Shared` in the crate's
+//! `stats` module, and the tests there), and `in_step.rs` reads two handles without pause to look
+//! for a pair that is out of step all the same.
 
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use mv_bot::{Bot, BotConfig, BotEvent, BotHandle, LeftCause, LogEntry, Movement, NodeAddr, bot_identity};
+use mv_bot::{Bot, BotConfig, BotEvent, BotHandle, HostPlan, LeftCause, LogEntry, Movement, NodeAddr, bot_identity};
 use mv_node::{NodeHandle, NodeOptions, NodeServer, node_id};
 use mv_proto::PeerKey;
 use mv_proto::mv_identity::IdentityId;
@@ -51,6 +57,34 @@ pub fn standing(nodes: &[NodeAddr], seed: u64, index: u32, at: [f32; 2]) -> BotC
     config
 }
 
+/// The configuration of a bot that stands at `at` and hosts a box ten metres on a side around
+/// it, for `max_visitors` visitors.
+pub fn hosting_at(nodes: &[NodeAddr], seed: u64, index: u32, at: [f32; 2], max_visitors: u16) -> BotConfig {
+    let mut config = standing(nodes, seed, index, at);
+    config.hosting = Some(HostPlan { side: [10, 10], height: [5, 5], max_visitors, ..HostPlan::default() });
+    config
+}
+
+/// A host that stands at `at` and packs its bubble up and places it again for ever, each for about `each`,
+/// and a guest that stands in the bubble and may ask to visit it again after 20 ms.
+///
+/// The node ends a visit the moment the host packs up, and lists the bubble gone at its next flush, a
+/// quarter of a second later. A guest that asks again after 20 ms does so in between: for a bubble it is
+/// still told of and nobody holds. The usual five seconds are there so that this does not happen.
+pub async fn a_host_that_keeps_packing_up_and_a_hasty_guest(
+    nodes: &[NodeAddr],
+    seed: u64,
+    each: Duration,
+) -> (BotHandle, BotHandle) {
+    let mut config = hosting_at(nodes, seed, 0, [30.0, 30.0], 16);
+    let plan = config.hosting.expect("it hosts");
+    config.hosting = Some(HostPlan { keep_for: Some(each), packed_for: each, ..plan });
+    let host = start(config).await;
+    let mut config = standing(nodes, seed, 1, [28.0, 30.0]);
+    config.client.visit_retry_ms = 20;
+    (host, start(config).await)
+}
+
 /// Starts a bot.
 pub async fn start(config: BotConfig) -> BotHandle {
     Bot::spawn(config).await.expect("a bot binds a UDP socket")
@@ -86,15 +120,19 @@ pub async fn stays(what: &str, period: Duration, mut holds: impl FnMut() -> bool
     }
 }
 
-/// One line per bot: what it counts and whom it has joined.
+/// One line per bot: what it counts, whom it has joined, and what it hosts, sees and visits.
 pub fn describe(bots: &[&BotHandle]) -> String {
     bots.iter()
         .map(|bot| {
             let stats = bot.stats();
             let joined: Vec<String> = bot.joined().iter().map(|peer| short(&peer.peer)).collect();
+            let visits: Vec<String> =
+                bot.visits().iter().map(|visit| format!("{} {:?}", short(&visit.host), visit.status)).collect();
+            let visitors: Vec<String> = bot.visitors().iter().map(short).collect();
             format!(
                 "bot {} {}: nodes ready {} introduced {} joined {:?} opens {} failures {} timeouts {} second offers {} \
-                 left {} sign-ins {} losses {} connect failures {}\n",
+                 left {} sign-ins {} losses {} connect failures {} | hosting {:?} sees {} bubbles | visits {:?} \
+                 started {} refused {} | visitors {:?}\n",
                 bot.index(),
                 short(&bot.key()),
                 stats.nodes_ready_now,
@@ -108,6 +146,12 @@ pub fn describe(bots: &[&BotHandle]) -> String {
                 stats.node_sign_ins,
                 stats.node_losses,
                 stats.node_connect_failures,
+                bot.hosting(),
+                stats.bubbles_seen_now,
+                visits,
+                stats.visits_started,
+                stats.visits_refused,
+                visitors,
             )
         })
         .collect()

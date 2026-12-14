@@ -6,22 +6,28 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::{Pin, pin};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use mv_client_core::{Client, ClientConfig, ClientEvent, ClientOutput, NodeLostReason, NodeSlot};
+use mv_client_core::{
+    Client, ClientConfig, ClientEvent, ClientOutput, NodeLostReason, NodeSlot, VisitStatus, VisitView,
+};
 use mv_proto::mv_identity::{Bytes32, DeviceIdentity, DevicePublicKey, IdentityId, RootKey};
-use mv_proto::{ByeReason, MAX_NODE_MESSAGE_LEN, Message, NodeId, NodeToClient, PeerDatagram, PeerKey, PeerReliable};
+use mv_proto::{
+    Bubble, BubbleBounds, ByeReason, MAX_NODE_MESSAGE_LEN, Message, NodeId, NodeToClient, PeerDatagram, PeerKey,
+    PeerReliable,
+};
 use mv_rtc::{LinkEvent, Links, RtcConfig};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::clock::Clock;
+use crate::hosting::{HostPlan, bounds_around};
 use crate::links::{PeerLinks, Signalled};
 use crate::movement::{Movement, Mover, Rng};
-use crate::stats::{BotEvent, BotStats, LeftCause, LogEntry, PeerInfo, Shared};
+use crate::stats::{BotEvent, BotStats, LeftCause, LogEntry, Pass, PeerInfo, Shared};
 
 /// A node a bot connects to: the name its operator publishes and where it listens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +54,11 @@ impl NodeAddr {
 #[derive(Clone, Debug)]
 pub struct BotConfig {
     /// The nodes to connect to. The bot keeps a connection to each.
+    ///
+    /// They are taken to be the world's whole list of nodes, which decides two things (see
+    /// [`Client::set_world`]): which node the bot claims its bubble at, and whose word about a bubble it
+    /// takes. A bot given only some of a world's nodes works out the wrong node for some cells, and then
+    /// drops the bubbles there as listed by a node that does not arbitrate them.
     pub nodes: Vec<NodeAddr>,
     /// With `index`, decides the bot's identity, device key and path. See [`bot_identity`].
     pub seed: u64,
@@ -55,6 +66,8 @@ pub struct BotConfig {
     pub index: u32,
     /// How the bot moves.
     pub movement: Movement,
+    /// How the bot hosts a bubble, if it does.
+    pub hosting: Option<HostPlan>,
     /// Where to bind the UDP socket peer links use. Port 0 lets the system choose.
     pub rtc_bind: SocketAddr,
     /// The address peers are told to send to, if the one `mv-rtc` would guess is wrong.
@@ -85,6 +98,7 @@ impl BotConfig {
             seed,
             index,
             movement: Movement::Stand { at: [0.0, 0.0] },
+            hosting: None,
             rtc_bind: "127.0.0.1:0".parse().expect("a valid address"),
             rtc_advertise: None,
             client: ClientConfig::default(),
@@ -135,7 +149,7 @@ pub struct BotHandle {
     identity: IdentityId,
     index: u32,
     rtc_addr: SocketAddr,
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<Shared>,
     commands: mpsc::UnboundedSender<Command>,
     task: JoinHandle<()>,
 }
@@ -162,30 +176,60 @@ impl BotHandle {
     }
 
     /// The bot's counters, as of the last thing it did.
+    ///
+    /// Everything a handle shows is written in one go, at the end of each pass of the bot's loop: a list,
+    /// the counters that go with it and the log entry that tells of the change appear together. The bot's
+    /// task has no way to write a part of it. So whoever waits for one of them and then reads another
+    /// finds that the second tells at least of what the first did.
     pub fn stats(&self) -> BotStats {
-        self.shared().stats
+        self.shared.read().stats
     }
 
     /// Every peer the bot is introduced to, sorted by key, as of its last step or the last time a
     /// peer joined or left.
     pub fn peers(&self) -> Vec<PeerInfo> {
-        self.shared().peers.clone()
+        self.shared.read().peers.clone()
     }
 
     /// The peers that are joined now.
     pub fn joined(&self) -> Vec<PeerInfo> {
-        self.shared().peers.iter().filter(|peer| peer.joined).cloned().collect()
+        self.shared.read().peers.iter().filter(|peer| peer.joined).cloned().collect()
     }
 
-    /// What happened to the bot, oldest first: sign-ins, lost nodes, peers joining and leaving.
-    /// Only the newest few thousand entries are kept.
+    /// What happened to the bot, oldest first: sign-ins, lost nodes, peers joining and leaving,
+    /// what became of its claims and its visits, and visitors coming and going. Only the newest
+    /// few thousand entries are kept.
     pub fn log(&self) -> Vec<LogEntry> {
-        self.shared().log.iter().copied().collect()
+        self.shared.read().log.iter().copied().collect()
     }
 
     /// Where the bot's avatar stands, as of its last step.
     pub fn position(&self) -> [f32; 3] {
-        self.shared().position
+        self.shared.read().position
+    }
+
+    /// The box of the bot's bubble, while it is live.
+    pub fn hosting(&self) -> Option<BubbleBounds> {
+        self.shared.read().hosting
+    }
+
+    /// The bubbles of others the nodes list for this bot, sorted by host.
+    pub fn bubbles(&self) -> Vec<Bubble> {
+        self.shared.read().bubbles.clone()
+    }
+
+    /// The bubbles the bot visits, is asking to visit or waits to ask for, sorted by host, as of its
+    /// last step or the last time its log grew or a bubble came or went. The bot is a visitor of those
+    /// whose status is [`VisitStatus::Visiting`]. One that is [`VisitStatus::Waiting`] the client asks
+    /// for by itself when it may: it asks any one host at most once in
+    /// [`ClientConfig::visit_retry_ms`].
+    pub fn visits(&self) -> Vec<VisitView> {
+        self.shared.read().visits.clone()
+    }
+
+    /// The visitors of the bot's own bubble, sorted by key.
+    pub fn visitors(&self) -> Vec<PeerKey> {
+        self.shared.read().visitors.clone()
     }
 
     /// Changes how the bot moves. See [`Movement`].
@@ -198,7 +242,7 @@ impl BotHandle {
     pub async fn stop(self) -> BotStats {
         let _ = self.commands.send(Command::Stop);
         let _ = self.task.await;
-        lock(&self.shared).stats
+        self.shared.read().stats
     }
 
     /// Ends the bot's task where it stands. Everything it holds is dropped, as when a program
@@ -216,10 +260,6 @@ impl BotHandle {
     pub async fn vanish(self, how: Vanish) {
         let _ = self.commands.send(Command::Vanish(how));
         let _ = self.task.await;
-    }
-
-    fn shared(&self) -> MutexGuard<'_, Shared> {
-        lock(&self.shared)
     }
 }
 
@@ -255,6 +295,7 @@ impl Bot {
         // The path and the reconnect jitter differ from bot to bot but follow from the seed.
         let mut rng = Rng::new(config.seed ^ (u64::from(config.index) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let mover = Mover::new(config.movement, rng.next_u64());
+        let position = mover.pose().position;
         let nodes = config
             .nodes
             .iter()
@@ -267,21 +308,28 @@ impl Bot {
             })
             .collect();
 
-        let shared = Arc::new(Mutex::new(Shared::default()));
+        let shared = Arc::new(Shared::default());
         let (commands, inbox) = mpsc::unbounded_channel();
+        // The nodes the bot is given are taken to be the world's whole list.
+        let mut client = Client::new(config.client, identity);
+        client.set_world(config.nodes.iter().map(|node| node.id).collect());
         let driver = Driver {
-            client: Client::new(config.client, identity),
+            client,
+            host: config.hosting.map(|plan| Host { plan, state: HostState::Packed { until: Instant::now() } }),
             clock,
             links: PeerLinks::new(links, keep_offers_for),
             nodes,
             mover,
+            position,
             rng,
             next_step: Instant::now(),
             moved_at: Instant::now(),
             joined: HashSet::new(),
             poses_from: HashMap::new(),
             stats: BotStats::default(),
-            peers_changed: true,
+            to_log: Vec::new(),
+            lists_changed: true,
+            bubbles_changed: false,
             shared: shared.clone(),
             config,
         };
@@ -357,14 +405,35 @@ struct Round {
     started_over: Option<PeerKey>,
 }
 
+/// A hosting bot's plan and where it has got to with it.
+struct Host {
+    plan: HostPlan,
+    state: HostState,
+}
+
+/// Where a hosting bot stands with its bubble.
+#[derive(Clone, Copy)]
+enum HostState {
+    /// It has none, and claims one at `until`.
+    Packed { until: Instant },
+    /// A claim is with the client and not answered.
+    Asking,
+    /// Its bubble is live, and is packed up at `until` if that is set.
+    Live { until: Option<Instant> },
+}
+
 /// Everything one bot's task owns.
 struct Driver {
     config: BotConfig,
     client: Client,
+    /// What the bot is doing about its bubble, if it hosts.
+    host: Option<Host>,
     clock: Clock,
     links: PeerLinks,
     nodes: Vec<NodeLink>,
     mover: Mover,
+    /// Where the avatar stands.
+    position: [f32; 3],
     rng: Rng,
     /// When the bot next moves if nothing wakes it sooner.
     next_step: Instant,
@@ -374,10 +443,17 @@ struct Driver {
     joined: HashSet<PeerKey>,
     /// Poses received from each joined peer since it joined.
     poses_from: HashMap<PeerKey, u64>,
+    /// The counters. Those that say "now" are worked out when the handle is shown them. See
+    /// [`Driver::publish`].
     stats: BotStats,
-    /// Whether the list of peers the handle shows is out of date.
-    peers_changed: bool,
-    shared: Arc<Mutex<Shared>>,
+    /// What happened since the handle was last shown anything, oldest first: the log entries it has not
+    /// been given yet.
+    to_log: Vec<LogEntry>,
+    /// Whether the peers, the visits and the visitors the handle lists may be out of date.
+    lists_changed: bool,
+    /// Whether the bubbles the handle lists are out of date.
+    bubbles_changed: bool,
+    shared: Arc<Shared>,
 }
 
 /// The shortest time worth moving the avatar for. Over less, the distance walked is too small for the
@@ -393,6 +469,7 @@ impl Driver {
             let now = self.clock.now_ms();
             self.connect_where_due();
             self.advance(now);
+            self.host(now);
             self.client.tick(now);
             self.act(Acting::Time);
             self.publish();
@@ -428,7 +505,34 @@ impl Driver {
                 wake = wake.min(until);
             }
         }
+        if let Some(Host { state: HostState::Packed { until } | HostState::Live { until: Some(until) }, .. }) =
+            self.host
+        {
+            wake = wake.min(until);
+        }
         wake
+    }
+
+    /// Does what a hosting bot's plan makes due: claims a box around where the bot stands, or
+    /// packs its bubble up.
+    fn host(&mut self, now_ms: u64) {
+        let Some(host) = &mut self.host else { return };
+        let now = Instant::now();
+        match host.state {
+            HostState::Packed { until } if now >= until => {
+                let plan = host.plan;
+                let mut pick = |[low, high]: [u16; 2]| self.rng.between(f32::from(low), f32::from(high) + 1.0) as u16;
+                let (size, height) = ([pick(plan.side), pick(plan.side)], pick(plan.height));
+                host.state = HostState::Asking;
+                self.client.claim(bounds_around(self.mover.at(), size, height), plan.max_visitors, now_ms);
+            }
+            HostState::Live { until: Some(until) } if now >= until => {
+                host.state = HostState::Packed { until: now + host.plan.packed_for };
+                // The client reports nothing about the bubble itself, only each visitor as having left.
+                self.client.release(now_ms);
+            }
+            HostState::Packed { .. } | HostState::Asking | HostState::Live { .. } => {}
+        }
     }
 
     /// Moves the avatar to where it has walked by now and hands the client its pose.
@@ -448,11 +552,13 @@ impl Driver {
         // A bot that fell far behind does not make up for the time it lost.
         let pose = self.mover.step(elapsed.min(MOVE_MAX).as_secs_f32());
         self.client.set_pose(pose, now_ms);
-        lock(&self.shared).position = pose.position;
-        // The list of peers the handle shows is only brought up to date once a step: it is costly to build.
+        self.position = pose.position;
+        // The client introduces peers, and asks to visit a bubble the avatar has come near, without
+        // reporting an event. So the lists the handle shows are also brought up to date once a step, and
+        // no more often than that: they are costly to build.
         if now >= self.next_step {
             self.next_step = now + self.config.pose_step;
-            self.peers_changed = true;
+            self.lists_changed = true;
         }
     }
 
@@ -627,11 +733,12 @@ impl Driver {
         self.stats.second_offers = self.links.bridged().second_offers;
     }
 
+    /// Counts an event of the client's and notes it for the log. The handle is shown it by
+    /// [`Driver::publish`], together with everything that changed with it.
     fn on_event(&mut self, event: ClientEvent, round: &mut Round) {
         let logged = match event {
             ClientEvent::NodeReady { node } => {
                 self.stats.node_sign_ins += 1;
-                self.stats.nodes_ready_now = self.ready_nodes();
                 if let Some(link) = self.nodes.get_mut(usize::from(node.0)) {
                     if link.was_ready {
                         self.stats.node_reconnects += 1;
@@ -648,7 +755,6 @@ impl Driver {
                 if let Some(link) = self.nodes.get_mut(usize::from(node.0)) {
                     link.lost = Some(reason);
                 }
-                self.stats.nodes_ready_now = self.ready_nodes();
                 BotEvent::NodeLost { node, reason }
             }
             ClientEvent::PeerJoined { peer, identity } => {
@@ -686,10 +792,51 @@ impl Driver {
                 }
                 BotEvent::PeerLeft { peer, cause }
             }
+            ClientEvent::BubbleSeen { .. } | ClientEvent::BubbleGone { .. } => {
+                // A bubble that goes takes with it a visit the client was waiting to ask for, and of
+                // that the client reports no event. So the visits are looked at again too.
+                self.bubbles_changed = true;
+                self.lists_changed = true;
+                return;
+            }
+            ClientEvent::BubbleLive { bounds } => {
+                self.stats.claims_granted += 1;
+                if let Some(host) = &mut self.host {
+                    // Give or take a quarter, so a swarm does not pack up in step.
+                    let keep = host.plan.keep_for.map(|keep| keep.mul_f32(self.rng.between(0.75, 1.25)));
+                    host.state = HostState::Live { until: keep.map(|keep| Instant::now() + keep) };
+                }
+                BotEvent::BubbleLive { bounds }
+            }
+            ClientEvent::BubbleRefused { bounds, reason } => {
+                self.stats.claims_refused += 1;
+                // The bot only ever claims while it holds nothing, so nothing is left to it now.
+                if let Some(host) = &mut self.host {
+                    host.state = HostState::Packed { until: Instant::now() + host.plan.packed_for };
+                }
+                BotEvent::BubbleRefused { bounds, reason }
+            }
+            ClientEvent::BubbleSuspended => {
+                // The client claims again by itself once the node is back.
+                if let Some(host) = &mut self.host {
+                    host.state = HostState::Asking;
+                }
+                BotEvent::BubbleSuspended
+            }
+            ClientEvent::VisitStarted { host } => {
+                self.stats.visits_started += 1;
+                BotEvent::VisitStarted { host }
+            }
+            ClientEvent::VisitRefused { host, reason } => {
+                self.stats.visits_refused += 1;
+                BotEvent::VisitRefused { host, reason }
+            }
+            ClientEvent::VisitOver { host } => BotEvent::VisitOver { host },
+            ClientEvent::VisitorJoined { peer } => BotEvent::VisitorJoined { peer },
+            ClientEvent::VisitorLeft { peer } => BotEvent::VisitorLeft { peer },
         };
-        self.stats.joined_now = self.joined.len() as u64;
-        self.peers_changed = true;
-        lock(&self.shared).record(logged);
+        self.lists_changed = true;
+        self.to_log.push(LogEntry { at: std::time::Instant::now(), event: logged });
     }
 
     /// How many node slots are signed in, by the client's own account.
@@ -697,40 +844,61 @@ impl Driver {
         (0..self.nodes.len()).filter(|&index| self.client.session_params(slot(index)).is_some()).count() as u64
     }
 
-    /// Shows the handle the bot's counters, and its peers if they may have changed.
+    /// Shows the handle the bot as it is now, by the client's own account: its counters, where it stands,
+    /// what it hosts, what happened to it, and those of its lists that may have changed.
+    ///
+    /// Nothing else writes what the handle reads, and this hands all of it over as one [`Pass`], at the end
+    /// of each pass of the loop. So a list, the counters that go with it and the log entry that tells of
+    /// the change appear together: whoever waits for one and then reads another finds that they agree. The
+    /// counters that say "now" are worked out here from what they count, so that none can drift from it.
     fn publish(&mut self) {
-        let peers = self.peers_changed.then(|| {
-            self.client
-                .peers()
-                .into_iter()
-                .map(|view| PeerInfo {
-                    poses_received: self.poses_from.get(&view.peer).copied().unwrap_or(0),
-                    peer: view.peer,
-                    identity: view.identity,
-                    joined: view.joined,
-                    receive: view.receive,
-                    send: view.send,
-                    pose: view.pose,
-                })
-                .collect::<Vec<_>>()
+        let hosting = self.client.hosting().filter(|hosting| hosting.live).map(|hosting| hosting.bounds);
+        self.stats.nodes_ready_now = self.ready_nodes();
+        self.stats.joined_now = self.joined.len() as u64;
+        self.stats.hosting_now = u64::from(hosting.is_some());
+        let lists = self.lists_changed.then(|| {
+            let peers = self.client.peers().into_iter().map(|view| PeerInfo {
+                poses_received: self.poses_from.get(&view.peer).copied().unwrap_or(0),
+                peer: view.peer,
+                identity: view.identity,
+                joined: view.joined,
+                receive: view.receive,
+                send: view.send,
+                pose: view.pose,
+            });
+            (peers.collect::<Vec<_>>(), self.client.visits(), self.client.visitors())
         });
-        if let Some(peers) = &peers {
+        if let Some((peers, visits, visitors)) = &lists {
+            self.lists_changed = false;
             self.stats.introduced_now = peers.len() as u64;
-            self.peers_changed = false;
+            (self.stats.visiting_now, self.stats.visits_waiting_now) = (0, 0);
+            for visit in visits {
+                match visit.status {
+                    VisitStatus::Visiting => self.stats.visiting_now += 1,
+                    VisitStatus::Waiting => self.stats.visits_waiting_now += 1,
+                    // A visit that was refused is counted when it is, in `visits_refused`.
+                    VisitStatus::Asking | VisitStatus::Refused(_) => {}
+                }
+            }
+            self.stats.visitors_now = visitors.len() as u64;
         }
-        let mut shared = lock(&self.shared);
-        shared.stats = self.stats;
-        if let Some(peers) = peers {
-            shared.peers = peers;
+        let bubbles = self.bubbles_changed.then(|| self.client.bubbles());
+        if let Some(bubbles) = &bubbles {
+            self.bubbles_changed = false;
+            self.stats.bubbles_seen_now = bubbles.len() as u64;
         }
+
+        let log = std::mem::take(&mut self.to_log);
+        self.shared.show(Pass { stats: self.stats, position: self.position, hosting, lists, bubbles, log });
     }
 
     /// Leaves in an orderly way: Bye to every node, every link closed, and both flushed.
     async fn leave(mut self) {
         self.client.leave(self.clock.now_ms());
         self.act(Acting::Leave);
-        self.stats.nodes_ready_now = 0;
-        self.peers_changed = true;
+        // The client reports no event for its own bubble, nor for a visit it was only asking for, as it
+        // leaves. The handle is shown that they are gone all the same.
+        self.lists_changed = true;
         self.publish();
 
         // Each connection is closed after its Bye is written. A node that does not take it gets a
@@ -758,8 +926,10 @@ impl Driver {
     }
 
     /// Disappears without a word. See [`Vanish`].
+    ///
+    /// Nothing more is shown to the handle: the call that asks for this gives the handle up.
     fn vanish(self, how: Vanish) {
-        let Driver { links, nodes, shared, mut stats, .. } = self;
+        let Driver { links, nodes, .. } = self;
         // Dropping the links would say goodbye on each. Forgetting them keeps the socket open and
         // silent, which is what peers see of a machine that is gone.
         std::mem::forget(links);
@@ -776,12 +946,6 @@ impl Driver {
                 }
             }
         }
-        stats.nodes_ready_now = 0;
-        stats.joined_now = 0;
-        stats.introduced_now = 0;
-        let mut shared = lock(&shared);
-        shared.stats = stats;
-        shared.peers.clear();
     }
 }
 
@@ -827,20 +991,42 @@ fn peer_key(bytes: mv_rtc::PeerKey) -> PeerKey {
     DevicePublicKey(Bytes32(bytes))
 }
 
-/// Locks, whether or not another thread panicked while holding the lock: what is shared is plain
-/// counters, good enough to read either way.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Reads 64 hex digits as 32 bytes.
+/// Reads 64 hex digits as 32 bytes. Digits only: `u8::from_str_radix` alone would also take a sign, and
+/// so read as a name what is not one.
 pub fn parse_hex32(text: &str) -> Option<[u8; 32]> {
     let mut bytes = [0u8; 32];
-    if text.len() != 64 || !text.is_ascii() {
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     for (index, byte) in bytes.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
     }
     Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_is_read_from_its_name_in_hex_and_its_address() {
+        let name: [u8; 32] = std::array::from_fn(|index| index as u8 * 7);
+        let hex: String = name.iter().map(|byte| format!("{byte:02x}")).collect();
+        let node = NodeAddr::parse(&format!("{hex}@ws://127.0.0.1:7700")).unwrap();
+        assert_eq!(node, NodeAddr { id: NodeId(Bytes32(name)), url: "ws://127.0.0.1:7700".into() });
+        assert_eq!(parse_hex32(&hex), Some(name));
+
+        assert!(NodeAddr::parse(&hex).is_err(), "no address");
+        assert!(NodeAddr::parse(&format!("{hex}@http://127.0.0.1:7700")).is_err(), "not a WebSocket address");
+    }
+
+    #[test]
+    fn a_node_name_that_is_not_64_hex_digits_is_refused() {
+        // A sign is not a digit, though Rust reads "+f" as a number: taken, it would name another node.
+        for bad in ["abc".to_owned(), "g".repeat(64), "é".repeat(32), "+f".repeat(32), "-1".repeat(32)] {
+            assert_eq!(parse_hex32(&bad), None, "{bad}");
+            let error = NodeAddr::parse(&format!("{bad}@ws://127.0.0.1:7700")).expect_err(&bad);
+            assert_eq!(error, "a node's name is 64 hex digits");
+        }
+    }
 }

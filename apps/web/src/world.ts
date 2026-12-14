@@ -5,7 +5,7 @@ import * as THREE from 'three';
 /** How far the ground is drawn, in metres. */
 const GROUND_SIZE = 4000;
 
-/** The side of an interest cell in metres (`mv_interest::InterestConfig::cell_size`). */
+/** The side of a cell of the world's grid in metres (`mv_proto::CELL_SIZE_M`). A bubble lies inside one cell. */
 export const CELL_SIZE = 64;
 
 export interface World {
@@ -56,7 +56,7 @@ export function createWorld(): World {
   };
 }
 
-/** A flat plane with three weights of line: every metre, every 8 m, and every interest cell. */
+/** A flat plane with three weights of line: every metre, every 8 m, and every cell of the world's grid. */
 function createGround(): THREE.Mesh {
   const material = new THREE.ShaderMaterial({
     uniforms: { cell: { value: CELL_SIZE }, fade: { value: 420 } },

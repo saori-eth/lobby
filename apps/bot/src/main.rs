@@ -3,7 +3,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use mv_bot::{BotConfig, BotStats, Movement, NodeAddr, Summary, Swarm};
+use mv_bot::{BotConfig, BotStats, HostPlan, Movement, NodeAddr, Summary, Swarm};
 
 const USAGE: &str = "\
 mv-bot: headless metaverse clients
@@ -11,11 +11,14 @@ mv-bot: headless metaverse clients
 USAGE:
     mv-bot --node <id>@<url> [--node ...] [--count <n>] [--seed <n>] [--area <metres>] [--center <x,z>]
            [--speed <m/s>] [--seconds <n>] [--stats <seconds>] [--expect-joined <n>]
+           [--host <n>] [--bubble-seconds <n>] [--max-visitors <n>]
            [--rtc-bind <addr:port>] [--rtc-advertise <addr>]
 
 OPTIONS:
     --node <id>@<url>        A node to connect to: its 64 hex digit name, an @, and ws://host:port.
-                             Repeat it to connect every bot to several nodes.
+                             Repeat it to connect every bot to several nodes. Give every node of the
+                             world: the list decides which node a bot claims its bubble at, and whose
+                             word about a bubble it takes.
     --count <n>              How many bots to run [default: 1]
     --seed <n>               Decides every bot's identity and path, so a run can be repeated [default: 1]
     --area <metres>          The bots walk inside a square with sides this long [default: 50]
@@ -24,11 +27,18 @@ OPTIONS:
     --seconds <n>            Leave and exit after this long; 0 runs until Ctrl-C [default: 0]
     --stats <seconds>        Print a line of counters this often; 0 turns it off [default: 5]
     --expect-joined <n>      Exit with status 1 unless every bot has at least this many peers joined at the end
+    --host <n>               The first n bots each host a bubble: a box claimed around where the bot
+                             stands [default: 0]
+    --bubble-seconds <n>     A hosting bot packs its bubble up after about this long and places it again
+                             where it has walked to; 0 keeps it for good [default: 0]
+    --max-visitors <n>       The most visitors a hosting bot says it will serve; the node admits no
+                             more to its bubble [default: 16]
     --rtc-bind <addr:port>   Where each bot binds the UDP socket for its peer links; port 0 gives each
                              bot a port of its own [default: 127.0.0.1:0]
     --rtc-advertise <addr>   The address peers are told to send to, if it is not the bound one
 ";
 
+#[derive(Debug)]
 struct Args {
     nodes: Vec<NodeAddr>,
     count: u32,
@@ -39,11 +49,15 @@ struct Args {
     seconds: u64,
     stats: u64,
     expect_joined: Option<u64>,
+    host: u32,
+    bubble_seconds: u64,
+    max_visitors: u16,
     rtc_bind: SocketAddr,
     rtc_advertise: Option<IpAddr>,
 }
 
-fn parse_args() -> Result<Args, String> {
+/// Reads the command line, given without the program's name. An empty error asks for the usage alone.
+fn parse_args(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut args = Args {
         nodes: Vec::new(),
         count: 1,
@@ -54,10 +68,13 @@ fn parse_args() -> Result<Args, String> {
         seconds: 0,
         stats: 5,
         expect_joined: None,
+        host: 0,
+        bubble_seconds: 0,
+        max_visitors: HostPlan::default().max_visitors,
         rtc_bind: "127.0.0.1:0".parse().unwrap(),
         rtc_advertise: None,
     };
-    let mut words = std::env::args().skip(1);
+    let mut words = words.into_iter();
     while let Some(flag) = words.next() {
         let mut value = || words.next().ok_or_else(|| format!("{flag} needs a value"));
         match flag.as_str() {
@@ -70,6 +87,9 @@ fn parse_args() -> Result<Args, String> {
             "--seconds" => args.seconds = value()?.parse().map_err(|e| format!("--seconds: {e}"))?,
             "--stats" => args.stats = value()?.parse().map_err(|e| format!("--stats: {e}"))?,
             "--expect-joined" => args.expect_joined = Some(value()?.parse().map_err(|e| format!("{flag}: {e}"))?),
+            "--host" => args.host = value()?.parse().map_err(|e| format!("--host: {e}"))?,
+            "--bubble-seconds" => args.bubble_seconds = value()?.parse().map_err(|e| format!("{flag}: {e}"))?,
+            "--max-visitors" => args.max_visitors = value()?.parse().map_err(|e| format!("{flag}: {e}"))?,
             "--rtc-bind" => args.rtc_bind = value()?.parse().map_err(|e| format!("--rtc-bind: {e}"))?,
             "--rtc-advertise" => args.rtc_advertise = Some(value()?.parse().map_err(|e| format!("{flag}: {e}"))?),
             "-h" | "--help" => return Err(String::new()),
@@ -98,7 +118,7 @@ fn parse_point(text: &str) -> Option<[f32; 2]> {
 }
 
 fn main() {
-    let args = match parse_args() {
+    let args = match parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(message) => {
             if !message.is_empty() {
@@ -115,18 +135,27 @@ fn main() {
     std::process::exit(status);
 }
 
-async fn run(args: Args) -> i32 {
+/// The bots the command line asks for, in the order of their indexes. The first `--host` of them host.
+fn bot_configs(args: &Args) -> Vec<BotConfig> {
     let movement = Movement::RandomWalk { center: args.center, size: args.area, speed: args.speed };
     let configs = (0..args.count).map(|index| {
         let mut config = BotConfig::new(args.nodes.clone(), args.seed, index);
         config.movement = movement;
+        if index < args.host {
+            let keep_for = (args.bubble_seconds > 0).then(|| Duration::from_secs(args.bubble_seconds));
+            config.hosting = Some(HostPlan { keep_for, max_visitors: args.max_visitors, ..HostPlan::default() });
+        }
         config.rtc_bind = args.rtc_bind;
         config.rtc_advertise = args.rtc_advertise;
         config
     });
+    configs.collect()
+}
+
+async fn run(args: Args) -> i32 {
     let started = Instant::now();
     let cpu_at_start = cpu_seconds();
-    let swarm = match Swarm::spawn(configs).await {
+    let swarm = match Swarm::spawn(bot_configs(&args)).await {
         Ok(swarm) => swarm,
         Err(error) => {
             eprintln!("error: cannot start the bots: {error}");
@@ -211,7 +240,8 @@ fn print_line(
     let cpu = cpu.map_or(String::new(), |(now, then)| format!(" | cpu {:.0}%", (now - then) / seconds * 100.0));
     println!(
         "{:>5.0}s | nodes ready {}/{} | introduced {} joined {} (per bot {}..{}) | poses/s out {:.0} in {:.0} | \
-         B/s per bot out: node {:.0} reliable {:.0} datagram {:.0} | links opened {} failed {} | reconnects {}{cpu}",
+         B/s per bot out: node {:.0} reliable {:.0} datagram {:.0} | links opened {} failed {} | reconnects {} | \
+         bubbles hosted {} seen {} refused {} | visits now {} waiting {} started {} refused {} | visitors {}{cpu}",
         elapsed.as_secs_f64(),
         total.nodes_ready_now,
         summary.bots * nodes,
@@ -227,6 +257,14 @@ fn print_line(
         total.link_opens,
         total.link_failures,
         total.node_reconnects,
+        total.hosting_now,
+        total.bubbles_seen_now,
+        total.claims_refused,
+        total.visiting_now,
+        total.visits_waiting_now,
+        total.visits_started,
+        total.visits_refused,
+        total.visitors_now,
     );
 }
 
@@ -282,4 +320,51 @@ async fn stop_signal() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The command line `mv-bot --node <a node> <rest>`, read.
+    fn parse(rest: &[&str]) -> Result<Args, String> {
+        let node = format!("{}@ws://127.0.0.1:7700", "ab".repeat(32));
+        parse_args(["--node", node.as_str()].iter().chain(rest).map(|word| word.to_string()))
+    }
+
+    #[test]
+    fn max_visitors_is_read_and_given_to_every_hosting_bot_and_to_no_other() {
+        let args = parse(&["--count", "3", "--host", "2", "--max-visitors", "2"]).unwrap();
+        assert_eq!(args.max_visitors, 2);
+        let caps: Vec<Option<u16>> =
+            bot_configs(&args).iter().map(|config| config.hosting.map(|plan| plan.max_visitors)).collect();
+        assert_eq!(caps, [Some(2), Some(2), None]);
+
+        // Nothing and the most the protocol can say are both caps a host may give.
+        assert_eq!(parse(&["--max-visitors", "0"]).unwrap().max_visitors, 0);
+        assert_eq!(parse(&["--max-visitors", "65535"]).unwrap().max_visitors, u16::MAX);
+    }
+
+    #[test]
+    fn without_max_visitors_a_hosting_bot_serves_the_sixteen_the_usage_promises() {
+        let args = parse(&["--host", "1"]).unwrap();
+        assert_eq!(args.max_visitors, 16);
+        assert_eq!(bot_configs(&args)[0].hosting.map(|plan| plan.max_visitors), Some(16));
+        assert!(USAGE.contains("more to its bubble [default: 16]"), "the usage states another default");
+    }
+
+    #[test]
+    fn a_max_visitors_that_is_not_a_count_a_host_can_claim_is_refused_by_name() {
+        for bad in ["many", "-1", "2.5", "65536", ""] {
+            let error = parse(&["--max-visitors", bad]).expect_err(bad);
+            assert!(error.starts_with("--max-visitors: "), "{bad:?} gave {error:?}");
+        }
+        assert_eq!(parse(&["--max-visitors"]).unwrap_err(), "--max-visitors needs a value");
+    }
+
+    #[test]
+    fn a_command_line_without_a_node_or_with_an_unknown_word_is_refused() {
+        assert_eq!(parse_args(Vec::new()).unwrap_err(), "at least one --node is needed");
+        assert_eq!(parse(&["--max-visitor", "2"]).unwrap_err(), "unknown argument --max-visitor");
+    }
 }

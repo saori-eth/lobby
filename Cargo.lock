@@ -936,6 +936,7 @@ dependencies = [
 name = "mv-proto"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "mv-identity",
  "postcard",
  "serde",

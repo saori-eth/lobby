@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { animations } from './avatar/animations';
 import { Avatar, type Drive, type Tracked } from './avatar/avatar';
 import { PoseInterpolation } from './pose-interpolation';
+import { identityTint } from './tint';
 
 const scratchPosition = new THREE.Vector3();
 const scratchRotation = new THREE.Quaternion();
@@ -34,8 +35,7 @@ class Person {
   private readonly drive: Drive = { position: this.position, head: this.head, left: null, right: null };
 
   constructor(peer: string, identity: string) {
-    const tint = new THREE.Color().setHSL((parseInt(identity.slice(0, 4), 16) || 0) / 65536, 1, 0.6).getHex();
-    this.avatar = new Avatar(tint, (parseInt(peer.slice(0, 6), 16) || 0) / 1000);
+    this.avatar = new Avatar(identityTint(identity), (parseInt(peer.slice(0, 6), 16) || 0) / 1000);
     this.avatar.object.name = `avatar ${peer}`;
   }
 

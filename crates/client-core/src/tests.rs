@@ -497,6 +497,38 @@ fn a_late_tick_sends_one_announce_and_counts_the_heartbeat_from_it() {
 }
 
 #[test]
+fn a_position_that_is_not_finite_is_announced_to_no_node() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for axis in 0..3 {
+            let mut nowhere = pose_at(1.0);
+            nowhere.position[axis] = bad;
+
+            // As the first pose: a node would throw the client out for it, so nothing is sent
+            // and nothing is due, as with no pose at all.
+            let mut client = client(1);
+            sign_in(&mut client, N0, T);
+            drain(&mut client);
+            client.set_pose(nowhere, T);
+            assert_eq!(drain(&mut client), vec![], "{bad} on axis {axis}");
+            assert_eq!(client.next_deadline_ms(), None);
+            client.tick(T + 10 * HEARTBEAT);
+            assert_eq!(drain(&mut client), vec![]);
+            // The next pose that is somewhere is announced at once.
+            client.set_pose(pose_at(3.0), T + 10 * HEARTBEAT + 1);
+            assert_eq!(announces(&drain(&mut client)), vec![(N0, [3.0, 0.0, 0.0])]);
+
+            // After a pose that was announced: neither the move nor the heartbeat is announced,
+            // and a new session is not opened with it.
+            client.set_pose(nowhere, T + 20 * HEARTBEAT);
+            client.tick(T + 30 * HEARTBEAT);
+            sign_in(&mut client, N1, T + 30 * HEARTBEAT);
+            assert_eq!(announces(&drain(&mut client)), vec![], "{bad} on axis {axis}");
+            assert_eq!(client.next_deadline_ms(), None);
+        }
+    }
+}
+
+#[test]
 fn each_node_is_announced_to_on_its_own_schedule() {
     let slow = SessionParams { announce_min_interval_ms: 500, announce_max_interval_ms: 5000, session_ttl_ms: 15_000 };
     let mut client = client(1);
@@ -604,6 +636,31 @@ fn peers_come_out_sorted_by_key_whatever_order_they_were_introduced_in() {
     let mut keys: Vec<PeerKey> = others.iter().map(|other| other.key.public()).collect();
     keys.sort();
     assert_eq!(client.peers().iter().map(|view| view.peer).collect::<Vec<_>>(), keys);
+}
+
+#[test]
+fn a_peer_introduced_with_both_flags_false_gets_a_link_and_the_slow_trickle() {
+    // This is how a node keeps a visitor and its host introduced when neither was selected for
+    // the other.
+    let mut client = client(1);
+    let peer = device(2);
+    let key = peer.key.public();
+    sign_in_with(&mut client, N0, QUIET, T);
+    drain(&mut client);
+    introduce(&mut client, N0, &peer, false, false, T);
+    assert_eq!(
+        drain(&mut client),
+        [ClientOutput::OpenLink { peer: key, initiator: is_initiator(&client.key(), &key) }]
+    );
+
+    join(&mut client, &peer, T);
+    client.set_pose(pose_at(0.0), T);
+    client.link_datagram(key, datagram(0, 1.0), T + 1);
+    drain(&mut client);
+    let view = &client.peers()[0];
+    assert_eq!((view.joined, view.receive, view.send), (true, false, false));
+    let times = pose_times(&mut client, T + 1, T + 3000);
+    assert_eq!(times.iter().map(|at| at - T).collect::<Vec<_>>(), vec![1000, 2000, 3000]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1585,7 +1642,8 @@ fn a_peer_that_goes_gone_while_waiting_to_retry_is_dropped_quietly() {
 
 #[test]
 fn zero_timeouts_in_the_config_cannot_cause_a_busy_loop() {
-    let config = ClientConfig { link_timeout_ms: 0, link_retry_ms: 0, announce_epsilon: 0.0 };
+    let config =
+        ClientConfig { link_timeout_ms: 0, link_retry_ms: 0, announce_epsilon: 0.0, ..ClientConfig::default() };
     let mut client = Client::new(config, device(1));
     sign_in(&mut client, N0, T);
     introduce(&mut client, N0, &device(2), true, true, T);
@@ -1702,6 +1760,2046 @@ fn a_signal_is_accepted_from_any_node_but_only_once() {
     deliver_signal(&mut client, N1, &peer, offer.clone(), T);
     deliver_signal(&mut client, N0, &peer, offer, T);
     assert_eq!(drain(&mut client), vec![ClientOutput::Signal { peer: peer.key.public(), payload: b"offer".to_vec() }]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bubbles
+// ---------------------------------------------------------------------------------------------
+
+fn bounds(min: [i32; 2], size: [u16; 2]) -> BubbleBounds {
+    BubbleBounds { min, size, height: 8 }
+}
+
+fn bubble(host: &DeviceIdentity, bounds: BubbleBounds) -> Bubble {
+    Bubble { host: host.key.public(), owner: host.id(), bounds, max_visitors: 16 }
+}
+
+fn list_bubbles(client: &mut Client, slot: NodeSlot, updates: Vec<Bubble>, gone: Vec<PeerKey>) {
+    list_bubbles_at(client, slot, updates, gone, T);
+}
+
+fn list_bubbles_at(client: &mut Client, slot: NodeSlot, updates: Vec<Bubble>, gone: Vec<PeerKey>, now: u64) {
+    client.node_received(slot, NodeToClient::Bubbles { updates, gone }, now);
+}
+
+fn seen(bubble: Bubble) -> ClientOutput {
+    event(ClientEvent::BubbleSeen { bubble })
+}
+
+fn bubble_gone(host: &DeviceIdentity) -> ClientOutput {
+    event(ClientEvent::BubbleGone { host: host.key.public() })
+}
+
+#[test]
+fn a_listed_bubble_is_reported_when_it_is_new_and_when_it_changes() {
+    let mut client = client(1);
+    let host = device(2);
+    sign_in(&mut client, N0, T);
+    drain(&mut client);
+
+    let first = bubble(&host, bounds([4, 4], [10, 10]));
+    let grown = bubble(&host, bounds([4, 4], [20, 10]));
+    list_bubbles(&mut client, N0, vec![first], vec![]);
+    assert_eq!(drain(&mut client), [seen(first)]);
+    list_bubbles(&mut client, N0, vec![first], vec![]);
+    assert_eq!(drain(&mut client), [], "told the same again");
+    list_bubbles(&mut client, N0, vec![grown], vec![]);
+    assert_eq!(drain(&mut client), [seen(grown)]);
+    assert_eq!(client.bubbles(), [grown]);
+
+    list_bubbles(&mut client, N0, vec![], vec![host.key.public(), device(3).key.public()]);
+    assert_eq!(drain(&mut client), [bubble_gone(&host)], "a host never seen is not reported gone");
+    assert_eq!(client.bubbles(), []);
+}
+
+#[test]
+fn a_bubble_named_in_both_lists_of_one_message_ends_up_gone() {
+    let mut client = client(1);
+    let host = device(2);
+    sign_in(&mut client, N0, T);
+    drain(&mut client);
+    let b = bubble(&host, bounds([4, 4], [10, 10]));
+    list_bubbles(&mut client, N0, vec![b], vec![host.key.public()]);
+    assert_eq!(drain(&mut client), []);
+    assert_eq!(client.bubbles(), []);
+}
+
+#[test]
+fn bubbles_a_node_should_not_have_listed_are_ignored() {
+    let mut client = client(1);
+    sign_in(&mut client, N0, T);
+    drain(&mut client);
+    let own = bubble(&device(1), bounds([4, 4], [10, 10]));
+    let across_an_edge = bubble(&device(2), bounds([60, 4], [10, 10]));
+    list_bubbles(&mut client, N0, vec![own, across_an_edge], vec![]);
+    assert_eq!(drain(&mut client), []);
+    assert_eq!(client.bubbles(), []);
+}
+
+#[test]
+fn a_bubble_is_gone_when_the_last_node_that_lists_it_is_lost() {
+    let mut client = client(1);
+    let (near, far) = (device(2), device(3));
+    sign_in(&mut client, N0, T);
+    sign_in(&mut client, N1, T);
+    drain(&mut client);
+
+    let (of_near, of_far) = (bubble(&near, bounds([4, 4], [10, 10])), bubble(&far, bounds([70, 4], [10, 10])));
+    list_bubbles(&mut client, N0, vec![of_near, of_far], vec![]);
+    // The second node describes one of them differently: the lowest slot's word stands.
+    let other_word = Bubble { max_visitors: 99, ..of_near };
+    list_bubbles(&mut client, N1, vec![other_word], vec![]);
+    assert_eq!(drain(&mut client), [seen(of_near), seen(of_far)]);
+
+    client.node_disconnected(N0, T + 1);
+    let outputs = drain(&mut client);
+    assert!(outputs.contains(&seen(other_word)), "{outputs:?}");
+    assert!(outputs.contains(&bubble_gone(&far)), "{outputs:?}");
+    assert!(!outputs.contains(&bubble_gone(&near)), "{outputs:?}");
+    assert_eq!(client.bubbles(), [other_word]);
+
+    client.node_disconnected(N1, T + 2);
+    assert!(drain(&mut client).contains(&bubble_gone(&near)));
+    assert_eq!(client.bubbles(), []);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hosting
+// ---------------------------------------------------------------------------------------------
+
+/// The names the test nodes on slots 0 and 1 go by.
+fn world() -> Vec<NodeId> {
+    vec![challenge(N0).0, challenge(N1).0]
+}
+
+/// A box in a cell the node on `slot` arbitrates, out of the two test nodes. `nth` picks among
+/// such cells.
+fn bounds_owned_by(slot: NodeSlot, nth: usize) -> BubbleBounds {
+    let owned = |x: &i32| cell_owner(mv_proto::Cell { x: *x, z: 0 }, &world()) == Some(challenge(slot).0);
+    let x = (0..).filter(owned).nth(nth).expect("every node arbitrates some cell");
+    bounds([x * 64 + 4, 4], [10, 10])
+}
+
+/// A client that knows the world, signed in to the node on slot 0, with no outputs pending.
+fn host_client() -> Client {
+    let mut client = client(1);
+    client.set_world(world());
+    sign_in(&mut client, N0, T);
+    drain(&mut client);
+    client
+}
+
+fn claim_sent(slot: NodeSlot, bounds: BubbleBounds) -> ClientOutput {
+    ClientOutput::SendNode { node: slot, message: ClientToNode::Claim { bounds, max_visitors: 16 } }
+}
+
+fn release_sent(slot: NodeSlot) -> ClientOutput {
+    ClientOutput::SendNode { node: slot, message: ClientToNode::Release }
+}
+
+fn grant(client: &mut Client, slot: NodeSlot, bounds: BubbleBounds) {
+    client.node_received(slot, NodeToClient::Claimed { bounds }, T);
+}
+
+fn refuse(client: &mut Client, slot: NodeSlot, bounds: BubbleBounds) {
+    client.node_received(slot, NodeToClient::ClaimRefused { bounds, reason: ClaimRefusal::Taken }, T);
+}
+
+fn live(bounds: BubbleBounds) -> ClientOutput {
+    event(ClientEvent::BubbleLive { bounds })
+}
+
+fn refused(bounds: BubbleBounds, reason: ClaimRefusal) -> ClientOutput {
+    event(ClientEvent::BubbleRefused { bounds, reason })
+}
+
+fn hosting(bounds: BubbleBounds, live: bool) -> Option<Hosting> {
+    Some(Hosting { bounds, max_visitors: 16, live })
+}
+
+#[test]
+fn a_claim_goes_to_the_node_that_arbitrates_the_cell_and_is_live_once_granted() {
+    let mut client = host_client();
+    sign_in(&mut client, N1, T);
+    drain(&mut client);
+
+    for slot in [N0, N1] {
+        let b = bounds_owned_by(slot, 0);
+        client.claim(b, 16, T);
+        let outputs = drain(&mut client);
+        assert_eq!(outputs.last(), Some(&claim_sent(slot, b)));
+        assert_eq!(client.hosting(), hosting(b, false));
+        grant(&mut client, slot, b);
+        assert_eq!(drain(&mut client), [live(b)]);
+        assert_eq!(client.hosting(), hosting(b, true));
+    }
+}
+
+#[test]
+fn a_claim_made_while_the_node_is_away_is_sent_when_it_is_signed_in() {
+    let mut client = client(1);
+    client.set_world(world());
+    let b = bounds_owned_by(N0, 0);
+    client.claim(b, 16, T);
+    assert_eq!(drain(&mut client), []);
+    assert_eq!(client.hosting(), hosting(b, false));
+
+    // Signing in to a node that does not arbitrate the cell sends nothing.
+    sign_in(&mut client, N1, T);
+    assert!(
+        !drain(&mut client)
+            .iter()
+            .any(|output| matches!(output, ClientOutput::SendNode { message: ClientToNode::Claim { .. }, .. }))
+    );
+
+    sign_in(&mut client, N0, T);
+    assert_eq!(drain(&mut client).last(), Some(&claim_sent(N0, b)));
+}
+
+#[test]
+fn bounds_no_node_could_grant_are_refused_without_asking() {
+    let mut client = host_client();
+    let bad = bounds([60, 4], [10, 10]);
+    client.claim(bad, 16, T);
+    assert_eq!(drain(&mut client), [refused(bad, ClaimRefusal::OutOfBounds)]);
+    assert_eq!(client.hosting(), None);
+
+    // Without the world's list nobody can say which node to ask.
+    let mut lost = self::client(1);
+    sign_in(&mut lost, N0, T);
+    drain(&mut lost);
+    let b = bounds([4, 4], [10, 10]);
+    lost.claim(b, 16, T);
+    assert_eq!(drain(&mut lost), [refused(b, ClaimRefusal::NotOwner)]);
+    assert_eq!(lost.hosting(), None);
+}
+
+#[test]
+fn a_refused_claim_leaves_nothing_and_is_not_asked_again() {
+    let mut client = host_client();
+    let b = bounds_owned_by(N0, 0);
+    client.claim(b, 16, T);
+    drain(&mut client);
+    refuse(&mut client, N0, b);
+    assert_eq!(drain(&mut client), [refused(b, ClaimRefusal::Taken)]);
+    assert_eq!(client.hosting(), None);
+
+    client.node_disconnected(N0, T + 1);
+    sign_in(&mut client, N0, T + 2);
+    assert!(!drain(&mut client).contains(&claim_sent(N0, b)));
+}
+
+#[test]
+fn a_refused_change_leaves_the_bubble_as_it_was() {
+    let mut client = host_client();
+    let (held, wider) = (bounds_owned_by(N0, 0), BubbleBounds { size: [30, 10], ..bounds_owned_by(N0, 0) });
+    client.claim(held, 16, T);
+    grant(&mut client, N0, held);
+    drain(&mut client);
+
+    client.claim(wider, 16, T);
+    assert_eq!(drain(&mut client), [claim_sent(N0, wider)]);
+    assert_eq!(client.hosting(), hosting(wider, false));
+    refuse(&mut client, N0, wider);
+    assert_eq!(drain(&mut client), [refused(wider, ClaimRefusal::Taken)]);
+    assert_eq!(client.hosting(), hosting(held, true));
+}
+
+#[test]
+fn only_the_answer_to_the_newest_claim_is_reported() {
+    let mut client = host_client();
+    let first = bounds_owned_by(N0, 0);
+    let second = BubbleBounds { size: [20, 10], ..first };
+    let third = BubbleBounds { size: [30, 10], ..first };
+    client.claim(first, 16, T);
+    client.claim(second, 16, T);
+    client.claim(third, 16, T);
+    assert_eq!(drain(&mut client), [claim_sent(N0, first), claim_sent(N0, second), claim_sent(N0, third)]);
+
+    grant(&mut client, N0, first);
+    grant(&mut client, N0, second);
+    assert_eq!(drain(&mut client), []);
+    assert_eq!(client.hosting(), hosting(third, false));
+    // The newest is refused: what the node still holds is the second.
+    refuse(&mut client, N0, third);
+    assert_eq!(drain(&mut client), [refused(third, ClaimRefusal::Taken)]);
+    assert_eq!(client.hosting(), hosting(second, true));
+}
+
+#[test]
+fn a_claim_the_node_holds_or_is_deciding_is_not_sent_again() {
+    let mut client = host_client();
+    let b = bounds_owned_by(N0, 0);
+    client.claim(b, 16, T);
+    client.claim(b, 16, T);
+    assert_eq!(drain(&mut client), [claim_sent(N0, b)]);
+    grant(&mut client, N0, b);
+    client.claim(b, 16, T);
+    assert_eq!(drain(&mut client), [live(b)]);
+
+    // A new visitor cap is a new claim.
+    client.claim(b, 4, T);
+    let again = ClientToNode::Claim { bounds: b, max_visitors: 4 };
+    assert_eq!(drain(&mut client), [ClientOutput::SendNode { node: N0, message: again }]);
+    grant(&mut client, N0, b);
+    assert_eq!(drain(&mut client), [live(b)]);
+    assert_eq!(client.hosting(), Some(Hosting { bounds: b, max_visitors: 4, live: true }));
+}
+
+#[test]
+fn a_release_gives_the_claim_up_and_late_answers_to_it_are_ignored() {
+    let mut client = host_client();
+    client.release(T);
+    assert_eq!(drain(&mut client), [], "nothing to release");
+
+    let b = bounds_owned_by(N0, 0);
+    client.claim(b, 16, T);
+    client.release(T);
+    assert_eq!(drain(&mut client), [claim_sent(N0, b), release_sent(N0)]);
+    assert_eq!(client.hosting(), None);
+    // The node granted the claim before it read the release.
+    grant(&mut client, N0, b);
+    assert_eq!(drain(&mut client), []);
+    assert_eq!(client.hosting(), None);
+
+    // Claiming the same box again is a fresh claim.
+    client.claim(b, 16, T);
+    assert_eq!(drain(&mut client), [claim_sent(N0, b)]);
+    grant(&mut client, N0, b);
+    assert_eq!(drain(&mut client), [live(b)]);
+    client.release(T);
+    assert_eq!(drain(&mut client), [release_sent(N0)]);
+}
+
+#[test]
+fn a_release_before_the_claim_was_ever_sent_sends_nothing() {
+    let mut client = client(1);
+    client.set_world(world());
+    client.claim(bounds_owned_by(N0, 0), 16, T);
+    client.release(T);
+    sign_in(&mut client, N0, T);
+    assert!(!drain(&mut client).iter().any(|output| {
+        matches!(output, ClientOutput::SendNode { message: ClientToNode::Claim { .. } | ClientToNode::Release, .. })
+    }));
+}
+
+#[test]
+fn losing_the_node_suspends_a_live_bubble_and_signing_in_again_claims_it_again() {
+    let mut client = host_client();
+    let b = bounds_owned_by(N0, 0);
+    client.claim(b, 16, T);
+    grant(&mut client, N0, b);
+    drain(&mut client);
+
+    client.node_disconnected(N0, T + 1);
+    assert!(drain(&mut client).contains(&event(ClientEvent::BubbleSuspended)));
+    assert_eq!(client.hosting(), hosting(b, false));
+
+    sign_in(&mut client, N0, T + 2);
+    assert_eq!(drain(&mut client).last(), Some(&claim_sent(N0, b)));
+    // Somebody took the ground meanwhile.
+    refuse(&mut client, N0, b);
+    assert_eq!(drain(&mut client), [refused(b, ClaimRefusal::Taken)]);
+    assert_eq!(client.hosting(), None);
+}
+
+#[test]
+fn losing_the_node_before_it_answered_suspends_nothing_and_the_claim_is_made_again() {
+    let mut client = host_client();
+    let b = bounds_owned_by(N0, 0);
+    client.claim(b, 16, T);
+    drain(&mut client);
+    client.node_disconnected(N0, T + 1);
+    assert!(!drain(&mut client).contains(&event(ClientEvent::BubbleSuspended)));
+    sign_in(&mut client, N0, T + 2);
+    assert_eq!(drain(&mut client).last(), Some(&claim_sent(N0, b)));
+    grant(&mut client, N0, b);
+    assert_eq!(drain(&mut client), [live(b)]);
+}
+
+#[test]
+fn an_answer_to_a_claim_that_was_not_sent_is_a_protocol_error() {
+    let lost = [
+        event(ClientEvent::NodeLost { node: N0, reason: NodeLostReason::ProtocolError }),
+        ClientOutput::DisconnectNode { node: N0 },
+    ];
+    let b = bounds_owned_by(N0, 0);
+
+    let mut client = host_client();
+    grant(&mut client, N0, b);
+    assert_eq!(drain(&mut client), lost);
+
+    // An answer for other bounds than the oldest claim asked is one too.
+    let mut client = host_client();
+    client.claim(b, 16, T);
+    drain(&mut client);
+    refuse(&mut client, N0, BubbleBounds { height: 9, ..b });
+    assert_eq!(drain(&mut client), lost);
+}
+
+#[test]
+fn moving_to_a_cell_another_node_arbitrates_releases_the_old_claim_first() {
+    let mut client = host_client();
+    sign_in(&mut client, N1, T);
+    let (old, new) = (bounds_owned_by(N0, 0), bounds_owned_by(N1, 0));
+    client.claim(old, 16, T);
+    grant(&mut client, N0, old);
+    drain(&mut client);
+
+    client.claim(new, 16, T);
+    assert_eq!(drain(&mut client), [release_sent(N0), claim_sent(N1, new)]);
+    assert_eq!(client.hosting(), hosting(new, false));
+    refuse(&mut client, N1, new);
+    assert_eq!(drain(&mut client), [refused(new, ClaimRefusal::Taken)]);
+    assert_eq!(client.hosting(), None, "the old claim was given up to make the new one");
+}
+
+#[test]
+fn moving_within_one_nodes_cells_is_one_claim() {
+    let mut client = host_client();
+    let (old, new) = (bounds_owned_by(N0, 0), bounds_owned_by(N0, 1));
+    client.claim(old, 16, T);
+    grant(&mut client, N0, old);
+    drain(&mut client);
+    client.claim(new, 16, T);
+    assert_eq!(drain(&mut client), [claim_sent(N0, new)]);
+    grant(&mut client, N0, new);
+    assert_eq!(drain(&mut client), [live(new)]);
+}
+
+#[test]
+fn bubble_news_before_welcome_is_a_protocol_error() {
+    let b = bounds([4, 4], [10, 10]);
+    let early = [
+        NodeToClient::Bubbles { updates: vec![], gone: vec![] },
+        NodeToClient::Claimed { bounds: b },
+        NodeToClient::ClaimRefused { bounds: b, reason: ClaimRefusal::Taken },
+    ];
+    for message in early {
+        let mut client = client(1);
+        client.node_connected(N0, challenge(N0).0, T);
+        client.node_received(N0, message, T);
+        assert_eq!(
+            drain(&mut client),
+            [
+                event(ClientEvent::NodeLost { node: N0, reason: NodeLostReason::ProtocolError }),
+                ClientOutput::DisconnectNode { node: N0 },
+            ]
+        );
+    }
+}
+
+#[test]
+fn leaving_reports_every_bubble_gone_and_keeps_what_the_client_wants_to_host() {
+    let mut client = host_client();
+    let host = device(2);
+    let (mine, theirs) = (bounds_owned_by(N0, 0), bubble(&host, bounds_owned_by(N0, 1)));
+    client.claim(mine, 16, T);
+    grant(&mut client, N0, mine);
+    list_bubbles(&mut client, N0, vec![theirs], vec![]);
+    drain(&mut client);
+
+    client.leave(T + 1);
+    let outputs = drain(&mut client);
+    assert!(outputs.contains(&bubble_gone(&host)), "{outputs:?}");
+    assert_eq!(client.bubbles(), []);
+    assert_eq!(client.hosting(), hosting(mine, false));
+
+    sign_in(&mut client, N0, T + 2);
+    assert_eq!(drain(&mut client).last(), Some(&claim_sent(N0, mine)));
+}
+
+#[test]
+fn losing_the_node_while_a_change_to_a_live_bubble_is_unanswered_suspends_the_bubble() {
+    let held = bounds_owned_by(N0, 0);
+    let wider = BubbleBounds { size: [30, 10], ..held };
+    // A change of the box, and a change of the visitor cap alone.
+    for (bounds, max_visitors) in [(wider, 16), (held, 4)] {
+        let mut client = host_client();
+        client.claim(held, 16, T);
+        grant(&mut client, N0, held);
+        client.claim(bounds, max_visitors, T);
+        drain(&mut client);
+        let changed = Some(Hosting { bounds, max_visitors, live: false });
+        assert_eq!(client.hosting(), changed);
+
+        // The node held the bubble as it was, and that is lost with the connection.
+        client.node_disconnected(N0, T + 1);
+        assert_eq!(
+            drain(&mut client),
+            [
+                event(ClientEvent::NodeLost { node: N0, reason: NodeLostReason::Disconnected }),
+                event(ClientEvent::BubbleSuspended),
+            ]
+        );
+        assert_eq!(client.hosting(), changed);
+
+        // What the client claims again is the change. Refused now, it leaves nothing: no node
+        // holds the bubble as it was any more.
+        sign_in(&mut client, N0, T + 2);
+        let again = ClientToNode::Claim { bounds, max_visitors };
+        assert_eq!(drain(&mut client).last(), Some(&ClientOutput::SendNode { node: N0, message: again }));
+        refuse(&mut client, N0, bounds);
+        assert_eq!(drain(&mut client), [refused(bounds, ClaimRefusal::Taken)]);
+        assert_eq!(client.hosting(), None);
+    }
+}
+
+#[test]
+fn losing_a_node_that_holds_no_claim_for_the_client_any_more_suspends_nothing() {
+    let suspended = event(ClientEvent::BubbleSuspended);
+    let (old, new) = (bounds_owned_by(N0, 0), bounds_owned_by(N1, 0));
+
+    // Released.
+    let mut client = host_client();
+    client.claim(old, 16, T);
+    grant(&mut client, N0, old);
+    client.release(T);
+    client.node_disconnected(N0, T + 1);
+    assert!(!drain(&mut client).contains(&suspended));
+
+    // Moved to a cell another node arbitrates, which releases what the first node held.
+    let mut client = host_client();
+    sign_in(&mut client, N1, T);
+    client.claim(old, 16, T);
+    grant(&mut client, N0, old);
+    client.claim(new, 16, T);
+    client.node_disconnected(N0, T + 1);
+    assert!(!drain(&mut client).contains(&suspended));
+    assert_eq!(client.hosting(), hosting(new, false));
+}
+
+#[test]
+fn a_claim_made_again_after_a_release_the_node_has_not_answered_yet_is_sent_again() {
+    let mut client = host_client();
+    let b = bounds_owned_by(N0, 0);
+    client.claim(b, 16, T);
+    client.release(T);
+    client.claim(b, 16, T);
+    assert_eq!(drain(&mut client), [claim_sent(N0, b), release_sent(N0), claim_sent(N0, b)]);
+
+    // The first answer is to the claim that was released, which the node has dropped again by
+    // now. The second is to the claim that stands.
+    grant(&mut client, N0, b);
+    assert_eq!(drain(&mut client), []);
+    assert_eq!(client.hosting(), hosting(b, false));
+    grant(&mut client, N0, b);
+    assert_eq!(drain(&mut client), [live(b)]);
+    assert_eq!(client.hosting(), hosting(b, true));
+}
+
+#[test]
+fn a_claim_made_while_the_node_is_still_signing_in_waits_for_its_welcome() {
+    let mut client = client(1);
+    client.set_world(world());
+    let b = bounds_owned_by(N0, 0);
+    let (node, nonce) = challenge(N0);
+    let claims = |outputs: Vec<ClientOutput>| -> Vec<ClientOutput> {
+        let is_claim = |output: &ClientOutput| {
+            matches!(output, ClientOutput::SendNode { message: ClientToNode::Claim { .. }, .. })
+        };
+        outputs.into_iter().filter(is_claim).collect()
+    };
+
+    client.node_connected(N0, node, T);
+    client.claim(b, 16, T);
+    assert_eq!(claims(drain(&mut client)), [], "connected, and not challenged yet");
+    client.node_received(N0, NodeToClient::Challenge { node, nonce }, T);
+    client.claim(b, 16, T);
+    assert_eq!(claims(drain(&mut client)), [], "auth is sent, and the node has not welcomed it yet");
+
+    client.node_received(N0, NodeToClient::Welcome(PARAMS), T);
+    assert_eq!(claims(drain(&mut client)), [claim_sent(N0, b)], "once, after the welcome");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Visiting
+// ---------------------------------------------------------------------------------------------
+
+/// A box whose nearest wall is 20 m along x from where these tests start: `standing_at(x)` is
+/// `20 - x` away from it, or inside.
+fn box_ahead() -> BubbleBounds {
+    bounds([20, 2], [10, 10])
+}
+
+/// A pose at `x`, level with the middle of `box_ahead`.
+fn standing_at(x: f32) -> Pose {
+    standing_on(x, 7.0)
+}
+
+/// A pose on the ground at `x` and `z`.
+fn standing_on(x: f32, z: f32) -> Pose {
+    Pose { position: [x, 0.0, z], ..pose_at(x) }
+}
+
+/// Session rules under which no announce falls due for a long time, so that the client's next
+/// deadline is about its visits. The heartbeat is 80 seconds.
+const QUIET: SessionParams =
+    SessionParams { announce_min_interval_ms: 100, announce_max_interval_ms: 100_000, session_ttl_ms: 300_000 };
+
+fn visit_sent(slot: NodeSlot, host: &DeviceIdentity) -> ClientOutput {
+    ClientOutput::SendNode { node: slot, message: ClientToNode::Visit { host: host.key.public() } }
+}
+
+fn leave_sent(slot: NodeSlot, host: &DeviceIdentity) -> ClientOutput {
+    ClientOutput::SendNode { node: slot, message: ClientToNode::Leave { host: host.key.public() } }
+}
+
+fn visit_started(host: &DeviceIdentity) -> ClientOutput {
+    event(ClientEvent::VisitStarted { host: host.key.public() })
+}
+
+fn visit_refused(host: &DeviceIdentity, reason: VisitRefusal) -> ClientOutput {
+    event(ClientEvent::VisitRefused { host: host.key.public(), reason })
+}
+
+fn visit_over(host: &DeviceIdentity) -> ClientOutput {
+    event(ClientEvent::VisitOver { host: host.key.public() })
+}
+
+fn admit(client: &mut Client, slot: NodeSlot, host: &DeviceIdentity, now: u64) {
+    client.node_received(slot, NodeToClient::Visiting { host: host.key.public() }, now);
+}
+
+fn turn_away(client: &mut Client, slot: NodeSlot, host: &DeviceIdentity, reason: VisitRefusal, now: u64) {
+    client.node_received(slot, NodeToClient::VisitRefused { host: host.key.public(), reason }, now);
+}
+
+fn end_visit(client: &mut Client, slot: NodeSlot, host: &DeviceIdentity, now: u64) {
+    client.node_received(slot, NodeToClient::VisitEnded { host: host.key.public() }, now);
+}
+
+/// What the client did about visits and visitors, leaving out announces, poses and the rest.
+fn about_visits(client: &mut Client) -> Vec<ClientOutput> {
+    let wanted = |output: &ClientOutput| {
+        matches!(
+            output,
+            ClientOutput::SendNode { message: ClientToNode::Visit { .. } | ClientToNode::Leave { .. }, .. }
+                | ClientOutput::Event(
+                    ClientEvent::VisitStarted { .. }
+                        | ClientEvent::VisitRefused { .. }
+                        | ClientEvent::VisitOver { .. }
+                        | ClientEvent::VisitorJoined { .. }
+                        | ClientEvent::VisitorLeft { .. }
+                )
+        )
+    };
+    drain(client).into_iter().filter(wanted).collect()
+}
+
+/// Moves the avatar to `x` and returns what the client did about visits.
+fn walk(client: &mut Client, x: f32, now: u64) -> Vec<ClientOutput> {
+    client.set_pose(standing_at(x), now);
+    about_visits(client)
+}
+
+fn status(client: &Client, host: &DeviceIdentity) -> Option<VisitStatus> {
+    client.visits().into_iter().find(|visit| visit.host == host.key.public()).map(|visit| visit.status)
+}
+
+/// Admits the client to every visit among `asked`, in the order it asked for them.
+fn admit_all(client: &mut Client, asked: &[ClientOutput], now: u64) {
+    for output in asked {
+        if let ClientOutput::SendNode { node, message: ClientToNode::Visit { host } } = output {
+            client.node_received(*node, NodeToClient::Visiting { host: *host }, now);
+        }
+    }
+}
+
+/// Checks that `outputs` are the `expected` ones in whatever order: where several hosts are
+/// served at once, they are served in the order of their keys.
+#[track_caller]
+fn assert_same(outputs: &[ClientOutput], expected: &[ClientOutput]) {
+    let all_there = expected.iter().all(|output| outputs.contains(output));
+    assert!(outputs.len() == expected.len() && all_there, "expected {expected:?} in any order, got {outputs:?}");
+}
+
+/// A client signed in to the node on slot 0, standing at the origin, told of `host`'s bubble in
+/// `box_ahead`, with no outputs pending.
+fn client_near_a_bubble(host: &DeviceIdentity) -> Client {
+    let mut client = client(1);
+    sign_in(&mut client, N0, T);
+    client.set_pose(standing_at(0.0), T);
+    list_bubbles(&mut client, N0, vec![bubble(host, box_ahead())], vec![]);
+    assert_eq!(about_visits(&mut client), []);
+    client
+}
+
+/// The same client, walked up to the bubble and admitted to it.
+fn client_on_a_visit(host: &DeviceIdentity) -> Client {
+    let mut client = client_near_a_bubble(host);
+    assert_eq!(walk(&mut client, 15.0, T), [visit_sent(N0, host)]);
+    admit(&mut client, N0, host, T);
+    assert_eq!(about_visits(&mut client), [visit_started(host)]);
+    client
+}
+
+#[test]
+fn the_client_asks_to_visit_a_bubble_it_comes_near_and_leaves_it_when_it_goes_away() {
+    let host = device(2);
+    let mut client = client_near_a_bubble(&host);
+
+    // Eight metres from the box is near enough, a little more is not.
+    assert_eq!(walk(&mut client, 11.9, T + 100), []);
+    assert_eq!(client.visits(), []);
+    assert_eq!(walk(&mut client, 12.0, T + 200), [visit_sent(N0, &host)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Asking));
+    assert_eq!(walk(&mut client, 13.0, T + 300), [], "asked once");
+
+    admit(&mut client, N0, &host, T + 400);
+    assert_eq!(about_visits(&mut client), [visit_started(&host)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Visiting));
+
+    // Inside, and back out to twelve metres: still visiting. A little further: gone.
+    assert_eq!(walk(&mut client, 25.0, T + 500), []);
+    assert_eq!(walk(&mut client, 8.0, T + 600), []);
+    assert_eq!(walk(&mut client, 7.9, T + 700), [leave_sent(N0, &host), visit_over(&host)]);
+    assert_eq!(client.visits(), []);
+
+    // Having left, it must come within eight metres again. (Long enough after it last asked: see
+    // the tests of that further down.)
+    assert_eq!(walk(&mut client, 10.0, T + 6_000), []);
+    assert_eq!(client.visits(), []);
+    assert_eq!(walk(&mut client, 12.5, T + 6_100), [visit_sent(N0, &host)]);
+}
+
+#[test]
+fn a_bubble_that_appears_where_the_avatar_stands_is_asked_for_at_once() {
+    let host = device(2);
+    let mut client = client(1);
+    sign_in(&mut client, N0, T);
+
+    // Without a pose the client is nowhere, and near nothing.
+    list_bubbles(&mut client, N0, vec![bubble(&host, box_ahead())], vec![]);
+    assert_eq!(about_visits(&mut client), []);
+    list_bubbles(&mut client, N0, vec![], vec![host.key.public()]);
+
+    assert_eq!(walk(&mut client, 25.0, T), []);
+    list_bubbles(&mut client, N0, vec![bubble(&host, box_ahead())], vec![]);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+}
+
+#[test]
+fn a_refused_visit_is_asked_for_again_at_the_retry_time_and_reported_when_the_reason_changes() {
+    let host = device(2);
+    let mut client = client_near_a_bubble(&host);
+    assert_eq!(walk(&mut client, 15.0, T), [visit_sent(N0, &host)]);
+
+    turn_away(&mut client, N0, &host, VisitRefusal::Full, T + 100);
+    assert_eq!(about_visits(&mut client), [visit_refused(&host, VisitRefusal::Full)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Refused(VisitRefusal::Full)));
+
+    // Nothing more until five seconds after the refusal, whatever the avatar does nearby.
+    assert_eq!(walk(&mut client, 16.0, T + 2_000), []);
+    client.tick(T + 5_099);
+    assert_eq!(about_visits(&mut client), []);
+    client.tick(T + 5_100);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Refused(VisitRefusal::Full)));
+
+    // The same refusal again is not news; another reason is.
+    turn_away(&mut client, N0, &host, VisitRefusal::Full, T + 5_200);
+    assert_eq!(about_visits(&mut client), []);
+    client.tick(T + 10_200);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    turn_away(&mut client, N0, &host, VisitRefusal::TooMany, T + 10_300);
+    assert_eq!(about_visits(&mut client), [visit_refused(&host, VisitRefusal::TooMany)]);
+
+    // And when there is room, the visit starts.
+    client.tick(T + 15_300);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    admit(&mut client, N0, &host, T + 15_400);
+    assert_eq!(about_visits(&mut client), [visit_started(&host)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Visiting));
+}
+
+#[test]
+fn the_retry_of_a_refused_visit_is_a_deadline() {
+    let host = device(2);
+    let mut client = client(1);
+    sign_in_with(&mut client, N0, QUIET, T);
+    client.set_pose(standing_at(15.0), T);
+    assert_eq!(client.next_deadline_ms(), Some(T + 80_000), "nothing but the heartbeat");
+    list_bubbles(&mut client, N0, vec![bubble(&host, box_ahead())], vec![]);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+
+    // The retry time counts from the refusal, not from the visit that was refused.
+    turn_away(&mut client, N0, &host, VisitRefusal::Full, T + 100);
+    assert_eq!(about_visits(&mut client), [visit_refused(&host, VisitRefusal::Full)]);
+    assert_eq!(client.next_deadline_ms(), Some(T + 5_100));
+    client.tick(T + 5_100);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    assert_eq!(client.next_deadline_ms(), Some(T + 10_100));
+}
+
+#[test]
+fn walking_away_from_a_refused_visit_ends_it_without_a_leave() {
+    let host = device(2);
+    let mut client = client_near_a_bubble(&host);
+    walk(&mut client, 15.0, T);
+    turn_away(&mut client, N0, &host, VisitRefusal::Full, T);
+    about_visits(&mut client);
+
+    assert_eq!(walk(&mut client, 0.0, T + 100), [visit_over(&host)]);
+    assert_eq!(client.visits(), []);
+    client.tick(T + 10_000);
+    assert_eq!(about_visits(&mut client), []);
+}
+
+#[test]
+fn a_visit_the_node_ends_is_over_and_asked_for_again_later() {
+    let host = device(2);
+    let mut client = client_on_a_visit(&host);
+
+    // Nothing is asked now: the client waits, and asks again by itself.
+    end_visit(&mut client, N0, &host, T + 100);
+    assert_eq!(about_visits(&mut client), [visit_over(&host)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+    end_visit(&mut client, N0, &host, T + 200);
+    assert_eq!(about_visits(&mut client), [], "told twice");
+
+    client.tick(T + 5_099);
+    assert_eq!(about_visits(&mut client), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+    client.tick(T + 5_100);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Asking), "a visit is on the wire");
+
+    // An end that matches no visit the client is on is ignored: here, one still being asked for,
+    // and one for a bubble it never went near.
+    end_visit(&mut client, N0, &host, T + 5_200);
+    end_visit(&mut client, N0, &device(3), T + 5_200);
+    assert_eq!(about_visits(&mut client), []);
+    admit(&mut client, N0, &host, T + 5_300);
+    assert_eq!(about_visits(&mut client), [visit_started(&host)]);
+}
+
+#[test]
+fn an_answer_to_a_visit_the_client_has_left_since_is_dropped() {
+    let host = device(2);
+    let mut client = client_near_a_bubble(&host);
+
+    // Near, away and near again before a slow node has answered anything.
+    assert_eq!(walk(&mut client, 15.0, T), [visit_sent(N0, &host)]);
+    assert_eq!(walk(&mut client, 0.0, T + 100), [leave_sent(N0, &host)], "it was told nothing, so nothing is over");
+    assert_eq!(walk(&mut client, 15.0, T + 5_000), [visit_sent(N0, &host)]);
+
+    // The first answer is for the visit it left; the node has ended that one by now.
+    admit(&mut client, N0, &host, T + 5_100);
+    assert_eq!(about_visits(&mut client), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Asking));
+    admit(&mut client, N0, &host, T + 5_200);
+    assert_eq!(about_visits(&mut client), [visit_started(&host)]);
+
+    // The same when it has gone for good.
+    let mut client = client_near_a_bubble(&host);
+    walk(&mut client, 15.0, T);
+    walk(&mut client, 0.0, T + 100);
+    turn_away(&mut client, N0, &host, VisitRefusal::Full, T + 200);
+    assert_eq!(about_visits(&mut client), []);
+    assert_eq!(client.visits(), []);
+}
+
+#[test]
+fn an_answer_to_a_visit_that_was_not_asked_for_is_a_protocol_error() {
+    let (host, other) = (device(2), device(3));
+    let lost = [
+        event(ClientEvent::NodeLost { node: N0, reason: NodeLostReason::ProtocolError }),
+        ClientOutput::DisconnectNode { node: N0 },
+    ];
+
+    // No visit was asked for at all.
+    let mut client = client_near_a_bubble(&host);
+    drain(&mut client);
+    admit(&mut client, N0, &host, T);
+    assert_eq!(drain(&mut client)[..2], lost);
+
+    // One was, and the answer names another host.
+    let mut client = client_near_a_bubble(&host);
+    walk(&mut client, 15.0, T);
+    turn_away(&mut client, N0, &other, VisitRefusal::Full, T);
+    assert_eq!(drain(&mut client)[..2], lost);
+
+    // Each visit is answered once.
+    let mut client = client_on_a_visit(&host);
+    admit(&mut client, N0, &host, T);
+    let outputs = drain(&mut client);
+    assert_eq!(outputs[..2], lost);
+    assert!(outputs.contains(&visit_over(&host)), "{outputs:?}");
+}
+
+#[test]
+fn near_more_bubbles_than_it_may_visit_the_client_visits_the_nearest() {
+    let hosts = [device(2), device(3), device(4)];
+    let mut client = Client::new(ClientConfig { max_visits: 2, ..ClientConfig::default() }, device(1));
+    sign_in(&mut client, N0, T);
+    client.set_pose(standing_at(0.0), T);
+    // Three boxes in a row along x: 2 to 6, 10 to 14 and 18 to 22. From the origin they are 2,
+    // 10 and 18 m away.
+    let boxes: Vec<Bubble> = (0..3).map(|n| bubble(&hosts[n], bounds([2 + 8 * n as i32, 5], [4, 4]))).collect();
+    list_bubbles(&mut client, N0, boxes, vec![]);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &hosts[0])]);
+    admit(&mut client, N0, &hosts[0], T);
+
+    // At x = 8 they are 2, 2 and 10 m away: the first two.
+    assert_eq!(walk(&mut client, 8.0, T + 100), [visit_started(&hosts[0]), visit_sent(N0, &hosts[1])]);
+    admit(&mut client, N0, &hosts[1], T + 100);
+    // At x = 13 they are 7, 0 and 5 m away. The third is nearer than the first, but not by the
+    // four metres a visit the client holds counts nearer than it is.
+    assert_eq!(walk(&mut client, 13.0, T + 200), [visit_started(&hosts[1])]);
+    // At x = 16 they are 10, 2 and 2 m away: the first is left for the third, although it is
+    // within reach.
+    assert_eq!(
+        walk(&mut client, 16.0, T + 300),
+        [leave_sent(N0, &hosts[0]), visit_over(&hosts[0]), visit_sent(N0, &hosts[2])]
+    );
+    assert_eq!(client.visits().len(), 2);
+
+    // A client set to visit nothing asks for nothing.
+    let mut loner = Client::new(ClientConfig { max_visits: 0, ..ClientConfig::default() }, device(1));
+    sign_in(&mut loner, N0, T);
+    loner.set_pose(standing_at(25.0), T);
+    list_bubbles(&mut loner, N0, vec![bubble(&hosts[0], box_ahead())], vec![]);
+    assert_eq!(about_visits(&mut loner), []);
+}
+
+#[test]
+fn a_bubble_that_is_gone_ends_the_visit_to_it() {
+    let host = device(2);
+    let mut client = client_on_a_visit(&host);
+    list_bubbles(&mut client, N0, vec![], vec![host.key.public()]);
+    assert_eq!(drain(&mut client), [bubble_gone(&host), leave_sent(N0, &host), visit_over(&host)]);
+    assert_eq!(client.visits(), []);
+
+    // The node's own word that the visit ended, which follows, changes nothing.
+    end_visit(&mut client, N0, &host, T);
+    assert_eq!(drain(&mut client), []);
+}
+
+#[test]
+fn a_visit_ends_with_the_node_it_was_asked_of_and_is_asked_of_another_that_lists_the_bubble() {
+    let host = device(2);
+    let mut client = client_on_a_visit(&host);
+    sign_in(&mut client, N1, T);
+    list_bubbles(&mut client, N1, vec![bubble(&host, box_ahead())], vec![]);
+    assert_eq!(about_visits(&mut client), [], "one visit, asked of the lowest slot");
+
+    // The other node is asked when the host may be asked again: five seconds after the client
+    // last asked for it.
+    client.node_disconnected(N0, T + 100);
+    assert_eq!(about_visits(&mut client), [visit_over(&host)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+    client.tick(T + 4_999);
+    assert_eq!(about_visits(&mut client), []);
+    client.tick(T + 5_000);
+    assert_eq!(about_visits(&mut client), [visit_sent(N1, &host)]);
+    admit(&mut client, N1, &host, T + 5_100);
+    assert_eq!(about_visits(&mut client), [visit_started(&host)]);
+
+    // With no other node to ask, the bubble is gone and so is the visit.
+    client.node_disconnected(N1, T + 5_200);
+    let outputs = drain(&mut client);
+    assert!(outputs.contains(&bubble_gone(&host)) && outputs.contains(&visit_over(&host)), "{outputs:?}");
+    assert_eq!(client.visits(), []);
+}
+
+#[test]
+fn a_host_learns_its_visitors_from_the_node_that_holds_its_claim() {
+    let mut client = host_client();
+    let (a, b) = (device(2).key.public(), device(3).key.public());
+    let joined = |peer| event(ClientEvent::VisitorJoined { peer });
+    let left = |peer| event(ClientEvent::VisitorLeft { peer });
+    let join = |client: &mut Client, peer| client.node_received(N0, NodeToClient::VisitorJoined { peer }, T);
+    let leave = |client: &mut Client, peer| client.node_received(N0, NodeToClient::VisitorLeft { peer }, T);
+
+    // Before the node holds a claim there is nothing to visit.
+    join(&mut client, a);
+    assert_eq!(drain(&mut client), []);
+
+    let mine = bounds_owned_by(N0, 0);
+    client.claim(mine, 16, T);
+    grant(&mut client, N0, mine);
+    drain(&mut client);
+    join(&mut client, b);
+    join(&mut client, a);
+    join(&mut client, a);
+    assert_eq!(drain(&mut client), [joined(b), joined(a)]);
+    let mut sorted = [a, b];
+    sorted.sort();
+    assert_eq!(client.visitors(), sorted);
+
+    leave(&mut client, b);
+    leave(&mut client, b);
+    assert_eq!(drain(&mut client), [left(b)]);
+
+    // Visitors stay through a change of the claim, and go with a release.
+    let grown = BubbleBounds { size: [12, 12], ..mine };
+    client.claim(grown, 16, T);
+    grant(&mut client, N0, grown);
+    assert_eq!(client.visitors(), [a]);
+    drain(&mut client);
+    client.release(T);
+    assert_eq!(drain(&mut client), [release_sent(N0), left(a)]);
+    assert_eq!(client.visitors(), []);
+
+    // A visitor the node admitted before it heard the release is not one.
+    join(&mut client, b);
+    assert_eq!(drain(&mut client), []);
+}
+
+#[test]
+fn a_hosts_visitors_are_gone_when_the_node_that_holds_its_claim_is_lost() {
+    let mut client = host_client();
+    let visitor = device(2).key.public();
+    let mine = bounds_owned_by(N0, 0);
+    client.claim(mine, 16, T);
+    grant(&mut client, N0, mine);
+    client.node_received(N0, NodeToClient::VisitorJoined { peer: visitor }, T);
+    drain(&mut client);
+
+    client.node_disconnected(N0, T + 1);
+    assert_eq!(
+        drain(&mut client),
+        [
+            event(ClientEvent::NodeLost { node: N0, reason: NodeLostReason::Disconnected }),
+            event(ClientEvent::VisitorLeft { peer: visitor }),
+            event(ClientEvent::BubbleSuspended),
+        ]
+    );
+    assert_eq!(client.visitors(), []);
+}
+
+#[test]
+fn leaving_reports_every_visit_over_and_every_visitor_left() {
+    let mut client = host_client();
+    let (host, visitor) = (device(2), device(3).key.public());
+    let (mine, theirs) = (bounds_owned_by(N0, 0), bounds_owned_by(N0, 1));
+    client.claim(mine, 16, T);
+    grant(&mut client, N0, mine);
+    client.node_received(N0, NodeToClient::VisitorJoined { peer: visitor }, T);
+    client.set_pose(standing_on(theirs.min[0] as f32 + 5.0, 9.0), T);
+    list_bubbles(&mut client, N0, vec![bubble(&host, theirs)], vec![]);
+    admit(&mut client, N0, &host, T);
+    drain(&mut client);
+
+    client.leave(T + 1);
+    let outputs = drain(&mut client);
+    assert!(outputs.contains(&visit_over(&host)), "{outputs:?}");
+    assert!(outputs.contains(&event(ClientEvent::VisitorLeft { peer: visitor })), "{outputs:?}");
+    assert_eq!((client.visits(), client.visitors()), (vec![], vec![]));
+
+    // Signed in again and told of the bubble again, it asks again: not at once, because it has
+    // not forgotten when it last asked this host.
+    sign_in(&mut client, N0, T + 2);
+    list_bubbles_at(&mut client, N0, vec![bubble(&host, theirs)], vec![], T + 3);
+    assert_eq!(about_visits(&mut client), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+    client.tick(T + 5_000);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+}
+
+#[test]
+fn visit_news_before_welcome_is_a_protocol_error() {
+    let peer = device(2).key.public();
+    let early = [
+        NodeToClient::Visiting { host: peer },
+        NodeToClient::VisitRefused { host: peer, reason: VisitRefusal::Full },
+        NodeToClient::VisitEnded { host: peer },
+        NodeToClient::VisitorJoined { peer },
+        NodeToClient::VisitorLeft { peer },
+    ];
+    for message in early {
+        let mut client = client(1);
+        client.node_connected(N0, challenge(N0).0, T);
+        client.node_received(N0, message, T);
+        assert_eq!(
+            drain(&mut client),
+            [
+                event(ClientEvent::NodeLost { node: N0, reason: NodeLostReason::ProtocolError }),
+                ClientOutput::DisconnectNode { node: N0 },
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_visit_that_is_asked_for_refused_or_waiting_is_kept_out_to_the_leave_distance_like_one_that_started() {
+    let host = device(2);
+
+    // Still being asked for: back out to twelve metres from the box and nothing changes.
+    let mut client = client_near_a_bubble(&host);
+    assert_eq!(walk(&mut client, 12.0, T), [visit_sent(N0, &host)]);
+    assert_eq!(walk(&mut client, 8.0, T + 100), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Asking));
+    assert_eq!(walk(&mut client, 7.9, T + 200), [leave_sent(N0, &host)]);
+
+    // Refused and waiting to ask again: the same, and the retry still comes.
+    let mut client = client_near_a_bubble(&host);
+    walk(&mut client, 12.0, T);
+    turn_away(&mut client, N0, &host, VisitRefusal::Full, T);
+    assert_eq!(about_visits(&mut client), [visit_refused(&host, VisitRefusal::Full)]);
+    assert_eq!(walk(&mut client, 8.0, T + 100), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Refused(VisitRefusal::Full)));
+    client.tick(T + 5_000);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+
+    // Waiting because it asked this host a moment ago: the same.
+    let mut client = client_near_a_bubble(&host);
+    walk(&mut client, 12.0, T);
+    walk(&mut client, 0.0, T + 100);
+    assert_eq!(walk(&mut client, 12.0, T + 200), []);
+    assert_eq!(walk(&mut client, 8.0, T + 300), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+    assert_eq!(walk(&mut client, 7.9, T + 400), []);
+    assert_eq!(client.visits(), []);
+}
+
+#[test]
+fn a_leave_distance_shorter_than_the_enter_distance_counts_as_the_enter_distance() {
+    let host = device(2);
+    let config = ClientConfig { visit_enter_m: 8.0, visit_leave_m: 3.0, ..ClientConfig::default() };
+    let mut client = Client::new(config, device(1));
+    sign_in(&mut client, N0, T);
+    client.set_pose(standing_at(0.0), T);
+    list_bubbles(&mut client, N0, vec![bubble(&host, box_ahead())], vec![]);
+
+    // Were the visit left at three metres, it would be left as soon as it is asked for at eight.
+    assert_eq!(walk(&mut client, 12.0, T), [visit_sent(N0, &host)]);
+    assert_eq!(walk(&mut client, 12.0, T + 100), []);
+    assert_eq!(walk(&mut client, 11.9, T + 200), [leave_sent(N0, &host)]);
+}
+
+#[test]
+fn a_client_set_to_visit_more_bubbles_than_a_node_allows_visits_no_more_than_that() {
+    use mv_proto::MAX_VISITS;
+    let mut client = Client::new(ClientConfig { max_visits: MAX_VISITS + 4, ..ClientConfig::default() }, device(1));
+    sign_in(&mut client, N0, T);
+    client.set_pose(standing_at(30.0), T);
+    // Two more bubbles than a node lets one peer visit, in two rows of small boxes either side of
+    // the avatar, every one of them less than five metres away.
+    let hosts: Vec<DeviceIdentity> = (2..).map(device).take(MAX_VISITS + 2).collect();
+    let boxes: Vec<Bubble> = hosts
+        .iter()
+        .enumerate()
+        .map(|(n, host)| {
+            let (column, row) = ((n % 5) as i32, (n / 5) as i32);
+            bubble(host, bounds([26 + 2 * column, 4 + 5 * row], [1, 1]))
+        })
+        .collect();
+    list_bubbles(&mut client, N0, boxes, vec![]);
+    let asked = about_visits(&mut client);
+    assert_eq!(asked.len(), MAX_VISITS, "{asked:?}");
+    assert_eq!(client.visits().len(), MAX_VISITS);
+}
+
+#[test]
+fn a_visit_is_asked_of_the_node_on_the_lowest_slot_that_lists_the_bubble() {
+    let host = device(2);
+    let mut client = client(1);
+    sign_in(&mut client, N0, T);
+    sign_in(&mut client, N1, T);
+    client.set_pose(standing_at(0.0), T);
+    // Both nodes list it before the avatar comes near, the higher slot first.
+    list_bubbles(&mut client, N1, vec![bubble(&host, box_ahead())], vec![]);
+    list_bubbles(&mut client, N0, vec![bubble(&host, box_ahead())], vec![]);
+    assert_eq!(about_visits(&mut client), []);
+
+    assert_eq!(walk(&mut client, 15.0, T + 100), [visit_sent(N0, &host)]);
+    admit(&mut client, N0, &host, T + 200);
+    assert_eq!(about_visits(&mut client), [visit_started(&host)]);
+}
+
+#[test]
+fn a_visit_that_started_after_a_refusal_no_longer_counts_as_refused_once_the_node_ends_it() {
+    let host = device(2);
+    let mut client = client_near_a_bubble(&host);
+    walk(&mut client, 15.0, T);
+    turn_away(&mut client, N0, &host, VisitRefusal::Full, T);
+    client.tick(T + 5_000);
+    admit(&mut client, N0, &host, T + 5_100);
+    assert_eq!(
+        about_visits(&mut client),
+        [visit_refused(&host, VisitRefusal::Full), visit_sent(N0, &host), visit_started(&host)]
+    );
+
+    // The node ends the visit: it is over, and the client waits to ask again. The old refusal is
+    // not what the application was last told.
+    end_visit(&mut client, N0, &host, T + 6_000);
+    assert_eq!(about_visits(&mut client), [visit_over(&host)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+
+    // Refused again, for the reason it was refused before the visit: that is news again.
+    client.tick(T + 11_000);
+    turn_away(&mut client, N0, &host, VisitRefusal::Full, T + 11_100);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host), visit_refused(&host, VisitRefusal::Full)]);
+
+    // The same from the start, and this time the avatar walks away while the client waits to ask
+    // again: the application has heard the visit is over, and does not hear it twice.
+    let mut client = client_near_a_bubble(&host);
+    walk(&mut client, 15.0, T);
+    turn_away(&mut client, N0, &host, VisitRefusal::Full, T);
+    client.tick(T + 5_000);
+    admit(&mut client, N0, &host, T + 5_100);
+    end_visit(&mut client, N0, &host, T + 6_000);
+    about_visits(&mut client);
+    assert_eq!(walk(&mut client, 0.0, T + 6_100), []);
+    assert_eq!(client.visits(), []);
+}
+
+#[test]
+fn losing_a_node_leaves_the_visits_asked_of_other_nodes_alone() {
+    let host = device(2);
+    let mut client = client_on_a_visit(&host);
+    sign_in(&mut client, N1, T);
+    drain(&mut client);
+
+    client.node_disconnected(N1, T + 100);
+    assert_eq!(about_visits(&mut client), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Visiting));
+}
+
+#[test]
+fn losing_the_node_ends_a_visit_that_was_refused_and_waits_to_ask_again() {
+    let host = device(2);
+    let mut client = client_near_a_bubble(&host);
+    walk(&mut client, 15.0, T);
+    turn_away(&mut client, N0, &host, VisitRefusal::Full, T);
+    assert_eq!(about_visits(&mut client), [visit_refused(&host, VisitRefusal::Full)]);
+
+    client.node_disconnected(N0, T + 100);
+    assert_eq!(about_visits(&mut client), [visit_over(&host)]);
+    assert_eq!(client.visits(), []);
+}
+
+#[test]
+fn an_avatar_that_sways_between_bubbles_equally_far_away_keeps_the_visits_it_holds() {
+    // Five boxes of a metre with streets as narrow as they may be: one in the middle and one on
+    // each side of it. The client may visit four of them.
+    let hosts: Vec<DeviceIdentity> = (2..7).map(device).collect();
+    let [middle, right, left, up, down] = &hosts[..] else { panic!("five hosts") };
+    let boxes = vec![
+        bubble(middle, bounds([10, 10], [1, 1])),
+        bubble(right, bounds([15, 10], [1, 1])),
+        bubble(left, bounds([5, 10], [1, 1])),
+        bubble(up, bounds([10, 15], [1, 1])),
+        bubble(down, bounds([10, 5], [1, 1])),
+    ];
+    let mut client = client(1);
+    sign_in(&mut client, N0, T);
+    // In the middle box, a centimetre right of its centre: the box on the left is the farthest,
+    // by two centimetres.
+    client.set_pose(standing_on(10.51, 10.5), T);
+    list_bubbles(&mut client, N0, boxes, vec![]);
+    let asked = about_visits(&mut client);
+    assert_same(&asked, &[visit_sent(N0, middle), visit_sent(N0, right), visit_sent(N0, up), visit_sent(N0, down)]);
+    admit_all(&mut client, &asked, T);
+    assert_eq!(about_visits(&mut client).len(), 4, "four visits started");
+
+    // Swaying a centimetre either side of the centre, the boxes on the left and on the right
+    // keep changing places as the farthest. Nothing is left and nothing is asked for.
+    for step in 0..20 {
+        let x = if step % 2 == 0 { 10.49 } else { 10.51 };
+        client.set_pose(standing_on(x, 10.5), T + 100 + step * 50);
+        assert_eq!(about_visits(&mut client), [], "at step {step}");
+    }
+
+    // Three and a half metres to the left, the box there is a metre away and the one on the
+    // right eight: that is clearly nearer, and the visit on the right makes way.
+    client.set_pose(standing_on(7.0, 10.5), T + 2_000);
+    assert_eq!(about_visits(&mut client), [leave_sent(N0, right), visit_over(right), visit_sent(N0, left)]);
+}
+
+#[test]
+fn only_a_visit_the_client_holds_has_an_advantage_over_a_bubble_that_comes_nearer() {
+    let (first, second) = (device(2), device(3));
+    // Two boxes along x, 2 to 6 and 10 to 14, and a client that visits one bubble at a time. It
+    // starts 1.9 m from the first and 2.1 m from the second, and then steps 20 cm towards the
+    // second.
+    let asked_the_first = || {
+        let mut client = Client::new(ClientConfig { max_visits: 1, ..ClientConfig::default() }, device(1));
+        sign_in(&mut client, N0, T);
+        client.set_pose(standing_at(7.9), T);
+        let boxes = vec![bubble(&first, bounds([2, 5], [4, 4])), bubble(&second, bounds([10, 5], [4, 4]))];
+        list_bubbles(&mut client, N0, boxes, vec![]);
+        assert_eq!(about_visits(&mut client), [visit_sent(N0, &first)]);
+        client
+    };
+
+    // Asked for and not answered yet: held. Refused there, it gives the place up at once to the
+    // bubble that may admit the client.
+    let mut client = asked_the_first();
+    assert_eq!(walk(&mut client, 8.1, T + 100), []);
+    turn_away(&mut client, N0, &first, VisitRefusal::Full, T + 200);
+    assert_eq!(
+        about_visits(&mut client),
+        [visit_refused(&first, VisitRefusal::Full), visit_over(&first), visit_sent(N0, &second)]
+    );
+
+    // Admitted: held. Ended by the node there, it gives the place up at once as well.
+    let mut client = asked_the_first();
+    admit(&mut client, N0, &first, T);
+    assert_eq!(about_visits(&mut client), [visit_started(&first)]);
+    assert_eq!(walk(&mut client, 8.1, T + 100), []);
+    end_visit(&mut client, N0, &first, T + 200);
+    assert_eq!(about_visits(&mut client), [visit_over(&first), visit_sent(N0, &second)]);
+    assert_eq!(client.visits(), [VisitView { host: second.key.public(), status: VisitStatus::Asking }]);
+
+    // Refused while it is the nearest, it waits to ask again, and gives the place up with the
+    // step.
+    let mut client = asked_the_first();
+    turn_away(&mut client, N0, &first, VisitRefusal::Full, T);
+    assert_eq!(about_visits(&mut client), [visit_refused(&first, VisitRefusal::Full)]);
+    assert_eq!(walk(&mut client, 8.1, T + 100), [visit_over(&first), visit_sent(N0, &second)]);
+}
+
+#[test]
+fn a_refused_visit_keeps_its_place_for_as_long_as_it_is_the_nearer() {
+    let (full, free) = (device(2), device(3));
+    // Two boxes along x, 2 to 6 and 10 to 14, and a client that visits one bubble at a time,
+    // standing 1.9 m from the first and 2.1 m from the second.
+    let mut client = Client::new(ClientConfig { max_visits: 1, ..ClientConfig::default() }, device(1));
+    sign_in(&mut client, N0, T);
+    client.set_pose(standing_at(7.9), T);
+    let boxes = vec![bubble(&full, bounds([2, 5], [4, 4])), bubble(&free, bounds([10, 5], [4, 4]))];
+    list_bubbles(&mut client, N0, boxes, vec![]);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &full)]);
+
+    // The nearer one is full and stays full. No advantage is not a handicap: it is still the
+    // nearest, so it is asked again each time, and the one that has room is never asked.
+    let mut now = T;
+    for round in 0..3 {
+        turn_away(&mut client, N0, &full, VisitRefusal::Full, now + 100);
+        let news = if round == 0 { vec![visit_refused(&full, VisitRefusal::Full)] } else { vec![] };
+        assert_eq!(about_visits(&mut client), news);
+        now += 5_100;
+        client.tick(now - 1);
+        assert_eq!(about_visits(&mut client), []);
+        client.tick(now);
+        assert_eq!(about_visits(&mut client), [visit_sent(N0, &full)]);
+        let refused = VisitView { host: full.key.public(), status: VisitStatus::Refused(VisitRefusal::Full) };
+        assert_eq!(client.visits(), [refused]);
+    }
+}
+
+#[test]
+fn a_visit_whose_node_no_longer_lists_the_bubble_is_over_and_waits_for_a_node_that_does() {
+    let (first, second) = (device(2), device(3));
+    let (one, two) = (bubble(&first, bounds([2, 5], [4, 4])), bubble(&second, bounds([10, 5], [4, 4])));
+    // Two nodes list the first bubble, and the client holds a visit to it on the lower slot.
+    let visiting_the_first = || {
+        let mut client = Client::new(ClientConfig { max_visits: 1, ..ClientConfig::default() }, device(1));
+        sign_in(&mut client, N0, T);
+        sign_in(&mut client, N1, T);
+        client.set_pose(standing_at(7.9), T);
+        list_bubbles(&mut client, N0, vec![one], vec![]);
+        list_bubbles(&mut client, N1, vec![one], vec![]);
+        admit(&mut client, N0, &first, T);
+        assert_eq!(about_visits(&mut client), [visit_sent(N0, &first), visit_started(&first)]);
+        client
+    };
+
+    // That node lists it gone, as a node does that ends a visit. The other still lists it, so
+    // the bubble is not gone, and the other node is asked when the host may be asked again:
+    // five seconds after the node ended the visit, not five after the client asked for it.
+    let mut client = visiting_the_first();
+    list_bubbles_at(&mut client, N0, vec![], vec![first.key.public()], T + 100);
+    assert_eq!(drain(&mut client), [leave_sent(N0, &first), visit_over(&first)]);
+    assert_eq!(status(&client, &first), Some(VisitStatus::Waiting));
+    end_visit(&mut client, N0, &first, T + 100);
+    client.tick(T + 5_099);
+    assert_eq!(about_visits(&mut client), []);
+    client.tick(T + 5_100);
+    assert_eq!(about_visits(&mut client), [visit_sent(N1, &first)]);
+
+    // A visit that is over has no advantage: with a second bubble a little nearer, that one
+    // takes the place in the same step.
+    let mut client = visiting_the_first();
+    list_bubbles(&mut client, N0, vec![two], vec![]);
+    assert_eq!(walk(&mut client, 8.1, T + 100), []);
+    list_bubbles_at(&mut client, N0, vec![], vec![first.key.public()], T + 200);
+    assert_eq!(about_visits(&mut client), [leave_sent(N0, &first), visit_over(&first), visit_sent(N0, &second)]);
+    assert_eq!(client.visits(), [VisitView { host: second.key.public(), status: VisitStatus::Asking }]);
+}
+
+#[test]
+fn a_bubble_that_is_unlisted_and_listed_again_is_not_asked_for_again_before_the_retry_time() {
+    let (host, other) = (device(2), device(3));
+    let there = bubble(&host, box_ahead());
+    let mut client = client(1);
+    sign_in_with(&mut client, N0, QUIET, T);
+    client.set_pose(standing_at(15.0), T);
+    list_bubbles(&mut client, N0, vec![there], vec![]);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    admit(&mut client, N0, &host, T + 100);
+
+    // The host gives its bubble up and claims it again, twice in a second.
+    for round in 0..2 {
+        let now = T + 200 + round * 500;
+        list_bubbles_at(&mut client, N0, vec![], vec![host.key.public()], now);
+        list_bubbles_at(&mut client, N0, vec![there], vec![], now + 250);
+    }
+    assert_eq!(about_visits(&mut client), [visit_started(&host), leave_sent(N0, &host), visit_over(&host)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+
+    // A host the client has not asked is asked at once all the while.
+    list_bubbles_at(&mut client, N0, vec![bubble(&other, bounds([20, 12], [4, 4]))], vec![], T + 1_500);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &other)]);
+
+    // Five seconds after the node first took the bubble away from its visitor, the client asks
+    // again. The second time it had no visit to lose, so that changes nothing.
+    assert_eq!(client.next_deadline_ms(), Some(T + 5_200));
+    client.tick(T + 5_199);
+    assert_eq!(about_visits(&mut client), []);
+    client.tick(T + 5_200);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Asking));
+}
+
+#[test]
+fn a_bubble_the_node_takes_away_from_its_visitor_is_not_asked_for_again_before_the_retry_time() {
+    let host = device(2);
+    let here = bubble(&host, box_ahead());
+    // A node tells a visitor that its visit is over twice, in either order (see
+    // `NodeToClient::VisitEnded`). The wait counts from the first.
+    for gone_first in [true, false] {
+        let mut client = client(1);
+        sign_in_with(&mut client, N0, QUIET, T);
+        client.set_pose(standing_at(15.0), T);
+        list_bubbles(&mut client, N0, vec![here], vec![]);
+        admit(&mut client, N0, &host, T + 10);
+        assert_eq!(about_visits(&mut client), [visit_sent(N0, &host), visit_started(&host)]);
+        // The visit lasts, and the client forgets when it asked for it.
+        client.tick(T + 6_000);
+        assert_eq!(about_visits(&mut client), []);
+
+        if gone_first {
+            list_bubbles_at(&mut client, N0, vec![], vec![host.key.public()], T + 10_000);
+            assert_eq!(about_visits(&mut client), [leave_sent(N0, &host), visit_over(&host)]);
+            end_visit(&mut client, N0, &host, T + 10_000);
+        } else {
+            end_visit(&mut client, N0, &host, T + 10_000);
+            assert_eq!(about_visits(&mut client), [visit_over(&host)]);
+            list_bubbles_at(&mut client, N0, vec![], vec![host.key.public()], T + 10_000);
+        }
+        assert_eq!(about_visits(&mut client), [], "gone first: {gone_first}");
+        assert_eq!(client.visits(), []);
+
+        // A flush later the bubble is there again.
+        list_bubbles_at(&mut client, N0, vec![here], vec![], T + 10_250);
+        assert_eq!(about_visits(&mut client), [], "gone first: {gone_first}");
+        assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+        assert_eq!(client.next_deadline_ms(), Some(T + 15_000));
+        client.tick(T + 14_999);
+        assert_eq!(about_visits(&mut client), []);
+        client.tick(T + 15_000);
+        assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    }
+}
+
+#[test]
+fn a_bubble_the_node_takes_away_before_it_has_answered_the_visit_waits_as_long() {
+    let host = device(2);
+    let here = bubble(&host, box_ahead());
+    let mut client = client(1);
+    sign_in_with(&mut client, N0, QUIET, T);
+    client.set_pose(standing_at(15.0), T);
+    list_bubbles(&mut client, N0, vec![here], vec![]);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+
+    // A slow node: it has not answered when the client forgets when it asked, and then takes
+    // the bubble away and lists it again a flush later.
+    client.tick(T + 6_000);
+    list_bubbles_at(&mut client, N0, vec![], vec![host.key.public()], T + 10_000);
+    assert_eq!(about_visits(&mut client), [leave_sent(N0, &host)]);
+    list_bubbles_at(&mut client, N0, vec![here], vec![], T + 10_250);
+    assert_eq!(about_visits(&mut client), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+    client.tick(T + 14_999);
+    assert_eq!(about_visits(&mut client), []);
+    client.tick(T + 15_000);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+}
+
+#[test]
+fn a_refusal_of_a_visit_the_client_has_left_since_still_starts_the_wait() {
+    let host = device(2);
+    let mut client = client_near_a_bubble(&host);
+    assert_eq!(walk(&mut client, 15.0, T), [visit_sent(N0, &host)]);
+    assert_eq!(walk(&mut client, 0.0, T + 100), [leave_sent(N0, &host)]);
+
+    // A slow node refuses three seconds after it was asked. There is no visit to tell of, but
+    // the bubble is as full as if there were.
+    turn_away(&mut client, N0, &host, VisitRefusal::Full, T + 3_000);
+    assert_eq!(about_visits(&mut client), []);
+    assert_eq!(client.visits(), []);
+
+    // Back near it, the client asks five seconds after the refusal, not five after it asked.
+    assert_eq!(walk(&mut client, 15.0, T + 5_000), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+    client.tick(T + 7_999);
+    assert_eq!(about_visits(&mut client), []);
+    client.tick(T + 8_000);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+}
+
+#[test]
+fn a_bubble_that_moves_away_and_back_is_not_asked_for_again_before_the_retry_time() {
+    let host = device(2);
+    let mut client = client_on_a_visit(&host);
+    let (here, away) = (bubble(&host, box_ahead()), bubble(&host, bounds([40, 2], [10, 10])));
+
+    list_bubbles_at(&mut client, N0, vec![away], vec![], T + 250);
+    assert_eq!(about_visits(&mut client), [leave_sent(N0, &host), visit_over(&host)]);
+    assert_eq!(client.visits(), []);
+    list_bubbles_at(&mut client, N0, vec![here], vec![], T + 500);
+    assert_eq!(about_visits(&mut client), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+    list_bubbles_at(&mut client, N0, vec![away], vec![], T + 750);
+    list_bubbles_at(&mut client, N0, vec![here], vec![], T + 1_000);
+    client.tick(T + 4_999);
+    assert_eq!(about_visits(&mut client), []);
+
+    client.tick(T + 5_000);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+}
+
+#[test]
+fn an_avatar_that_leaves_a_bubble_and_comes_back_does_not_ask_again_before_the_retry_time() {
+    let host = device(2);
+    let mut client = client_on_a_visit(&host);
+    assert_eq!(walk(&mut client, 0.0, T + 1_000), [leave_sent(N0, &host), visit_over(&host)]);
+    assert_eq!(walk(&mut client, 15.0, T + 2_000), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+    assert_eq!(walk(&mut client, 0.0, T + 3_000), []);
+    assert_eq!(client.visits(), []);
+    assert_eq!(walk(&mut client, 15.0, T + 4_999), []);
+
+    // The pose that comes when the time has does the asking: it need not wait for a tick.
+    assert_eq!(walk(&mut client, 16.0, T + 5_000), [visit_sent(N0, &host)]);
+}
+
+#[test]
+fn a_refused_visit_that_made_way_for_a_nearer_bubble_and_is_wanted_again_keeps_its_wait() {
+    let (first, second) = (device(2), device(3));
+    let mut client = Client::new(ClientConfig { max_visits: 1, ..ClientConfig::default() }, device(1));
+    sign_in(&mut client, N0, T);
+    client.set_pose(standing_at(7.9), T);
+    let boxes = vec![bubble(&first, bounds([2, 5], [4, 4])), bubble(&second, bounds([10, 5], [4, 4]))];
+    list_bubbles(&mut client, N0, boxes, vec![]);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &first)]);
+    turn_away(&mut client, N0, &first, VisitRefusal::Full, T + 1_000);
+    assert_eq!(about_visits(&mut client), [visit_refused(&first, VisitRefusal::Full)]);
+
+    // The second bubble comes nearer and takes the place, and is gone a second later.
+    assert_eq!(walk(&mut client, 8.1, T + 2_000), [visit_over(&first), visit_sent(N0, &second)]);
+    list_bubbles_at(&mut client, N0, vec![], vec![second.key.public()], T + 3_000);
+    assert_eq!(about_visits(&mut client), [leave_sent(N0, &second)]);
+    turn_away(&mut client, N0, &second, VisitRefusal::NoBubble, T + 3_100);
+    assert_eq!(about_visits(&mut client), [], "an answer to a visit it has left");
+    assert_eq!(status(&client, &first), Some(VisitStatus::Waiting));
+
+    // The first is asked for again five seconds after it was refused, not before: neither when
+    // it is wanted again, nor five seconds after it was asked for.
+    client.tick(T + 5_999);
+    assert_eq!(about_visits(&mut client), []);
+    client.tick(T + 6_000);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &first)]);
+    // The application was told that visit was over, so the same refusal is news again.
+    turn_away(&mut client, N0, &first, VisitRefusal::Full, T + 6_100);
+    assert_eq!(about_visits(&mut client), [visit_refused(&first, VisitRefusal::Full)]);
+}
+
+#[test]
+fn the_time_a_host_may_be_asked_again_is_a_deadline_and_is_forgotten_when_it_has_passed() {
+    let host = device(2);
+    let mut client = client(1);
+    sign_in_with(&mut client, N0, QUIET, T);
+    client.set_pose(standing_at(0.0), T);
+    list_bubbles(&mut client, N0, vec![bubble(&host, box_ahead())], vec![]);
+    assert_eq!(client.next_deadline_ms(), Some(T + 80_000), "nothing but the heartbeat");
+
+    assert_eq!(walk(&mut client, 15.0, T + 1_000), [visit_sent(N0, &host)]);
+    assert_eq!(client.next_deadline_ms(), Some(T + 6_000));
+    // Gone away again: nothing is left of the visit but the time the host may be asked again.
+    assert_eq!(walk(&mut client, 0.0, T + 2_000), [leave_sent(N0, &host)]);
+    assert_eq!(client.visits(), []);
+    assert_eq!(client.next_deadline_ms(), Some(T + 6_000));
+
+    // When it has passed that is forgotten too, and the host is asked at once like any other.
+    client.tick(T + 6_000);
+    assert_eq!(drain(&mut client), []);
+    assert_eq!(client.next_deadline_ms(), Some(T + 82_000), "the heartbeat again");
+    assert_eq!(walk(&mut client, 15.0, T + 7_000), [visit_sent(N0, &host)]);
+}
+
+#[test]
+fn a_visitor_beyond_the_cap_the_node_holds_is_a_protocol_error() {
+    let mine = bounds_owned_by(N0, 0);
+    let keys: Vec<PeerKey> = (2..6).map(|n| device(n).key.public()).collect();
+    let join = |client: &mut Client, peer| client.node_received(N0, NodeToClient::VisitorJoined { peer }, T);
+    let lost = [
+        event(ClientEvent::NodeLost { node: N0, reason: NodeLostReason::ProtocolError }),
+        ClientOutput::DisconnectNode { node: N0 },
+    ];
+
+    // A bubble for two visitors takes two.
+    let mut client = host_client();
+    client.claim(mine, 2, T);
+    grant(&mut client, N0, mine);
+    join(&mut client, keys[0]);
+    join(&mut client, keys[1]);
+    assert_eq!(client.visitors().len(), 2);
+    drain(&mut client);
+    // The node admits nobody beyond the cap, so it has no cause to tell of a third.
+    join(&mut client, keys[2]);
+    let outputs = drain(&mut client);
+    assert_eq!(outputs[..2], lost);
+    assert_eq!(outputs.len(), 5, "then both visitors left and the bubble is suspended: {outputs:?}");
+    assert_eq!(outputs.last(), Some(&event(ClientEvent::BubbleSuspended)));
+    assert_eq!(client.visitors(), []);
+
+    // A host may lower its cap below the visitors it has, and they keep their place. The cap that
+    // counts from then on is the lower one.
+    let mut client = host_client();
+    client.claim(mine, 16, T);
+    grant(&mut client, N0, mine);
+    for key in &keys[..3] {
+        join(&mut client, *key);
+    }
+    client.claim(mine, 2, T);
+    grant(&mut client, N0, mine);
+    assert_eq!(client.visitors().len(), 3);
+    drain(&mut client);
+    join(&mut client, keys[3]);
+    assert_eq!(drain(&mut client)[..2], lost);
+}
+
+#[test]
+fn a_node_that_leaves_many_visits_unanswered_is_asked_no_more_until_it_answers() {
+    use mv_proto::MAX_VISITS;
+    let mut client = client(1);
+    sign_in(&mut client, N0, T);
+    client.set_pose(standing_at(25.0), T);
+    drain(&mut client);
+
+    // The node lists a bubble where the avatar stands under one host after another, takes each
+    // away again and answers nothing. Four times as many visits as a peer may be on at once can
+    // go unanswered.
+    for n in 0..4 * MAX_VISITS {
+        let host = device(2 + n as u8);
+        list_bubbles(&mut client, N0, vec![bubble(&host, box_ahead())], vec![]);
+        assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+        list_bubbles(&mut client, N0, vec![], vec![host.key.public()]);
+        assert_eq!(about_visits(&mut client), [leave_sent(N0, &host)]);
+    }
+    assert_eq!(client.node_id(N0), Some(challenge(N0).0));
+
+    // The next is not asked for, and the connection stays: the node may be slow, not silent.
+    let host = device(2 + 4 * MAX_VISITS as u8);
+    let one_more = bubble(&host, box_ahead());
+    list_bubbles(&mut client, N0, vec![one_more], vec![]);
+    assert_eq!(drain(&mut client), [seen(one_more)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+    client.tick(T + 60_000);
+    assert_eq!(about_visits(&mut client), []);
+    assert_eq!(client.node_id(N0), Some(challenge(N0).0));
+
+    // The first answer, to a visit the client has left long since, makes room for it.
+    turn_away(&mut client, N0, &device(2), VisitRefusal::NoBubble, T + 60_001);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    assert_eq!(client.nodes[&N0].visits_asked.len(), 4 * MAX_VISITS);
+}
+
+#[test]
+fn an_avatar_that_jumps_among_that_many_bubbles_before_any_answer_is_back_keeps_the_node() {
+    use mv_proto::MAX_VISITS;
+    // Nine groups of four one-metre boxes with streets as narrow as they may be, one group in
+    // each of nine cells that all lie in view of the cell in the middle.
+    let corner = |group: i32| [(group % 5) * 64 + 10, (group / 5) * 64 + 10];
+    let mut boxes = Vec::new();
+    for group in 0..9 {
+        for (n, (i, j)) in [(0, 0), (0, 5), (5, 0), (5, 5)].into_iter().enumerate() {
+            let host = device(10 + (group * 4) as u8 + n as u8);
+            boxes.push(bubble(&host, bounds([corner(group)[0] + i, corner(group)[1] + j], [1, 1])));
+        }
+    }
+    assert!(boxes.iter().all(|bubble| bubble.bounds.check().is_ok()));
+    let mut client = client(1);
+    sign_in(&mut client, N0, T);
+    client.set_pose(standing_on(160.0, 50.0), T);
+    list_bubbles(&mut client, N0, boxes, vec![]);
+    assert_eq!(about_visits(&mut client), []);
+    let lost = event(ClientEvent::NodeLost { node: N0, reason: NodeLostReason::ProtocolError });
+
+    // The avatar is put in the middle of one group after another, every 10 ms. The node answers
+    // each visit at once, but no answer has had the time to arrive. The client asks for four
+    // visits at each stop, and after eight stops four times `MAX_VISITS` are unanswered.
+    for group in 0..8 {
+        client
+            .set_pose(standing_on(corner(group)[0] as f32 + 3.0, corner(group)[1] as f32 + 3.0), T + group as u64 * 10);
+        let outputs = drain(&mut client);
+        assert_eq!(
+            outputs
+                .iter()
+                .filter(|output| matches!(output, ClientOutput::SendNode { message: ClientToNode::Visit { .. }, .. }))
+                .count(),
+            4
+        );
+        assert!(!outputs.contains(&lost));
+    }
+    assert_eq!(client.nodes[&N0].visits_asked.len(), 4 * MAX_VISITS);
+
+    // The ninth stop is one too many, and the node did nothing wrong: the count cannot tell a
+    // node whose answers are on their way from one that does not answer. So nothing is asked
+    // there yet, and nothing is lost.
+    client.set_pose(standing_on(corner(8)[0] as f32 + 3.0, corner(8)[1] as f32 + 3.0), T + 80);
+    let outputs = drain(&mut client);
+    assert!(!outputs.contains(&lost), "{outputs:?}");
+    assert!(
+        !outputs
+            .iter()
+            .any(|output| matches!(output, ClientOutput::SendNode { message: ClientToNode::Visit { .. }, .. }))
+    );
+    assert_eq!(client.nodes[&N0].visits_asked.len(), 4 * MAX_VISITS);
+
+    // The answers arrive, to visits the client has left since, and each makes room for one of
+    // the four bubbles where the avatar now stands.
+    for n in 0..4 {
+        let asked = client.nodes[&N0].visits_asked[0].host;
+        client.node_received(
+            N0,
+            NodeToClient::VisitRefused { host: asked, reason: VisitRefusal::NoBubble },
+            T + 90 + n,
+        );
+        let outputs = drain(&mut client);
+        assert_eq!(
+            outputs
+                .iter()
+                .filter(|output| matches!(output, ClientOutput::SendNode { message: ClientToNode::Visit { .. }, .. }))
+                .count(),
+            1,
+            "{outputs:?}"
+        );
+    }
+    assert_eq!(client.visits().iter().filter(|visit| visit.status == VisitStatus::Asking).count(), 4);
+}
+
+#[test]
+fn a_refused_visit_that_stops_being_held_while_it_is_asked_for_again_is_reported_over_once() {
+    let host = device(2);
+    let gone = vec![host.key.public()];
+    // Two nodes list the bubble. The visit is refused, and asked for again at the retry time.
+    let refused_and_asked_again = || {
+        let mut client = client_near_a_bubble(&host);
+        sign_in(&mut client, N1, T);
+        list_bubbles(&mut client, N1, vec![bubble(&host, box_ahead())], vec![]);
+        drain(&mut client);
+        assert_eq!(walk(&mut client, 15.0, T), [visit_sent(N0, &host)]);
+        turn_away(&mut client, N0, &host, VisitRefusal::Full, T);
+        client.tick(T + 5_000);
+        assert_eq!(about_visits(&mut client), [visit_refused(&host, VisitRefusal::Full), visit_sent(N0, &host)]);
+        client
+    };
+
+    // The node is lost before it answers the second time. The client was not a visitor, so
+    // nothing is over yet: the refusal is still the last thing the application was told, and the
+    // visit waits to be asked of the other node.
+    let mut client = refused_and_asked_again();
+    client.node_disconnected(N0, T + 5_100);
+    assert_eq!(about_visits(&mut client), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Refused(VisitRefusal::Full)));
+    // Over once, when the avatar goes away.
+    assert_eq!(walk(&mut client, 0.0, T + 5_200), [visit_over(&host)]);
+    assert_eq!(client.visits(), []);
+
+    // The same when the node stops listing the bubble instead.
+    let mut client = refused_and_asked_again();
+    list_bubbles_at(&mut client, N0, vec![], gone, T + 5_100);
+    assert_eq!(about_visits(&mut client), [leave_sent(N0, &host)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Refused(VisitRefusal::Full)));
+    assert_eq!(walk(&mut client, 0.0, T + 5_200), [visit_over(&host)]);
+    assert_eq!(client.visits(), []);
+}
+
+#[test]
+fn a_visit_ended_by_a_node_it_is_not_held_on_goes_on() {
+    let host = device(2);
+    let mut client = client_on_a_visit(&host);
+    sign_in(&mut client, N1, T);
+    list_bubbles(&mut client, N1, vec![bubble(&host, box_ahead())], vec![]);
+    drain(&mut client);
+
+    // The visit is held on the node on slot 0. What the node on slot 1 says ended is not it.
+    end_visit(&mut client, N1, &host, T + 100);
+    assert_eq!(about_visits(&mut client), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Visiting));
+
+    end_visit(&mut client, N0, &host, T + 200);
+    assert_eq!(about_visits(&mut client), [visit_over(&host)]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+}
+
+#[test]
+fn a_visit_that_lasted_longer_than_the_retry_time_is_not_asked_for_again_at_once_when_the_node_ends_it() {
+    let host = device(2);
+    // With and without a tick meanwhile, which forgets when the host was last asked.
+    for ticked in [false, true] {
+        let mut client = client_on_a_visit(&host);
+        if ticked {
+            client.tick(T + 30_000);
+            assert_eq!(about_visits(&mut client), []);
+        }
+
+        // A minute after the client asked, the node ends the visit. The wait counts from now.
+        end_visit(&mut client, N0, &host, T + 60_000);
+        assert_eq!(about_visits(&mut client), [visit_over(&host)], "ticked: {ticked}");
+        assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+        client.tick(T + 64_999);
+        assert_eq!(about_visits(&mut client), []);
+        client.tick(T + 65_000);
+        assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    }
+}
+
+#[test]
+fn a_refusal_that_comes_later_than_the_retry_time_is_not_answered_with_another_visit_at_once() {
+    let host = device(2);
+    // With and without a tick meanwhile, which forgets when the host was last asked.
+    for ticked in [false, true] {
+        let mut client = client_near_a_bubble(&host);
+        assert_eq!(walk(&mut client, 15.0, T), [visit_sent(N0, &host)]);
+        if ticked {
+            client.tick(T + 5_500);
+            assert_eq!(about_visits(&mut client), []);
+        }
+
+        // A slow node refuses six seconds after it was asked. The wait counts from the refusal.
+        turn_away(&mut client, N0, &host, VisitRefusal::Full, T + 6_000);
+        assert_eq!(about_visits(&mut client), [visit_refused(&host, VisitRefusal::Full)], "ticked: {ticked}");
+        assert_eq!(status(&client, &host), Some(VisitStatus::Refused(VisitRefusal::Full)));
+        client.tick(T + 10_999);
+        assert_eq!(about_visits(&mut client), []);
+        client.tick(T + 11_000);
+        assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    }
+}
+
+#[test]
+fn a_visitor_the_bubble_has_already_is_ignored_below_the_cap_and_a_protocol_error_at_it() {
+    let mine = bounds_owned_by(N0, 0);
+    let keys: Vec<PeerKey> = (2..4).map(|n| device(n).key.public()).collect();
+    let join = |client: &mut Client, peer| client.node_received(N0, NodeToClient::VisitorJoined { peer }, T);
+    let mut client = host_client();
+    client.claim(mine, 2, T);
+    grant(&mut client, N0, mine);
+    drain(&mut client);
+
+    // One visitor of two: told of it again, nothing happens.
+    join(&mut client, keys[0]);
+    join(&mut client, keys[0]);
+    assert_eq!(drain(&mut client), [event(ClientEvent::VisitorJoined { peer: keys[0] })]);
+    join(&mut client, keys[1]);
+    assert_eq!(drain(&mut client), [event(ClientEvent::VisitorJoined { peer: keys[1] })]);
+
+    // Two of two: the node has no cause to tell of anybody joining, whoever it names.
+    join(&mut client, keys[1]);
+    assert_eq!(
+        drain(&mut client)[..2],
+        [
+            event(ClientEvent::NodeLost { node: N0, reason: NodeLostReason::ProtocolError }),
+            ClientOutput::DisconnectNode { node: N0 },
+        ]
+    );
+    assert_eq!(client.visitors(), []);
+}
+
+#[test]
+fn a_visit_that_ends_with_its_node_is_asked_of_another_node_at_once_when_its_host_may_be_asked() {
+    let host = device(2);
+    // With and without a tick meanwhile, which forgets when the host was last asked.
+    for ticked in [false, true] {
+        let mut client = client_on_a_visit(&host);
+        sign_in(&mut client, N1, T);
+        list_bubbles(&mut client, N1, vec![bubble(&host, box_ahead())], vec![]);
+        drain(&mut client);
+        if ticked {
+            client.tick(T + 5_000);
+            assert_eq!(about_visits(&mut client), []);
+        }
+
+        // The node the visit is held on is lost five seconds after the client asked it, so the
+        // host may be asked again: the other node that lists the bubble is asked in the same step.
+        client.node_disconnected(N0, T + 5_000);
+        assert_eq!(about_visits(&mut client), [visit_over(&host), visit_sent(N1, &host)], "ticked: {ticked}");
+        assert_eq!(status(&client, &host), Some(VisitStatus::Asking));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Whose word about a bubble counts
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn with_the_worlds_list_set_only_the_node_that_arbitrates_a_cell_is_heard_about_its_bubbles() {
+    let host = device(2);
+    let mut client = host_client();
+    sign_in(&mut client, N1, T);
+    drain(&mut client);
+    let in_one = bounds_owned_by(N1, 0);
+    let (true_word, false_word) = (bubble(&host, in_one), Bubble { max_visitors: 99, ..bubble(&host, in_one) });
+
+    // The node on the lowest slot lists a bubble in a cell the other node arbitrates. It is not
+    // that node's to list, nor then to list gone.
+    list_bubbles(&mut client, N0, vec![false_word], vec![]);
+    assert_eq!(drain(&mut client), []);
+    assert_eq!(client.bubbles(), []);
+    list_bubbles(&mut client, N0, vec![], vec![host.key.public()]);
+    assert_eq!(drain(&mut client), []);
+
+    // The node that arbitrates the cell is heard, and the other cannot put its word over that.
+    list_bubbles(&mut client, N1, vec![true_word], vec![]);
+    assert_eq!(drain(&mut client), [seen(true_word)]);
+    list_bubbles(&mut client, N0, vec![false_word], vec![]);
+    list_bubbles(&mut client, N0, vec![], vec![host.key.public()]);
+    assert_eq!(drain(&mut client), []);
+    assert_eq!(client.bubbles(), [true_word]);
+
+    // So the visit is asked of the node that arbitrates the cell, also while the other lists
+    // the bubble.
+    list_bubbles(&mut client, N0, vec![false_word], vec![]);
+    client.set_pose(standing_on(in_one.min[0] as f32 + 5.0, 9.0), T + 100);
+    assert_eq!(about_visits(&mut client), [visit_sent(N1, &host)]);
+    assert_eq!(client.bubbles(), [true_word]);
+}
+
+#[test]
+fn an_update_a_node_should_not_have_sent_takes_away_what_it_listed_for_that_host_before() {
+    let host = device(2);
+    let (in_zero, in_one) = (bounds_owned_by(N0, 0), bounds_owned_by(N1, 0));
+    // Moved to a cell another node arbitrates, and moved across the edge of a cell.
+    let across_an_edge = BubbleBounds { min: [in_zero.min[0] + 56, 4], ..in_zero };
+    for moved in [in_one, across_an_edge] {
+        let mut client = host_client();
+        client.set_pose(standing_on(in_zero.min[0] as f32 + 5.0, 9.0), T);
+        list_bubbles(&mut client, N0, vec![bubble(&host, in_zero)], vec![]);
+        admit(&mut client, N0, &host, T);
+        drain(&mut client);
+        assert_eq!(status(&client, &host), Some(VisitStatus::Visiting));
+
+        list_bubbles_at(&mut client, N0, vec![bubble(&host, moved)], vec![], T + 100);
+        assert_eq!(drain(&mut client), [bubble_gone(&host), leave_sent(N0, &host), visit_over(&host)]);
+        assert_eq!((client.bubbles(), client.visits()), (vec![], vec![]));
+    }
+}
+
+#[test]
+fn setting_the_worlds_list_drops_what_nodes_listed_in_cells_they_do_not_arbitrate() {
+    let (shared, stray) = (device(2), device(3));
+    let in_one = bounds_owned_by(N1, 0);
+    let beside = BubbleBounds { min: [in_one.min[0] + 20, in_one.min[1]], ..in_one };
+
+    // With no list every bubble a node lists is taken, and of two nodes that list one for the
+    // same host the lowest slot's word stands. Here both list a bubble in a cell the node on
+    // slot 1 arbitrates, and the node on slot 0 lists one more beside it.
+    let mut client = client(1);
+    sign_in_with(&mut client, N0, QUIET, T);
+    sign_in_with(&mut client, N1, QUIET, T);
+    client.set_pose(standing_on(in_one.min[0] as f32 + 15.0, 9.0), T);
+    let (ones_word, zeros_word) = (bubble(&shared, in_one), Bubble { max_visitors: 99, ..bubble(&shared, in_one) });
+    let strays = bubble(&stray, beside);
+    list_bubbles(&mut client, N0, vec![zeros_word, strays], vec![]);
+    list_bubbles(&mut client, N1, vec![ones_word], vec![]);
+    let asked = about_visits(&mut client);
+    assert_same(&asked, &[visit_sent(N0, &shared), visit_sent(N0, &stray)]);
+    admit_all(&mut client, &asked, T);
+    drain(&mut client);
+    assert_eq!(client.bubbles().len(), 2);
+    assert!(client.bubbles().contains(&zeros_word));
+    client.tick(T + 10_000);
+    assert_eq!(drain(&mut client), [], "nothing is waiting, and the client has forgotten when it asked");
+
+    // The list is set: what the node on slot 0 listed there was not its to list. The stray
+    // bubble is gone, the shared one is as the other node describes it, and the visits asked of
+    // the node on slot 0 are over.
+    client.set_world(world());
+    assert_same(
+        &drain(&mut client),
+        &[
+            seen(ones_word),
+            bubble_gone(&stray),
+            leave_sent(N0, &shared),
+            visit_over(&shared),
+            leave_sent(N0, &stray),
+            visit_over(&stray),
+        ],
+    );
+    assert_eq!(client.bubbles(), [ones_word]);
+    assert_eq!(client.visits(), [VisitView { host: shared.key.public(), status: VisitStatus::Waiting }]);
+
+    // The shared bubble is still near, and the next tick asks the node that arbitrates its cell.
+    assert_eq!(client.next_deadline_ms(), Some(0), "work is due now");
+    client.tick(T + 10_001);
+    assert_eq!(about_visits(&mut client), [visit_sent(N1, &shared)]);
+    admit(&mut client, N1, &shared, T + 10_002);
+    assert_eq!(about_visits(&mut client), [visit_started(&shared)]);
+
+    // The list changes to one by which the node on slot 0 arbitrates every cell: now the other
+    // node's word is dropped, and the visit asked of it with it. The node on slot 0 has never
+    // listed its two bubbles gone, so they are there again as it described them.
+    client.set_world(vec![challenge(N0).0]);
+    assert_same(&drain(&mut client), &[seen(zeros_word), seen(strays), leave_sent(N1, &shared), visit_over(&shared)]);
+    assert_eq!(client.bubbles().len(), 2);
+    assert!(client.bubbles().contains(&zeros_word) && client.bubbles().contains(&strays));
+    // Both are near. The stray one is asked for at the next tick, the shared one when its host
+    // may be asked again.
+    assert_eq!(client.visits().len(), 2);
+    assert!(client.visits().iter().all(|visit| visit.status == VisitStatus::Waiting));
+    client.tick(T + 10_003);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &stray)]);
+    client.tick(T + 15_001);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &shared)]);
+
+    // With no list again, every node's word is taken as before.
+    client.set_world(vec![]);
+    assert_eq!(drain(&mut client), []);
+    assert_eq!(client.bubbles().len(), 2);
+}
+
+#[test]
+fn a_worlds_list_that_grows_brings_back_what_a_node_listed_in_the_cells_it_now_arbitrates() {
+    let host = device(2);
+    let in_one = bounds_owned_by(N1, 0);
+    let listed = bubble(&host, in_one);
+
+    // The application knows of one node at first. By that list the node on slot 0 arbitrates
+    // every cell, so what the node on slot 1 lists does not count.
+    let mut client = client(1);
+    client.set_world(vec![challenge(N0).0]);
+    sign_in_with(&mut client, N0, QUIET, T);
+    sign_in_with(&mut client, N1, QUIET, T);
+    client.set_pose(standing_on(in_one.min[0] as f32 + 5.0, 9.0), T);
+    drain(&mut client);
+    list_bubbles(&mut client, N1, vec![listed], vec![]);
+    assert_eq!(drain(&mut client), []);
+    assert_eq!((client.bubbles(), client.visits()), (vec![], vec![]));
+
+    // The node has told the client of the bubble and will tell it only of changes. So when the
+    // list is completed, the client goes by what it was told then.
+    client.set_world(world());
+    assert_eq!(drain(&mut client), [seen(listed)]);
+    assert_eq!(client.bubbles(), [listed]);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Waiting));
+    assert_eq!(client.next_deadline_ms(), Some(0), "work is due now");
+    client.tick(T + 1);
+    assert_eq!(about_visits(&mut client), [visit_sent(N1, &host)]);
+
+    // What a node lists gone while its word does not count does not come back either.
+    client.set_world(vec![challenge(N0).0]);
+    assert_eq!(drain(&mut client), [bubble_gone(&host), leave_sent(N1, &host)]);
+    list_bubbles(&mut client, N1, vec![], vec![host.key.public()]);
+    client.set_world(world());
+    assert_eq!(drain(&mut client), []);
+    assert_eq!((client.bubbles(), client.visits()), (vec![], vec![]));
 }
 
 // ---------------------------------------------------------------------------------------------

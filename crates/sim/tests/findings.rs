@@ -5,6 +5,8 @@
 //! Each says what it would take to do better; when that is done, the test should fail and its
 //! sentence be rewritten.
 
+use mv_client_core::{VisitStatus, VisitView};
+use mv_proto::BubbleBounds;
 use mv_sim::{Action, Churn, ClientId, ClientSpec, Movement, OfferOnOpenLink, Rng, Sim, SimConfig, What};
 
 /// When `client` was told that `peer` joined, at or after `from_ms`.
@@ -88,6 +90,86 @@ fn with_two_nodes_a_restarted_device_is_rejoined_only_when_its_peer_gives_the_ol
         let took = rejoin_after_restart(2, false, on_open);
         println!("restarted answerer, {on_open:?}: {took} ms");
         assert!((dead_after..dead_after + retry + 1_500).contains(&took), "took {took} ms");
+    }
+}
+
+/// The weakness above reaches visits. A guest that stands by a host in the host's bubble is
+/// listed to the host by both nodes, through interest, so when either device restarts the other
+/// keeps the dead link. The node that arbitrates the bubble meanwhile ends the visit with the old
+/// session and admits the guest again: at once if the guest restarted, and when the guest's
+/// client asks again five seconds later if the host did. From then on host and guest agree that
+/// the guest is a visitor, and they are not joined to each other until the old link is given up,
+/// which takes as long as it does for the two peers of the test above. The rule on
+/// `ClientToNode::Visit` that the two "open a link and keep it" is unmet for that long, and the
+/// truth counts it once as `visits_unlinked`.
+///
+/// Nothing else about the visit goes wrong: host and guest agree on it throughout, and every
+/// event has its counterpart. The only other count is the one of the test above, for the same
+/// pair as two peers that are near and not joined. The cure is the same too. A visitor whose
+/// host's avatar is far away is not affected, because only the node that arbitrates the bubble
+/// lists the two to each other (see `visits.rs`).
+#[test]
+fn with_two_nodes_a_visit_across_a_restart_is_linked_again_only_when_the_old_link_is_given_up() {
+    let plot = BubbleBounds { min: [10, 10], size: [20, 20], height: 8 };
+    for restart_host in [true, false] {
+        for on_open in [OfferOnOpenLink::Close, OfferOnOpenLink::Ignore] {
+            let mut config = SimConfig::default();
+            config.peer_link.offer_on_open_link = on_open;
+            let (timeout, retry) = (u64::from(config.client.link_timeout_ms), u64::from(config.client.link_retry_ms));
+            let dead_after = u64::from(config.peer_link.dead_after_ms);
+            let mut sim = Sim::new(config);
+            sim.add_node();
+            sim.add_node();
+            let host = sim.add_client(ClientSpec::at([20.0, 0.0, 20.0]).hosting(plot));
+            let guest = sim.add_client(ClientSpec::at([25.0, 0.0, 20.0]));
+            let agreed = |sim: &Sim| {
+                let visit = VisitView { host: sim.client(host).key(), status: VisitStatus::Visiting };
+                sim.client(guest).visits() == [visit] && sim.client(host).visitors() == [sim.client(guest).key()]
+            };
+            let joined = |sim: &Sim| sim.client(host).is_joined_to(guest) && sim.client(guest).is_joined_to(host);
+            sim.run_until(10_000);
+            assert!(agreed(&sim) && joined(&sim));
+            assert_eq!(sim.report().violations(), 0, "{}", sim.report());
+
+            let (restarted, other) = if restart_host { (host, guest) } else { (guest, host) };
+            let who = if restart_host { "host" } else { "guest" };
+            sim.schedule(10_000, Action::Restart(restarted));
+            if restart_host {
+                // The node ended the visit with the host's old session, so the guest's client
+                // waits five seconds before it asks again.
+                sim.run_until(14_000);
+                assert!(!agreed(&sim), "restarted {who}, {on_open:?}");
+                sim.run_until(16_000);
+            } else {
+                // The guest's new client has asked nobody yet, so it asks as soon as it is shown
+                // the bubble.
+                sim.run_until(11_000);
+            }
+            // Admitted again, and not linked.
+            assert!(agreed(&sim) && !joined(&sim), "restarted {who}, {on_open:?}");
+            sim.run_until(17_000);
+            assert!(agreed(&sim) && !joined(&sim));
+            sim.run_until(60_000);
+            assert!(agreed(&sim) && joined(&sim));
+            let mine = joined_at(&sim, restarted, other, 10_000).expect("the restarted device joined again");
+            let theirs = joined_at(&sim, other, restarted, 10_001).expect("its peer joined it again");
+            let took = mine.max(theirs) - 10_000;
+            println!("restarted {who}, {on_open:?}: a visitor again and unlinked until {took} ms after the restart");
+            // The link comes back by the mechanism of the test above, and as slowly: what decides
+            // is whether the restarted device makes the offer.
+            let offers = mv_proto::is_initiator(&sim.client(restarted).key(), &sim.client(other).key());
+            let expected = match (offers, on_open) {
+                (true, OfferOnOpenLink::Close) => timeout..timeout + retry + 1_500,
+                (true, OfferOnOpenLink::Ignore) => dead_after..dead_after + timeout + retry + 1_500,
+                (false, _) => dead_after..dead_after + retry + 1_500,
+            };
+            assert!(expected.contains(&took), "restarted {who}, {on_open:?}: took {took} ms, not {expected:?}");
+
+            let report = sim.report();
+            let truth = report.truth;
+            assert_eq!((truth.visits_unlinked, truth.missing_joins), (1, 1), "{report}");
+            assert_eq!(truth.total(), 2, "something else went wrong:\n{report}");
+        }
     }
 }
 

@@ -22,22 +22,38 @@
 //!   failure up to ten seconds and starts over at a sign-in. The one exception is a node that says
 //!   another connection of the same device replaced this one: the bot leaves that node alone,
 //!   because taking the session back would start a tug of war between two copies of one bot.
+//!   The nodes a bot is given are taken to be the world's whole list. That list decides which node
+//!   the bot claims a bubble at and whose word about a bubble it takes, so a bot must be given
+//!   every node of its world (see [`BotConfig::nodes`]).
 //! * **Links.** One UDP socket for all links. `mv-rtc` and `mv-client-core` expect slightly
 //!   different things of each other; the private `links` module sits between them and its docs
 //!   list every difference.
 //! * **Time.** Unix milliseconds from the wall clock at start plus the time elapsed since, so the
 //!   client never sees time go backwards.
+//! * **Hosting.** A bot given a [`HostPlan`] claims a bubble around where it stands, and if the
+//!   plan says so packs it up after a while and places it again where it has walked to.
+//! * **Visiting.** The client asks to visit the bubbles the avatar comes near, and leaves them
+//!   again, by itself. It also waits by itself before it asks a host again, so a bot can stand
+//!   near a bubble it is not visiting. The bot only counts how that goes, and shows which bubbles
+//!   it visits, asks for or waits to ask for ([`BotHandle::visits`]) and who visits its own
+//!   ([`BotHandle::visitors`]).
+//! * **What a handle shows.** The task writes everything a [`BotHandle`] reads at the end of each
+//!   pass of its loop, in one go: the counters, the lists and the log are handed over as one value
+//!   and written under one hold of the lock, and the task has no other way to write them. So they
+//!   always agree with each other, and a test may wait for one and then read another.
 //! * **Leaving.** [`BotHandle::stop`] has the client say Bye to every node and close every link,
 //!   and waits until that is sent.
 
 mod bot;
 mod clock;
+mod hosting;
 mod links;
 mod movement;
 mod stats;
 mod swarm;
 
 pub use bot::{Bot, BotConfig, BotHandle, NodeAddr, Vanish, bot_identity, parse_hex32};
+pub use hosting::{HostPlan, bounds_around};
 pub use movement::{HEAD_HEIGHT, Movement, Mover, Rng};
 pub use stats::{BotEvent, BotStats, LeftCause, LogEntry, PeerInfo};
 pub use swarm::{Summary, Swarm};

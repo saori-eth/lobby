@@ -3,7 +3,7 @@
 use mv_client_core::ClientConfig;
 use mv_node_core::NodeConfig;
 use mv_proto::mv_identity::Bytes32;
-use mv_proto::{NodeId, Vec3};
+use mv_proto::{BubbleBounds, NodeId, Vec3};
 
 /// A simulated client, named by the order it was added in.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -176,11 +176,16 @@ pub struct TruthConfig {
     /// far. It covers the lag between where a client is and where its node last heard it was.
     /// Default 8.
     pub margin_m: f32,
+    /// The same for visits: how many metres inside the distance at which a client asks to visit
+    /// a bubble counts as near it, and outside the distance at which it leaves as away from it.
+    /// A client decides this from its own pose, so it only has to cover one step of movement.
+    /// Default 2.
+    pub visit_margin_m: f32,
 }
 
 impl Default for TruthConfig {
     fn default() -> Self {
-        Self { sample_ms: 1_000, settle_ms: 5_000, margin_m: 8.0 }
+        Self { sample_ms: 1_000, settle_ms: 5_000, margin_m: 8.0, visit_margin_m: 2.0 }
     }
 }
 
@@ -244,12 +249,33 @@ pub struct ClientSpec {
     pub join_at_ms: Option<u64>,
     /// Makes this client another device of the same person as an earlier client.
     pub same_person_as: Option<ClientId>,
+    /// The bubble it hosts: it claims this box whenever it comes online.
+    pub hosting: Option<BubbleBounds>,
+    /// The most visitors it serves at once in a bubble it hosts. Default 16.
+    pub max_visitors: u16,
+    /// A fault to plant, to show that the checks catch it: this client never asks to visit a
+    /// bubble, while the truth goes on expecting it to. Default false.
+    pub never_visits: bool,
+    /// A fault to plant, to show that the checks catch it: the account the simulator keeps of
+    /// this client's visits from its events alone never hears `VisitStarted`, as an application
+    /// that lost the event would not. The client itself is sound. Default false.
+    pub loses_visit_started: bool,
 }
 
 impl ClientSpec {
     /// A client that stands at `position`, connects to every node and comes online at once.
     pub fn at(position: Vec3) -> Self {
-        Self { position, movement: Movement::Still, nodes: None, join_at_ms: None, same_person_as: None }
+        Self {
+            position,
+            movement: Movement::Still,
+            nodes: None,
+            join_at_ms: None,
+            same_person_as: None,
+            hosting: None,
+            max_visitors: 16,
+            never_visits: false,
+            loses_visit_started: false,
+        }
     }
 
     /// Sets how it moves.
@@ -275,6 +301,31 @@ impl ClientSpec {
         self.same_person_as = Some(other);
         self
     }
+
+    /// Makes it host a bubble in this box.
+    pub fn hosting(mut self, bounds: BubbleBounds) -> Self {
+        self.hosting = Some(bounds);
+        self
+    }
+
+    /// Sets the most visitors it serves at once in a bubble it hosts.
+    pub fn max_visitors(mut self, max_visitors: u16) -> Self {
+        self.max_visitors = max_visitors;
+        self
+    }
+
+    /// Plants a fault: it never asks to visit a bubble (see [`ClientSpec::never_visits`]).
+    pub fn never_visiting(mut self) -> Self {
+        self.never_visits = true;
+        self
+    }
+
+    /// Plants a fault: its `VisitStarted` events are lost on the way to the account kept of them
+    /// (see [`ClientSpec::loses_visit_started`]).
+    pub fn losing_visit_started(mut self) -> Self {
+        self.loses_visit_started = true;
+        self
+    }
 }
 
 /// Something to do to the world at a set time. See [`crate::Sim::schedule`].
@@ -294,6 +345,11 @@ pub enum Action {
     Teleport(ClientId, Vec3),
     /// A client starts to move differently.
     SetMovement(ClientId, Movement),
+    /// A client asks to host a bubble in this box, or to change the one it hosts to it
+    /// (`Client::claim`). An offline client claims when it next comes online.
+    Claim(ClientId, BubbleBounds),
+    /// A client stops hosting (`Client::release`).
+    Release(ClientId),
     /// A node dies: all its connections drop at once and everything it held is lost.
     KillNode(NodeHandle),
     /// A fresh node starts in a dead node's place, with the same name and nothing remembered.

@@ -54,7 +54,7 @@ impl NodeOptions {
 /// What a running node has done so far, for display and for tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NodeCounters {
-    /// How busy the state machine is now: connections, sessions and placed peers.
+    /// How busy the state machine is now: connections, sessions, placed peers, bubbles and visits.
     pub now: NodeStats,
     /// Frames received from peers.
     pub frames_in: u64,
@@ -119,23 +119,21 @@ impl NodeServer {
         let mut stats = tokio::time::interval(self.stats_every.unwrap_or(Duration::from_secs(3600)));
         stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut counters = NodeCounters::default();
+        let mut due = Vec::new();
 
         loop {
-            let now = self.clock.now_ms();
-            self.node.tick(now);
-            while let Some(output) = self.node.poll_output() {
-                match output {
-                    NodeOutput::Send { conn, message } => {
-                        let bytes = message.encode();
-                        counters.frames_out += 1;
-                        counters.bytes_out += bytes.len() as u64;
-                        self.server.send(conn.0, bytes);
+            // The counters are shown inside `pass`, which cannot send. So nothing of a pass is sent before
+            // the counters tell of it.
+            pass(&mut self.node, self.clock.now_ms(), &mut counters, &self.counters, &mut due);
+            for (conn, frame) in due.drain(..) {
+                match frame {
+                    Some(bytes) => {
+                        // False means the connection is gone; its end is reported by `next_event`.
+                        self.server.send(conn, bytes);
                     }
-                    NodeOutput::Close { conn } => self.server.close(conn.0),
+                    None => self.server.close(conn),
                 }
             }
-            counters.now = self.node.stats();
-            *self.counters.lock().unwrap_or_else(PoisonError::into_inner) = counters;
 
             let wake = match self.node.next_deadline_ms() {
                 Some(deadline) => Duration::from_millis(deadline.saturating_sub(self.clock.now_ms())),
@@ -160,10 +158,12 @@ impl NodeServer {
                 () = tokio::time::sleep(wake) => {}
                 _ = stats.tick(), if self.stats_every.is_some() => {
                     println!(
-                        "connections {} sessions {} placed {} | in {} frames {} B | out {} frames {} B",
+                        "connections {} sessions {} placed {} bubbles {} visits {} | in {} frames {} B | out {} frames {} B",
                         counters.now.connections,
                         counters.now.sessions,
                         counters.now.placed,
+                        counters.now.bubbles,
+                        counters.now.visits,
                         counters.frames_in,
                         counters.bytes_in,
                         counters.frames_out,
@@ -185,6 +185,37 @@ impl NodeServer {
         }));
         NodeHandle { addr, id, counters, stop, task }
     }
+}
+
+/// One pass of a node's loop over its state machine: the state machine is told the time, everything it
+/// asks for is put in `due` in the order it asks (a frame to send on a connection, or `None` to close
+/// it), and the counters are shown to whoever holds the node's handle.
+///
+/// The counters are shown here, before the caller has anything to send. So whoever has heard something
+/// from the node finds that its counters already tell of it: a peer that was sent Welcome is counted as
+/// a session, and a host that was sent Claimed as a bubble. A test may then read a counter the moment it
+/// has an answer, without waiting for it.
+fn pass(
+    node: &mut Node,
+    now_ms: u64,
+    counters: &mut NodeCounters,
+    shown: &Mutex<NodeCounters>,
+    due: &mut Vec<(u64, Option<Vec<u8>>)>,
+) {
+    node.tick(now_ms);
+    while let Some(output) = node.poll_output() {
+        match output {
+            NodeOutput::Send { conn, message } => {
+                let bytes = message.encode();
+                counters.frames_out += 1;
+                counters.bytes_out += bytes.len() as u64;
+                due.push((conn.0, Some(bytes)));
+            }
+            NodeOutput::Close { conn } => due.push((conn.0, None)),
+        }
+    }
+    counters.now = node.stats();
+    *shown.lock().unwrap_or_else(PoisonError::into_inner) = *counters;
 }
 
 /// A node serving on its own task. Dropping the handle stops the node.
@@ -212,7 +243,9 @@ impl NodeHandle {
         format!("ws://{}", self.addr)
     }
 
-    /// What the node has done so far, as of its last pass through its loop.
+    /// What the node has done so far, as of its last pass through its loop. The node shows its counters
+    /// before it sends what that pass made due, so they tell at least of everything a peer has heard from
+    /// it.
     pub fn counters(&self) -> NodeCounters {
         *self.counters.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -237,10 +270,11 @@ pub fn node_id(bytes: [u8; 32]) -> NodeId {
     NodeId(Bytes32(bytes))
 }
 
-/// Reads 64 hex digits as 32 bytes.
+/// Reads 64 hex digits as 32 bytes. Digits only: `u8::from_str_radix` alone would also take a sign, and
+/// so read as a name what is not one.
 pub fn parse_hex32(text: &str) -> Option<[u8; 32]> {
     let mut bytes = [0u8; 32];
-    if text.len() != 64 || !text.is_ascii() {
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     for (index, byte) in bytes.iter_mut().enumerate() {
@@ -299,6 +333,60 @@ mod tests {
         assert_eq!(parse_hex32("abc"), None);
         assert_eq!(parse_hex32(&"g".repeat(64)), None);
         assert_eq!(parse_hex32(&"é".repeat(32)), None);
+        // A sign is not a digit, though Rust reads "+f" as a number.
+        assert_eq!(parse_hex32(&"+f".repeat(32)), None);
+    }
+
+    #[test]
+    fn a_pass_shows_the_counters_before_it_hands_over_what_it_made_due() {
+        use mv_proto::mv_identity::RootKey;
+        use mv_proto::{BubbleBounds, DOMAIN_NODE_AUTH, NodeToClient, auth_message};
+
+        let mut node = Node::new(NodeConfig::new(node_id([7; 32])), [1; 32]);
+        let shown = Mutex::new(NodeCounters::default());
+        let (mut counters, mut due) = (NodeCounters::default(), Vec::new());
+        // One pass after something happened to the node. Returns what the handle shows once the pass is
+        // over, which is before anything of it is sent: `due` is all the pass leaves to send.
+        let mut pass_at = |node: &mut Node, now_ms: u64, due: &mut Vec<(u64, Option<Vec<u8>>)>| {
+            due.clear();
+            pass(node, now_ms, &mut counters, &shown, due);
+            *shown.lock().unwrap()
+        };
+        let only_frame = |due: &[(u64, Option<Vec<u8>>)]| match due {
+            [(4, Some(bytes))] => NodeToClient::decode(bytes).expect("the node sends valid messages"),
+            other => panic!("expected one frame for connection 4, got {other:?}"),
+        };
+
+        // A challenge is due and not sent, and the counters already tell of it and of the connection.
+        node.connected(ConnId(4), 1_000);
+        let seen = pass_at(&mut node, 1_000, &mut due);
+        let NodeToClient::Challenge { node: named, nonce } = only_frame(&due) else { panic!("expected a challenge") };
+        let challenge_len = due[0].1.as_ref().unwrap().len() as u64;
+        assert_eq!((seen.now.connections, seen.now.sessions), (1, 0));
+        assert_eq!((seen.frames_out, seen.bytes_out), (1, challenge_len));
+
+        // The same for a welcome and the session it tells of.
+        let identity = RootKey::from_seed(&[3; 32]).device(&[3; 32], u64::MAX);
+        let signature = identity.key.sign(DOMAIN_NODE_AUTH, &auth_message(&named, &nonce));
+        let auth = ClientToNode::Auth { version: PROTOCOL_VERSION, cert: identity.cert.clone(), signature };
+        node.received(ConnId(4), auth, 1_010);
+        let seen = pass_at(&mut node, 1_010, &mut due);
+        assert!(matches!(only_frame(&due), NodeToClient::Welcome(_)));
+        assert_eq!((seen.now.sessions, seen.now.bubbles, seen.frames_out), (1, 0, 2));
+
+        // And for a granted claim and the bubble it tells of.
+        let bounds = BubbleBounds { min: [2, 2], size: [10, 10], height: 5 };
+        node.received(ConnId(4), ClientToNode::Claim { bounds, max_visitors: 4 }, 1_020);
+        let seen = pass_at(&mut node, 1_020, &mut due);
+        assert_eq!(only_frame(&due), NodeToClient::Claimed { bounds });
+        assert_eq!((seen.now.sessions, seen.now.bubbles, seen.frames_out), (1, 1, 3));
+
+        // A connection the node gives up is handed over in the node's order, its goodbye and then its
+        // close, and is counted as gone with all it held.
+        node.protocol_error(ConnId(4), 1_030);
+        let seen = pass_at(&mut node, 1_030, &mut due);
+        assert!(matches!(&due[..], [(4, Some(_)), (4, None)]), "{due:?}");
+        assert_eq!((seen.now.connections, seen.now.sessions, seen.now.bubbles, seen.frames_out), (0, 0, 0, 4));
     }
 
     #[test]

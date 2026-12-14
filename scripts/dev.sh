@@ -12,6 +12,11 @@
 #   MV_DEV_PORT   port the node listens on, on 127.0.0.1 only   [7700]
 #   MV_DEV_BOTS   how many bots walk around                     [12]
 #   MV_DEV_AREA   side of the square they walk in, in metres    [100]
+#   MV_DEV_HOSTS  how many of the bots host a bubble            [5]
+#   MV_DEV_BUBBLE_SECONDS  how long a hosting bot keeps its bubble before it packs it up and places
+#                 it again where it has walked to; 0 keeps it for good   [90]
+#   MV_DEV_MAX_VISITORS  the most visitors a hosting bot serves; kept small so that a bubble is
+#                 sometimes full and a browser can see what that looks like   [2]
 #   MV_DEV_STATS  seconds between counter lines in the log      [30]
 #   MV_DEV_WEB_PORT  port the web client is served on, on 127.0.0.1 only   [7701]
 #   MV_DEV_RTC_IP    address the bots take peer links on   [this machine's Tailscale address, else 127.0.0.1]
@@ -29,6 +34,9 @@ cd "$(dirname "$0")/.."
 PORT="${MV_DEV_PORT:-7700}"
 BOTS="${MV_DEV_BOTS:-12}"
 AREA="${MV_DEV_AREA:-100}"
+HOSTS="${MV_DEV_HOSTS:-5}"
+BUBBLE_SECONDS="${MV_DEV_BUBBLE_SECONDS:-90}"
+MAX_VISITORS="${MV_DEV_MAX_VISITORS:-2}"
 STATS="${MV_DEV_STATS:-30}"
 export MV_DEV_WEB_PORT="${MV_DEV_WEB_PORT:-7701}"
 NODE_ID="$(printf 'ab%.0s' {1..32})"
@@ -95,9 +103,9 @@ start_all() {
         sleep 0.1
     done
     "$BIN/mv-bot" --node "$NODE_ID@ws://127.0.0.1:$PORT" --count "$BOTS" --area "$AREA" --seconds 0 --stats "$STATS" \
-        --rtc-bind "$RTC_IP:0" &
+        --host "$HOSTS" --bubble-seconds "$BUBBLE_SECONDS" --max-visitors "$MAX_VISITORS" --rtc-bind "$RTC_IP:0" &
     BOT_PID=$!
-    log "running: node $NODE_PID on ws://127.0.0.1:$PORT, $BOTS bots $BOT_PID in a $AREA m square, peer links on $RTC_IP"
+    log "running: node $NODE_PID on ws://127.0.0.1:$PORT, $BOTS bots $BOT_PID ($HOSTS hosting, each for at most $MAX_VISITORS visitors) in a $AREA m square, peer links on $RTC_IP"
 }
 
 # The web client's dev server. It watches its own files, so it only needs starting once.

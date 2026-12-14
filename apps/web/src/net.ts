@@ -12,6 +12,19 @@
 
 import init, { WebClient } from './wasm/mv_client_web';
 
+/** Why a node refused a visit to a bubble (`mv_proto::VisitRefusal`), as crates/client-web spells it. */
+export type VisitRefusal = 'full' | 'too-many' | 'no-bubble';
+
+/**
+ * Where a visit stands (`mv_client_core::VisitStatus`), as crates/client-web spells it: asked for and not
+ * answered yet, admitted, refused (the reason says so, and the state machine asks again by itself), or
+ * waiting for the state machine to ask again because the node ended the visit or was asked too recently.
+ */
+export type VisitStatus = 'asking' | 'visiting' | VisitRefusal | 'waiting';
+
+/** Where every visit stands, by the peer that hosts the bubble. */
+export type Visits = ReadonlyMap<string, VisitStatus>;
+
 /** What the page hears about. */
 export interface NetHandlers {
   nodeReady(): void;
@@ -23,6 +36,19 @@ export interface NetHandlers {
    */
   peerPose(peer: string, pose: Float32Array, time: number, interval: number): void;
   peerLeft(peer: string): void;
+  /**
+   * A node listed a bubble, new or changed. `host` is the peer that hosts it and names it, `owner` the
+   * identity it belongs to, and `bounds` the six numbers described in crates/client-web.
+   */
+  bubbleSeen(host: string, owner: string, bounds: Int32Array): void;
+  bubbleGone(host: string): void;
+  /**
+   * The state machine asks to visit the bubbles the avatar is near by itself, and one of those visits
+   * started, was refused, or is over (this client is no longer a visitor, or gave up a refused visit; the
+   * state machine may ask again by itself while the avatar stays near). `visits` is where each stands now.
+   * This is how apps/bot follows its visits too: the report says when to look, not what to believe.
+   */
+  visitsChanged(visits: Visits): void;
 }
 
 export interface Net {
@@ -32,6 +58,11 @@ export interface Net {
   identity: string;
   /** Sets the local avatar's pose (29 floats). Cheap: call it every frame. */
   setPose(pose: Float32Array): void;
+  /**
+   * Where each visit stands now. A visit comes to be asked for, and to wait, without `visitsChanged`
+   * saying so, so the panel reads this. It makes a new map each time: a few times a second, not every frame.
+   */
+  visits(): Visits;
   /** Counters for the panel. */
   stats(): { node: string; links: number; opening: number };
 }
@@ -64,6 +95,11 @@ interface Link {
 
 const NODE = 0;
 const RECONNECT_MS = 2000;
+/**
+ * How long an offer kept for the state machine's next attempt at a link stays usable: its delay before it
+ * tries again (`link_retry_ms`, two seconds) and three more, as in apps/bot/src/bot.rs.
+ */
+const KEEP_OFFER_MS = 5000;
 const text = new TextEncoder();
 const fromText = new TextDecoder();
 
@@ -74,14 +110,33 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
   let socket: WebSocket | null = null;
   let nodeState = 'finding the node';
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** When `timer` runs the state machine, if it is set. */
+  let timerAt: number | undefined;
   const links = new Map<string, Link>();
-  /** An offer that ended an open link, kept until the state machine opens the link again. */
-  const keptOffers = new Map<string, SignalMessage>();
+  /**
+   * An offer that ended an open link, and when it came, kept for the link the state machine opens next.
+   * Ending the link makes the state machine report the peer left, so that report must not drop the offer.
+   */
+  const keptOffers = new Map<string, { offer: SignalMessage; at: number }>();
 
   // ---- the state machine ----
 
+  function readVisits(): Map<string, VisitStatus> {
+    const pairs = client.visits();
+    const visits = new Map<string, VisitStatus>();
+    for (let index = 0; index < pairs.length; index += 2) visits.set(pairs[index], pairs[index + 1] as VisitStatus);
+    return visits;
+  }
+
+  function tick(): void {
+    timerAt = undefined;
+    client.tick(Date.now());
+    pump();
+  }
+
   /** Carries out everything the state machine has queued, then sets the timer for its next tick. */
   function pump(): void {
+    let visitsChanged = false;
     for (let output = client.poll(); output; output = client.poll()) {
       const { kind, peer } = output;
       switch (kind) {
@@ -121,19 +176,29 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
           if (output.pose) handlers.peerPose(peer, output.pose, output.time, output.interval);
           break;
         case 'peer-left':
-          keptOffers.delete(peer);
           handlers.peerLeft(peer);
+          break;
+        case 'bubble-seen':
+          if (output.bounds) handlers.bubbleSeen(peer, output.text, output.bounds);
+          break;
+        case 'bubble-gone':
+          handlers.bubbleGone(peer);
+          break;
+        case 'visit-started':
+        case 'visit-refused':
+        case 'visit-over':
+          visitsChanged = true;
           break;
       }
       output.free();
     }
-    clearTimeout(timer);
+    if (visitsChanged) handlers.visitsChanged(readVisits());
+    // This runs every frame, and most frames move no deadline: the timer is only set again when one did.
     const deadline = client.next_deadline();
-    if (deadline !== undefined) {
-      timer = setTimeout(() => {
-        client.tick(Date.now());
-        pump();
-      }, Math.max(0, deadline - Date.now()));
+    if (deadline !== timerAt) {
+      clearTimeout(timer);
+      timerAt = deadline;
+      if (deadline !== undefined) timer = setTimeout(tick, Math.max(0, deadline - Date.now()));
     }
   }
 
@@ -143,6 +208,11 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
     let address: NodeAddress;
     try {
       address = await findNode();
+      // The node the page is given is taken to be the world's whole list, as apps/bot does with the nodes it
+      // is given. With the list the state machine believes a bubble only from the node that arbitrates its
+      // cell (see crates/client-web); an id that is not one is refused here.
+      client.set_world([address.id]);
+      pump();
     } catch (error) {
       nodeState = `not found (${error instanceof Error ? error.message : error})`;
       setTimeout(dial, RECONNECT_MS);
@@ -218,7 +288,9 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
     } else {
       const kept = keptOffers.get(peer);
       keptOffers.delete(peer);
-      if (kept) void takeDescription(link, kept as RTCSessionDescriptionInit);
+      if (kept && Date.now() - kept.at < KEEP_OFFER_MS) {
+        void takeDescription(link, kept.offer as RTCSessionDescriptionInit);
+      }
     }
   }
 
@@ -287,8 +359,12 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
           void takeDescription(links.get(peer)!, message);
         } else {
           // The other side started again on a link the state machine is using. It must start
-          // again too; keep the offer for when it does.
-          keptOffers.set(peer, message);
+          // again too; keep the offer for when it does. Offers nobody came for are dropped here, so
+          // that the peers that have gone leave nothing behind.
+          for (const [other, kept] of keptOffers) {
+            if (Date.now() - kept.at >= KEEP_OFFER_MS) keptOffers.delete(other);
+          }
+          keptOffers.set(peer, { offer: message, at: Date.now() });
           failLink(link);
         }
         break;
@@ -329,6 +405,7 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
       client.set_pose(pose, Date.now());
       pump();
     },
+    visits: readVisits,
     stats() {
       let opening = 0;
       for (const link of links.values()) if (!link.opened) opening += 1;

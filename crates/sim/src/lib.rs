@@ -47,13 +47,19 @@
 //!   restart, at set times ([`Action`]) or at random ([`Churn`]). A client that loses a node
 //!   tries again with a growing delay.
 //! * **Nodes** do not talk to each other. Each client connects to all of them or to a chosen
-//!   few. A node can be killed and a fresh one started in its place.
+//!   few. Every node and every client is given the same list of the world's nodes, which is all
+//!   of them: it decides which node arbitrates a cell, and a client believes a bubble only from
+//!   that node. A node can be killed and a fresh one started in its place.
 //!
 //! # What is measured
 //!
 //! [`Sim::report`] gives a [`Report`]: bytes per second by kind of traffic, peers and links per
 //! client, how long joins take, how stale held poses are at each distance, and the count of
 //! everything that disagrees with the true positions. It prints as a plain-text table.
+//!
+//! A check that never fires proves little, so a scenario can plant a fault and assert that it is
+//! counted: [`ClientSpec::never_visiting`] makes a client that asks for no visit, and
+//! [`ClientSpec::losing_visit_started`] one whose events no longer add up to what it shows.
 
 mod config;
 mod keys;

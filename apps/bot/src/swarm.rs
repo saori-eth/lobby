@@ -122,6 +122,15 @@ fn pick(a: &BotStats, b: &BotStats, choose: fn(u64, u64) -> u64) -> BotStats {
         node_connect_failures: choose(a.node_connect_failures, b.node_connect_failures),
         replaced: choose(a.replaced, b.replaced),
         undecodable: choose(a.undecodable, b.undecodable),
+        hosting_now: choose(a.hosting_now, b.hosting_now),
+        bubbles_seen_now: choose(a.bubbles_seen_now, b.bubbles_seen_now),
+        claims_granted: choose(a.claims_granted, b.claims_granted),
+        claims_refused: choose(a.claims_refused, b.claims_refused),
+        visiting_now: choose(a.visiting_now, b.visiting_now),
+        visits_waiting_now: choose(a.visits_waiting_now, b.visits_waiting_now),
+        visitors_now: choose(a.visitors_now, b.visitors_now),
+        visits_started: choose(a.visits_started, b.visits_started),
+        visits_refused: choose(a.visits_refused, b.visits_refused),
     }
 }
 

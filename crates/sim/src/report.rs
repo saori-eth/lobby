@@ -177,8 +177,9 @@ pub struct TruthReport {
     /// A client still joined to a peer that has been steadily farther than the leave distance
     /// plus the margin. Counted once per client and peer for as long as it lasts.
     pub stale_joins: u64,
-    /// A client still joined to a peer that went offline longer ago than the session time-out
-    /// plus the settling time.
+    /// A client still joined to a peer that went offline longer ago than the session time-out,
+    /// the node's flush interval and the settling time together. Counted once per client and
+    /// peer for as long as it lasts.
     pub ghost_joins: u64,
     /// `PeerJoined` for a peer that was already joined, `PeerLeft` for one that was not, or a
     /// client whose events do not add up to what `Client::peers` shows.
@@ -189,6 +190,63 @@ pub struct TruthReport {
     pub pose_regressions: u64,
     /// A pair that cannot connect was reported joined (this would be a fault in the simulator).
     pub blocked_joined: u64,
+    /// Two hosts whose clients have both said, steadily, that their bubble is live, on ground the
+    /// two bubbles may not share. Counted once per pair for as long as it lasts.
+    pub bubble_overlaps: u64,
+    /// A client steadily in view of a live bubble, and signed in to the node that arbitrates its
+    /// cell, that is not shown the bubble as it is. Counted once per client and bubble for as long
+    /// as it lasts.
+    pub bubbles_unseen: u64,
+    /// A client still shown a bubble that is gone, changed or out of view, for longer than it
+    /// takes the node to say so. While the host is online that is the settling time. After the
+    /// host left cleanly it is the node's flush interval more: the node dropped the claim at once
+    /// and lists it gone at its next flush. After the host vanished it is the session time-out
+    /// more again: the node keeps the claim until the session runs out. Counted once per client
+    /// and bubble for as long as it lasts.
+    pub bubble_ghosts: u64,
+    /// A live bubble that more clients say, steadily, they are visitors of than its host serves.
+    /// Counted once per bubble for as long as it lasts.
+    pub visitors_over_cap: u64,
+    /// A host and a client that disagree, steadily, on whether the client is a visitor of the
+    /// host's live bubble, for longer than one of the three times given under `bubble_ghosts`,
+    /// here by what became of the client: the settling time while it is online, the flush
+    /// interval more after it left cleanly, the session time-out more again after it vanished
+    /// (the node keeps its place until the session runs out). Counted once per host and client
+    /// for as long as it lasts.
+    pub visitor_mismatches: u64,
+    /// A client steadily near a live bubble it is shown, which has had room for it, that is not a
+    /// visitor after the settling time. Near is nearer than the distance at which a client asks,
+    /// less the visit margin.
+    ///
+    /// A client is held to this only while no more bubbles than it may visit lie within the
+    /// distance at which it leaves plus the margin: with more, which of them it visits is its own
+    /// choice. Bubbles that are live count there, and so do bubbles the client is still shown:
+    /// one whose host vanished is listed until the host's session runs out, and a visit to it
+    /// keeps its place for as long.
+    ///
+    /// The time a client waits before it asks a host again is added to the settling time only
+    /// where the client has cause to wait: its own account says the visit is refused or waiting,
+    /// or it reported a refusal or the end of a visit to that bubble less than the settling time
+    /// plus that wait ago. Counted once per client and bubble for as long as it lasts.
+    pub visits_missing: u64,
+    /// A client that still says it is a visitor of a bubble that is gone, or that it has gone
+    /// away from (farther than the distance at which a client leaves plus the visit margin), for
+    /// longer than one of the three times given under `bubble_ghosts`, by what became of the
+    /// host: the settling time while it is online, the flush interval more after it left
+    /// cleanly, the session time-out more again after it vanished. Counted once per client and
+    /// bubble for as long as it lasts.
+    pub visit_ghosts: u64,
+    /// A host and a client that agree, steadily, that the client is a visitor, can connect, and
+    /// are not joined to each other. Counted once per host and client for as long as it lasts.
+    pub visits_unlinked: u64,
+    /// A visit or visitor event that does not follow from the ones before it (`VisitStarted` for
+    /// a bubble the client was told it visits, `VisitRefused` repeating the reason last told or
+    /// following `VisitStarted`, `VisitOver` with neither before it, `VisitorJoined` for a peer
+    /// that is a visitor, `VisitorLeft` for one that is not), a client that left with a visit or
+    /// visitor still open, or a client whose events do not add up to what `Client::visits` and
+    /// `Client::visitors` show at a sample. The last is counted once per client for as long as
+    /// it lasts.
+    pub unbalanced_visit_events: u64,
 }
 
 impl TruthReport {
@@ -202,6 +260,15 @@ impl TruthReport {
             + self.identity_mismatches
             + self.pose_regressions
             + self.blocked_joined
+            + self.bubble_overlaps
+            + self.bubbles_unseen
+            + self.bubble_ghosts
+            + self.visitors_over_cap
+            + self.visitor_mismatches
+            + self.visits_missing
+            + self.visit_ghosts
+            + self.visits_unlinked
+            + self.unbalanced_visit_events
     }
 }
 
@@ -372,6 +439,21 @@ impl fmt::Display for Report {
             "  identity mismatches {}  pose regressions {}  blocked pairs joined {}",
             truth.identity_mismatches, truth.pose_regressions, truth.blocked_joined
         )?;
+        writeln!(
+            f,
+            "  bubble overlaps {}  bubbles unseen {}  bubble ghosts {}",
+            truth.bubble_overlaps, truth.bubbles_unseen, truth.bubble_ghosts
+        )?;
+        writeln!(
+            f,
+            "  visitors over cap {}  visitor mismatches {}  visits missing {}  visit ghosts {}  visits unlinked {}",
+            truth.visitors_over_cap,
+            truth.visitor_mismatches,
+            truth.visits_missing,
+            truth.visit_ghosts,
+            truth.visits_unlinked
+        )?;
+        writeln!(f, "  unbalanced visit events {}", truth.unbalanced_visit_events)?;
 
         let a = &self.anomalies;
         writeln!(f, "\nAnomalies")?;

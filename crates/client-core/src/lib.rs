@@ -25,8 +25,114 @@
 //! * Per introduced peer: the merged `receive` and `send` flags, where its link stands, the
 //!   signalling counters for that pair, and once joined the pose cadence and the latest pose.
 //!
+//! * The bubbles each node currently lists, merged the same way, and the bubble the application
+//!   wants to host with where its claim stands (see *Hosting* below).
+//! * The bubbles it visits, is asking to visit or waits to ask for, and when hosting, its own
+//!   visitors (see *Visiting* below).
+//!
 //! A peer is *introduced* while any signed-in node lists it, and forgotten completely when none
-//! does, so memory is bounded by what the nodes currently list.
+//! does, so memory is bounded by what the nodes currently list. The same goes for bubbles. The
+//! one thing kept about a bubble that is no longer listed is when its host may next be asked for
+//! a visit, and that is dropped when the time has passed.
+//!
+//! # Hosting
+//!
+//! [`Client::claim`] says which box the application wants as its bubble, and the client then keeps
+//! that claim standing for as long as it can: it sends [`ClientToNode::Claim`] to the node that
+//! arbitrates the box's cell, and sends it again every time it signs in to that node, because a
+//! node forgets a claim with the session that made it. [`ClientEvent::BubbleLive`],
+//! [`ClientEvent::BubbleRefused`] and [`ClientEvent::BubbleSuspended`] say how that goes. To know
+//! which node arbitrates a cell the client needs the world's list of nodes
+//! ([`Client::set_world`]); the nodes it happens to be connected to are not enough, since the one
+//! it needs may be the one that is down.
+//!
+//! # Visiting
+//!
+//! The client visits the bubbles its avatar is near, without being asked: when the avatar comes
+//! within [`ClientConfig::visit_enter_m`] of a bubble's box it sends [`ClientToNode::Visit`] to
+//! the node that lists the bubble, and when it has gone [`ClientConfig::visit_leave_m`] away it
+//! sends [`ClientToNode::Leave`]. [`ClientEvent::VisitStarted`], [`ClientEvent::VisitRefused`] and
+//! [`ClientEvent::VisitOver`] say how each visit goes, and [`Client::visits`] where each stands.
+//!
+//! * **The link to the host.** While the client is a visitor the node keeps it and the host
+//!   introduced, whether or not either was selected for the other (see [`PeerUpdate`] and
+//!   [`ClientToNode::Visit`]). Where neither was, that is a [`PeerUpdate`] with both flags false:
+//!   the peer counts as introduced like any other, its link is opened and kept, and poses go to
+//!   it at the slowest interval.
+//! * **Which bubbles.** Near more bubbles than [`ClientConfig::max_visits`], the client visits the
+//!   nearest. When the nearest are chosen, a visit the client holds (asked for and not answered
+//!   yet, or admitted) counts as `visit_leave_m - visit_enter_m` nearer than it is. Without that,
+//!   an avatar that sways a step between two bubbles equally far away would leave one and ask
+//!   for the other each time, and two hosts would lose and gain a visitor and a link each time.
+//!   (`mv-interest` gives a member that is already selected the same kind of advantage.) A visit
+//!   that was refused, or that waits to be asked for, has no advantage: a bubble that comes
+//!   nearer than it takes its place. It has no handicap either. While it stays among the nearest
+//!   it keeps its place, so a full bubble is asked again and again while one that is a little
+//!   farther off and has room is not asked at all. Whether a bubble is in reach at all is
+//!   decided by its real distance.
+//! * **How often it asks.** The client sends at most one `Visit` for a host in
+//!   [`ClientConfig::visit_retry_ms`], counted from the last it sent for that host, whatever
+//!   happened in between: the bubble was unlisted and listed again, it moved away and back, the
+//!   visit made way for a nearer one, the avatar left and came back, the node was lost. So a host
+//!   that keeps giving up or moving its bubble cannot make everybody near it ask, leave and link
+//!   again with every change. A host it has not asked in that time is asked at once.
+//! * **How long it waits after a node said no.** The client waits `visit_retry_ms` likewise
+//!   after every [`NodeToClient::VisitRefused`], also one that answers a visit it has left
+//!   since, and after a node ends a visit. A node ends a visit with
+//!   [`NodeToClient::VisitEnded`], which counts for a visit the client was admitted to on that
+//!   node, and by no longer listing the bubble (see [`NodeToClient::Bubbles`]), which counts for
+//!   a visit the client holds on that node. The two come in either order, and the wait counts
+//!   from the first the client hears. Then the client asks again if the bubble is still listed
+//!   and near. Meanwhile the visit is shown as [`VisitStatus::Refused`] or
+//!   [`VisitStatus::Waiting`]. Any other `VisitEnded` starts no wait: a refusal answers a
+//!   `Visit` the client sent that node, but nothing shows that such a `VisitEnded` is that
+//!   node's to send.
+//! * **Which node is asked:** the signed-in node on the lowest slot that lists the bubble, which
+//!   is the one whose description of it is shown. With the world's list of nodes set, that is
+//!   the one node that arbitrates the bubble's cell (see *Whose word about a bubble counts*
+//!   below).
+//! * **A visit ends with what it was asked of.** When the node a visit was asked of no longer
+//!   lists the bubble, or is lost, the client is no longer a visitor
+//!   ([`ClientEvent::VisitOver`]). If another node lists the bubble and it is still near, the
+//!   client asks that node when it may ask again.
+//! * **A node that answers out of turn.** An answer to a visit that was never asked for, or
+//!   answers out of order, end the connection as a protocol error.
+//! * **A node that does not answer.** The client leaves at most four times [`MAX_VISITS`] visits
+//!   unanswered at one node, so that what it remembers of them is bounded. A visit beyond that
+//!   waits and is asked for when an answer makes room. The connection is not ended: the count
+//!   cannot tell a node that does not answer from one whose answers are on their way, which is
+//!   all it takes when an avatar is moved from place to place within one round trip.
+//!
+//! A host learns who its visitors are from the node that holds its claim
+//! ([`ClientEvent::VisitorJoined`], [`ClientEvent::VisitorLeft`], [`Client::visitors`]). As
+//! [`NodeToClient::VisitorJoined`] rules, one that arrives while the node holds no claim for the
+//! client is ignored: the node sent it before it heard the client's release, and the visit it
+//! tells of ended with that release. One that arrives while the bubble already has as many
+//! visitors as the cap the node holds for it ends the connection as a protocol error: the node
+//! admits nobody beyond the cap (see [`ClientToNode::Visit`]), so it never has cause to send it.
+//!
+//! # Whose word about a bubble counts
+//!
+//! Only the node that arbitrates a cell decides the claims in it and tells peers of them (see
+//! [`ClientToNode::Claim`] and [`NodeToClient::Bubbles`]). With the world's list of nodes set
+//! ([`Client::set_world`]), the client holds every node to that: a [`Bubble`] listed by a node
+//! that does not arbitrate the cell of its box does not count. The application is not told of
+//! it, no visit is asked of that node for it, and whatever that node listed for the same host
+//! before no longer stands either. Otherwise one node on a low slot could put its own
+//! description over any bubble in the world and draw every visit to itself.
+//!
+//! The list may be set or changed while nodes are connected, and a node tells of a bubble once
+//! and after that only of its changes. So the client remembers what each node lists, also where
+//! that does not count, and goes by the list as it is now. When the list changes, a bubble whose
+//! node no longer arbitrates its cell is gone and a visit asked of that node is left, and a
+//! bubble whose node arbitrates its cell now is seen.
+//!
+//! With no list set the client cannot tell, and takes every bubble a node lists.
+//!
+//! A bubble is named by its host, so the client shows one bubble for a host. If several nodes
+//! list one for the same host, it is shown as the node on the lowest slot describes it. With a
+//! list set that happens only when a host holds a claim at more than one node, against the rule
+//! on [`ClientToNode::Claim`].
 //!
 //! # What the link transport must do
 //!
@@ -61,18 +167,28 @@
 //!   signal the peer sent before it was forgotten could be replayed by a node after it is
 //!   introduced again. The payload is still one the peer signed itself, so this gains nothing
 //!   unless the replayer also holds the secret keys of that old link.
-//! * **A [`PeerUpdate`] with both flags false** should not be sent, but if a node sends one the
-//!   peer counts as introduced and gets the slow trickle.
-//! * **A peer in both lists of one [`NodeToClient::Peers`]** ends up gone.
+//! * **A peer in both lists of one [`NodeToClient::Peers`]** ends up gone, and so does a bubble in
+//!   both lists of one [`NodeToClient::Bubbles`].
+//! * **A bubble a node should not have listed** (its bounds fail [`BubbleBounds::check`], its host
+//!   is this client, or the node does not arbitrate its cell) is not shown, and neither is
+//!   whatever that node listed for the same host before: an update replaces what was told
+//!   before. Only the last of the three is remembered, in case the world's list changes.
+//! * **An answer to a claim that was never sent**, or answers out of order, end the connection as
+//!   a protocol error.
+//! * **A claim that is refused** leaves the application hosting what the node still holds for it:
+//!   the bubble as it was before a change that failed, or nothing.
+//! * **A change of the claim that is unanswered when its node is lost** is what the client claims
+//!   again when it is signed in to that node again, not the bubble as it was.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use mv_interest::{POSE_INTERVAL_SLOWEST_MS, pose_interval_ms};
 use mv_proto::mv_identity::{DeviceIdentity, IdentityId};
 use mv_proto::{
-    ByeReason, ClientToNode, DOMAIN_NODE_AUTH, DOMAIN_SIGNAL, MAX_SIGNAL_PAYLOAD_LEN, NodeId, NodeToClient,
-    PROTOCOL_VERSION, PeerDatagram, PeerKey, PeerReliable, PeerUpdate, Pose, RejectReason, SessionParams, Signal, Vec3,
-    auth_message, is_initiator, sequence_newer, signal_message,
+    Bubble, BubbleBounds, ByeReason, ClaimRefusal, ClientToNode, DOMAIN_NODE_AUTH, DOMAIN_SIGNAL,
+    MAX_SIGNAL_PAYLOAD_LEN, MAX_VISITS, NodeId, NodeToClient, PROTOCOL_VERSION, PeerDatagram, PeerKey, PeerReliable,
+    PeerUpdate, Pose, RejectReason, SessionParams, Signal, Vec3, VisitRefusal, auth_message, cell_owner, is_initiator,
+    sequence_newer, signal_message,
 };
 
 #[cfg(test)]
@@ -100,11 +216,35 @@ pub struct ClientConfig {
     /// How far, in metres, the avatar must be from where it last announced to a node before the
     /// client sends that node a [`ClientToNode::Announce`] ahead of the heartbeat.
     pub announce_epsilon: f32,
+    /// How near a bubble's box the avatar must come, in metres over the ground, for the client to
+    /// ask to visit it. Default 8.
+    pub visit_enter_m: f32,
+    /// How far from the box of a bubble it visits, or is asking to visit, the avatar must go for
+    /// the client to leave it. Larger than `visit_enter_m`, so that an avatar walking along the
+    /// line does not come and go; a smaller value is treated as `visit_enter_m`. The difference
+    /// between the two is also how much nearer a visit the client holds counts than it is when
+    /// the nearest bubbles are chosen (see the crate docs under *Visiting*). Default 12.
+    pub visit_leave_m: f32,
+    /// The most bubbles the client visits at once: the nearest ones. Never more than
+    /// [`MAX_VISITS`], and with 0 the client visits nothing. Default 4.
+    pub max_visits: usize,
+    /// The least time between two [`ClientToNode::Visit`] the client sends for one host, and how
+    /// long after a visit is refused, or ended by the node, the client asks again if the avatar
+    /// is still near. A value of 0 is treated as 1. Default 5 000.
+    pub visit_retry_ms: u32,
 }
 
 impl Default for ClientConfig {
     fn default() -> Self {
-        Self { link_timeout_ms: 15_000, link_retry_ms: 2_000, announce_epsilon: 0.05 }
+        Self {
+            link_timeout_ms: 15_000,
+            link_retry_ms: 2_000,
+            announce_epsilon: 0.05,
+            visit_enter_m: 8.0,
+            visit_leave_m: 12.0,
+            max_visits: 4,
+            visit_retry_ms: 5_000,
+        }
     }
 }
 
@@ -204,6 +344,77 @@ pub enum ClientEvent {
         /// The peer.
         peer: PeerKey,
     },
+    /// A node listed a bubble that is new, or that changed. See [`Bubble`].
+    BubbleSeen {
+        /// The bubble as it is now.
+        bubble: Bubble,
+    },
+    /// A bubble is no longer listed by any node: it is gone, or too far away to be told of.
+    /// Emitted only after `BubbleSeen` for the same host.
+    BubbleGone {
+        /// The bubble's host.
+        host: PeerKey,
+    },
+    /// The node granted the claim [`Client::claim`] asked for: the bubble is live with these
+    /// bounds. Emitted again each time the claim is won back after
+    /// [`ClientEvent::BubbleSuspended`].
+    BubbleLive {
+        /// The bounds now held.
+        bounds: BubbleBounds,
+    },
+    /// The claim [`Client::claim`] asked for does not stand, and the client has stopped asking.
+    /// [`Client::hosting`] then shows the bubble as it was if a node still holds it, else
+    /// nothing. A node holds it no longer if its connection was lost since
+    /// ([`ClientEvent::BubbleSuspended`]): a node forgets a claim with the session that made it.
+    BubbleRefused {
+        /// The bounds that were refused.
+        bounds: BubbleBounds,
+        /// Why. [`ClaimRefusal::OutOfBounds`] and [`ClaimRefusal::NotOwner`] may come from the
+        /// client itself, without a node being asked.
+        reason: ClaimRefusal,
+    },
+    /// The live bubble's claim is lost because the connection to the node that held it ended. The
+    /// client claims again when it is signed in to that node again.
+    ///
+    /// Emitted whenever that node held a claim for the client, also while a change to it was
+    /// unanswered. The bubble as it was is lost then too, and what the client claims again is the
+    /// change.
+    BubbleSuspended,
+    /// A node admitted the client to the bubble `host` hosts: it is a visitor now.
+    VisitStarted {
+        /// The bubble's host.
+        host: PeerKey,
+    },
+    /// A node refused the client's visit to the bubble `host` hosts. The client asks again later
+    /// while the avatar stays near, and reports again only if the reason changes or
+    /// [`ClientEvent::VisitOver`] was reported in between.
+    VisitRefused {
+        /// The bubble's host.
+        host: PeerKey,
+        /// Why.
+        reason: VisitRefusal,
+    },
+    /// The client is no longer a visitor of the bubble `host` hosts, or has given up a visit
+    /// that was refused: the avatar went away, the bubble is gone or made way for a nearer one,
+    /// or the node ended the visit or was lost. The client may ask again later while the avatar
+    /// stays near: [`Client::visits`] then lists the bubble as [`VisitStatus::Waiting`]. Emitted
+    /// only after `VisitStarted` or `VisitRefused` for the same host, and once for each run of
+    /// them.
+    VisitOver {
+        /// The bubble's host.
+        host: PeerKey,
+    },
+    /// The bubble this client hosts has a new visitor.
+    VisitorJoined {
+        /// The visitor.
+        peer: PeerKey,
+    },
+    /// A visitor of the bubble this client hosts is one no longer: it left, or the claim it was
+    /// visiting is released or lost. Emitted only after `VisitorJoined` for the same peer.
+    VisitorLeft {
+        /// The peer that was a visitor.
+        peer: PeerKey,
+    },
 }
 
 /// Why a node connection ended.
@@ -239,6 +450,44 @@ pub struct PeerView {
     pub pose: Option<Pose>,
 }
 
+/// The bubble the application wants to host, and whether it has it. See [`Client::hosting`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hosting {
+    /// The box.
+    pub bounds: BubbleBounds,
+    /// The most visitors the host will serve at once.
+    pub max_visitors: u16,
+    /// Whether a node holds exactly this claim for the client now. While false the client is
+    /// waiting: for the node that arbitrates the box to be reachable, or for its answer.
+    pub live: bool,
+}
+
+/// A bubble the client visits, is asking to visit, or waits to ask for. See [`Client::visits`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VisitView {
+    /// The bubble's host.
+    pub host: PeerKey,
+    /// Where the visit stands.
+    pub status: VisitStatus,
+}
+
+/// Where a visit stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisitStatus {
+    /// The client has asked and the node has not answered yet: a [`ClientToNode::Visit`] is on
+    /// the wire.
+    Asking,
+    /// The client is a visitor.
+    Visiting,
+    /// The node refused, and the client is waiting to ask again or has just done so. It stays
+    /// until the node admits the client or [`ClientEvent::VisitOver`] is reported.
+    Refused(VisitRefusal),
+    /// Nothing is asked now, and the client asks again by itself: the node ended the visit or
+    /// was lost, or the client asked this host too recently (see the crate docs under
+    /// *Visiting*).
+    Waiting,
+}
+
 /// The peer's side of the protocol as a state machine. See the crate docs for how to drive it.
 pub struct Client {
     /// Durations from [`ClientConfig`], with zeros raised to one millisecond.
@@ -255,6 +504,20 @@ pub struct Client {
     nodes: BTreeMap<NodeSlot, Node>,
     /// Every introduced peer: the union of what the signed-in nodes list.
     peers: BTreeMap<PeerKey, Peer>,
+    /// The world's list of nodes, from [`Client::set_world`].
+    world: Vec<NodeId>,
+    /// The bubble the application wants to host.
+    wanted: Option<Wanted>,
+    /// Every bubble the application has been told of ([`ClientEvent::BubbleSeen`]): the union of
+    /// what the signed-in nodes list.
+    bubbles: BTreeMap<PeerKey, Bubble>,
+    /// Every bubble the client visits, is asking to visit or waits to ask for, by host.
+    visits: BTreeMap<PeerKey, Visit>,
+    /// The earliest time the client sends its next [`ClientToNode::Visit`] for a host:
+    /// [`ClientConfig::visit_retry_ms`] after the last it sent, or after the node last refused or
+    /// ended a visit to that host. A host that is not here may be asked at once. [`Client::tick`]
+    /// drops every time that has passed, so this holds no more hosts than were asked lately.
+    ask_at_ms: BTreeMap<PeerKey, u64>,
     /// The highest [`Signal::counter`] sent to any peer that has since been forgotten. A peer that
     /// is introduced again starts above it, so its counters keep rising although the per-peer
     /// record was dropped.
@@ -269,6 +532,10 @@ struct Timing {
     link_timeout_ms: u64,
     link_retry_ms: u64,
     announce_epsilon: f32,
+    visit_enter_m: f32,
+    visit_leave_m: f32,
+    max_visits: usize,
+    visit_retry_ms: u64,
 }
 
 /// One node connection.
@@ -282,6 +549,95 @@ struct Node {
     announced: Option<Announced>,
     /// The peers this node currently lists, from its [`NodeToClient::Peers`] messages.
     introductions: BTreeMap<PeerKey, Flags>,
+    /// The bubbles this node currently lists, from its [`NodeToClient::Bubbles`] messages. Those
+    /// in cells the node does not arbitrate are kept too, because the world's list of nodes may
+    /// change and the node tells of a bubble only once. Whether one counts is asked of
+    /// [`Node::listed`].
+    bubbles: BTreeMap<PeerKey, Bubble>,
+    /// Every [`ClientToNode::Claim`] sent on this connection and not answered yet, oldest first.
+    /// The node answers them in this order.
+    asked: VecDeque<Asked>,
+    /// The claim this node holds for the client: the last it granted on this connection, unless
+    /// released since.
+    held: Option<Claim>,
+    /// Every [`ClientToNode::Visit`] sent on this connection and not answered yet, oldest first.
+    /// The node answers them in this order.
+    visits_asked: VecDeque<AskedVisit>,
+    /// The visitors of the bubble this node holds the claim for, from its
+    /// [`NodeToClient::VisitorJoined`] and [`NodeToClient::VisitorLeft`] messages.
+    visitors: BTreeSet<PeerKey>,
+}
+
+/// A visit that was asked of a node and has not been answered.
+#[derive(Clone, Copy)]
+struct AskedVisit {
+    host: PeerKey,
+    /// A [`ClientToNode::Leave`] was sent after it, so the node will have ended the visit again
+    /// by the time its answer arrives, if it was granted at all.
+    left: bool,
+}
+
+/// One bubble the client visits, is asking to visit or waits to ask for.
+#[derive(Clone, Copy)]
+struct Visit {
+    /// Where it stands.
+    state: VisitState,
+    /// The reason of the last refusal the application was told of, while that is the last thing
+    /// it was told.
+    refused: Option<VisitRefusal>,
+}
+
+/// Where a visit stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VisitState {
+    /// [`ClientToNode::Visit`] is sent on this connection and not answered.
+    Asked(NodeSlot),
+    /// The node on this connection answered [`NodeToClient::Visiting`].
+    In(NodeSlot),
+    /// Nothing is asked. The client asks when `Client::ask_at_ms` allows it for this host.
+    Waiting,
+}
+
+impl VisitState {
+    /// The connection the client holds this visit on: the one it asked, while the visit is asked
+    /// for or admitted.
+    fn node(self) -> Option<NodeSlot> {
+        match self {
+            Self::Asked(slot) | Self::In(slot) => Some(slot),
+            Self::Waiting => None,
+        }
+    }
+}
+
+/// The most [`ClientToNode::Visit`] the client leaves unanswered at one node, which bounds what
+/// it remembers of them. A node answers each at once (see [`ClientToNode::Visit`]), so this many
+/// are unanswered when the node has stopped answering, or when an avatar was moved within reach
+/// of this many bubbles within one round trip. The count cannot tell the two apart, so the
+/// client only holds further visits back until an answer makes room.
+const MAX_VISITS_UNANSWERED: usize = 4 * MAX_VISITS;
+
+/// A box and a visitor cap: what a [`ClientToNode::Claim`] carries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Claim {
+    bounds: BubbleBounds,
+    max_visitors: u16,
+}
+
+/// The bubble the application wants to host.
+#[derive(Clone, Copy)]
+struct Wanted {
+    claim: Claim,
+    /// The node that arbitrates the claim's cell.
+    owner: NodeId,
+}
+
+/// A claim that was sent to a node and has not been answered.
+#[derive(Clone, Copy)]
+struct Asked {
+    claim: Claim,
+    /// A [`ClientToNode::Release`] was sent after it, so the node will have dropped it again by
+    /// the time its answer arrives, if it was granted at all.
+    released: bool,
 }
 
 /// Where sign-in to a node stands.
@@ -366,6 +722,10 @@ impl Client {
                 link_timeout_ms: u64::from(config.link_timeout_ms).max(1),
                 link_retry_ms: u64::from(config.link_retry_ms).max(1),
                 announce_epsilon: config.announce_epsilon,
+                visit_enter_m: config.visit_enter_m,
+                visit_leave_m: config.visit_leave_m.max(config.visit_enter_m),
+                max_visits: config.max_visits.min(MAX_VISITS),
+                visit_retry_ms: u64::from(config.visit_retry_ms).max(1),
             },
             identity,
             key,
@@ -373,6 +733,11 @@ impl Client {
             pose_at_ms: 0,
             nodes: BTreeMap::new(),
             peers: BTreeMap::new(),
+            world: Vec::new(),
+            wanted: None,
+            bubbles: BTreeMap::new(),
+            visits: BTreeMap::new(),
+            ask_at_ms: BTreeMap::new(),
             signal_floor: None,
             outputs: VecDeque::new(),
         }
@@ -405,14 +770,24 @@ impl Client {
         }
         self.nodes.insert(
             node,
-            Node { stage: Stage::AwaitingChallenge, id: expected, announced: None, introductions: BTreeMap::new() },
+            Node {
+                stage: Stage::AwaitingChallenge,
+                id: expected,
+                announced: None,
+                introductions: BTreeMap::new(),
+                bubbles: BTreeMap::new(),
+                asked: VecDeque::new(),
+                held: None,
+                visits_asked: VecDeque::new(),
+                visitors: BTreeSet::new(),
+            },
         );
     }
 
     /// A node sent a message.
     ///
     /// Follows the exchange fixed on [`NodeToClient`]: `Challenge`, then `Welcome` or `Reject`,
-    /// then `Peers` and `Signal`. `Reject` and `Bye` end the connection at any point with their
+    /// then everything else. `Reject` and `Bye` end the connection at any point with their
     /// own reason; any other message out of that order ends it as
     /// [`NodeLostReason::ProtocolError`]. Messages on a slot that holds no connection are ignored.
     pub fn node_received(&mut self, node: NodeSlot, message: NodeToClient, now_ms: u64) {
@@ -434,16 +809,61 @@ impl Client {
                 state.stage = Stage::Ready(params);
                 self.outputs.push_back(ClientOutput::Event(ClientEvent::NodeReady { node }));
                 state.service_announce(node, self.pose.as_ref(), &self.timing, now_ms, &mut self.outputs);
+                // A node holds a claim only for the session that made it, so on a new session the
+                // claim is made again.
+                if let Some(wanted) = self.wanted
+                    && wanted.owner == state.id
+                {
+                    state.ask(node, wanted.claim, &mut self.outputs);
+                }
             }
             (NodeToClient::Peers { updates, gone }, Stage::Ready(_)) => {
                 self.apply_peers(node, updates, gone, now_ms);
             }
             (NodeToClient::Signal { from, signal }, Stage::Ready(_)) => self.accept_signal(from, signal, now_ms),
+            (NodeToClient::Bubbles { updates, gone }, Stage::Ready(_)) => {
+                self.apply_bubbles(node, updates, gone);
+                self.service_visits(now_ms);
+            }
+            (NodeToClient::Visiting { host }, Stage::Ready(_)) => self.visit_answered(node, host, None, now_ms),
+            (NodeToClient::VisitRefused { host, reason }, Stage::Ready(_)) => {
+                self.visit_answered(node, host, Some(reason), now_ms);
+            }
+            (NodeToClient::VisitEnded { host }, Stage::Ready(_)) => self.visit_ended(node, host, now_ms),
+            (NodeToClient::VisitorJoined { peer }, Stage::Ready(_)) => {
+                // See the crate docs under *Visiting*: one that arrives while the node holds no
+                // claim is ignored, and one for a bubble that has its cap of visitors already is
+                // a protocol error.
+                let Some(held) = state.held else { return };
+                if state.visitors.len() >= usize::from(held.max_visitors) {
+                    return self.lose_node(node, NodeLostReason::ProtocolError, true, now_ms);
+                }
+                if state.visitors.insert(peer) {
+                    self.outputs.push_back(ClientOutput::Event(ClientEvent::VisitorJoined { peer }));
+                }
+            }
+            (NodeToClient::VisitorLeft { peer }, Stage::Ready(_)) => {
+                if state.visitors.remove(&peer) {
+                    self.outputs.push_back(ClientOutput::Event(ClientEvent::VisitorLeft { peer }));
+                }
+            }
+            (NodeToClient::Claimed { bounds }, Stage::Ready(_)) => self.claim_answered(node, bounds, None, now_ms),
+            (NodeToClient::ClaimRefused { bounds, reason }, Stage::Ready(_)) => {
+                self.claim_answered(node, bounds, Some(reason), now_ms);
+            }
             (
                 NodeToClient::Challenge { .. }
                 | NodeToClient::Welcome(_)
                 | NodeToClient::Peers { .. }
-                | NodeToClient::Signal { .. },
+                | NodeToClient::Signal { .. }
+                | NodeToClient::Bubbles { .. }
+                | NodeToClient::Claimed { .. }
+                | NodeToClient::ClaimRefused { .. }
+                | NodeToClient::Visiting { .. }
+                | NodeToClient::VisitRefused { .. }
+                | NodeToClient::VisitEnded { .. }
+                | NodeToClient::VisitorJoined { .. }
+                | NodeToClient::VisitorLeft { .. },
                 _,
             ) => self.lose_node(node, NodeLostReason::ProtocolError, true, now_ms),
         }
@@ -575,8 +995,14 @@ impl Client {
     /// The local avatar's latest pose. Nothing is announced or sent until the first call.
     ///
     /// Sends whatever the new pose makes due: an [`ClientToNode::Announce`] to each node the
-    /// avatar has moved far enough from, and a [`PeerDatagram::Pose`] to each joined peer whose
-    /// interval has passed.
+    /// avatar has moved far enough from, a [`PeerDatagram::Pose`] to each joined peer whose
+    /// interval has passed, and a [`ClientToNode::Visit`] or [`ClientToNode::Leave`] for each
+    /// bubble the avatar has come near or gone away from.
+    ///
+    /// A position with a coordinate that is not a finite number is announced to no node: a node
+    /// takes one as a protocol error and ends the session (see [`ClientToNode::Announce`]). For
+    /// as long as the pose stays like that the client announces nothing at all, not the
+    /// heartbeat either, so its sessions run out, and its claim and its visits with them.
     pub fn set_pose(&mut self, pose: Pose, now_ms: u64) {
         self.pose = Some(pose);
         self.pose_at_ms = now_ms;
@@ -587,31 +1013,147 @@ impl Client {
             peer.refresh_interval(Some(&pose));
             peer.service_pose(*key, Some(&pose), now_ms, now_ms, &mut self.outputs);
         }
+        self.service_visits(now_ms);
+    }
+
+    /// The world's list of nodes: the one list everybody in the world shares, which decides
+    /// which node arbitrates each cell (see [`cell_owner`]). An empty list means it is not known.
+    ///
+    /// The list is needed to host: it says which node a claim goes to. A change applies to
+    /// claims made afterwards.
+    ///
+    /// It also says whose word about a bubble counts. With a list set, a [`Bubble`] listed by a
+    /// node that does not arbitrate the cell of its box does not count; with none, every bubble
+    /// a node lists is taken (see the crate docs under *Whose word about a bubble counts*). This
+    /// applies at once and both ways to what the nodes have listed already. A bubble that no
+    /// longer counts is reported gone, and a visit to it, or one asked of a node whose listing
+    /// no longer counts, is left and reported over. A bubble that counts now is reported seen. A
+    /// visit that this makes due is asked for by the next [`Client::tick`], which
+    /// [`Client::next_deadline_ms`] then says is due.
+    pub fn set_world(&mut self, nodes: Vec<NodeId>) {
+        self.world = nodes;
+        let listed: BTreeSet<PeerKey> = self.nodes.values().flat_map(|node| node.bubbles.keys()).copied().collect();
+        for host in listed {
+            self.reconcile_bubble(host);
+        }
+        self.settle_visits(None);
+    }
+
+    /// Host a bubble in this box, or change the bubble being hosted to it. See the crate docs
+    /// under *Hosting*, and [`ClientToNode::Claim`] for the rules a node applies.
+    ///
+    /// Bounds that fail [`BubbleBounds::check`], and bounds in a cell no node of the world's list
+    /// arbitrates (the list is empty), are refused here with [`ClientEvent::BubbleRefused`] and
+    /// change nothing. Otherwise the claim goes to the node that arbitrates the cell, now if the
+    /// client is signed in to it and when it next is if not. If the bubble being hosted is held
+    /// by another node, it is released first, as the protocol asks: such a move is not one step,
+    /// and if the new claim is refused nothing is left.
+    ///
+    /// A node keeps a claim for as long as the session lasts, and a session lasts only while the
+    /// client announces (see [`ClientToNode::Announce`]). The client announces nothing until
+    /// [`Client::set_pose`] has been called, so the session, and the claim with it, only stays
+    /// alive once it has: a host needs a pose, wherever its avatar is.
+    pub fn claim(&mut self, bounds: BubbleBounds, max_visitors: u16, now_ms: u64) {
+        let refuse = |reason| ClientOutput::Event(ClientEvent::BubbleRefused { bounds, reason });
+        let Ok(cell) = bounds.check() else { return self.outputs.push_back(refuse(ClaimRefusal::OutOfBounds)) };
+        let Some(owner) = cell_owner(cell, &self.world) else {
+            return self.outputs.push_back(refuse(ClaimRefusal::NotOwner));
+        };
+        if self.wanted.is_some_and(|wanted| wanted.owner != owner) {
+            self.release(now_ms);
+        }
+        let claim = Claim { bounds, max_visitors };
+        self.wanted = Some(Wanted { claim, owner });
+        if let Some((slot, node)) = self.nodes.iter_mut().find(|(_, node)| node.id == owner && node.is_ready())
+            && !node.settled_on(claim)
+        {
+            node.ask(*slot, claim, &mut self.outputs);
+        }
+    }
+
+    /// Stop hosting: give up the claim, or stop asking for it. Every visitor is reported as
+    /// having left ([`ClientEvent::VisitorLeft`]) and nothing else.
+    pub fn release(&mut self, _now_ms: u64) {
+        let Some(wanted) = self.wanted.take() else { return };
+        for (slot, node) in &mut self.nodes {
+            if node.id == wanted.owner && node.is_ready() && (node.held.is_some() || !node.asked.is_empty()) {
+                node.held = None;
+                node.asked.iter_mut().for_each(|asked| asked.released = true);
+                self.outputs.push_back(ClientOutput::SendNode { node: *slot, message: ClientToNode::Release });
+                node.forget_visitors(&mut self.outputs);
+            }
+        }
+    }
+
+    /// The bubble the application asked to host with [`Client::claim`], if that still stands.
+    pub fn hosting(&self) -> Option<Hosting> {
+        let wanted = self.wanted?;
+        let live = self.nodes.values().any(|node| node.id == wanted.owner && node.held == Some(wanted.claim));
+        Some(Hosting { bounds: wanted.claim.bounds, max_visitors: wanted.claim.max_visitors, live })
+    }
+
+    /// Every bubble the nodes currently list, sorted by host. The client's own is not among them.
+    pub fn bubbles(&self) -> Vec<Bubble> {
+        self.bubbles.values().copied().collect()
+    }
+
+    /// Every bubble the client visits, is asking to visit or waits to ask for, sorted by host.
+    /// See the crate docs under *Visiting*.
+    pub fn visits(&self) -> Vec<VisitView> {
+        self.visits
+            .iter()
+            .map(|(host, visit)| {
+                let status = match (visit.state, visit.refused) {
+                    (VisitState::In(_), _) => VisitStatus::Visiting,
+                    (_, Some(reason)) => VisitStatus::Refused(reason),
+                    (VisitState::Asked(_), None) => VisitStatus::Asking,
+                    (VisitState::Waiting, None) => VisitStatus::Waiting,
+                };
+                VisitView { host: *host, status }
+            })
+            .collect()
+    }
+
+    /// The visitors of the bubble this client hosts, sorted by key.
+    pub fn visitors(&self) -> Vec<PeerKey> {
+        let all: BTreeSet<PeerKey> = self.nodes.values().flat_map(|node| &node.visitors).copied().collect();
+        all.into_iter().collect()
     }
 
     /// Tell every node Bye and close every link. Outputs the messages; the caller then
     /// disconnects.
     ///
-    /// Sends [`ClientToNode::Bye`] to each signed-in node, closes each link the transport holds
-    /// and reports [`ClientEvent::PeerLeft`] for each joined peer. Afterwards the client holds no
-    /// node connection and no peer; it keeps its pose and can be connected again.
+    /// Sends [`ClientToNode::Bye`] to each signed-in node, closes each link the transport holds,
+    /// and reports [`ClientEvent::PeerLeft`] for each joined peer, [`ClientEvent::BubbleGone`]
+    /// for each bubble, [`ClientEvent::VisitOver`] for each visit the application was told of and
+    /// [`ClientEvent::VisitorLeft`] for each visitor. Afterwards the client holds no node
+    /// connection, no peer, no bubble and no visit. It keeps its pose, what it wants to host and
+    /// when it may next ask each host it asked lately for a visit, and can be connected again.
     pub fn leave(&mut self, _now_ms: u64) {
-        for (slot, node) in std::mem::take(&mut self.nodes) {
+        for (slot, mut node) in std::mem::take(&mut self.nodes) {
             if matches!(node.stage, Stage::Ready(_)) {
                 self.outputs.push_back(ClientOutput::SendNode { node: slot, message: ClientToNode::Bye });
             }
+            node.forget_visitors(&mut self.outputs);
+        }
+        for (host, visit) in std::mem::take(&mut self.visits) {
+            visit.over(host, &mut self.outputs);
         }
         for (key, peer) in std::mem::take(&mut self.peers) {
             self.signal_floor = self.signal_floor.max(peer.signal_sent);
             peer.forget(key, &mut self.outputs);
+        }
+        for host in std::mem::take(&mut self.bubbles).into_keys() {
+            self.outputs.push_back(ClientOutput::Event(ClientEvent::BubbleGone { host }));
         }
     }
 
     /// Runs everything due at `now_ms`. Safe to call early or late.
     ///
     /// Sends due announces and poses (at most one of each per node or peer, however late the
-    /// call), gives up link attempts that passed their deadline, and reopens failed links whose
-    /// retry time has come.
+    /// call), gives up link attempts that passed their deadline, reopens failed links whose
+    /// retry time has come, asks for the visits whose time to ask has come, and forgets the
+    /// hosts it may ask again at once.
     pub fn tick(&mut self, now_ms: u64) {
         let pose = self.pose.as_ref();
         for (slot, node) in &mut self.nodes {
@@ -629,13 +1171,16 @@ impl Client {
                 Link::Connecting { .. } | Link::Backoff { .. } => {}
             }
         }
+        self.service_visits(now_ms);
+        self.ask_at_ms.retain(|_, at_ms| *at_ms > now_ms);
     }
 
     /// The next time `tick` has work to do, if any.
     ///
     /// The earliest of: each node's next announce, each link attempt's deadline, each failed
-    /// link's retry time, and each joined peer's next pose. A time that is not in the future means
-    /// `tick` has work now.
+    /// link's retry time, each joined peer's next pose, and each time the client may ask a host
+    /// for a visit again (which is when it asks if the visit is waiting, and when it forgets
+    /// the time). A time that is not in the future means `tick` has work now.
     pub fn next_deadline_ms(&self) -> Option<u64> {
         let pose = self.pose.as_ref();
         let nodes = self.nodes.values().filter_map(|node| node.announce_due_ms(pose, &self.timing));
@@ -644,7 +1189,12 @@ impl Client {
             Link::Backoff { retry_at_ms } => Some(*retry_at_ms),
             Link::Joined(joined) => pose.map(|_| joined.pose_due_ms()),
         });
-        nodes.chain(peers).min()
+        let asks = self.ask_at_ms.values().copied();
+        // A visit that waits with no time set is asked for by the next `tick`.
+        let waiting = self.visits.iter().filter_map(|(host, visit)| {
+            (visit.state == VisitState::Waiting && !self.ask_at_ms.contains_key(host)).then_some(0)
+        });
+        nodes.chain(peers).chain(asks).chain(waiting).min()
     }
 
     /// Takes the next output, oldest first.
@@ -683,16 +1233,274 @@ impl Client {
     // --- internals ---
 
     /// Ends a node connection: reports it, asks the caller to drop it if it may still be up, and
-    /// drops the node's introductions.
+    /// drops the node's introductions, its bubbles, the claim it held for this client and that
+    /// claim's visitors. The visits asked of it are over; one to a bubble another node still
+    /// lists waits to be asked of that node.
     fn lose_node(&mut self, slot: NodeSlot, reason: NodeLostReason, disconnect: bool, now_ms: u64) {
-        let Some(node) = self.nodes.remove(&slot) else { return };
+        let Some(mut node) = self.nodes.remove(&slot) else { return };
         self.outputs.push_back(ClientOutput::Event(ClientEvent::NodeLost { node: slot, reason }));
         if disconnect {
             self.outputs.push_back(ClientOutput::DisconnectNode { node: slot });
         }
-        for peer in node.introductions.into_keys() {
+        for peer in std::mem::take(&mut node.introductions).into_keys() {
             self.reconcile(peer, now_ms);
         }
+        for host in std::mem::take(&mut node.bubbles).into_keys() {
+            self.reconcile_bubble(host);
+        }
+        for (host, visit) in &mut self.visits {
+            if visit.state.node() == Some(slot) {
+                visit.end(*host, &mut self.outputs);
+            }
+        }
+        node.forget_visitors(&mut self.outputs);
+        // See `ClientEvent::BubbleSuspended`: whatever claim the node held is lost, also when it
+        // is not the one wanted now because a change to it was unanswered.
+        if let Some(wanted) = self.wanted
+            && wanted.owner == node.id
+            && node.held.is_some()
+        {
+            self.outputs.push_back(ClientOutput::Event(ClientEvent::BubbleSuspended));
+        }
+        // The visits to bubbles nobody lists any more are dropped, and a bubble another node
+        // still lists is asked for there when its host may be asked again.
+        self.service_visits(now_ms);
+    }
+
+    /// The hosts of the bubbles the client should be visiting, asking to visit or waiting to ask
+    /// for now: those the avatar is near, the nearest first, up to [`ClientConfig::max_visits`].
+    /// Near is [`ClientConfig::visit_enter_m`] for a bubble that is not among the visits yet and
+    /// [`ClientConfig::visit_leave_m`] for one that is. A visit the client holds on a node ranks
+    /// as the difference between the two nearer than it is, so that two bubbles about equally
+    /// far away do not keep taking each other's place (see the crate docs under *Visiting*).
+    fn wanted_visits(&self) -> Vec<PeerKey> {
+        let Some(pose) = &self.pose else { return Vec::new() };
+        let advantage = self.timing.visit_leave_m - self.timing.visit_enter_m;
+        let mut near: Vec<(f32, PeerKey)> = self
+            .bubbles
+            .values()
+            .filter_map(|bubble| {
+                let apart = bubble.bounds.distance_to(pose.position);
+                let visit = self.visits.get(&bubble.host);
+                let reach = match visit {
+                    Some(_) => self.timing.visit_leave_m,
+                    None => self.timing.visit_enter_m,
+                };
+                let held = visit.is_some_and(|visit| visit.state.node().is_some());
+                let rank = if held { apart - advantage } else { apart };
+                (apart <= reach).then_some((rank, bubble.host))
+            })
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        near.truncate(self.timing.max_visits);
+        near.into_iter().map(|(_, host)| host).collect()
+    }
+
+    /// Brings the visits in line with where the avatar is and which bubbles are listed, and asks
+    /// for those whose time to ask has come. See the crate docs under *Visiting*.
+    fn service_visits(&mut self, now_ms: u64) {
+        if self.visits.is_empty() && self.bubbles.is_empty() {
+            return;
+        }
+        self.settle_visits(Some(now_ms));
+        self.ask_visits(now_ms);
+    }
+
+    /// The part of [`Client::service_visits`] that sends no [`ClientToNode::Visit`], in three
+    /// steps. A visit held on a node that no longer lists the bubble is left there: it is over,
+    /// and waits to be asked of a node that does. Then the visits to bubbles the client should
+    /// no longer be visiting are dropped, each one it holds on a node with a
+    /// [`ClientToNode::Leave`]. Last, a visit is started, waiting to be asked for, to each bubble
+    /// the client should be visiting and is not.
+    ///
+    /// `now_ms` is the time when a node's message may have brought this about, and `None` when
+    /// a change of the world's list did ([`Client::set_world`] has no clock). Only a node that
+    /// takes a bubble away has ended the visit, and so starts the wait of the first step.
+    fn settle_visits(&mut self, now_ms: Option<u64>) {
+        // First, because a visit that is no longer held has no advantage when the nearest are
+        // chosen below.
+        for (host, visit) in &mut self.visits {
+            if let Some(slot) = visit.state.node()
+                && let Some(node) = self.nodes.get_mut(&slot)
+                && node.listed(host, &self.world).is_none()
+            {
+                node.leave(slot, *host, &mut self.outputs);
+                visit.end(*host, &mut self.outputs);
+                // The node took the bubble away, which ends a visit as `VisitEnded` does (see
+                // `NodeToClient::Bubbles`), so the wait counts from here in the same way.
+                if let Some(now_ms) = now_ms {
+                    self.ask_at_ms.insert(*host, now_ms.saturating_add(self.timing.visit_retry_ms));
+                }
+            }
+        }
+        let wanted = self.wanted_visits();
+        let unwanted: Vec<PeerKey> = self.visits.keys().filter(|host| !wanted.contains(host)).copied().collect();
+        for host in unwanted {
+            let Some(visit) = self.visits.remove(&host) else { continue };
+            if let Some(slot) = visit.state.node()
+                && let Some(node) = self.nodes.get_mut(&slot)
+            {
+                node.leave(slot, host, &mut self.outputs);
+            }
+            visit.over(host, &mut self.outputs);
+        }
+        for host in wanted {
+            self.visits.entry(host).or_insert(Visit { state: VisitState::Waiting, refused: None });
+        }
+    }
+
+    /// Sends a [`ClientToNode::Visit`] for each visit that waits to be asked for and whose host
+    /// may be asked now: at most one for a host in [`ClientConfig::visit_retry_ms`], and none
+    /// before that long after a refusal or after a node ended a visit to that host.
+    ///
+    /// A node that has [`MAX_VISITS_UNANSWERED`] unanswered is not asked: the visit waits until
+    /// an answer makes room.
+    fn ask_visits(&mut self, now_ms: u64) {
+        for (host, visit) in &mut self.visits {
+            if visit.state != VisitState::Waiting || self.ask_at_ms.get(host).is_some_and(|at_ms| now_ms < *at_ms) {
+                continue;
+            }
+            // See the crate docs: the node on the lowest slot that lists the bubble is asked.
+            let lists = |node: &Node| node.listed(host, &self.world).is_some();
+            let Some((slot, node)) = self.nodes.iter_mut().find(|(_, node)| lists(node)) else { continue };
+            if node.visits_asked.len() >= MAX_VISITS_UNANSWERED {
+                continue;
+            }
+            node.visits_asked.push_back(AskedVisit { host: *host, left: false });
+            self.outputs
+                .push_back(ClientOutput::SendNode { node: *slot, message: ClientToNode::Visit { host: *host } });
+            visit.state = VisitState::Asked(*slot);
+            self.ask_at_ms.insert(*host, now_ms.saturating_add(self.timing.visit_retry_ms));
+        }
+    }
+
+    /// Handles a node's answer to a visit: [`NodeToClient::Visiting`], or with a `refusal`
+    /// [`NodeToClient::VisitRefused`]. Answers come in the order the visits were asked for, so
+    /// this one must be for the oldest not yet answered; if it is not, the node broke the
+    /// protocol. An answer to a visit the client has left since changes no visit, but a refusal
+    /// starts the wait for that host all the same.
+    fn visit_answered(&mut self, slot: NodeSlot, host: PeerKey, refusal: Option<VisitRefusal>, now_ms: u64) {
+        let Some(node) = self.nodes.get_mut(&slot) else { return };
+        let Some(asked) = node.visits_asked.pop_front().filter(|asked| asked.host == host) else {
+            return self.lose_node(slot, NodeLostReason::ProtocolError, true, now_ms);
+        };
+        // The wait counts from every refusal, also of a visit the client has left since: the
+        // node would refuse the next one for the same reason.
+        if refusal.is_some() {
+            self.ask_at_ms.insert(host, now_ms.saturating_add(self.timing.visit_retry_ms));
+        }
+        // Whatever the answer changes, it makes room for a visit that was held back.
+        if asked.left {
+            return self.service_visits(now_ms);
+        }
+        let Some(visit) = self.visits.get_mut(&host).filter(|visit| visit.state == VisitState::Asked(slot)) else {
+            return self.service_visits(now_ms);
+        };
+        let event = match refusal {
+            None => {
+                visit.state = VisitState::In(slot);
+                visit.refused = None;
+                Some(ClientEvent::VisitStarted { host })
+            }
+            Some(reason) => {
+                visit.state = VisitState::Waiting;
+                let news = visit.refused.replace(reason) != Some(reason);
+                news.then_some(ClientEvent::VisitRefused { host, reason })
+            }
+        };
+        self.outputs.extend(event.map(ClientOutput::Event));
+        // A visit that was refused no longer holds its place against a bubble about as near.
+        self.service_visits(now_ms);
+    }
+
+    /// Handles [`NodeToClient::VisitEnded`]: the visit is over, and is asked for again later if
+    /// the bubble is still listed and near. One that does not match a visit the client believes
+    /// it is on is about a visit it has left already, and is ignored. That includes a visit
+    /// that was over when the node listed the bubble gone: its wait started then.
+    fn visit_ended(&mut self, slot: NodeSlot, host: PeerKey, now_ms: u64) {
+        let Some(visit) = self.visits.get_mut(&host).filter(|visit| visit.state == VisitState::In(slot)) else {
+            return;
+        };
+        visit.end(host, &mut self.outputs);
+        self.ask_at_ms.insert(host, now_ms.saturating_add(self.timing.visit_retry_ms));
+        // A visit that waits no longer holds its place against a bubble about as near.
+        self.service_visits(now_ms);
+    }
+
+    /// Applies one [`NodeToClient::Bubbles`] from a signed-in node: first the updates, then the
+    /// gone list, so a bubble named in both ends up gone.
+    ///
+    /// An update the node should not have sent because its host is this client or its bounds
+    /// are not allowed lists nothing, and since an update replaces what the node told before
+    /// about the same host, that goes too. An update for a cell the node does not arbitrate
+    /// replaces what was told before in the same way. It is kept and does not count (see
+    /// [`Node::listed`]).
+    fn apply_bubbles(&mut self, slot: NodeSlot, updates: Vec<Bubble>, gone: Vec<PeerKey>) {
+        let Some(node) = self.nodes.get_mut(&slot) else { return };
+        let mut touched = Vec::with_capacity(updates.len() + gone.len());
+        for bubble in updates {
+            let allowed = bubble.host != self.key && bubble.bounds.check().is_ok();
+            let changed = match allowed {
+                true => node.bubbles.insert(bubble.host, bubble) != Some(bubble),
+                false => node.bubbles.remove(&bubble.host).is_some(),
+            };
+            if changed {
+                touched.push(bubble.host);
+            }
+        }
+        for host in gone {
+            if node.bubbles.remove(&host).is_some() {
+                touched.push(host);
+            }
+        }
+        for host in touched {
+            self.reconcile_bubble(host);
+        }
+    }
+
+    /// Brings what the application has been told about one bubble in line with what the nodes
+    /// list now.
+    fn reconcile_bubble(&mut self, host: PeerKey) {
+        let listed = self.nodes.values().find_map(|node| node.listed(&host, &self.world)).copied();
+        let event = match listed {
+            Some(bubble) if self.bubbles.insert(host, bubble) != Some(bubble) => ClientEvent::BubbleSeen { bubble },
+            None if self.bubbles.remove(&host).is_some() => ClientEvent::BubbleGone { host },
+            _ => return,
+        };
+        self.outputs.push_back(ClientOutput::Event(event));
+    }
+
+    /// Handles a node's answer to a claim: [`NodeToClient::Claimed`], or with a `refusal`
+    /// [`NodeToClient::ClaimRefused`]. Answers come in the order the claims were sent, so this
+    /// one must be for the oldest claim not yet answered; if it is not, the node broke the
+    /// protocol.
+    ///
+    /// Only the answer to the newest claim is reported, and only if the application has not
+    /// released or moved elsewhere since: answers to claims it has already replaced only keep
+    /// track of what the node holds.
+    fn claim_answered(&mut self, slot: NodeSlot, bounds: BubbleBounds, refusal: Option<ClaimRefusal>, now_ms: u64) {
+        let Some(node) = self.nodes.get_mut(&slot) else { return };
+        let Some(asked) = node.asked.pop_front().filter(|asked| asked.claim.bounds == bounds) else {
+            return self.lose_node(slot, NodeLostReason::ProtocolError, true, now_ms);
+        };
+        if asked.released {
+            return;
+        }
+        if refusal.is_none() {
+            node.held = Some(asked.claim);
+        }
+        let Some(wanted) = self.wanted else { return };
+        if wanted.owner != node.id || !node.asked.is_empty() {
+            return;
+        }
+        let event = match refusal {
+            None => ClientEvent::BubbleLive { bounds },
+            Some(reason) => {
+                self.wanted = node.held.map(|claim| Wanted { claim, owner: wanted.owner });
+                ClientEvent::BubbleRefused { bounds, reason }
+            }
+        };
+        self.outputs.push_back(ClientOutput::Event(event));
     }
 
     /// Applies one [`NodeToClient::Peers`] from a signed-in node: first the updates, then the
@@ -795,15 +1603,82 @@ impl Client {
     }
 }
 
+impl Visit {
+    /// The visit is no longer held on a node: the node ended it or was lost, or the client left
+    /// it. It waits to be asked for again. Reports [`ClientEvent::VisitOver`] if the client was
+    /// a visitor.
+    fn end(&mut self, host: PeerKey, out: &mut VecDeque<ClientOutput>) {
+        if matches!(self.state, VisitState::In(_)) {
+            out.push_back(ClientOutput::Event(ClientEvent::VisitOver { host }));
+        }
+        self.state = VisitState::Waiting;
+    }
+
+    /// The visit is dropped: reports [`ClientEvent::VisitOver`] if the application was told the
+    /// visit had started or was refused and has heard nothing since.
+    fn over(self, host: PeerKey, out: &mut VecDeque<ClientOutput>) {
+        if matches!(self.state, VisitState::In(_)) || self.refused.is_some() {
+            out.push_back(ClientOutput::Event(ClientEvent::VisitOver { host }));
+        }
+    }
+}
+
 impl Node {
+    /// The bubble of `host` as this node lists it, if the node's word about it counts: by the
+    /// world's list of nodes as it is now, it is the node to list a bubble in that cell (see
+    /// [`arbitrates`]).
+    fn listed(&self, host: &PeerKey, world: &[NodeId]) -> Option<&Bubble> {
+        self.bubbles.get(host).filter(|bubble| arbitrates(self.id, bubble, world))
+    }
+
+    /// The claim this node held is no more: reports every visitor it had as having left.
+    fn forget_visitors(&mut self, out: &mut VecDeque<ClientOutput>) {
+        for peer in std::mem::take(&mut self.visitors) {
+            out.push_back(ClientOutput::Event(ClientEvent::VisitorLeft { peer }));
+        }
+    }
+
+    /// Sends this node a [`ClientToNode::Leave`] for a visit asked of it, and remembers that the
+    /// answers it still owes for that host are to visits the client has left.
+    fn leave(&mut self, slot: NodeSlot, host: PeerKey, out: &mut VecDeque<ClientOutput>) {
+        self.visits_asked.iter_mut().filter(|asked| asked.host == host).for_each(|asked| asked.left = true);
+        out.push_back(ClientOutput::SendNode { node: slot, message: ClientToNode::Leave { host } });
+    }
+
+    /// Whether the client is signed in to this node.
+    fn is_ready(&self) -> bool {
+        matches!(self.stage, Stage::Ready(_))
+    }
+
+    /// Whether this node already holds `claim`, or will once it has answered everything asked:
+    /// then there is no need to ask again.
+    fn settled_on(&self, claim: Claim) -> bool {
+        match self.asked.back() {
+            Some(last) => !last.released && last.claim == claim,
+            None => self.held == Some(claim),
+        }
+    }
+
+    /// Sends this node a [`ClientToNode::Claim`] and remembers that its answer is owed.
+    fn ask(&mut self, slot: NodeSlot, claim: Claim, out: &mut VecDeque<ClientOutput>) {
+        self.asked.push_back(Asked { claim, released: false });
+        let message = ClientToNode::Claim { bounds: claim.bounds, max_visitors: claim.max_visitors };
+        out.push_back(ClientOutput::SendNode { node: slot, message });
+    }
+
     /// When the next [`ClientToNode::Announce`] to this node is due, if the client is signed in
-    /// and has a pose.
+    /// and has a pose it can announce. A position with a coordinate that is not a finite number
+    /// is never announced: the node would end the session for it (see
+    /// [`ClientToNode::Announce`]).
     ///
     /// Implements the rule on `Announce`: when the avatar has moved more than the configured
     /// epsilon since the last announce, the next is due [`SessionParams::announce_min_interval_ms`]
     /// after the last; moved or not, one is due at the heartbeat (see [`heartbeat_ms`]).
     fn announce_due_ms(&self, pose: Option<&Pose>, timing: &Timing) -> Option<u64> {
         let (Stage::Ready(params), Some(pose)) = (self.stage, pose) else { return None };
+        if !pose.position.iter().all(|coordinate| coordinate.is_finite()) {
+            return None;
+        }
         let Some(last) = self.announced else { return Some(0) };
         let heartbeat = heartbeat_ms(&params);
         let moved = distance(pose.position, last.position) > timing.announce_epsilon;
@@ -962,6 +1837,13 @@ impl Joined {
 fn heartbeat_ms(params: &SessionParams) -> u64 {
     let target = u64::from(params.announce_max_interval_ms) * 4 / 5;
     target.max(u64::from(params.announce_min_interval_ms)).max(1)
+}
+
+/// Whether the node named `node` is the one to list `bubble`: the one that arbitrates the cell of
+/// its box, out of the world's list of nodes. With an empty list nobody can tell, and every node
+/// is.
+fn arbitrates(node: NodeId, bubble: &Bubble, world: &[NodeId]) -> bool {
+    world.is_empty() || cell_owner(bubble.bounds.cell(), world) == Some(node)
 }
 
 /// The distance between two points in metres.

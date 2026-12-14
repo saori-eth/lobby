@@ -5,12 +5,15 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::time::{Duration, Instant};
 
-use mv_client_core::{Client, ClientEvent, ClientOutput, NodeLostReason, NodeSlot, PeerView};
+use mv_client_core::{
+    Client, ClientConfig, ClientEvent, ClientOutput, Hosting, NodeLostReason, NodeSlot, PeerView, VisitStatus,
+    VisitView,
+};
 use mv_node_core::{ConnId, Node, NodeConfig, NodeOutput, NodeStats};
 use mv_proto::mv_identity::{Bytes32, IdentityId};
 use mv_proto::{
-    ByeReason, ClientToNode, Message, NodeId, NodeToClient, PeerDatagram, PeerKey, PeerReliable, Pose, Transform, Vec3,
-    is_initiator,
+    Bubble, BubbleBounds, ByeReason, CELL_SIZE_M, Cell, ClaimRefusal, ClientToNode, Message, NodeId, NodeToClient,
+    PeerDatagram, PeerKey, PeerReliable, Pose, Transform, Vec3, VisitRefusal, cell_owner, is_initiator,
 };
 
 use crate::config::{Action, ClientId, ClientSpec, Movement, NodeHandle, OfferOnOpenLink, SimConfig};
@@ -149,6 +152,8 @@ struct Conn {
 /// A simulated node.
 struct SimNode {
     id: NodeId,
+    /// What its first state machine was seeded with.
+    seed: [u8; 32],
     /// The state machine, or `None` while the node is dead.
     core: Option<Node>,
     /// Counts the node's lives, so a wake-up meant for a dead one is dropped.
@@ -274,6 +279,14 @@ pub struct ClientCounters {
     pub left: u64,
     /// `PeerPose` events.
     pub poses: u64,
+    /// `BubbleLive` events: claims a node granted.
+    pub claims_granted: u64,
+    /// `BubbleRefused` events.
+    pub claims_refused: u64,
+    /// `VisitStarted` events: visits a node granted.
+    pub visits_started: u64,
+    /// `VisitRefused` events.
+    pub visits_refused: u64,
 }
 
 /// What a test may want to know about one client's dealings with one other. The counts run from
@@ -329,6 +342,32 @@ struct SimClient {
     /// The last time something happened that excuses this client from the truth checks for a
     /// while: it came online, jumped, or gained or lost a node.
     stable_since: u64,
+    /// The box it has been told to host, claimed again each time it comes online.
+    wants: Option<BubbleBounds>,
+    /// The most visitors it serves at once in a bubble it hosts.
+    max_visitors: u16,
+    /// The last time its hosting changed: it claimed or released, or its client reported on a
+    /// claim. What others are shown of its bubble is not checked for a while afterwards.
+    hosting_changed_at: u64,
+    /// Whether it last went offline by leaving cleanly. Its nodes then dropped its session, and
+    /// its claim and visits with it, at once; after a vanish they keep them until the session
+    /// runs out.
+    left_cleanly: bool,
+    /// The fault [`ClientSpec::never_visiting`] plants.
+    never_visits: bool,
+    /// The fault [`ClientSpec::losing_visit_started`] plants.
+    loses_visit_started: bool,
+    /// Its visits by its events alone, by host: [`VisitStatus::Visiting`] after `VisitStarted`,
+    /// [`VisitStatus::Refused`] after `VisitRefused`, nothing after `VisitOver`.
+    told_visits: BTreeMap<u32, VisitStatus>,
+    /// Its visitors by its events alone: in at `VisitorJoined`, out at `VisitorLeft`.
+    told_visitors: BTreeSet<u32>,
+    /// Whether those two accounts differed from `Client::visits` and `Client::visitors` at the
+    /// last sample, so that it is counted once for as long as it lasts.
+    visit_events_off: bool,
+    /// When it last reported `VisitRefused` or `VisitOver` for a host. Its client may wait
+    /// before it asks that host again.
+    visit_set_back: BTreeMap<u32, u64>,
     // Sums over the samples in the window.
     samples: u64,
     introduced_sum: u64,
@@ -369,6 +408,23 @@ pub enum What {
     Joined(ClientId),
     /// `PeerLeft`.
     Left(ClientId),
+    /// `BubbleLive`: its bubble is live with these bounds.
+    BubbleLive(BubbleBounds),
+    /// `BubbleRefused`: a claim it made does not stand.
+    BubbleRefused(BubbleBounds, ClaimRefusal),
+    /// `BubbleSuspended`: its live bubble lost its claim with the node that held it.
+    BubbleSuspended,
+    /// `VisitStarted`: it is a visitor of this client's bubble.
+    VisitStarted(ClientId),
+    /// `VisitRefused`: its visit to this client's bubble was refused.
+    VisitRefused(ClientId, VisitRefusal),
+    /// `VisitOver`: it is no longer a visitor of this client's bubble, or has given up a visit
+    /// that was refused. It may ask again later while it stays near.
+    VisitOver(ClientId),
+    /// `VisitorJoined`: this client is a visitor of its bubble.
+    VisitorJoined(ClientId),
+    /// `VisitorLeft`: this client is no longer a visitor of its bubble.
+    VisitorLeft(ClientId),
 }
 
 /// The state of the ground-truth checks between samples.
@@ -380,6 +436,28 @@ struct Truth {
     far: BTreeMap<(u32, u32), (u64, bool)>,
     /// A client and an offline peer it is joined to, already counted.
     ghosts: BTreeSet<(u32, u32)>,
+    /// Two hosts whose live bubbles share ground: since when, and whether already counted.
+    bubble_overlaps: BTreeMap<(u32, u32), (u64, bool)>,
+    /// A client and a host whose bubble it should be shown: since when, and whether it is
+    /// counted as not shown.
+    bubbles_due: BTreeMap<(u32, u32), (u64, bool)>,
+    /// A client and a host whose bubble it is shown but should not be: since when, and whether
+    /// already counted.
+    bubble_ghosts: BTreeMap<(u32, u32), (u64, bool)>,
+    /// A host whose live bubble has more visitors than it serves: since when, and whether
+    /// already counted.
+    over_cap: BTreeMap<u32, (u64, bool)>,
+    /// A host and a client that disagree on whether the client visits: since when, and whether
+    /// already counted.
+    visitor_mismatches: BTreeMap<(u32, u32), (u64, bool)>,
+    /// A client and a host whose bubble it should be visiting: since when, and whether already
+    /// counted.
+    visits_due: BTreeMap<(u32, u32), (u64, bool)>,
+    /// A client and a host whose bubble it says it visits but should not: since when, and
+    /// whether already counted.
+    visit_ghosts: BTreeMap<(u32, u32), (u64, bool)>,
+    /// A host and a visitor that are not joined: since when, and whether already counted.
+    visits_unlinked: BTreeMap<(u32, u32), (u64, bool)>,
     report: TruthReport,
     staleness: [Histogram; 4],
     join_latency: Histogram,
@@ -423,6 +501,8 @@ pub struct Sim {
     keys_wall: Duration,
     profile: [(Duration, u64); PROFILE_NAMES.len()],
     sampling: bool,
+    /// Whether the world has run at all. See [`Sim::add_node`].
+    started: bool,
 }
 
 impl Sim {
@@ -455,6 +535,7 @@ impl Sim {
             keys_wall: Duration::ZERO,
             profile: [(Duration::ZERO, 0); PROFILE_NAMES.len()],
             sampling: false,
+            started: false,
         }
     }
 
@@ -463,16 +544,24 @@ impl Sim {
     // -----------------------------------------------------------------------------------------
 
     /// Starts a node. Clients added afterwards connect to it unless told otherwise.
+    ///
+    /// The world's list of nodes, which decides who arbitrates which cell, is every node of the
+    /// simulation. Every node is given it, and so is every client when it comes online
+    /// (`Client::set_world`): a client believes a bubble only from the node that arbitrates its
+    /// cell, so the two must agree on who that is. Add all the nodes before the world first runs:
+    /// a node added later is on its own list and on that of the clients that come online
+    /// afterwards, but the nodes already running and the clients already online never hear of it.
     pub fn add_node(&mut self) -> NodeHandle {
         let index = self.nodes.len() as u16;
         let mut name = [0u8; 32];
         name[..8].copy_from_slice(b"sim-node");
         name[8..10].copy_from_slice(&index.to_le_bytes());
         let id = NodeId(Bytes32(name));
-        let core = Node::new(self.node_config(id), self.rng.bytes32());
+        let seed = self.rng.bytes32();
         self.nodes.push(SimNode {
             id,
-            core: Some(core),
+            seed,
+            core: None,
             epoch: 0,
             wake_at: None,
             spin: (0, 0),
@@ -484,6 +573,14 @@ impl Sim {
             peers_messages: 0,
             signals_passed: 0,
         });
+        // Nothing has happened to any node before the world first runs, so until then every node
+        // is started afresh with the list as it now stands.
+        let first = if self.started { index } else { 0 };
+        for n in first..=index {
+            let config = self.node_config(self.nodes[n as usize].id);
+            let node = &mut self.nodes[n as usize];
+            node.core = Some(Node::new(config, node.seed));
+        }
         NodeHandle(index)
     }
 
@@ -561,6 +658,16 @@ impl Sim {
             offline_since: None,
             online_ms: 0,
             stable_since: 0,
+            wants: spec.hosting,
+            max_visitors: spec.max_visitors,
+            hosting_changed_at: 0,
+            left_cleanly: false,
+            never_visits: spec.never_visits,
+            loses_visit_started: spec.loses_visit_started,
+            told_visits: BTreeMap::new(),
+            told_visitors: BTreeSet::new(),
+            visit_events_off: false,
+            visit_set_back: BTreeMap::new(),
             samples: 0,
             introduced_sum: 0,
             joined_sum: 0,
@@ -575,6 +682,13 @@ impl Sim {
         self.push(at_ms.max(self.now), Ev::Action(action));
     }
 
+    /// Ends [`SimConfig::churn`] from now on: nobody leaves at random any more, and whoever is
+    /// away still comes back when it was going to. A scenario calls this to let a churning world
+    /// come to rest, so that what the nodes hold can be compared with what the clients say.
+    pub fn stop_churn(&mut self) {
+        self.cfg.churn = None;
+    }
+
     // -----------------------------------------------------------------------------------------
     // Running
     // -----------------------------------------------------------------------------------------
@@ -583,6 +697,7 @@ impl Sim {
     /// the clock there.
     pub fn run_until(&mut self, until_ms: u64) {
         let started = Instant::now();
+        self.started = true;
         if !self.sampling && self.cfg.truth.sample_ms > 0 {
             self.sampling = true;
             let first = self.now + u64::from(self.cfg.truth.sample_ms);
@@ -619,6 +734,9 @@ impl Sim {
     /// Starts the measured window again from now: every counter, histogram and violation count in
     /// the [`Report`] goes back to zero. The per-pair counts in [`PairStats`], the event list and
     /// the transcript hash are kept.
+    ///
+    /// A violation that is counted once for as long as it lasts, and still lasts, is counted
+    /// again in the new window: a window's report says what was wrong in it, whenever it began.
     pub fn reset_measurements(&mut self) {
         let now = self.now;
         self.measure_from = now;
@@ -630,7 +748,26 @@ impl Sim {
         self.truth.max_send = 0;
         self.truth.max_joined = 0;
         self.truth.examples.clear();
+        // What was already counted before the window may be counted again in it: whatever is
+        // still wrong is wrong in the window too.
+        let truth = &mut self.truth;
+        let pairs = [
+            &mut truth.near,
+            &mut truth.far,
+            &mut truth.bubble_overlaps,
+            &mut truth.bubbles_due,
+            &mut truth.bubble_ghosts,
+            &mut truth.visitor_mismatches,
+            &mut truth.visits_due,
+            &mut truth.visit_ghosts,
+            &mut truth.visits_unlinked,
+        ];
+        for counted in pairs.into_iter().flat_map(|pairs| pairs.values_mut()).chain(truth.over_cap.values_mut()) {
+            counted.1 = false;
+        }
+        truth.ghosts.clear();
         for client in &mut self.clients {
+            client.visit_events_off = false;
             client.counters = ClientCounters::default();
             client.online_ms = 0;
             client.online_since = client.online_since.map(|_| now);
@@ -658,6 +795,13 @@ impl Sim {
     // -----------------------------------------------------------------------------------------
     // Looking
     // -----------------------------------------------------------------------------------------
+
+    /// The node that arbitrates `cell`: the one that decides the claims to bubbles in it. `None`
+    /// while there is no node.
+    pub fn arbiter(&self, cell: Cell) -> Option<NodeHandle> {
+        let owner = cell_owner(cell, &self.world())?;
+        self.nodes.iter().position(|node| node.id == owner).map(|index| NodeHandle(index as u16))
+    }
 
     /// How many clients were added.
     pub fn client_count(&self) -> usize {
@@ -910,10 +1054,23 @@ impl Sim {
         }
     }
 
+    /// Records something a client reported about another client, if that one is known.
+    fn record_about(&mut self, client: u32, other: Option<u32>, what: impl FnOnce(ClientId) -> What) {
+        if let Some(other) = other {
+            self.record(client, what(ClientId(other)));
+        }
+    }
+
     fn example(&mut self, text: String) {
         if self.truth.examples.len() < MAX_EXAMPLES {
             self.truth.examples.push(format!("{:.3} s: {text}", self.now as f64 / 1000.0));
         }
+    }
+
+    /// Counts a visit or visitor event that does not add up, with what was wrong.
+    fn unbalanced_visit(&mut self, text: String) {
+        self.truth.report.unbalanced_visit_events += 1;
+        self.example(text);
     }
 
     fn index_of(&self, key: &PeerKey) -> Option<u32> {
@@ -921,7 +1078,12 @@ impl Sim {
     }
 
     fn node_config(&self, id: NodeId) -> NodeConfig {
-        NodeConfig { id, ..self.cfg.node.clone() }
+        NodeConfig { id, nodes: self.world(), ..self.cfg.node.clone() }
+    }
+
+    /// The world's list of nodes: every node of the simulation, dead or alive.
+    fn world(&self) -> Vec<NodeId> {
+        self.nodes.iter().map(|node| node.id).collect()
     }
 
     /// Handles one event and says which kind it was, for the profile.
@@ -1013,6 +1175,27 @@ impl Sim {
                 state.target = state.position;
                 state.next_jump_at = self.now;
             }
+            Action::Claim(client, bounds) => {
+                let unix = self.unix();
+                let state = &mut self.clients[client.0 as usize];
+                state.wants = Some(bounds);
+                state.hosting_changed_at = self.now;
+                let max_visitors = state.max_visitors;
+                if let Some(core) = state.core.as_mut() {
+                    core.claim(bounds, max_visitors, unix);
+                }
+                self.pump_client(client.0, None);
+            }
+            Action::Release(client) => {
+                let unix = self.unix();
+                let state = &mut self.clients[client.0 as usize];
+                state.wants = None;
+                state.hosting_changed_at = self.now;
+                if let Some(core) = state.core.as_mut() {
+                    core.release(unix);
+                }
+                self.pump_client(client.0, None);
+            }
             Action::KillNode(node) => self.kill_node(node.0),
             Action::StartNode(node) => self.start_node(node.0),
         }
@@ -1021,9 +1204,11 @@ impl Sim {
     /// Brings an offline client online with a fresh state machine.
     fn join(&mut self, c: u32) {
         let now = self.now;
+        let unix = self.unix();
         let key_seed = self.cfg.key_seed;
         let config = self.cfg.client;
         let step = u64::from(self.cfg.step_ms.max(1));
+        let world = self.world();
         let client = &mut self.clients[c as usize];
         if client.core.is_some() {
             return;
@@ -1031,7 +1216,18 @@ impl Sim {
         let started = Instant::now();
         let identity = device_identity(key_seed, client.person, client.device);
         self.keys_wall += started.elapsed();
-        client.core = Some(Client::new(config, identity));
+        // The planted fault: a client that may visit nothing asks for nothing.
+        let config = if client.never_visits { ClientConfig { max_visits: 0, ..config } } else { config };
+        let mut core = Client::new(config, identity);
+        // The same list the nodes were given, so that client and node agree on who arbitrates a
+        // cell: the client drops a bubble listed by any other node.
+        core.set_world(world);
+        // A host claims as soon as it is up; the client sends the claim when it has signed in.
+        if let Some(bounds) = client.wants {
+            core.claim(bounds, client.max_visitors, unix);
+        }
+        client.hosting_changed_at = now;
+        client.core = Some(core);
         client.epoch += 1;
         client.online_since = Some(now.max(self.measure_from));
         client.offline_since = None;
@@ -1053,6 +1249,7 @@ impl Sim {
         for node in nodes {
             self.connect(c, node);
         }
+        self.pump_client(c, None);
         self.push(now + phase, Ev::Step { client: c, epoch });
         if let Some(churn) = self.cfg.churn
             && churn.leave_rate_per_s > 0.0
@@ -1070,15 +1267,21 @@ impl Sim {
         self.sync_introduced(c);
         self.pump_client(c, None);
         let client = &self.clients[c as usize];
+        let visits_open = !client.told_visits.is_empty() || !client.told_visitors.is_empty();
         if client.links.values().any(|state| state.joined_at.is_some()) {
             self.truth.report.unbalanced_events += 1;
             self.example(format!("client {c} left without a PeerLeft for every joined peer"));
+        }
+        if visits_open {
+            self.unbalanced_visit(format!(
+                "client {c} left without a VisitOver for every visit and a VisitorLeft for every visitor"
+            ));
         }
         let nodes: Vec<u16> = self.clients[c as usize].slots.iter().map(|slot| slot.node).collect();
         for node in nodes {
             self.client_drop_conn(c, node, true, false);
         }
-        self.go_offline(c);
+        self.go_offline(c, true);
     }
 
     /// A client vanishes: nothing is sent, and whatever is on its way to it is dropped.
@@ -1090,12 +1293,13 @@ impl Sim {
         for node in nodes {
             self.client_drop_conn(c, node, false, false);
         }
-        self.go_offline(c);
+        self.go_offline(c, false);
     }
 
-    /// Drops everything the simulator holds for a client's current life. Peers whose links were
-    /// still open find out when their transport gives the link up.
-    fn go_offline(&mut self, c: u32) {
+    /// Drops everything the simulator holds for a client's current life, and remembers whether
+    /// it left `cleanly` or vanished. Peers whose links were still open find out when their
+    /// transport gives the link up.
+    fn go_offline(&mut self, c: u32, cleanly: bool) {
         let now = self.now;
         let dead_after = u64::from(self.cfg.peer_link.dead_after_ms);
         let measure_from = self.measure_from;
@@ -1103,6 +1307,13 @@ impl Sim {
         client.core = None;
         client.epoch += 1;
         client.wake_at = None;
+        client.left_cleanly = cleanly;
+        // The next life starts with a fresh state machine, which has told nothing and waits for
+        // nothing.
+        client.told_visits.clear();
+        client.told_visitors.clear();
+        client.visit_events_off = false;
+        client.visit_set_back.clear();
         if let Some(since) = client.online_since.take() {
             client.online_ms += now - since.max(measure_from);
         }
@@ -1370,6 +1581,102 @@ impl Sim {
                 }
                 self.note(b'x', u64::from(c), u64::from(p), &[]);
                 self.record(c, What::Left(ClientId(p)));
+            }
+            // What a client is shown of others' bubbles is checked against the truth when the
+            // world is sampled, from `Client::bubbles`.
+            ClientEvent::BubbleSeen { bubble } => {
+                let host = self.index_of(&bubble.host).map_or(u64::MAX, u64::from);
+                self.note(b'b', u64::from(c), host, &[]);
+            }
+            ClientEvent::BubbleGone { host } => {
+                let host = self.index_of(&host).map_or(u64::MAX, u64::from);
+                self.note(b'g', u64::from(c), host, &[]);
+            }
+            ClientEvent::BubbleLive { bounds } => {
+                let client = &mut self.clients[c as usize];
+                client.hosting_changed_at = now;
+                client.counters.claims_granted += 1;
+                self.note(b'B', u64::from(c), 0, &[]);
+                self.record(c, What::BubbleLive(bounds));
+            }
+            ClientEvent::BubbleRefused { bounds, reason } => {
+                let client = &mut self.clients[c as usize];
+                client.hosting_changed_at = now;
+                client.counters.claims_refused += 1;
+                self.note(b'R', u64::from(c), 0, &[]);
+                self.record(c, What::BubbleRefused(bounds, reason));
+            }
+            ClientEvent::BubbleSuspended => {
+                self.clients[c as usize].hosting_changed_at = now;
+                self.note(b'U', u64::from(c), 0, &[]);
+                self.record(c, What::BubbleSuspended);
+            }
+            // Who visits whom is checked against the truth when the world is sampled, from
+            // `Client::visits` and `Client::visitors`. Here the events are added up by themselves,
+            // as an application that keeps no other account would: each must follow from the ones
+            // before it, and the sum is compared with those two lists at every sample.
+            ClientEvent::VisitStarted { host } => {
+                let client = &mut self.clients[c as usize];
+                client.counters.visits_started += 1;
+                let host = self.key_index.get(&host).copied();
+                // The planted fault: the event is lost on its way to the account.
+                let heard = host.filter(|_| !client.loses_visit_started);
+                let before = heard.and_then(|h| client.told_visits.insert(h, VisitStatus::Visiting));
+                if host.is_none() || before == Some(VisitStatus::Visiting) {
+                    self.unbalanced_visit(format!("client {c} got VisitStarted for a bubble it was already visiting"));
+                }
+                self.note(b'v', u64::from(c), host.map_or(u64::MAX, u64::from), &[]);
+                self.record_about(c, host, What::VisitStarted);
+            }
+            ClientEvent::VisitRefused { host, reason } => {
+                let client = &mut self.clients[c as usize];
+                client.counters.visits_refused += 1;
+                let host = self.key_index.get(&host).copied();
+                let now_told = VisitStatus::Refused(reason);
+                let before = host.and_then(|h| client.told_visits.insert(h, now_told));
+                if let Some(h) = host {
+                    client.visit_set_back.insert(h, now);
+                }
+                // A refusal is reported again only if the reason changed, and a visitor is told
+                // its visit is over before it is told of a refusal.
+                if host.is_none() || before == Some(now_told) || before == Some(VisitStatus::Visiting) {
+                    self.unbalanced_visit(format!(
+                        "client {c} got VisitRefused({reason:?}) when it had last been told {before:?}"
+                    ));
+                }
+                self.note(b'r', u64::from(c), host.map_or(u64::MAX, u64::from), &[reason as u8]);
+                self.record_about(c, host, |host| What::VisitRefused(host, reason));
+            }
+            ClientEvent::VisitOver { host } => {
+                let client = &mut self.clients[c as usize];
+                let host = self.key_index.get(&host).copied();
+                let before = host.and_then(|h| client.told_visits.remove(&h));
+                if let Some(h) = host {
+                    client.visit_set_back.insert(h, now);
+                }
+                if before.is_none() {
+                    self.unbalanced_visit(format!("client {c} got VisitOver with no visit started or refused"));
+                }
+                self.note(b'e', u64::from(c), host.map_or(u64::MAX, u64::from), &[]);
+                self.record_about(c, host, What::VisitOver);
+            }
+            ClientEvent::VisitorJoined { peer } => {
+                let peer = self.index_of(&peer);
+                if !peer.is_some_and(|p| self.clients[c as usize].told_visitors.insert(p)) {
+                    self.unbalanced_visit(format!(
+                        "client {c} got VisitorJoined for a peer that was its visitor already"
+                    ));
+                }
+                self.note(b'V', u64::from(c), peer.map_or(u64::MAX, u64::from), &[]);
+                self.record_about(c, peer, What::VisitorJoined);
+            }
+            ClientEvent::VisitorLeft { peer } => {
+                let peer = self.index_of(&peer);
+                if !peer.is_some_and(|p| self.clients[c as usize].told_visitors.remove(&p)) {
+                    self.unbalanced_visit(format!("client {c} got VisitorLeft for a peer that was not its visitor"));
+                }
+                self.note(b'E', u64::from(c), peer.map_or(u64::MAX, u64::from), &[]);
+                self.record_about(c, peer, What::VisitorLeft);
             }
         }
     }
@@ -1706,7 +2013,11 @@ impl Sim {
                     ClientToNode::Auth { .. } => P_NODE_AUTH,
                     ClientToNode::Announce { .. } => P_NODE_ANNOUNCE,
                     ClientToNode::Signal { .. } => P_NODE_SIGNAL,
-                    ClientToNode::Bye => P_NODE_OTHER,
+                    ClientToNode::Bye
+                    | ClientToNode::Claim { .. }
+                    | ClientToNode::Release
+                    | ClientToNode::Visit { .. }
+                    | ClientToNode::Leave { .. } => P_NODE_OTHER,
                 };
                 core.received(ConnId(id), message, unix);
                 kind
@@ -2153,6 +2464,7 @@ impl Sim {
         self.truth.near = near_next;
 
         // Nobody stays joined to a peer that is far away or long gone.
+        let visit_pairs = self.visit_pairs(&online);
         let mut far_next = BTreeMap::new();
         let mut ghosts_next = BTreeSet::new();
         for &c in &online {
@@ -2169,7 +2481,8 @@ impl Sim {
                     continue;
                 }
                 let apart = mv_interest::distance(client.position, peer.position);
-                if apart <= far_limit {
+                // A visitor and its host are kept introduced however far apart their avatars are.
+                if apart <= far_limit || visit_pairs.contains(&(c.min(p), c.max(p))) {
                     continue;
                 }
                 let stable = client.stable_since.max(peer.stable_since);
@@ -2230,9 +2543,416 @@ impl Sim {
             client.open_links_sum += open;
         }
 
+        self.sample_bubbles(&online);
+        self.sample_visits(&online);
+        self.sample_visit_events(&online);
+
         let gap = u64::from(truth.sample_ms);
         let next = now + gap - gap / 4 + self.rng_sample.between(0, gap / 2);
         self.push(next.max(now + 1), Ev::Sample);
+    }
+
+    /// The bubbles that are live, each by its own host's account, by host.
+    fn live_bubbles(&self, online: &[u32]) -> BTreeMap<u32, Bubble> {
+        online
+            .iter()
+            .filter_map(|&c| {
+                let client = &self.clients[c as usize];
+                let hosting = client.core.as_ref()?.hosting().filter(|hosting| hosting.live)?;
+                let bubble = Bubble {
+                    host: client.key,
+                    owner: client.identity,
+                    bounds: hosting.bounds,
+                    max_visitors: hosting.max_visitors,
+                };
+                Some((c, bubble))
+            })
+            .collect()
+    }
+
+    /// The visitors of each bubble that has any, by host, each by the visitor's own account.
+    fn visitors_by_host(&self, online: &[u32]) -> BTreeMap<u32, BTreeSet<u32>> {
+        let mut visiting: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        for &c in online {
+            let Some(core) = &self.clients[c as usize].core else { continue };
+            for visit in core.visits() {
+                if visit.status == VisitStatus::Visiting
+                    && let Some(h) = self.index_of(&visit.host)
+                {
+                    visiting.entry(h).or_default().insert(c);
+                }
+            }
+        }
+        visiting
+    }
+
+    /// The visitors of the bubble `h` hosts, by the host's account.
+    fn visitors_listed(&self, h: u32) -> BTreeSet<u32> {
+        let listed = self.clients[h as usize].core.as_ref().map(Client::visitors).unwrap_or_default();
+        listed.iter().filter_map(|key| self.index_of(key)).collect()
+    }
+
+    /// Every pair of a visitor and its host, by either's account, the lower index first.
+    fn visit_pairs(&self, online: &[u32]) -> BTreeSet<(u32, u32)> {
+        let mut pairs = BTreeSet::new();
+        for (h, visitors) in self.visitors_by_host(online) {
+            pairs.extend(visitors.into_iter().map(|c| (c.min(h), c.max(h))));
+        }
+        for &h in online {
+            pairs.extend(self.visitors_listed(h).into_iter().map(|c| (c.min(h), c.max(h))));
+        }
+        pairs
+    }
+
+    /// How long what others hold about `client`'s claim or visits may stay wrong once a check
+    /// sees it wrong. While the client is online, the settling time. After it left cleanly its
+    /// nodes dropped its session at once and say so by their next flush. After it vanished they
+    /// keep its claim and its places as a visitor until the session runs out.
+    fn allowed_wrong_ms(&self, client: &SimClient) -> u64 {
+        let settle = u64::from(self.cfg.truth.settle_ms);
+        let flush = u64::from(self.cfg.node.flush_interval_ms);
+        match (&client.core, client.left_cleanly) {
+            (Some(_), _) => settle,
+            (None, true) => flush + settle,
+            (None, false) => u64::from(self.cfg.node.session.session_ttl_ms) + flush + settle,
+        }
+    }
+
+    /// Checks each client's visits and visitors as its events alone add them up against what its
+    /// state machine shows. See [`TruthReport::unbalanced_visit_events`].
+    fn sample_visit_events(&mut self, online: &[u32]) {
+        let mut off = Vec::new();
+        for &c in online {
+            let client = &self.clients[c as usize];
+            let Some(core) = &client.core else { continue };
+            // A visit that is asked for or waits to be asked for has not been reported yet.
+            let visits: BTreeMap<u32, VisitStatus> = core
+                .visits()
+                .iter()
+                .filter(|visit| matches!(visit.status, VisitStatus::Visiting | VisitStatus::Refused(_)))
+                .filter_map(|visit| Some((self.index_of(&visit.host)?, visit.status)))
+                .collect();
+            let agrees = visits == client.told_visits && self.visitors_listed(c) == client.told_visitors;
+            if !agrees && !client.visit_events_off {
+                off.push(format!(
+                    "client {c}: events say its visits are {:?} and its visitors {:?}, its client shows {visits:?} and {:?}",
+                    client.told_visits,
+                    client.told_visitors,
+                    self.visitors_listed(c)
+                ));
+            }
+            self.clients[c as usize].visit_events_off = !agrees;
+        }
+        for text in off {
+            self.unbalanced_visit(text);
+        }
+    }
+
+    /// Checks who visits which bubble against the truth: no bubble has more visitors than its
+    /// host serves, host and visitor agree and are linked, everybody near a bubble with room
+    /// visits it, and nobody visits one that is gone or far. See the five visit counts of
+    /// [`TruthReport`].
+    fn sample_visits(&mut self, online: &[u32]) {
+        let now = self.now;
+        let settle = u64::from(self.cfg.truth.settle_ms);
+        let margin = self.cfg.truth.visit_margin_m;
+        let config = self.cfg.client;
+        let ask_again = settle + u64::from(config.visit_retry_ms);
+        let max_visits = config.max_visits.min(mv_proto::MAX_VISITS);
+
+        let live = self.live_bubbles(online);
+        let visiting = self.visitors_by_host(online);
+        let truth = &self.truth;
+        if live.is_empty() && visiting.is_empty() && truth.visitor_mismatches.is_empty() {
+            self.truth.over_cap.clear();
+            self.truth.visits_due.clear();
+            self.truth.visit_ghosts.clear();
+            self.truth.visits_unlinked.clear();
+            return;
+        }
+        let nobody = BTreeSet::new();
+        let listed: BTreeMap<u32, BTreeSet<u32>> = live.keys().map(|&h| (h, self.visitors_listed(h))).collect();
+        // `(since, counted)` as it was at the last sample, or as it starts now.
+        let entry = |map: &BTreeMap<(u32, u32), (u64, bool)>, key| map.get(&key).copied().unwrap_or((now, false));
+
+        let (mut over_cap, mut mismatches, mut due, mut ghosts, mut unlinked) =
+            (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let (mut crowded, mut mismatched, mut missing, mut ghostly, mut apart) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let joined_to = |me: u32, other: u32| {
+            let key = self.clients[other as usize].key;
+            let peers = self.clients[me as usize].core.as_ref().map(Client::peers).unwrap_or_default();
+            peers.iter().any(|view| view.peer == key && view.joined)
+        };
+
+        for (&h, bubble) in &live {
+            let host = &self.clients[h as usize];
+            let visitors = visiting.get(&h).unwrap_or(&nobody);
+
+            // No more visitors than the host serves.
+            if visitors.len() > usize::from(bubble.max_visitors) {
+                let (since, mut counted) = truth.over_cap.get(&h).copied().unwrap_or((now, false));
+                if now - since >= settle && !counted {
+                    counted = true;
+                    crowded.push(format!(
+                        "client {h}'s bubble serves {} visitors and {} clients say they are visitors: {visitors:?}",
+                        bubble.max_visitors,
+                        visitors.len()
+                    ));
+                }
+                over_cap.insert(h, (since, counted));
+            }
+
+            // The host and each client agree on who is a visitor.
+            for &c in listed[&h].symmetric_difference(visitors) {
+                let (since, mut counted) = entry(&truth.visitor_mismatches, (h, c));
+                // A visitor that vanished keeps its place until its session at the node runs out,
+                // or until it is back and signs in again, which counts from when it came back.
+                // One that left cleanly gave its place up as it went.
+                let visitor = &self.clients[c as usize];
+                let since = since.max(host.hosting_changed_at).max(visitor.stable_since);
+                let allowed = self.allowed_wrong_ms(visitor);
+                if now - since >= allowed && !counted {
+                    counted = true;
+                    let (by_host, by_client) = (listed[&h].contains(&c), visitors.contains(&c));
+                    mismatched.push(format!(
+                        "client {c} a visitor of client {h}'s bubble: the host says {by_host}, the client {by_client}, for {} ms",
+                        now - since
+                    ));
+                }
+                mismatches.insert((h, c), (since, counted));
+            }
+
+            // A visitor and its host hold a link: that is what the visit is for.
+            for &c in listed[&h].intersection(visitors) {
+                if self.pair_properties_uncached(h, c).1 || (joined_to(h, c) && joined_to(c, h)) {
+                    continue;
+                }
+                let (since, mut counted) = entry(&truth.visits_unlinked, (h, c));
+                if now - since >= settle && !counted {
+                    counted = true;
+                    apart.push(format!(
+                        "client {c} has been a visitor of client {h}'s bubble for {} ms and the two are not joined",
+                        now - since
+                    ));
+                }
+                unlinked.insert((h, c), (since, counted));
+            }
+        }
+
+        // Everybody near a bubble that has room for it is a visitor.
+        for &c in online {
+            let client = &self.clients[c as usize];
+            let Some(core) = &client.core else { continue };
+            let shown = core.bubbles();
+            let apart = |bubble: &Bubble| bubble.bounds.distance_to(client.position);
+            // A client visits the nearest few of the bubbles it is shown, and with more in reach
+            // than it may visit, which ones is its own choice (it prefers those it holds). So it
+            // is held to nothing then. What it is shown counts as well as what is live: a bubble
+            // whose host vanished is shown until the host's session runs out, and takes a place.
+            let reach = config.visit_leave_m + margin;
+            let in_reach: BTreeSet<PeerKey> = live
+                .values()
+                .chain(&shown)
+                .filter(|bubble| bubble.host != client.key && apart(bubble) <= reach)
+                .map(|bubble| bubble.host)
+                .collect();
+            if in_reach.is_empty() || in_reach.len() > max_visits {
+                continue;
+            }
+            let statuses = core.visits();
+            for (&h, bubble) in &live {
+                let visitors = visiting.get(&h).unwrap_or(&nobody);
+                let is_visitor = visitors.contains(&c);
+                let taken = visitors.len().max(listed[&h].len());
+                let room = is_visitor || taken < usize::from(bubble.max_visitors);
+                if h == c || apart(bubble) > config.visit_enter_m - margin || !room || !shown.contains(bubble) {
+                    continue;
+                }
+                let (since, was_counted) = entry(&truth.visits_due, (c, h));
+                let since = since.max(client.stable_since).max(self.clients[h as usize].hosting_changed_at);
+                // A client asks the moment it is near a bubble it is shown, and the node answers
+                // at once, so the settling time is enough. It may wait `visit_retry_ms` first in
+                // three cases, and the simulator can tell each: the node refused it (its status is
+                // `Refused`, also while it asks again), the node ended its visit or it asked this
+                // host a moment ago (`Waiting`), or it reported one of the two so lately that the
+                // visit it then asked for is still on its way.
+                let status = statuses.iter().find(|visit| visit.host == bubble.host).map(|visit| visit.status);
+                let waits = matches!(status, Some(VisitStatus::Refused(_) | VisitStatus::Waiting))
+                    || client.visit_set_back.get(&h).is_some_and(|at| now - at < ask_again);
+                let allowed = if waits { ask_again } else { settle };
+                let mut counted = false;
+                if now - since >= allowed {
+                    counted = !is_visitor;
+                    if counted && !was_counted {
+                        missing.push(format!(
+                            "client {c} has been {:.1} m from client {h}'s bubble, which has room, for {} ms and is not a visitor ({status:?})",
+                            apart(bubble),
+                            now - since
+                        ));
+                    }
+                }
+                due.insert((c, h), (since, counted));
+            }
+        }
+
+        // Nobody is a visitor of a bubble that is gone or that it has gone away from.
+        for (&h, visitors) in &visiting {
+            let host = &self.clients[h as usize];
+            for &c in visitors {
+                let client = &self.clients[c as usize];
+                let reach = config.visit_leave_m + margin;
+                if live.get(&h).is_some_and(|bubble| bubble.bounds.distance_to(client.position) <= reach) {
+                    continue;
+                }
+                let (since, mut counted) = entry(&truth.visit_ghosts, (c, h));
+                let since = since.max(client.stable_since).max(host.hosting_changed_at);
+                // A host that vanished keeps its claim until its session at the node runs out.
+                // One that left cleanly gave it up as it went.
+                let allowed = self.allowed_wrong_ms(host);
+                if now - since >= allowed && !counted {
+                    counted = true;
+                    ghostly.push(format!(
+                        "client {c} still says it is a visitor of client {h}'s bubble, wrong for {} ms",
+                        now - since
+                    ));
+                }
+                ghosts.insert((c, h), (since, counted));
+            }
+        }
+
+        self.truth.over_cap = over_cap;
+        self.truth.visitor_mismatches = mismatches;
+        self.truth.visits_due = due;
+        self.truth.visit_ghosts = ghosts;
+        self.truth.visits_unlinked = unlinked;
+        self.truth.report.visits_unlinked += apart.len() as u64;
+        self.truth.report.visitors_over_cap += crowded.len() as u64;
+        self.truth.report.visitor_mismatches += mismatched.len() as u64;
+        self.truth.report.visits_missing += missing.len() as u64;
+        self.truth.report.visit_ghosts += ghostly.len() as u64;
+        for example in crowded.into_iter().chain(mismatched).chain(missing).chain(ghostly).chain(apart) {
+            self.example(example);
+        }
+    }
+
+    /// Checks what the clients say about bubbles against the truth: no two live bubbles share
+    /// ground, everybody in view of a bubble is shown it, and nobody is shown one that is not
+    /// there. See the three bubble counts of [`TruthReport`].
+    fn sample_bubbles(&mut self, online: &[u32]) {
+        let now = self.now;
+        let settle = u64::from(self.cfg.truth.settle_ms);
+        let margin = self.cfg.truth.margin_m;
+        let reach = i64::from(self.cfg.node.bubble_view_cells);
+        let world = self.world();
+
+        let live = self.live_bubbles(online);
+        if live.is_empty()
+            && self.truth.bubble_ghosts.is_empty()
+            && online
+                .iter()
+                .all(|&c| self.clients[c as usize].core.as_ref().is_none_or(|core| core.bubbles().is_empty()))
+        {
+            self.truth.bubble_overlaps.clear();
+            self.truth.bubbles_due.clear();
+            return;
+        }
+
+        // No two of them share ground.
+        let mut overlaps = BTreeMap::new();
+        for (&a, first) in &live {
+            for (&b, second) in live.range(a + 1..) {
+                if first.bounds.clear_of(&second.bounds) {
+                    continue;
+                }
+                let (since, mut counted) = self.truth.bubble_overlaps.get(&(a, b)).copied().unwrap_or((now, false));
+                if now - since >= settle && !counted {
+                    counted = true;
+                    self.truth.report.bubble_overlaps += 1;
+                    let (first, second) = (first.bounds, second.bounds);
+                    self.example(format!("clients {a} and {b} both host live bubbles, at {first:?} and {second:?}"));
+                }
+                overlaps.insert((a, b), (since, counted));
+            }
+        }
+        self.truth.bubble_overlaps = overlaps;
+
+        let in_view = |from: Cell, of: Cell| {
+            (i64::from(of.x) - i64::from(from.x)).abs() <= reach && (i64::from(of.z) - i64::from(from.z)).abs() <= reach
+        };
+        let mut due = BTreeMap::new();
+        let mut ghosts = BTreeMap::new();
+        let (mut unseen, mut ghostly) = (Vec::new(), Vec::new());
+        for &c in online {
+            let client = &self.clients[c as usize];
+            let Some(core) = &client.core else { continue };
+            let shown = core.bubbles();
+            let stands_in = Cell::at(client.position);
+            // A client close to a cell line may be on either side of it as far as its node knows.
+            let from_line = |value: f32| {
+                let into = value.rem_euclid(CELL_SIZE_M as f32);
+                into.min(CELL_SIZE_M as f32 - into)
+            };
+            let clear_of_lines = from_line(client.position[0]) > margin && from_line(client.position[2]) > margin;
+            let stable = client.stable_since;
+
+            // Shown every live bubble in view, as it is.
+            for (&h, bubble) in &live {
+                let cell = bubble.bounds.cell();
+                let owner = cell_owner(cell, &world);
+                let reaches_owner =
+                    client.slots.iter().any(|slot| slot.ready && Some(self.nodes[slot.node as usize].id) == owner);
+                if h == c || !clear_of_lines || !in_view(stands_in, cell) || !reaches_owner {
+                    continue;
+                }
+                let (since, _) = self.truth.bubbles_due.get(&(c, h)).copied().unwrap_or((now, false));
+                let since = since.max(stable).max(self.clients[h as usize].hosting_changed_at);
+                let was_counted = self.truth.bubbles_due.get(&(c, h)).is_some_and(|entry| entry.1);
+                let mut counted = false;
+                if now - since >= settle {
+                    counted = !shown.contains(bubble);
+                    if counted && !was_counted {
+                        let bounds = bubble.bounds;
+                        unseen.push(format!(
+                            "client {c} has been in view of client {h}'s bubble at {bounds:?} for {} ms and is not shown it",
+                            now - since
+                        ));
+                    }
+                }
+                due.insert((c, h), (since, counted));
+            }
+
+            // Shown nothing that is gone, changed or out of view.
+            for bubble in &shown {
+                let Some(h) = self.index_of(&bubble.host) else { continue };
+                let host = &self.clients[h as usize];
+                let out_of_view = clear_of_lines && !in_view(stands_in, bubble.bounds.cell());
+                if live.get(&h) == Some(bubble) && !out_of_view {
+                    continue;
+                }
+                let (since, mut counted) = self.truth.bubble_ghosts.get(&(c, h)).copied().unwrap_or((now, false));
+                let since = since.max(stable).max(host.hosting_changed_at);
+                // A host that vanished keeps its claim until its session at the node runs out.
+                // One that left cleanly gave it up as it went, and the node says so at its flush.
+                let allowed = self.allowed_wrong_ms(host);
+                if now - since >= allowed && !counted {
+                    counted = true;
+                    let bounds = bubble.bounds;
+                    ghostly.push(format!(
+                        "client {c} is still shown client {h}'s bubble at {bounds:?}, wrong for {} ms",
+                        now - since
+                    ));
+                }
+                ghosts.insert((c, h), (since, counted));
+            }
+        }
+        self.truth.bubbles_due = due;
+        self.truth.bubble_ghosts = ghosts;
+        self.truth.report.bubbles_unseen += unseen.len() as u64;
+        self.truth.report.bubble_ghosts += ghostly.len() as u64;
+        for example in unseen.into_iter().chain(ghostly) {
+            self.example(example);
+        }
     }
 }
 
@@ -2318,6 +3038,27 @@ impl ClientRef<'_> {
     /// Whether it is online.
     pub fn is_online(&self) -> bool {
         self.state().core.is_some()
+    }
+
+    /// The bubble it hosts or is trying to host, by its own client's account.
+    pub fn hosting(&self) -> Option<Hosting> {
+        self.state().core.as_ref()?.hosting()
+    }
+
+    /// The bubbles of others it is shown, sorted by host.
+    pub fn bubbles(&self) -> Vec<Bubble> {
+        self.state().core.as_ref().map(Client::bubbles).unwrap_or_default()
+    }
+
+    /// The bubbles it visits, is asking to visit or waits to ask for, by its own client's
+    /// account, sorted by host.
+    pub fn visits(&self) -> Vec<VisitView> {
+        self.state().core.as_ref().map(Client::visits).unwrap_or_default()
+    }
+
+    /// The visitors of the bubble it hosts, by its own client's account, sorted by key.
+    pub fn visitors(&self) -> Vec<PeerKey> {
+        self.state().core.as_ref().map(Client::visitors).unwrap_or_default()
     }
 
     /// Its device key.

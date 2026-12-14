@@ -1,11 +1,13 @@
 //! What a bot counts, and what it lets others see of its state.
 
 use std::collections::VecDeque;
+use std::ops::Deref;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use mv_client_core::{NodeLostReason, NodeSlot};
+use mv_client_core::{NodeLostReason, NodeSlot, VisitView};
 use mv_proto::mv_identity::IdentityId;
-use mv_proto::{PeerKey, Pose};
+use mv_proto::{Bubble, BubbleBounds, ClaimRefusal, PeerKey, Pose, VisitRefusal};
 
 /// One bot's counters. Each is a total since the bot started unless it says "now".
 ///
@@ -74,11 +76,31 @@ pub struct BotStats {
     pub replaced: u64,
     /// Frames from nodes and messages from peers that could not be decoded.
     pub undecodable: u64,
+    /// 1 while the bot's bubble is live, else 0.
+    pub hosting_now: u64,
+    /// Bubbles of others the nodes list for this bot now.
+    pub bubbles_seen_now: u64,
+    /// Claims a node granted, the same claim won back after a lost node among them.
+    pub claims_granted: u64,
+    /// Claims that were refused.
+    pub claims_refused: u64,
+    /// Bubbles of others the bot is a visitor of now.
+    pub visiting_now: u64,
+    /// Bubbles the bot is near and waits to ask for now, with no refusal standing: the node ended its
+    /// visit, or it asked that host too recently. The client asks by itself when it may.
+    pub visits_waiting_now: u64,
+    /// Visitors of the bot's own bubble now.
+    pub visitors_now: u64,
+    /// Visits a node admitted the bot to.
+    pub visits_started: u64,
+    /// Visits a node refused. A visit the bot asks for again and is refused again for the same
+    /// reason is counted once.
+    pub visits_refused: u64,
 }
 
 impl BotStats {
     /// Every counter with its name, in the order of the fields.
-    pub fn fields(&self) -> [(&'static str, u64); 29] {
+    pub fn fields(&self) -> [(&'static str, u64); 38] {
         [
             ("nodes ready now", self.nodes_ready_now),
             ("introduced now", self.introduced_now),
@@ -109,6 +131,15 @@ impl BotStats {
             ("node connect failures", self.node_connect_failures),
             ("replaced", self.replaced),
             ("undecodable", self.undecodable),
+            ("hosting now", self.hosting_now),
+            ("bubbles seen now", self.bubbles_seen_now),
+            ("claims granted", self.claims_granted),
+            ("claims refused", self.claims_refused),
+            ("visiting now", self.visiting_now),
+            ("visits waiting now", self.visits_waiting_now),
+            ("visitors now", self.visitors_now),
+            ("visits started", self.visits_started),
+            ("visits refused", self.visits_refused),
         ]
     }
 
@@ -143,6 +174,15 @@ impl BotStats {
         self.node_connect_failures += other.node_connect_failures;
         self.replaced += other.replaced;
         self.undecodable += other.undecodable;
+        self.hosting_now += other.hosting_now;
+        self.bubbles_seen_now += other.bubbles_seen_now;
+        self.claims_granted += other.claims_granted;
+        self.claims_refused += other.claims_refused;
+        self.visiting_now += other.visiting_now;
+        self.visits_waiting_now += other.visits_waiting_now;
+        self.visitors_now += other.visitors_now;
+        self.visits_started += other.visits_started;
+        self.visits_refused += other.visits_refused;
     }
 
     /// All bytes sent, to nodes and peers.
@@ -200,6 +240,52 @@ pub enum BotEvent {
         /// What the bot was acting on when the client reported it.
         cause: LeftCause,
     },
+    /// The bot's bubble is live.
+    BubbleLive {
+        /// The box it holds.
+        bounds: BubbleBounds,
+    },
+    /// A claim the bot made was refused.
+    BubbleRefused {
+        /// The box it asked for.
+        bounds: BubbleBounds,
+        /// Why.
+        reason: ClaimRefusal,
+    },
+    /// The bot's live bubble lost its claim with the node that held it.
+    BubbleSuspended,
+    /// A node admitted the bot to a bubble: it is a visitor now.
+    VisitStarted {
+        /// The bubble's host.
+        host: PeerKey,
+    },
+    /// A node refused the bot's visit to a bubble. The bot asks again while it stays near, and logs
+    /// another refusal only if the reason changes or `VisitOver` came in between.
+    VisitRefused {
+        /// The bubble's host.
+        host: PeerKey,
+        /// Why.
+        reason: VisitRefusal,
+    },
+    /// The bot is no longer a visitor of a bubble, or has given up a visit that was refused: it
+    /// walked away, the bubble is gone or made way for a nearer one, or the node ended the visit or
+    /// was lost. While the bot stays near a bubble that is still there, it asks again later by
+    /// itself.
+    VisitOver {
+        /// The bubble's host.
+        host: PeerKey,
+    },
+    /// The bot's bubble has a new visitor.
+    VisitorJoined {
+        /// The visitor.
+        peer: PeerKey,
+    },
+    /// A visitor of the bot's bubble is one no longer: it left, or the bubble is packed up or lost
+    /// its claim.
+    VisitorLeft {
+        /// The peer that was a visitor.
+        peer: PeerKey,
+    },
 }
 
 /// One entry of a bot's log.
@@ -233,26 +319,92 @@ pub struct PeerInfo {
 /// How many log entries a bot keeps. Older ones are dropped.
 const LOG_CAPACITY: usize = 4096;
 
-/// What a bot's task shares with its handle.
+/// What a bot's task shares with its handle: everything the handle shows, behind one lock.
+///
+/// The task can write it in one way only, [`Shared::show`], which takes everything one pass of the task's
+/// loop changed as one value and writes it under one hold of the lock. Nothing in this crate can write a
+/// part of a pass, so a handle never reads between two parts of one: a list, the counters that go with it
+/// and the log entry that tells of the change appear together.
 #[derive(Default)]
-pub(crate) struct Shared {
+pub(crate) struct Shared(Mutex<Shown>);
+
+impl Shared {
+    /// What the handle shows now, to read. Whoever holds this keeps the bot's task from showing its next
+    /// pass.
+    pub(crate) fn read(&self) -> impl Deref<Target = Shown> {
+        self.lock()
+    }
+
+    /// Shows the handle one pass of the bot's loop, all of it at once.
+    pub(crate) fn show(&self, pass: Pass) {
+        self.lock().take(pass);
+    }
+
+    /// Locks, whether or not another thread panicked while holding the lock: what is shared is plain
+    /// counters and lists, good enough to read either way.
+    fn lock(&self) -> MutexGuard<'_, Shown> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Everything a bot's handle shows.
+#[derive(Default)]
+pub(crate) struct Shown {
     pub(crate) stats: BotStats,
     pub(crate) peers: Vec<PeerInfo>,
     pub(crate) log: VecDeque<LogEntry>,
     pub(crate) position: [f32; 3],
+    pub(crate) hosting: Option<BubbleBounds>,
+    pub(crate) bubbles: Vec<Bubble>,
+    pub(crate) visits: Vec<VisitView>,
+    pub(crate) visitors: Vec<PeerKey>,
 }
 
-impl Shared {
-    pub(crate) fn record(&mut self, event: BotEvent) {
+/// What one pass of a bot's loop changed of what its handle shows. See [`Shared::show`].
+pub(crate) struct Pass {
+    pub(crate) stats: BotStats,
+    pub(crate) position: [f32; 3],
+    pub(crate) hosting: Option<BubbleBounds>,
+    /// The peers, the visits and the visitors, if they may have changed. They are costly to build, so a
+    /// pass in which nothing happened to them leaves them out.
+    pub(crate) lists: Option<(Vec<PeerInfo>, Vec<VisitView>, Vec<PeerKey>)>,
+    /// The bubbles of others, if they changed.
+    pub(crate) bubbles: Option<Vec<Bubble>>,
+    /// What happened in this pass, oldest first.
+    pub(crate) log: Vec<LogEntry>,
+}
+
+impl Shown {
+    /// Takes over everything `pass` carries. This has no way to let go of the lock it is called under, so
+    /// a pass cannot be shown in two parts.
+    fn take(&mut self, pass: Pass) {
+        self.stats = pass.stats;
+        self.position = pass.position;
+        self.hosting = pass.hosting;
+        if let Some((peers, visits, visitors)) = pass.lists {
+            (self.peers, self.visits, self.visitors) = (peers, visits, visitors);
+        }
+        if let Some(bubbles) = pass.bubbles {
+            self.bubbles = bubbles;
+        }
+        for entry in pass.log {
+            self.record(entry);
+        }
+    }
+
+    /// Adds an entry to the log, and drops the oldest if the log is full.
+    fn record(&mut self, entry: LogEntry) {
         if self.log.len() == LOG_CAPACITY {
             self.log.pop_front();
         }
-        self.log.push_back(LogEntry { at: Instant::now(), event });
+        self.log.push_back(entry);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use mv_proto::mv_identity::{Bytes32, DevicePublicKey};
+
     use super::*;
 
     #[test]
@@ -295,6 +447,15 @@ mod tests {
             node_connect_failures: number(),
             replaced: number(),
             undecodable: number(),
+            hosting_now: number(),
+            bubbles_seen_now: number(),
+            claims_granted: number(),
+            claims_refused: number(),
+            visiting_now: number(),
+            visits_waiting_now: number(),
+            visitors_now: number(),
+            visits_started: number(),
+            visits_refused: number(),
         };
         let values: Vec<u64> = numbered.fields().iter().map(|(_, value)| *value).collect();
         assert_eq!(values, (1..=count).collect::<Vec<_>>());
@@ -307,11 +468,65 @@ mod tests {
 
     #[test]
     fn the_log_keeps_only_the_newest_entries() {
-        let mut shared = Shared::default();
+        let mut shown = Shown::default();
         for slot in 0..(LOG_CAPACITY as u16 + 10) {
-            shared.record(BotEvent::NodeReady { node: NodeSlot(slot) });
+            shown.record(LogEntry { at: Instant::now(), event: BotEvent::NodeReady { node: NodeSlot(slot) } });
         }
-        assert_eq!(shared.log.len(), LOG_CAPACITY);
-        assert_eq!(shared.log.front().unwrap().event, BotEvent::NodeReady { node: NodeSlot(10) });
+        assert_eq!(shown.log.len(), LOG_CAPACITY);
+        assert_eq!(shown.log.front().unwrap().event, BotEvent::NodeReady { node: NodeSlot(10) });
+    }
+
+    /// A pass in which a bot saw the bubble of `host` and was admitted to it, as its driver would hand it
+    /// over.
+    fn a_pass_with_a_visit(host: PeerKey) -> Pass {
+        let visit = VisitView { host, status: mv_client_core::VisitStatus::Visiting };
+        let bounds = BubbleBounds { min: [70, 70], size: [10, 10], height: 5 };
+        let bubble = Bubble { host, owner: IdentityId(Bytes32([8; 32])), bounds, max_visitors: 4 };
+        Pass {
+            stats: BotStats { visits_started: 1, visiting_now: 1, bubbles_seen_now: 1, ..BotStats::default() },
+            position: [1.0, 2.0, 3.0],
+            hosting: None,
+            lists: Some((Vec::new(), vec![visit], Vec::new())),
+            bubbles: Some(vec![bubble]),
+            log: vec![LogEntry { at: Instant::now(), event: BotEvent::VisitStarted { host } }],
+        }
+    }
+
+    #[test]
+    fn a_pass_is_shown_whole_the_counters_the_lists_and_the_log_together() {
+        let host = DevicePublicKey(Bytes32([9; 32]));
+        let shared = Shared::default();
+        shared.show(a_pass_with_a_visit(host));
+
+        let shown = shared.read();
+        assert_eq!((shown.stats.visits_started, shown.stats.visiting_now), (1, 1));
+        assert_eq!(shown.position, [1.0, 2.0, 3.0]);
+        assert_eq!(shown.visits.iter().map(|visit| visit.host).collect::<Vec<_>>(), [host]);
+        assert_eq!(shown.bubbles.iter().map(|bubble| bubble.host).collect::<Vec<_>>(), [host]);
+        let log: Vec<BotEvent> = shown.log.iter().map(|entry| entry.event).collect();
+        assert_eq!(log, [BotEvent::VisitStarted { host }]);
+    }
+
+    #[test]
+    fn a_pass_that_leaves_its_lists_out_leaves_them_as_they_were_and_still_adds_to_the_log() {
+        let host = DevicePublicKey(Bytes32([9; 32]));
+        let shared = Shared::default();
+        shared.show(a_pass_with_a_visit(host));
+        let bounds = BubbleBounds { min: [2, 2], size: [10, 10], height: 5 };
+        shared.show(Pass {
+            stats: BotStats { claims_granted: 1, hosting_now: 1, ..BotStats::default() },
+            position: [0.0; 3],
+            hosting: Some(bounds),
+            lists: None,
+            bubbles: None,
+            log: vec![LogEntry { at: Instant::now(), event: BotEvent::BubbleLive { bounds } }],
+        });
+
+        let shown = shared.read();
+        assert_eq!((shown.stats.claims_granted, shown.stats.visits_started), (1, 0), "the counters are the pass's");
+        assert_eq!(shown.hosting, Some(bounds));
+        assert_eq!((shown.visits.len(), shown.bubbles.len()), (1, 1), "neither list was in the pass");
+        let log: Vec<BotEvent> = shown.log.iter().map(|entry| entry.event).collect();
+        assert_eq!(log, [BotEvent::VisitStarted { host }, BotEvent::BubbleLive { bounds }]);
     }
 }

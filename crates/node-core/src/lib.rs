@@ -1,7 +1,8 @@
 //! The node as a state machine with no I/O.
 //!
 //! A [`Node`] signs peers in, learns where each one is, decides who is introduced to whom (with
-//! `mv-interest`) and passes signalling between introduced peers. It implements the node's side of
+//! `mv-interest`), passes signalling between introduced peers, decides whose claim to a bubble
+//! stands in the cells it arbitrates, and admits visitors to those bubbles. It implements the node's side of
 //! the protocol specified in [`mv_proto`]; every rule it enforces cites the protocol item it comes
 //! from.
 //!
@@ -24,9 +25,9 @@
 //!
 //! # State
 //!
-//! Everything a node holds is soft: connections, sessions, each placed peer's position and who has
-//! been introduced to whom. Nothing is persisted, and peers rebuild all of it by signing in and
-//! announcing again.
+//! Everything a node holds is soft: connections, sessions, each placed peer's position, who has
+//! been introduced to whom, who holds which bubble and who visits it. Nothing is persisted, and
+//! peers rebuild all of it by signing in, announcing, claiming and asking to visit again.
 //!
 //! # Time
 //!
@@ -40,20 +41,33 @@
 //!   closed;
 //! * a session that has sent no announce for [`SessionParams::session_ttl_ms`] is ended with
 //!   [`ByeReason::Expired`];
-//! * interest is recomputed and [`NodeToClient::Peers`] messages go out
-//!   [`NodeConfig::flush_interval_ms`] after the first change since the previous flush. Only where
-//!   each peer stands at the flush counts, not the steps in between. A node where nobody moves,
-//!   arrives or leaves schedules no flush.
+//! * interest is recomputed and [`NodeToClient::Peers`] and [`NodeToClient::Bubbles`] messages go
+//!   out [`NodeConfig::flush_interval_ms`] after the first change since the previous flush. Only
+//!   where each peer stands and what each bubble is at the flush counts, not the steps in between.
+//!   A node where nobody moves, arrives, leaves or claims schedules no flush. At a flush the
+//!   bubbles are worked out before the introductions, so a visit that ends there because its
+//!   visitor is no longer told of the bubble is over before anybody is introduced on its account.
+//!   A claim that changed costs the flush one look at each peer in view of where the bubble was
+//!   at the last flush or of where it is now, and one that is back to what it was then costs it
+//!   nothing: the work follows what changed, not how many bubbles there are.
+//!
+//! A claim, by contrast, is decided and answered the moment it arrives: the order claims arrive in
+//! is what decides between them. So is a request to visit a bubble, and a host hears of each
+//! visitor that comes or goes at once; only the introduction of the two waits for the flush.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use mv_identity::{Bytes32, DeviceCert, DeviceSignature, IdentityId};
 use mv_interest::{Interest, InterestConfig};
 use mv_proto::{
-    ByeReason, ClientToNode, DOMAIN_NODE_AUTH, MAX_SIGNAL_PAYLOAD_LEN, NodeId, NodeToClient, PROTOCOL_VERSION, PeerKey,
-    PeerUpdate, RejectReason, SessionParams, Signal, Vec3, auth_message,
+    Bubble, BubbleBounds, ByeReason, Cell, ClaimRefusal, ClientToNode, DOMAIN_NODE_AUTH, MAX_SIGNAL_PAYLOAD_LEN,
+    MAX_VISITS, NodeId, NodeToClient, PROTOCOL_VERSION, PeerKey, PeerUpdate, RejectReason, SessionParams, Signal, Vec3,
+    VisitRefusal, auth_message, cell_owner,
 };
 
+use crate::claims::Claims;
+
+mod claims;
 #[cfg(test)]
 mod tests;
 
@@ -65,6 +79,13 @@ const NONCE_KEY_CONTEXT: &str = "mv/node-core/challenge-nonce/v1";
 /// An update encodes to 68 bytes and a gone key to 33, so a message with this many entries stays
 /// under [`mv_proto::MAX_NODE_MESSAGE_LEN`]. A longer list is split over several messages.
 const MAX_PEERS_ENTRIES: usize = 900;
+
+/// The most entries (updates plus gone) the node puts in one [`NodeToClient::Bubbles`].
+///
+/// A [`Bubble`] encodes to 88 bytes at most and a gone host to 33, so a message with this many
+/// entries stays under [`mv_proto::MAX_NODE_MESSAGE_LEN`]. A longer list is split over several
+/// messages.
+const MAX_BUBBLES_ENTRIES: usize = 600;
 
 /// A connection, named by the caller. The caller never reuses a `ConnId`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -88,6 +109,14 @@ pub struct NodeConfig {
     /// The most sessions the node holds. Beyond this a new device's [`ClientToNode::Auth`] is
     /// answered with [`RejectReason::Full`]. Default 100 000.
     pub max_sessions: usize,
+    /// The world's list of nodes, this one included: the list [`cell_owner`] is asked with. The
+    /// node arbitrates the cells that gives it, and refuses claims in the others with
+    /// [`ClaimRefusal::NotOwner`]. Default: this node alone, which then arbitrates every cell.
+    pub nodes: Vec<NodeId>,
+    /// How far a peer is told of bubbles: those in its own cell and in the cells up to this many
+    /// away in each direction. See [`NodeToClient::Bubbles`]. Default 2, which is every bubble
+    /// within 128 m and none beyond 192 m.
+    pub bubble_view_cells: u16,
 }
 
 impl NodeConfig {
@@ -104,6 +133,8 @@ impl NodeConfig {
             flush_interval_ms: 250,
             auth_timeout_ms: 10_000,
             max_sessions: 100_000,
+            nodes: vec![id],
+            bubble_view_cells: 2,
         }
     }
 }
@@ -135,6 +166,10 @@ pub struct NodeStats {
     pub sessions: usize,
     /// Sessions that have announced a position, and so can be introduced to others.
     pub placed: usize,
+    /// Bubbles: sessions that hold a claim.
+    pub bubbles: usize,
+    /// Visits: pairs of a visitor and the bubble it is admitted to.
+    pub visits: usize,
 }
 
 /// What the node holds for one connection. Until the connection signs in this is all it holds, so
@@ -198,6 +233,14 @@ struct Session {
     /// Peers this one was introduced to whose sessions have ended since the last flush. They are
     /// listed in `gone` at the next flush, even if the same device has signed in again by then.
     departed: BTreeSet<PeerKey>,
+    /// The cell the peer stood in at the last flush that took a position from it. Mirrors its
+    /// entry in `Node::watchers`.
+    cell: Option<Cell>,
+    /// What this peer has been told in [`NodeToClient::Bubbles`]: every bubble it knows of, as
+    /// last sent, by host.
+    bubbles: BTreeMap<PeerKey, Bubble>,
+    /// The hosts of the bubbles this peer is a visitor of. Mirrors `Node::visitors`.
+    visiting: BTreeSet<PeerKey>,
 }
 
 /// A node. See the [crate docs](crate) for how to drive it.
@@ -226,11 +269,26 @@ pub struct Node {
     /// Peers whose `Place` is `pending`, in the order they moved. Interest is given their positions
     /// at the next flush: it has no use for the steps in between, and a move costs it real work.
     moved: Vec<PeerKey>,
-    /// Sessions with a departed peer. Their `Peers` are recomputed at the next flush whatever
-    /// `Interest::flush` reports, so a `gone` that is owed is always sent.
+    /// Sessions with a departed peer, or with a visit that began or ended. Their `Peers` are
+    /// recomputed at the next flush whatever `Interest::flush` reports, so a `gone` that is owed
+    /// is always sent and a visitor and its host are introduced.
     touched: BTreeSet<PeerKey>,
     /// When the next flush is due, if anything changed since the last one.
     flush_at_ms: Option<u64>,
+    /// Who holds which bubble. See [`ClientToNode::Claim`].
+    claims: Claims,
+    /// The peers standing in each cell that has any, by `Session::cell`: who to tell when a
+    /// bubble near that cell changes.
+    watchers: BTreeMap<Cell, BTreeSet<PeerKey>>,
+    /// Every host whose claim was made, changed or given up since the last flush, with the bubble
+    /// it held at that flush (`None` if it held none). What it held then is what the peers near
+    /// it were last told, so the next flush has only these hosts to look at, and only if what
+    /// they hold by then differs.
+    changed_hosts: BTreeMap<PeerKey, Option<Bubble>>,
+    /// The visitors of each bubble that has any, by host. See [`ClientToNode::Visit`].
+    visitors: BTreeMap<PeerKey, BTreeSet<PeerKey>>,
+    /// How many visits there are: the sum of the sizes in `visitors`.
+    visits: usize,
     outputs: VecDeque<NodeOutput>,
 }
 
@@ -257,6 +315,11 @@ impl Node {
             moved: Vec::new(),
             touched: BTreeSet::new(),
             flush_at_ms: None,
+            claims: Claims::default(),
+            watchers: BTreeMap::new(),
+            changed_hosts: BTreeMap::new(),
+            visitors: BTreeMap::new(),
+            visits: 0,
             outputs: VecDeque::new(),
             config,
         }
@@ -294,6 +357,14 @@ impl Node {
                 self.announce(conn, peer, position, now);
             }
             (Conn::SignedIn { peer }, ClientToNode::Signal { to, signal }) => self.signal(peer, to, signal),
+            (Conn::SignedIn { peer }, ClientToNode::Claim { bounds, max_visitors }) => {
+                self.claim(conn, peer, bounds, max_visitors, now);
+            }
+            (Conn::SignedIn { peer }, ClientToNode::Release) => self.release(peer, now),
+            (Conn::SignedIn { peer }, ClientToNode::Visit { host }) => self.visit(conn, peer, host, now),
+            (Conn::SignedIn { peer }, ClientToNode::Leave { host }) => {
+                self.end_visit(peer, host, false, now);
+            }
             // See `ClientToNode::Bye`: the session is dropped at once. There is nothing left to
             // say on the connection, so it is closed too.
             (Conn::SignedIn { .. }, ClientToNode::Bye) => self.end_connection(conn, None, now),
@@ -362,7 +433,13 @@ impl Node {
 
     /// How busy the node is.
     pub fn stats(&self) -> NodeStats {
-        NodeStats { connections: self.conns.len(), sessions: self.sessions.len(), placed: self.placed }
+        NodeStats {
+            connections: self.conns.len(),
+            sessions: self.sessions.len(),
+            placed: self.placed,
+            bubbles: self.claims.len(),
+            visits: self.visits,
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -411,6 +488,9 @@ impl Node {
                 place: None,
                 introduced: BTreeMap::new(),
                 departed: BTreeSet::new(),
+                cell: None,
+                bubbles: BTreeMap::new(),
+                visiting: BTreeSet::new(),
             },
         );
         self.send(conn, NodeToClient::Welcome(self.config.session));
@@ -481,13 +561,273 @@ impl Node {
     }
 
     // -----------------------------------------------------------------------------------------
+    // Bubbles
+    // -----------------------------------------------------------------------------------------
+
+    /// Handles [`ClientToNode::Claim`] from a signed-in peer: decides it at once and answers.
+    fn claim(&mut self, conn: ConnId, peer: PeerKey, bounds: BubbleBounds, max_visitors: u16, now: u64) {
+        let Some(owner) = self.sessions.get(&peer).map(|session| session.identity) else { return };
+        if let Err(reason) = self.check_claim(&peer, &owner, &bounds) {
+            return self.send(conn, NodeToClient::ClaimRefused { bounds, reason });
+        }
+        let bubble = Bubble { host: peer, owner, bounds, max_visitors };
+        let previous = self.claims.insert(bubble);
+        if previous != Some(bubble) {
+            self.claim_changed(peer, previous, now);
+        }
+        self.send(conn, NodeToClient::Claimed { bounds });
+    }
+
+    /// The checks of [`ClientToNode::Claim`], in the order it gives.
+    fn check_claim(&self, peer: &PeerKey, owner: &IdentityId, bounds: &BubbleBounds) -> Result<(), ClaimRefusal> {
+        let cell = bounds.check().map_err(|_| ClaimRefusal::OutOfBounds)?;
+        if cell_owner(cell, &self.config.nodes) != Some(self.config.id) {
+            return Err(ClaimRefusal::NotOwner);
+        }
+        if self.claims.host_for(owner).is_some_and(|host| host != *peer) {
+            return Err(ClaimRefusal::IdentityHosting);
+        }
+        if !self.claims.is_clear(peer, bounds) {
+            return Err(ClaimRefusal::Taken);
+        }
+        Ok(())
+    }
+
+    /// Handles [`ClientToNode::Release`], and the end of a session: the peer's claim, if it holds
+    /// one, is dropped, and the peers that know of the bubble hear at the next flush. Every visit
+    /// to the bubble ends with it, and each visitor is told so at once.
+    fn release(&mut self, peer: PeerKey, now: u64) {
+        let Some(bubble) = self.claims.remove(&peer) else { return };
+        self.claim_changed(peer, Some(bubble), now);
+        // See `NodeToClient::VisitorJoined`: the host is not told that its visitors are gone.
+        for visitor in self.visitors.remove(&peer).unwrap_or_default() {
+            self.visits -= 1;
+            self.touched.extend([visitor, peer]);
+            if let Some(session) = self.sessions.get_mut(&visitor) {
+                session.visiting.remove(&peer);
+                let conn = session.conn;
+                self.send(conn, NodeToClient::VisitEnded { host: peer });
+            }
+        }
+    }
+
+    /// Records that `host`'s claim is no longer `previous`, for the next flush to tell the peers
+    /// near it. Only the first change after a flush is kept: it holds what those peers were told.
+    fn claim_changed(&mut self, host: PeerKey, previous: Option<Bubble>, now: u64) {
+        self.changed_hosts.entry(host).or_insert(previous);
+        self.schedule_flush(now);
+    }
+
+    /// Handles [`ClientToNode::Visit`] from a signed-in peer: decides it at once and answers.
+    fn visit(&mut self, conn: ConnId, peer: PeerKey, host: PeerKey, now: u64) {
+        let Some(session) = self.sessions.get(&peer) else { return };
+        if session.visiting.contains(&host) {
+            return self.send(conn, NodeToClient::Visiting { host });
+        }
+        if let Err(reason) = self.check_visit(session, &host) {
+            return self.send(conn, NodeToClient::VisitRefused { host, reason });
+        }
+        self.sessions.get_mut(&peer).expect("looked up above").visiting.insert(host);
+        self.visitors.entry(host).or_default().insert(peer);
+        self.visits += 1;
+        self.send(conn, NodeToClient::Visiting { host });
+        if let Some(host_conn) = self.sessions.get(&host).map(|session| session.conn) {
+            self.send(host_conn, NodeToClient::VisitorJoined { peer });
+        }
+        // The two are introduced at the next flush.
+        self.touched.extend([peer, host]);
+        self.schedule_flush(now);
+    }
+
+    /// The checks of [`ClientToNode::Visit`] for a peer that is not a visitor of the bubble yet,
+    /// in the order it gives.
+    fn check_visit(&self, session: &Session, host: &PeerKey) -> Result<(), VisitRefusal> {
+        // What the peer was told of is as of the last flush, and the host may have given the claim
+        // up, claimed again or moved it since. So the claim as it stands must also lie in the
+        // peer's view: otherwise the node would admit a visitor to a bubble that it lists as gone
+        // at the next flush, and tell the host of a visitor it takes away again there.
+        let told = session.bubbles.contains_key(host);
+        let in_view = |bubble: &Bubble| session.cell.is_some_and(|cell| self.sees(cell, bubble.bounds.cell()));
+        let Some(bubble) = self.claims.get(host).filter(|bubble| told && in_view(bubble)) else {
+            return Err(VisitRefusal::NoBubble);
+        };
+        if session.visiting.len() >= MAX_VISITS {
+            return Err(VisitRefusal::TooMany);
+        }
+        if self.visitors.get(host).map_or(0, BTreeSet::len) >= usize::from(bubble.max_visitors) {
+            return Err(VisitRefusal::Full);
+        }
+        Ok(())
+    }
+
+    /// Ends `visitor`'s visit to the bubble `host` hosts, if there is one, and tells the host.
+    /// The visitor is told too if `tell_visitor`: it is not when it asked for this itself with
+    /// [`ClientToNode::Leave`]. The two stop being introduced at the next flush (the one under
+    /// way, when it is the flush that ends the visit), unless interest or a visit the other way
+    /// keeps them so.
+    fn end_visit(&mut self, visitor: PeerKey, host: PeerKey, tell_visitor: bool, now: u64) {
+        let Some(session) = self.sessions.get_mut(&visitor) else { return };
+        if !session.visiting.remove(&host) {
+            return;
+        }
+        let conn = session.conn;
+        self.forget_visitor(visitor, host);
+        if tell_visitor {
+            self.send(conn, NodeToClient::VisitEnded { host });
+        }
+        self.touched.extend([visitor, host]);
+        self.schedule_flush(now);
+    }
+
+    /// Takes `visitor` off the list of the bubble `host` hosts and tells the host. The caller has
+    /// dealt with the visitor's own session.
+    fn forget_visitor(&mut self, visitor: PeerKey, host: PeerKey) {
+        let Some(visitors) = self.visitors.get_mut(&host) else { return };
+        if !visitors.remove(&visitor) {
+            return;
+        }
+        if visitors.is_empty() {
+            self.visitors.remove(&host);
+        }
+        self.visits -= 1;
+        if let Some(host_conn) = self.sessions.get(&host).map(|session| session.conn) {
+            self.send(host_conn, NodeToClient::VisitorLeft { peer: visitor });
+        }
+    }
+
+    /// Records that a peer now stands in `cell` (or, with `None`, nowhere). Returns whether that
+    /// is a change.
+    fn watch(&mut self, peer: PeerKey, cell: Option<Cell>) -> bool {
+        let Some(session) = self.sessions.get_mut(&peer) else { return false };
+        let old = std::mem::replace(&mut session.cell, cell);
+        if old == cell {
+            return false;
+        }
+        if let Some(old) = old
+            && let Some(watchers) = self.watchers.get_mut(&old)
+        {
+            watchers.remove(&peer);
+            if watchers.is_empty() {
+                self.watchers.remove(&old);
+            }
+        }
+        if let Some(cell) = cell {
+            self.watchers.entry(cell).or_default().insert(peer);
+        }
+        true
+    }
+
+    /// The cells a peer standing in `cell` is told the bubbles of, and equally the cells whose
+    /// watchers are told of a bubble in `cell`. See [`NodeConfig::bubble_view_cells`].
+    fn cells_in_view(&self, cell: Cell) -> impl Iterator<Item = Cell> + use<> {
+        let reach = i32::from(self.config.bubble_view_cells);
+        let span = move |middle: i32| middle.saturating_sub(reach)..=middle.saturating_add(reach);
+        span(cell.x).flat_map(move |x| span(cell.z).map(move |z| Cell { x, z }))
+    }
+
+    /// Whether a peer standing in `from` is told of the bubbles in `cell`: whether `cell` is one
+    /// of the [`Node::cells_in_view`] of `from`.
+    fn sees(&self, from: Cell, cell: Cell) -> bool {
+        let reach = u32::from(self.config.bubble_view_cells);
+        from.x.abs_diff(cell.x) <= reach && from.z.abs_diff(cell.z) <= reach
+    }
+
+    /// Tells one peer what changed among the bubbles in view of where it stands. See
+    /// [`NodeToClient::Bubbles`].
+    ///
+    /// `hosts` are the only hosts whose bubbles may not be what the peer was last told, sorted
+    /// and each named once. Each is looked at by itself: its bubble is an update if it stands in
+    /// the peer's view and differs from what the peer was told, and gone if the peer was told of
+    /// it and it no longer stands or is out of view.
+    fn flush_bubbles(&mut self, viewer: PeerKey, hosts: &[PeerKey]) {
+        let Some(session) = self.sessions.get(&viewer) else { return };
+        let Some(cell) = session.cell else { return };
+        let (mut updates, mut gone) = (Vec::new(), Vec::new());
+        for host in hosts {
+            // A peer is never told of its own bubble: the answer to its claim is how it knows.
+            let wanted =
+                self.claims.get(host).filter(|bubble| *host != viewer && self.sees(cell, bubble.bounds.cell()));
+            match wanted {
+                Some(bubble) if session.bubbles.get(host) != Some(bubble) => updates.push(*bubble),
+                None if session.bubbles.contains_key(host) => gone.push(*host),
+                _ => {}
+            }
+        }
+
+        let conn = session.conn;
+        // See `NodeToClient::VisitEnded`: a visit ends when the visitor is no longer told of the
+        // bubble, whether the visitor walked out of view of it or its host moved it out of the
+        // visitor's view. A bubble that is gone because its host gave it up is not among these:
+        // `release` ended its visits when the claim went.
+        let left: Vec<PeerKey> = gone.iter().filter(|host| session.visiting.contains(host)).copied().collect();
+        let session = self.sessions.get_mut(&viewer).expect("looked up above");
+        session.bubbles.extend(updates.iter().map(|bubble| (bubble.host, *bubble)));
+        for host in &gone {
+            session.bubbles.remove(host);
+        }
+        for message in bubbles_messages(updates, gone) {
+            self.send(conn, message);
+        }
+        for host in left {
+            self.end_visit(viewer, host, true, self.now_ms);
+        }
+    }
+
+    /// The peers whose bubbles must be looked at in this flush, each with the hosts to look at
+    /// for it, as [`Node::flush_bubbles`] takes them. `changed` is what `Node::changed_hosts`
+    /// held, and `relocated` are the peers that stand in another cell than at the last flush,
+    /// each with that cell.
+    ///
+    /// The work is in proportion to what changed, not to what there is: a crowded plaza around
+    /// one host that changes its claim costs one look per peer, however many bubbles each of
+    /// them is told of.
+    fn bubble_viewers(
+        &self,
+        changed: BTreeMap<PeerKey, Option<Bubble>>,
+        relocated: Vec<(PeerKey, Cell)>,
+    ) -> BTreeMap<PeerKey, Vec<PeerKey>> {
+        let mut viewers: BTreeMap<PeerKey, Vec<PeerKey>> = BTreeMap::new();
+        // A peer that stayed in its cell was told at the last flush of every bubble in its view
+        // as it was then. So only a host whose bubble is not what it was then matters to it (one
+        // that changed and changed back does not), and only if the peer is in view of where the
+        // bubble was then, to hear that it is gone, or of where it is now.
+        for (host, was) in changed {
+            let is = self.claims.get(&host).copied();
+            if is == was {
+                continue;
+            }
+            // Each cell once, where the two views overlap, so that each peer gets the host once.
+            let cells: BTreeSet<Cell> =
+                [was, is].into_iter().flatten().flat_map(|bubble| self.cells_in_view(bubble.bounds.cell())).collect();
+            for watcher in cells.iter().filter_map(|cell| self.watchers.get(cell)).flatten() {
+                viewers.entry(*watcher).or_default().push(host);
+            }
+        }
+        // A peer that changed cell has another view altogether: every bubble it was told of may
+        // be out of it, and every bubble in it may be new. That covers the hosts found above.
+        for (peer, cell) in relocated {
+            let told = self.sessions.get(&peer).into_iter().flat_map(|session| session.bubbles.keys().copied());
+            let in_view = self.cells_in_view(cell).flat_map(|cell| self.claims.in_cell(cell)).map(|bubble| bubble.host);
+            let hosts: BTreeSet<PeerKey> = told.chain(in_view).collect();
+            viewers.insert(peer, hosts.into_iter().collect());
+        }
+        viewers
+    }
+
+    // -----------------------------------------------------------------------------------------
     // Interest
     // -----------------------------------------------------------------------------------------
 
-    /// Gives interest every new position, recomputes it and tells every peer whose introductions
-    /// changed. See [`NodeToClient::Peers`] and [`PeerUpdate`].
+    /// Gives interest every new position, tells every peer for whom the bubbles in view changed,
+    /// then recomputes interest and tells every peer whose introductions changed. See
+    /// [`NodeToClient::Bubbles`], [`NodeToClient::Peers`] and [`PeerUpdate`].
+    ///
+    /// The bubbles come first because they can end visits (see [`Node::flush_bubbles`]), and a
+    /// visit that ends at this flush must not be introduced by it: the two would open a link only
+    /// to be told `gone` one flush later.
     fn flush(&mut self) {
-        self.flush_at_ms = None;
+        // Peers that stand in another cell than at the last flush, and so have another view.
+        let mut relocated = Vec::new();
         for peer in std::mem::take(&mut self.moved) {
             // A listed peer whose session has ended, or been replaced, has nothing pending.
             if let Some(session) = self.sessions.get_mut(&peer)
@@ -495,8 +835,20 @@ impl Node {
                 && std::mem::take(&mut place.pending)
             {
                 self.interest.upsert(session.id, place.position);
+                let cell = Cell::at(place.position);
+                if self.watch(peer, Some(cell)) {
+                    relocated.push((peer, cell));
+                }
             }
         }
+        let changed = std::mem::take(&mut self.changed_hosts);
+        for (viewer, hosts) in self.bubble_viewers(changed, relocated) {
+            self.flush_bubbles(viewer, &hosts);
+        }
+        // From here on no flush is due. A visit that ended just above asked for one, and this is
+        // it: both its peers are in `touched`, which is taken next.
+        self.flush_at_ms = None;
+
         let mut members = std::mem::take(&mut self.touched);
         members.extend(self.interest.flush().iter().filter_map(|change| self.members.get(&change.member)));
 
@@ -511,6 +863,14 @@ impl Node {
             }
             for id in self.interest.observers(session.id) {
                 wanted.entry(self.members[&id]).or_default().send = true;
+            }
+            // See `ClientToNode::Visit`: a visitor and its host stay introduced whatever interest
+            // selects, and then both flags may be false.
+            for host in &session.visiting {
+                wanted.entry(*host).or_default();
+            }
+            for visitor in self.visitors.get(&member).into_iter().flatten() {
+                wanted.entry(*visitor).or_default();
             }
             wanted.remove(&member);
 
@@ -586,9 +946,11 @@ impl Node {
         true
     }
 
-    /// Drops a session: the peer leaves interest, and everyone it was introduced to is marked to
-    /// hear `gone` at the next flush.
+    /// Drops a session: the peer leaves interest, gives up its claim and ends its visits, and
+    /// everyone it was introduced to is marked to hear `gone` at the next flush.
     fn end_session(&mut self, peer: PeerKey, now: u64) {
+        self.release(peer, now);
+        self.watch(peer, None);
         let Some(session) = self.sessions.remove(&peer) else { return };
         self.members.remove(&session.id);
         self.expiries.remove(&(session.expires_at_ms, peer));
@@ -596,6 +958,11 @@ impl Node {
         if session.place.is_some() {
             self.placed -= 1;
             self.interest.remove(session.id);
+            self.schedule_flush(now);
+        }
+        for host in &session.visiting {
+            self.forget_visitor(peer, *host);
+            self.touched.insert(*host);
             self.schedule_flush(now);
         }
         for other in session.introduced.keys() {
@@ -652,5 +1019,25 @@ fn peers_messages(updates: Vec<PeerUpdate>, gone: Vec<PeerKey>) -> Vec<NodeToCli
     let updates = updates
         .chunks(MAX_PEERS_ENTRIES)
         .map(|updates| NodeToClient::Peers { updates: updates.into(), gone: Vec::new() });
+    gone.chain(updates).collect()
+}
+
+/// Packs one peer's changes into [`NodeToClient::Bubbles`] messages. Both lists are sorted by
+/// host, and no host is in both.
+///
+/// Normally that is one message, or none if nothing changed. A list too long for one message is
+/// split, the gone hosts first.
+fn bubbles_messages(updates: Vec<Bubble>, gone: Vec<PeerKey>) -> Vec<NodeToClient> {
+    if updates.is_empty() && gone.is_empty() {
+        return Vec::new();
+    }
+    if updates.len() + gone.len() <= MAX_BUBBLES_ENTRIES {
+        return vec![NodeToClient::Bubbles { updates, gone }];
+    }
+    let gone =
+        gone.chunks(MAX_BUBBLES_ENTRIES).map(|gone| NodeToClient::Bubbles { updates: Vec::new(), gone: gone.into() });
+    let updates = updates
+        .chunks(MAX_BUBBLES_ENTRIES)
+        .map(|updates| NodeToClient::Bubbles { updates: updates.into(), gone: Vec::new() });
     gone.chain(updates).collect()
 }
