@@ -17,7 +17,7 @@ use mv_client_core::{
 use mv_content::{Content, ContentConfig, ContentEvent, ContentOutput, SceneView};
 use mv_proto::mv_identity::{Bytes32, DeviceIdentity, DevicePublicKey, IdentityId, RootKey};
 use mv_proto::{
-    BlobRef, Bubble, BubbleBounds, ByeReason, MAX_NODE_MESSAGE_LEN, MAX_PEER_BLOB_LEN, Message, NodeId, NodeToClient,
+    BlobRef, Block, BlockBounds, ByeReason, MAX_NODE_MESSAGE_LEN, MAX_PEER_BLOB_LEN, Message, NodeId, NodeToClient,
     PeerDatagram, PeerKey, PeerReliable,
 };
 use mv_rtc::{BLOB_LOW_MARK, BLOB_QUEUE_CAP, LinkEvent, Links, MAX_BLOB_MESSAGE_LEN, RtcConfig};
@@ -85,9 +85,9 @@ pub struct BotConfig {
     /// The nodes to connect to. The bot keeps a connection to each.
     ///
     /// They are taken to be the world's whole list of nodes, which decides two things (see
-    /// [`Client::set_world`]): which node the bot claims its bubble at, and whose word about a bubble it
+    /// [`Client::set_world`]): which node the bot claims its block at, and whose word about a block it
     /// takes. A bot given only some of a world's nodes works out the wrong node for some cells, and then
-    /// drops the bubbles there as listed by a node that does not arbitrate them.
+    /// drops the blocks there as listed by a node that does not arbitrate them.
     pub nodes: Vec<NodeAddr>,
     /// With `index`, decides the bot's identity, device key and path. See [`bot_identity`].
     pub seed: u64,
@@ -95,13 +95,13 @@ pub struct BotConfig {
     pub index: u32,
     /// How the bot moves.
     pub movement: Movement,
-    /// How the bot hosts a bubble, if it does.
+    /// How the bot hosts a block, if it does.
     pub hosting: Option<HostPlan>,
-    /// The bubble folder a hosting bot serves in its bubble (see the [`folder`](crate::folder)
+    /// The block folder a hosting bot serves in its block (see the [`folder`](crate::folder)
     /// module). The bot reads it when it starts and again whenever it changes. Without one, and for
-    /// as long as the folder has never loaded, the bubble has no content. A bot that does not host
+    /// as long as the folder has never loaded, the block has no content. A bot that does not host
     /// does not read it.
-    pub bubble_dir: Option<PathBuf>,
+    pub block_dir: Option<PathBuf>,
     /// Where to bind the UDP socket peer links use. Port 0 lets the system choose.
     pub rtc_bind: SocketAddr,
     /// The address peers are told to send to, if the one `mv-rtc` would guess is wrong.
@@ -133,7 +133,7 @@ impl BotConfig {
             index,
             movement: Movement::Stand { at: [0.0, 0.0] },
             hosting: None,
-            bubble_dir: None,
+            block_dir: None,
             rtc_bind: "127.0.0.1:0".parse().expect("a valid address"),
             rtc_advertise: None,
             client: ClientConfig::default(),
@@ -244,18 +244,18 @@ impl BotHandle {
         self.shared.read().position
     }
 
-    /// The box of the bot's bubble, while it is live.
-    pub fn hosting(&self) -> Option<BubbleBounds> {
+    /// The box of the bot's block, while it is live.
+    pub fn hosting(&self) -> Option<BlockBounds> {
         self.shared.read().hosting
     }
 
-    /// The bubbles of others the nodes list for this bot, sorted by host.
-    pub fn bubbles(&self) -> Vec<Bubble> {
-        self.shared.read().bubbles.clone()
+    /// The blocks of others the nodes list for this bot, sorted by host.
+    pub fn blocks(&self) -> Vec<Block> {
+        self.shared.read().blocks.clone()
     }
 
-    /// The bubbles the bot visits, is asking to visit or waits to ask for, sorted by host, as of its
-    /// last step or the last time its log grew or a bubble came or went. The bot is a visitor of those
+    /// The blocks the bot visits, is asking to visit or waits to ask for, sorted by host, as of its
+    /// last step or the last time its log grew or a block came or went. The bot is a visitor of those
     /// whose status is [`VisitStatus::Visiting`]. One that is [`VisitStatus::Waiting`] the client asks
     /// for by itself when it may: it asks any one host at most once in
     /// [`ClientConfig::visit_retry_ms`].
@@ -263,24 +263,24 @@ impl BotHandle {
         self.shared.read().visits.clone()
     }
 
-    /// The visitors of the bot's own bubble, sorted by key.
+    /// The visitors of the bot's own block, sorted by key.
     pub fn visitors(&self) -> Vec<PeerKey> {
         self.shared.read().visitors.clone()
     }
 
-    /// The manifest of the scene in force for the bot's own bubble: what its bubble folder last
+    /// The manifest of the scene in force for the bot's own block: what its block folder last
     /// loaded as. `None` if it serves no folder, or the folder has never loaded.
     pub fn scene(&self) -> Option<BlobRef> {
         self.shared.read().scene
     }
 
-    /// The scene of every bubble the bot visits whose host is joined and has named one, sorted by
+    /// The scene of every block the bot visits whose host is joined and has named one, sorted by
     /// host: which manifest the host named, and how much of it the bot holds.
     pub fn scenes(&self) -> Vec<SceneView> {
         self.shared.read().scenes.clone()
     }
 
-    /// What was wrong with the bot's bubble folder when it was last read, one line for each error.
+    /// What was wrong with the bot's block folder when it was last read, one line for each error.
     /// Empty if it loaded, and if the bot serves no folder. While this is not empty the scene in
     /// force is the one the folder last loaded as.
     pub fn folder_errors(&self) -> Vec<String> {
@@ -288,7 +288,7 @@ impl BotHandle {
     }
 
     /// The bytes of a blob the bot holds whole and checked, by its name: one of its own scene, or
-    /// one it fetched from a bubble it visited. `None` if it does not hold it, or has stopped.
+    /// one it fetched from a block it visited. `None` if it does not hold it, or has stopped.
     ///
     /// The bot's task answers this between two passes of its loop, so the answer tells at least of
     /// everything the handle showed before the call.
@@ -380,7 +380,7 @@ impl Bot {
         let mut client = Client::new(config.client, identity);
         client.set_world(config.nodes.iter().map(|node| node.id).collect());
         let content = ContentConfig { backlog_high_bytes: BLOB_BACKLOG_HIGH as u32, ..ContentConfig::default() };
-        let folder = config.bubble_dir.clone().filter(|_| config.hosting.is_some());
+        let folder = config.block_dir.clone().filter(|_| config.hosting.is_some());
         let driver = Driver {
             client,
             content: Content::new(content),
@@ -399,7 +399,7 @@ impl Bot {
             stats: BotStats::default(),
             to_log: Vec::new(),
             lists_changed: true,
-            bubbles_changed: false,
+            blocks_changed: false,
             scenes_changed: false,
             folder_errors: None,
             shared: shared.clone(),
@@ -485,14 +485,14 @@ struct Host {
     state: HostState,
 }
 
-/// Where a hosting bot stands with its bubble.
+/// Where a hosting bot stands with its block.
 #[derive(Clone, Copy)]
 enum HostState {
     /// It has none, and claims one at `until`.
     Packed { until: Instant },
     /// A claim is with the client and not answered.
     Asking,
-    /// Its bubble is live, and is packed up at `until` if that is set.
+    /// Its block is live, and is packed up at `until` if that is set.
     Live { until: Option<Instant> },
 }
 
@@ -500,12 +500,12 @@ enum HostState {
 struct Driver {
     config: BotConfig,
     client: Client,
-    /// What is in bubbles: the scene the bot serves in its own, and what it fetches of those it
+    /// What is in blocks: the scene the bot serves in its own, and what it fetches of those it
     /// visits. It runs beside the client, and [`Driver::act`] carries between the two.
     content: Content,
-    /// The bubble folder the bot serves, if it hosts and was given one.
+    /// The block folder the bot serves, if it hosts and was given one.
     folder: Option<Watcher>,
-    /// What the bot is doing about its bubble, if it hosts.
+    /// What the bot is doing about its block, if it hosts.
     host: Option<Host>,
     clock: Clock,
     links: PeerLinks,
@@ -530,11 +530,11 @@ struct Driver {
     to_log: Vec<LogEntry>,
     /// Whether the peers, the visits and the visitors the handle lists may be out of date.
     lists_changed: bool,
-    /// Whether the bubbles the handle lists are out of date.
-    bubbles_changed: bool,
+    /// Whether the blocks the handle lists are out of date.
+    blocks_changed: bool,
     /// Whether the scenes the handle lists may be out of date.
     scenes_changed: bool,
-    /// What was wrong with the bubble folder when it was read, if it was read since the handle was
+    /// What was wrong with the block folder when it was read, if it was read since the handle was
     /// last shown anything.
     folder_errors: Option<Vec<String>>,
     shared: Arc<Shared>,
@@ -592,7 +592,7 @@ impl Driver {
 
     /// When the loop must run again if nothing else happens: the next deadline of the client or of
     /// the content machine, the next step, the next attempt to connect to a node, what the hosting
-    /// plan makes due next, or the next look at the bubble folder.
+    /// plan makes due next, or the next look at the block folder.
     fn next_wake(&self) -> Instant {
         let now = Instant::now();
         let mut wake = self.next_step;
@@ -617,28 +617,32 @@ impl Driver {
     }
 
     /// Does what a hosting bot's plan makes due: claims a box around where the bot stands, or
-    /// packs its bubble up.
+    /// packs its block up.
     fn host(&mut self, now_ms: u64) {
         let Some(host) = &mut self.host else { return };
         let now = Instant::now();
         match host.state {
             HostState::Packed { until } if now >= until => {
                 let plan = host.plan;
-                let mut pick = |[low, high]: [u16; 2]| self.rng.between(f32::from(low), f32::from(high) + 1.0) as u16;
-                let (size, height) = ([pick(plan.side), pick(plan.side)], pick(plan.height));
+                let bounds = plan.place.unwrap_or_else(|| {
+                    let mut pick =
+                        |[low, high]: [u16; 2]| self.rng.between(f32::from(low), f32::from(high) + 1.0) as u16;
+                    let (size, height) = ([pick(plan.side), pick(plan.side)], pick(plan.height));
+                    bounds_around(self.mover.at(), size, height)
+                });
                 host.state = HostState::Asking;
-                self.client.claim(bounds_around(self.mover.at(), size, height), plan.max_visitors, now_ms);
+                self.client.claim(bounds, plan.max_visitors, now_ms);
             }
             HostState::Live { until: Some(until) } if now >= until => {
                 host.state = HostState::Packed { until: now + host.plan.packed_for };
-                // The client reports nothing about the bubble itself, only each visitor as having left.
+                // The client reports nothing about the block itself, only each visitor as having left.
                 self.client.release(now_ms);
             }
             HostState::Packed { .. } | HostState::Asking | HostState::Live { .. } => {}
         }
     }
 
-    /// Puts what a reading of the bubble folder gave in force as the bubble's scene: the content
+    /// Puts what a reading of the block folder gave in force as the block's scene: the content
     /// machine points every visitor at it. The folder is looked at, and read when it has changed,
     /// off this task (see [`Watcher`]), so that the bot goes on while the file system is busy.
     ///
@@ -668,7 +672,7 @@ impl Driver {
             Err(errors) => {
                 self.stats.scene_load_failures += 1;
                 for error in &errors {
-                    eprintln!("mv-bot: bot {}: bubble folder {}: {error}", self.config.index, folder.dir().display());
+                    eprintln!("mv-bot: bot {}: block folder {}: {error}", self.config.index, folder.dir().display());
                 }
                 self.folder_errors = Some(errors);
                 BotEvent::SceneLoadFailed
@@ -695,7 +699,7 @@ impl Driver {
         let pose = self.mover.step(elapsed.min(MOVE_MAX).as_secs_f32());
         self.client.set_pose(pose, now_ms);
         self.position = pose.position;
-        // The client introduces peers, and asks to visit a bubble the avatar has come near, without
+        // The client introduces peers, and asks to visit a block the avatar has come near, without
         // reporting an event. So the lists the handle shows are also brought up to date once a step, and
         // no more often than that: they are costly to build.
         if now >= self.next_step {
@@ -994,11 +998,11 @@ impl Driver {
             ClientEvent::NodeReady { .. }
             | ClientEvent::NodeLost { .. }
             | ClientEvent::PeerPose { .. }
-            | ClientEvent::BubbleSeen { .. }
-            | ClientEvent::BubbleGone { .. }
-            | ClientEvent::BubbleLive { .. }
-            | ClientEvent::BubbleRefused { .. }
-            | ClientEvent::BubbleSuspended
+            | ClientEvent::BlockSeen { .. }
+            | ClientEvent::BlockGone { .. }
+            | ClientEvent::BlockLive { .. }
+            | ClientEvent::BlockRefused { .. }
+            | ClientEvent::BlockSuspended
             | ClientEvent::VisitRefused { .. } => {}
         }
     }
@@ -1066,36 +1070,36 @@ impl Driver {
                 }
                 BotEvent::PeerLeft { peer, cause }
             }
-            ClientEvent::BubbleSeen { .. } | ClientEvent::BubbleGone { .. } => {
-                // A bubble that goes takes with it a visit the client was waiting to ask for, and of
+            ClientEvent::BlockSeen { .. } | ClientEvent::BlockGone { .. } => {
+                // A block that goes takes with it a visit the client was waiting to ask for, and of
                 // that the client reports no event. So the visits are looked at again too.
-                self.bubbles_changed = true;
+                self.blocks_changed = true;
                 self.lists_changed = true;
                 return;
             }
-            ClientEvent::BubbleLive { bounds } => {
+            ClientEvent::BlockLive { bounds } => {
                 self.stats.claims_granted += 1;
                 if let Some(host) = &mut self.host {
                     // Give or take a quarter, so a swarm does not pack up in step.
                     let keep = host.plan.keep_for.map(|keep| keep.mul_f32(self.rng.between(0.75, 1.25)));
                     host.state = HostState::Live { until: keep.map(|keep| Instant::now() + keep) };
                 }
-                BotEvent::BubbleLive { bounds }
+                BotEvent::BlockLive { bounds }
             }
-            ClientEvent::BubbleRefused { bounds, reason } => {
+            ClientEvent::BlockRefused { bounds, reason } => {
                 self.stats.claims_refused += 1;
                 // The bot only ever claims while it holds nothing, so nothing is left to it now.
                 if let Some(host) = &mut self.host {
                     host.state = HostState::Packed { until: Instant::now() + host.plan.packed_for };
                 }
-                BotEvent::BubbleRefused { bounds, reason }
+                BotEvent::BlockRefused { bounds, reason }
             }
-            ClientEvent::BubbleSuspended => {
+            ClientEvent::BlockSuspended => {
                 // The client claims again by itself once the node is back.
                 if let Some(host) = &mut self.host {
                     host.state = HostState::Asking;
                 }
-                BotEvent::BubbleSuspended
+                BotEvent::BlockSuspended
             }
             ClientEvent::VisitStarted { host } => {
                 self.stats.visits_started += 1;
@@ -1158,10 +1162,10 @@ impl Driver {
             let served = visitors.iter().filter(|peer| self.joined.contains(peer)).count() as u64;
             self.stats.serving_now = if self.content.scene().is_some() { served } else { 0 };
         }
-        let bubbles = self.bubbles_changed.then(|| self.client.bubbles());
-        if let Some(bubbles) = &bubbles {
-            self.bubbles_changed = false;
-            self.stats.bubbles_seen_now = bubbles.len() as u64;
+        let blocks = self.blocks_changed.then(|| self.client.blocks());
+        if let Some(blocks) = &blocks {
+            self.blocks_changed = false;
+            self.stats.blocks_seen_now = blocks.len() as u64;
         }
 
         let scenes = self.scenes_changed.then(|| (self.content.scene(), self.content.scenes()));
@@ -1169,14 +1173,14 @@ impl Driver {
 
         let (folder_errors, log) = (self.folder_errors.take(), std::mem::take(&mut self.to_log));
         let (stats, position) = (self.stats, self.position);
-        self.shared.show(Pass { stats, position, hosting, lists, bubbles, scenes, folder_errors, log });
+        self.shared.show(Pass { stats, position, hosting, lists, blocks, scenes, folder_errors, log });
     }
 
     /// Leaves in an orderly way: Bye to every node, every link closed, and both flushed.
     async fn leave(mut self) {
         self.client.leave(self.clock.now_ms());
         self.act(Acting::Leave);
-        // The client reports no event for its own bubble, nor for a visit it was only asking for, as it
+        // The client reports no event for its own block, nor for a visit it was only asking for, as it
         // leaves. The handle is shown that they are gone all the same.
         self.lists_changed = true;
         self.publish();
@@ -1229,7 +1233,7 @@ impl Driver {
     }
 }
 
-/// Waits for the look at the bubble folder that runs to be over, and returns what it read, if it
+/// Waits for the look at the block folder that runs to be over, and returns what it read, if it
 /// read the folder. A bot with no folder waits for ever, as does one whose folder is not being
 /// looked at. Cancel-safe, as [`Watcher::looked`] is.
 async fn folder_looked(folder: &mut Option<Watcher>) -> Option<Checked> {

@@ -5,7 +5,7 @@ use std::time::Duration;
 use mv_node::{NodeOptions, NodeServer, node_id};
 use mv_proto::mv_identity::RootKey;
 use mv_proto::{
-    BubbleBounds, ClientToNode, DOMAIN_NODE_AUTH, MAX_NODE_MESSAGE_LEN, Message, NodeToClient, PROTOCOL_VERSION,
+    BlockBounds, ClientToNode, DOMAIN_NODE_AUTH, MAX_NODE_MESSAGE_LEN, Message, NodeToClient, PROTOCOL_VERSION,
     auth_message,
 };
 use mv_ws::{Client, ClientConfig};
@@ -111,15 +111,15 @@ async fn whatever_a_peer_has_heard_from_a_node_its_counters_already_tell_of() {
     assert_eq!((counters.now.connections, counters.now.sessions, counters.now.placed), (1, 1, 0));
     assert_eq!((counters.frames_in, counters.frames_out), (1, 2), "one Auth in, a Challenge and a Welcome out");
 
-    let bounds = BubbleBounds { min: [2, 2], size: [10, 10], height: 5 };
+    let bounds = BlockBounds { min: [2, 2], size: [10, 10], height: 5 };
     assert!(first.send(ClientToNode::Claim { bounds, max_visitors: 4 }.encode()));
     assert_eq!(next_message(&mut first).await, Some(NodeToClient::Claimed { bounds }));
     let counters = node.counters();
-    assert_eq!((counters.now.sessions, counters.now.bubbles, counters.now.visits), (1, 1, 0));
+    assert_eq!((counters.now.sessions, counters.now.blocks, counters.now.visits), (1, 1, 0));
     assert_eq!((counters.frames_in, counters.frames_out), (2, 3));
 
     // Two peers a few metres apart are introduced to each other in one flush, which sends two frames. The
-    // first to read its own finds both counted, and the bubble it is told of with them.
+    // first to read its own finds both counted, and the block it is told of with them.
     let mut second = sign_in(&node.url(), 2).await;
     let here = |x: f32| ClientToNode::Announce { position: [x, 0.0, 40.0], velocity: [0.0; 3] };
     assert!(first.send(here(40.0).encode()) && second.send(here(43.0).encode()));
@@ -128,9 +128,9 @@ async fn whatever_a_peer_has_heard_from_a_node_its_counters_already_tell_of() {
         told.push(next_message(&mut second).await.expect("the node keeps the connection"));
     }
     let counters = node.counters();
-    assert_eq!((counters.now.sessions, counters.now.placed, counters.now.bubbles), (2, 2, 1));
+    assert_eq!((counters.now.sessions, counters.now.placed, counters.now.blocks), (2, 2, 1));
     // Out so far: three frames to the first peer and two to sign the second in, then at the flush the
-    // bubble to the second peer and each peer to the other.
+    // block to the second peer and each peer to the other.
     assert_eq!((counters.frames_in, counters.frames_out), (5, 8), "the second peer was told {told:?}");
     node.stop().await;
 }

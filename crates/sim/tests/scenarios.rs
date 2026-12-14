@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use mv_proto::{BubbleBounds, Cell};
+use mv_proto::{BlockBounds, Cell};
 use mv_sim::{
     Action, Churn, ClientId, ClientSpec, Movement, NodeHandle, OfferOnOpenLink, Report, Rng, Sim, SimConfig,
     TruthReport, What,
@@ -643,7 +643,7 @@ fn a_peer_long_gone_and_still_joined_when_the_measurements_are_reset_is_counted_
 }
 
 #[test]
-fn a_bubble_still_unseen_when_the_measurements_are_reset_is_counted_again() {
+fn a_block_still_unseen_when_the_measurements_are_reset_is_counted_again() {
     // What `Sim::add_node` warns against: a node added after the world has run. The host and the
     // first node go on with a list of one node, on which the first node arbitrates every cell.
     let mut sim = Sim::new(SimConfig::default());
@@ -653,20 +653,20 @@ fn a_bubble_still_unseen_when_the_measurements_are_reset_is_counted_again() {
     let second = sim.add_node();
     let cell = (0..64).map(|x| Cell { x, z: 0 }).find(|cell| sim.arbiter(*cell) == Some(second));
     let cell = cell.expect("the second node arbitrates some cell of the world as it is now");
-    let plot = BubbleBounds { min: [cell.x * 64 + 20, 20], size: [20, 20], height: 8 };
+    let plot = BlockBounds { min: [cell.x * 64 + 20, 20], size: [20, 20], height: 8 };
     sim.schedule(2_000, Action::Claim(host, plot));
 
     // A client that comes now holds the list of two, on which the cell is the second node's. It
-    // is signed in to both. The first node lists the bubble to it and it does not believe it; the
-    // second knows of no bubble. So the bubble is live and the client, in view of it, is not
+    // is signed in to both. The first node lists the block to it and it does not believe it; the
+    // second knows of no block. So the block is live and the client, in view of it, is not
     // shown it.
     let watcher = sim.add_client(ClientSpec::at([cell.x as f32 * 64.0 + 30.0, 0.0, 100.0]));
     sim.run_until(12_000);
     assert!(sim.client(host).hosting().is_some_and(|hosting| hosting.live));
-    assert_eq!(sim.client(watcher).bubbles(), []);
-    let unseen = TruthReport { bubbles_unseen: 1, ..TruthReport::default() };
+    assert_eq!(sim.client(watcher).blocks(), []);
+    let unseen = TruthReport { blocks_unseen: 1, ..TruthReport::default() };
     assert_eq!(truth_before_and_after_a_reset(&mut sim), (unseen, unseen));
-    assert_eq!(sim.report().anomalies.protocol_errors, 0, "an unbelieved bubble is dropped and nothing more");
+    assert_eq!(sim.report().anomalies.protocol_errors, 0, "an unbelieved block is dropped and nothing more");
 }
 
 #[test]
@@ -674,7 +674,7 @@ fn a_client_whose_visit_events_still_do_not_add_up_when_the_measurements_are_res
     // The planted fault: the guest's `VisitStarted` never reaches the account kept of its events,
     // so by that account it visits nothing, and its client shows the visit.
     let mut sim = world(SimConfig::default());
-    let plot = BubbleBounds { min: [10, 10], size: [20, 20], height: 8 };
+    let plot = BlockBounds { min: [10, 10], size: [20, 20], height: 8 };
     let host = sim.add_client(ClientSpec::at([-900.0, 0.0, -900.0]).hosting(plot));
     let guest = sim.add_client(ClientSpec::at([20.0, 0.0, 20.0]).losing_visit_started());
     sim.run_until(5_000);
@@ -698,9 +698,9 @@ fn a_client_whose_visit_events_still_do_not_add_up_when_the_measurements_are_res
 
 #[test]
 fn a_visit_still_missing_when_the_measurements_are_reset_is_counted_again() {
-    // The planted fault: the guest stands in a bubble with room and never asks to visit it.
+    // The planted fault: the guest stands in a block with room and never asks to visit it.
     let mut sim = world(SimConfig::default());
-    let plot = BubbleBounds { min: [10, 10], size: [20, 20], height: 8 };
+    let plot = BlockBounds { min: [10, 10], size: [20, 20], height: 8 };
     sim.add_client(ClientSpec::at([-900.0, 0.0, -900.0]).hosting(plot));
     sim.add_client(ClientSpec::at([20.0, 0.0, 20.0]).never_visiting());
     sim.run_until(10_000);
@@ -715,7 +715,7 @@ fn a_visitor_still_unlinked_when_the_measurements_are_reset_is_counted_again() {
     let mut sim = Sim::new(SimConfig::default());
     sim.add_node();
     sim.add_node();
-    let plot = BubbleBounds { min: [10, 10], size: [20, 20], height: 8 };
+    let plot = BlockBounds { min: [10, 10], size: [20, 20], height: 8 };
     let host = sim.add_client(ClientSpec::at([20.0, 0.0, 20.0]).hosting(plot));
     let guest = sim.add_client(ClientSpec::at([25.0, 0.0, 20.0]));
     sim.schedule(10_000, Action::Restart(host));
@@ -728,7 +728,7 @@ fn a_visitor_still_unlinked_when_the_measurements_are_reset_is_counted_again() {
 }
 
 #[test]
-fn two_bubbles_still_on_shared_ground_when_the_measurements_are_reset_are_counted_again() {
+fn two_blocks_still_on_shared_ground_when_the_measurements_are_reset_are_counted_again() {
     // A node added after the world has run, again. The early host and the first node hold a list
     // of one node; the late host and the second node hold the list of two, on which the cell is
     // the second node's. Each node grants the same ground to the host that asks it.
@@ -739,18 +739,18 @@ fn two_bubbles_still_on_shared_ground_when_the_measurements_are_reset_are_counte
     let second = sim.add_node();
     let cell = (0..64).map(|x| Cell { x, z: 0 }).find(|cell| sim.arbiter(*cell) == Some(second));
     let cell = cell.expect("the second node arbitrates some cell of the world as it is now");
-    let plot = BubbleBounds { min: [cell.x * 64 + 20, 20], size: [20, 20], height: 8 };
+    let plot = BlockBounds { min: [cell.x * 64 + 20, 20], size: [20, 20], height: 8 };
     sim.schedule(2_000, Action::Claim(early, plot));
     let late = sim.add_client(ClientSpec::at([-900.0, 0.0, 900.0]).hosting(plot));
     sim.run_until(12_000);
     for host in [early, late] {
         assert!(sim.client(host).hosting().is_some_and(|hosting| hosting.live && hosting.bounds == plot));
     }
-    let shared = TruthReport { bubble_overlaps: 1, ..TruthReport::default() };
+    let shared = TruthReport { block_overlaps: 1, ..TruthReport::default() };
     assert_eq!(truth_before_and_after_a_reset(&mut sim), (shared, shared));
 }
 
-/// A host away from its bubble and a guest standing in it, a minute into a world whose node is
+/// A host away from its block and a guest standing in it, a minute into a world whose node is
 /// three seconds away and whose truth waits one second for things to settle instead of five.
 /// Whatever the node has to pass on is then wrong for some five seconds by this truth's
 /// reckoning, which is long enough to start a window in. No healthy run on a near node has such
@@ -760,7 +760,7 @@ fn a_visit_through_a_far_node() -> (Sim, ClientId, ClientId) {
     config.node_link.latency_ms = (3_000, 3_000);
     config.truth.settle_ms = 1_000;
     let mut sim = world(config);
-    let plot = BubbleBounds { min: [10, 10], size: [20, 20], height: 8 };
+    let plot = BlockBounds { min: [10, 10], size: [20, 20], height: 8 };
     let host = sim.add_client(ClientSpec::at([-900.0, 0.0, -900.0]).hosting(plot));
     let guest = sim.add_client(ClientSpec::at([20.0, 0.0, 20.0]));
     sim.run_until(60_000);
@@ -788,18 +788,18 @@ fn a_visitor_its_host_still_lists_when_the_measurements_are_reset_is_counted_aga
 }
 
 #[test]
-fn a_bubble_and_a_visit_still_shown_after_the_host_gave_them_up_when_the_measurements_are_reset_are_counted_again() {
-    // The host packs up. The guest is told six seconds later; until then it is shown the bubble
+fn a_block_and_a_visit_still_shown_after_the_host_gave_them_up_when_the_measurements_are_reset_are_counted_again() {
+    // The host packs up. The guest is told six seconds later; until then it is shown the block
     // and says it is a visitor.
     let (mut sim, host, guest) = a_visit_through_a_far_node();
     sim.schedule(60_000, Action::Release(host));
     sim.run_until(64_000);
     assert_eq!(sim.client(host).hosting(), None);
-    let ghosts = TruthReport { bubble_ghosts: 1, visit_ghosts: 1, ..TruthReport::default() };
+    let ghosts = TruthReport { block_ghosts: 1, visit_ghosts: 1, ..TruthReport::default() };
     assert_eq!(truth_before_and_after_a_reset(&mut sim), (ghosts, ghosts));
 
     sim.reset_measurements();
-    assert_eq!((sim.client(guest).bubbles().len(), sim.client(guest).visits().len()), (0, 0));
+    assert_eq!((sim.client(guest).blocks().len(), sim.client(guest).visits().len()), (0, 0));
     sim.run_for(3_000);
     assert_eq!(sim.report().violations(), 0, "{}", sim.report());
 }

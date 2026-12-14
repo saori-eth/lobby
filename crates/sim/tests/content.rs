@@ -1,4 +1,4 @@
-//! Content in the simulator: hosts that serve a scene to the visitors of their bubbles over the
+//! Content in the simulator: hosts that serve a scene to the visitors of their blocks over the
 //! `blob` channel, among caps, crowds, churn, reloads, dying nodes and thin uplinks, checked
 //! against what only the simulator knows. The rules themselves are tested where they are written
 //! (`mv-proto`, `mv-content`); these scenarios are about the content machine, the client and the
@@ -6,23 +6,23 @@
 
 use mv_client_core::VisitStatus;
 use mv_content::{ContentConfig, SceneStatus};
-use mv_proto::{BubbleBounds, Cell};
+use mv_proto::{BlockBounds, Cell};
 use mv_sim::{
     Action, Churn, ClientId, ClientSpec, Movement, Report, Rng, Rotten, SceneSpec, Sim, SimConfig, TruthReport, What,
 };
 
 const KIB: u32 = 1024;
 
-fn bounds(min: [i32; 2], size: [u16; 2]) -> BubbleBounds {
-    BubbleBounds { min, size, height: 8 }
+fn bounds(min: [i32; 2], size: [u16; 2]) -> BlockBounds {
+    BlockBounds { min, size, height: 8 }
 }
 
-/// Far from every bubble in these scenarios, and from everybody else: where a host's avatar
-/// stands when it should not be near its own bubble.
+/// Far from every block in these scenarios, and from everybody else: where a host's avatar
+/// stands when it should not be near its own block.
 const AWAY: [f32; 3] = [-900.0, 0.0, -900.0];
 
 /// The middle of a box, on the ground.
-fn middle(bounds: BubbleBounds) -> [f32; 3] {
+fn middle(bounds: BlockBounds) -> [f32; 3] {
     let along = |axis: usize| bounds.min[axis] as f32 + f32::from(bounds.size[axis]) / 2.0;
     [along(0), 0.0, along(1)]
 }
@@ -47,14 +47,14 @@ fn assert_clean(report: &Report) {
     assert_eq!(bad, 0, "the run had anomalies:\n{report}");
 }
 
-/// Fails if the run broke any rule about bubbles, visits or content. For runs in which devices
+/// Fails if the run broke any rule about blocks, visits or content. For runs in which devices
 /// vanish or a node dies: sessions then expire and links wait out their timeouts, which the
 /// other checks count against the run (see `findings.rs`).
 fn assert_content_clean(report: &Report) {
     let truth = &report.truth;
-    let broken = truth.bubble_overlaps
-        + truth.bubbles_unseen
-        + truth.bubble_ghosts
+    let broken = truth.block_overlaps
+        + truth.blocks_unseen
+        + truth.block_ghosts
         + truth.visitors_over_cap
         + truth.visitor_mismatches
         + truth.visits_missing
@@ -86,7 +86,7 @@ fn assert_scenes_were_checked(report: &Report) {
     assert!(report.scenes_checked > 0, "no visitor was ever held to its host's scene:\n{report}");
 }
 
-/// Whether `visitor`'s own client says it is a visitor of `host`'s bubble.
+/// Whether `visitor`'s own client says it is a visitor of `host`'s block.
 fn is_visiting(sim: &Sim, visitor: ClientId, host: ClientId) -> bool {
     let key = sim.client(host).key();
     sim.client(visitor).visits().iter().any(|visit| visit.host == key && visit.status == VisitStatus::Visiting)
@@ -129,9 +129,9 @@ fn visitors_of_one_host_fetch_a_scene_of_awkward_blob_sizes_whole_and_nobody_els
     let host = sim.add_client(ClientSpec::at(AWAY).hosting(plot).serving(scene.clone()));
     let guests: Vec<ClientId> =
         (0..3).map(|n| sim.add_client(ClientSpec::at([14.0 + 4.0 * n as f32, 0.0, 20.0]))).collect();
-    // In view of the bubble and joined to the guests, but 20 m from the box: not a visitor.
+    // In view of the block and joined to the guests, but 20 m from the box: not a visitor.
     let onlooker = sim.add_client(ClientSpec::at([20.0, 0.0, 50.0]));
-    // Beside the host's avatar, far from the bubble: joined to the host, and not a visitor.
+    // Beside the host's avatar, far from the block: joined to the host, and not a visitor.
     let neighbour = sim.add_client(ClientSpec::at([AWAY[0] + 3.0, 0.0, AWAY[2]]));
     sim.run_until(30_000);
 
@@ -177,13 +177,13 @@ fn visitors_of_one_host_fetch_a_scene_of_awkward_blob_sizes_whole_and_nobody_els
 }
 
 #[test]
-fn those_waiting_outside_a_full_bubble_are_sent_nothing_until_they_are_admitted() {
+fn those_waiting_outside_a_full_block_are_sent_nothing_until_they_are_admitted() {
     let mut sim = Sim::new(SimConfig { seed: 52, ..SimConfig::default() });
     sim.add_node();
     let plot = bounds([10, 10], [20, 20]);
     let scene = SceneSpec::of(6, 600 * KIB);
     let host = sim.add_client(ClientSpec::at(AWAY).hosting(plot).max_visitors(2).serving(scene.clone()));
-    // Five clients come to stand in the bubble, a second apart. It serves two.
+    // Five clients come to stand in the block, a second apart. It serves two.
     let guests: Vec<ClientId> = (0..5)
         .map(|n| {
             let at = [12.0 + 3.0 * n as f32, 0.0, 20.0];
@@ -231,7 +231,7 @@ fn those_waiting_outside_a_full_bubble_are_sent_nothing_until_they_are_admitted(
 fn a_crowd_walking_among_several_hosts_fetches_what_it_stays_for_and_keeps_what_it_has() {
     let mut sim = Sim::new(SimConfig { seed: 53, ..SimConfig::default() });
     sim.add_node();
-    // Five bubbles in a square the crowd walks across, each serving two or three visitors, so
+    // Five blocks in a square the crowd walks across, each serving two or three visitors, so
     // that some are full much of the time. Each serves a scene of its own size: the smallest is
     // fetched in a round trip or two, the largest takes most of the time a walker is in reach.
     let plots = [
@@ -245,7 +245,7 @@ fn a_crowd_walking_among_several_hosts_fetches_what_it_stays_for_and_keeps_what_
         .iter()
         .enumerate()
         .map(|(n, (plot, cap, scene))| {
-            // Two hosts stand in their own bubbles, the others are away.
+            // Two hosts stand in their own blocks, the others are away.
             let at = if n < 2 { middle(*plot) } else { [AWAY[0] - 200.0 * n as f32, 0.0, AWAY[2]] };
             sim.add_client(ClientSpec::at(at).hosting(*plot).max_visitors(*cap).serving(scene.clone()))
         })
@@ -269,13 +269,13 @@ fn a_crowd_walking_among_several_hosts_fetches_what_it_stays_for_and_keeps_what_
     };
     let (started, known, complete, gone) =
         (count(What::VisitStarted), count(What::SceneKnown), count(What::SceneComplete), count(What::SceneGone));
-    // Most visits lasted long enough for the scene: a walker crosses a bubble in a few seconds.
+    // Most visits lasted long enough for the scene: a walker crosses a block in a few seconds.
     assert!(
         started > 100 && known > 100 && complete > known * 9 / 10,
         "started {started}, known {known}, complete {complete}:\n{report}"
     );
     assert!(gone > 100, "{gone} scenes gone");
-    // A walker that comes back to a bubble holds its scene already: it is complete the moment
+    // A walker that comes back to a block holds its scene already: it is complete the moment
     // the manifest is known, and nothing is fetched for it. So the walkers were told of many
     // more bytes of complete scenes than they received, and received little more than they
     // hold: only the chunks of blobs a visit ended in the middle of were sent for nothing.
@@ -319,7 +319,7 @@ fn hosts_and_visitors_that_come_and_go_and_restart_end_up_with_every_visitor_hol
         })
         .collect();
     // Besides the random comings and goings, every host's device restarts now and then, and
-    // reloads its bubble now and then, whoever is fetching from it.
+    // reloads its block now and then, whoever is fetching from it.
     for (n, host) in hosts.iter().enumerate() {
         for round in 0..6 {
             sim.schedule(20_000 + 37_000 * round + 9_000 * n as u64, Action::Restart(*host));
@@ -352,7 +352,7 @@ fn hosts_and_visitors_that_come_and_go_and_restart_end_up_with_every_visitor_hol
             assert_eq!(sim.client(*walker).scene_of(*host).is_some(), visiting, "{walker:?} and {host:?}");
         }
     }
-    assert!(visits > 3, "only {visits} walkers came to rest near a bubble");
+    assert!(visits > 3, "only {visits} walkers came to rest near a block");
     let report = sim.report();
     assert_content_clean(&report);
     assert_scenes_were_checked(&report);
@@ -365,10 +365,10 @@ fn with_three_nodes_a_fetch_that_its_node_dies_under_is_given_up_whole_and_made_
     config.content.upload_bytes_per_s = 64 * KIB;
     let mut sim = Sim::new(config);
     let nodes = [sim.add_node(), sim.add_node(), sim.add_node()];
-    // One bubble in each of nine cells and one guest standing in it. Every other host is away,
-    // as in `visits.rs`: only the node that arbitrates a bubble lists such a host and its guest
+    // One block in each of nine cells and one guest standing in it. Every other host is away,
+    // as in `visits.rs`: only the node that arbitrates a block lists such a host and its guest
     // to each other, so their link ends with that node. The hosts between them stand in their
-    // own bubbles, 4 m from their guests: every node lists those two to each other, and their
+    // own blocks, 4 m from their guests: every node lists those two to each other, and their
     // link outlives the visit.
     let scene = SceneSpec::of(4, 512 * KIB);
     let cells: Vec<Cell> = (0..3).flat_map(|x| (0..3).map(move |z| Cell { x, z })).collect();
@@ -389,7 +389,7 @@ fn with_three_nodes_a_fetch_that_its_node_dies_under_is_given_up_whole_and_made_
     let on_dying = |sim: &Sim, cell: &Cell| sim.arbiter(*cell) == Some(dying);
     let share = pairs.iter().filter(|(_, _, cell, _)| on_dying(&sim, cell)).count();
     assert!(share > 0 && share < pairs.len(), "the node arbitrates {share} of the cells");
-    // Among the bubbles of the node that dies there is a host of either kind.
+    // Among the blocks of the node that dies there is a host of either kind.
     let at_home = pairs.iter().filter(|(_, _, cell, at_home)| *at_home && on_dying(&sim, cell)).count();
     assert!(at_home > 0 && at_home < share, "{at_home} of the {share} hosts are at home");
 
@@ -401,7 +401,7 @@ fn with_three_nodes_a_fetch_that_its_node_dies_under_is_given_up_whole_and_made_
         assert!(view.progress.bytes > 64 * u64::from(KIB) && view.progress.bytes < scene.bytes(), "{view:?}");
     }
 
-    // The node dies. The visits to its bubbles are over, and with them the fetches: the scene
+    // The node dies. The visits to its blocks are over, and with them the fetches: the scene
     // is gone. The link to a host that is away is closed, and whatever was asked on it went
     // with it. The link to a host at home stays open, and the guest gave up on it what it had
     // asked: a request left open there when the visit was reported over would be counted as a
@@ -510,7 +510,7 @@ fn a_host_that_reloads_again_and_again_is_followed_by_every_visitor_to_the_scene
     assert_scenes_were_checked(&report);
 }
 
-/// A host on a quarter of a megabyte a second, standing in its own bubble among twelve
+/// A host on a quarter of a megabyte a second, standing in its own block among twelve
 /// visitors who all arrive at once, and its upload rate as `upload_bytes_per_s` sets it.
 fn a_host_on_a_thin_uplink(upload_bytes_per_s: u32, seed: u64) -> (Sim, ClientId, Vec<ClientId>) {
     let mut config = SimConfig { seed, ..SimConfig::default() };
@@ -570,7 +570,7 @@ fn a_host_that_sends_more_than_its_uplink_carries_starves_its_own_poses_and_is_c
     }
 }
 
-/// One host away from its bubble and one guest standing in it, the two as `host` and `guest`
+/// One host away from its block and one guest standing in it, the two as `host` and `guest`
 /// make them.
 fn a_host_and_a_guest(seed: u64, host: ClientSpec, guest: ClientSpec) -> (Sim, ClientId, ClientId) {
     let mut sim = Sim::new(SimConfig { seed, ..SimConfig::default() });
@@ -580,9 +580,9 @@ fn a_host_and_a_guest(seed: u64, host: ClientSpec, guest: ClientSpec) -> (Sim, C
     (sim, host, guest)
 }
 
-const PLOT: BubbleBounds = BubbleBounds { min: [10, 10], size: [20, 20], height: 8 };
+const PLOT: BlockBounds = BlockBounds { min: [10, 10], size: [20, 20], height: 8 };
 
-/// Where a guest of the bubble on [`PLOT`] stands.
+/// Where a guest of the block on [`PLOT`] stands.
 const INSIDE: [f32; 3] = [20.0, 0.0, 20.0];
 
 #[test]
@@ -635,8 +635,8 @@ fn a_client_whose_blobs_differ_from_their_names_is_counted_for_each_of_them() {
     assert_eq!(report.truth, TruthReport { blobs_corrupt: 4, ..TruthReport::default() }, "{report}");
 }
 
-/// A host in its own bubble that serves a megabyte at 64 KiB a second, and a guest that is in
-/// the bubble for five seconds and then steps 16 m outside it: no visitor any more, and still
+/// A host in its own block that serves a megabyte at 64 KiB a second, and a guest that is in
+/// the block for five seconds and then steps 16 m outside it: no visitor any more, and still
 /// joined to the host, whose avatar is in view.
 fn a_guest_that_steps_out_mid_fetch(seed: u64, host: ClientSpec, guest: ClientSpec) -> (Sim, ClientId, ClientId) {
     let mut config = SimConfig { seed, ..SimConfig::default() };
@@ -688,7 +688,7 @@ fn a_host_that_keeps_serving_a_client_that_is_no_visitor_any_more_is_counted() {
     let guest = ClientSpec::at([14.0, 0.0, 14.0]).fetching_after_visits();
     let (sim, host, guest) = a_guest_that_steps_out_mid_fetch(64, host, guest);
     // Neither machine was told: the fetch goes on to the end, to a client 16 m outside the
-    // bubble that the node has told the host is no visitor.
+    // block that the node has told the host is no visitor.
     assert!(sim.client(guest).holds_scene_of(host));
     let report = sim.report();
     // Every chunk sent after the visit is counted, and every request made after it.
@@ -731,7 +731,7 @@ fn a_content_scenario_with_churn_and_reloads_is_the_same_run_whenever_it_has_the
 
 #[test]
 fn a_visitor_that_never_hears_of_the_scene_is_counted_while_those_beside_it_fetch_it() {
-    // The bubble serves sixteen and four have come: the time a visitor is given is the time
+    // The block serves sixteen and four have come: the time a visitor is given is the time
     // the host's upload takes for the four, not for sixteen, so the one that fetches nothing is
     // counted within the half minute in which the other three finish.
     let mut sim = Sim::new(SimConfig { seed: 67, ..SimConfig::default() });
@@ -761,7 +761,7 @@ fn a_host_that_was_not_told_a_visitor_left_names_its_next_scene_to_a_stranger_an
     assert_eq!(sim.client(guest).pair(host).scenes, 1);
 
     // The host reloads. Its machine names the new scene to every visitor it knows of, and one
-    // of them is a client 16 m outside the bubble that the node has said is no visitor.
+    // of them is a client 16 m outside the block that the node has said is no visitor.
     sim.schedule(30_000, Action::Reload(host));
     sim.run_until(35_000);
     assert_eq!(sim.client(guest).pair(host).scenes, 2);
@@ -772,8 +772,8 @@ fn a_host_that_was_not_told_a_visitor_left_names_its_next_scene_to_a_stranger_an
     assert_eq!(report.truth, expected, "{report}");
 }
 
-/// A host away from its bubble that serves `lens` rotten as `which` says, a sound guest standing
-/// in the bubble, and fifteen seconds for the two.
+/// A host away from its block that serves `lens` rotten as `which` says, a sound guest standing
+/// in the block, and fifteen seconds for the two.
 fn a_guest_of_a_host_that_serves_rotten(seed: u64, which: Rotten, lens: &[u32]) -> (Sim, ClientId, ClientId) {
     let host = ClientSpec::at(AWAY).hosting(PLOT).serving(SceneSpec::with_blobs(lens)).serving_rotten(which);
     let (mut sim, host, guest) = a_host_and_a_guest(seed, host, ClientSpec::at(INSIDE));
@@ -849,11 +849,11 @@ fn blobs_of_a_scene_that_come_out_equal_are_listed_once_and_sent_once() {
 }
 
 #[test]
-fn those_waiting_in_a_full_bubble_beside_its_host_are_linked_to_it_and_sent_nothing_until_they_are_admitted() {
+fn those_waiting_in_a_full_block_beside_its_host_are_linked_to_it_and_sent_nothing_until_they_are_admitted() {
     let mut sim = Sim::new(SimConfig { seed: 70, ..SimConfig::default() });
     sim.add_node();
     let scene = SceneSpec::of(6, 600 * KIB);
-    // The host stands in its own bubble, so everybody who comes into it is linked to the host,
+    // The host stands in its own block, so everybody who comes into it is linked to the host,
     // visitor or not. It serves two, and four come, a second apart.
     let host = sim.add_client(ClientSpec::at(INSIDE).hosting(PLOT).max_visitors(2).serving(scene));
     let guests: Vec<ClientId> = (0..4)

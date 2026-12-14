@@ -123,7 +123,7 @@ fn pick(a: &BotStats, b: &BotStats, choose: fn(u64, u64) -> u64) -> BotStats {
         replaced: choose(a.replaced, b.replaced),
         undecodable: choose(a.undecodable, b.undecodable),
         hosting_now: choose(a.hosting_now, b.hosting_now),
-        bubbles_seen_now: choose(a.bubbles_seen_now, b.bubbles_seen_now),
+        blocks_seen_now: choose(a.blocks_seen_now, b.blocks_seen_now),
         claims_granted: choose(a.claims_granted, b.claims_granted),
         claims_refused: choose(a.claims_refused, b.claims_refused),
         visiting_now: choose(a.visiting_now, b.visiting_now),

@@ -15,7 +15,7 @@ export interface PageLimits {
   maxBlueprintAssetsLen: number;
   /** How long one build may take, in milliseconds. */
   buildMs: number;
-  /** How long a pass over one host's bubble may take, in milliseconds. */
+  /** How long a pass over one host's block may take, in milliseconds. */
   passMs: number;
   /** How much sandbox time a host may use within `hostWindowMs`, in milliseconds. */
   hostBudgetMs: number;
@@ -94,7 +94,7 @@ export type ToWorker =
 export type FromWorker =
   | { t: 'limits'; limits: PageLimits }
   | { t: 'job'; host: string; visit: number; job: number; ask: Job }
-  /** The pass over this host's bubble is over: its sandbox is ended. */
+  /** The pass over this host's block is over: its sandbox is ended. */
   | { t: 'done'; host: string; visit: number }
   | { t: 'chunk'; host: string; visit: number; index: number; buffer: ArrayBuffer | null; vertices: number; triangles: number }
   | { t: 'states'; host: string; visit: number; states: EntityState[] };

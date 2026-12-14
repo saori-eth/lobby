@@ -4,7 +4,7 @@ use mv_client_core::ClientConfig;
 use mv_content::ContentConfig;
 use mv_node_core::NodeConfig;
 use mv_proto::mv_identity::Bytes32;
-use mv_proto::{BlobRef, BubbleBounds, NodeId, Vec3};
+use mv_proto::{BlobRef, BlockBounds, NodeId, Vec3};
 
 /// A simulated client, named by the order it was added in.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -201,7 +201,7 @@ pub struct TruthConfig {
     /// Default 8.
     pub margin_m: f32,
     /// The same for visits: how many metres inside the distance at which a client asks to visit
-    /// a bubble counts as near it, and outside the distance at which it leaves as away from it.
+    /// a block counts as near it, and outside the distance at which it leaves as away from it.
     /// A client decides this from its own pose, so it only has to cover one step of movement.
     /// Default 2.
     pub visit_margin_m: f32,
@@ -260,12 +260,12 @@ pub enum Movement {
     },
 }
 
-/// What a hosting client serves in its bubble: a scene the simulator generates.
+/// What a hosting client serves in its block: a scene the simulator generates.
 ///
 /// Each blob's bytes are worked out from the run's seed, the client, the blob's place and how
 /// often that blob has been changed by [`Action::Reload`], so two runs serve the same bytes. The
 /// manifest lists the blobs in this order, with one blueprint and one entity for each of the
-/// first 256. Two blobs that come out equal are listed once, as two equal files in a bubble
+/// first 256. Two blobs that come out equal are listed once, as two equal files in a block
 /// folder would be.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SceneSpec {
@@ -337,18 +337,18 @@ pub struct ClientSpec {
     pub join_at_ms: Option<u64>,
     /// Makes this client another device of the same person as an earlier client.
     pub same_person_as: Option<ClientId>,
-    /// The bubble it hosts: it claims this box whenever it comes online.
-    pub hosting: Option<BubbleBounds>,
-    /// The most visitors it serves at once in a bubble it hosts. Default 16.
+    /// The block it hosts: it claims this box whenever it comes online.
+    pub hosting: Option<BlockBounds>,
+    /// The most visitors it serves at once in a block it hosts. Default 16.
     pub max_visitors: u16,
     /// A fault to plant, to show that the checks catch it: this client never asks to visit a
-    /// bubble, while the truth goes on expecting it to. Default false.
+    /// block, while the truth goes on expecting it to. Default false.
     pub never_visits: bool,
     /// A fault to plant, to show that the checks catch it: the account the simulator keeps of
     /// this client's visits from its events alone never hears `VisitStarted`, as an application
     /// that lost the event would not. The client itself is sound. Default false.
     pub loses_visit_started: bool,
-    /// What it serves in a bubble it hosts. `None`: its bubble is empty, and it tells its
+    /// What it serves in a block it hosts. `None`: its block is empty, and it tells its
     /// visitors so. Default `None`.
     pub scene: Option<SceneSpec>,
     /// How many bytes a second its path to its peers carries, for all of them together. `blob`
@@ -359,7 +359,7 @@ pub struct ClientSpec {
     pub uplink_bytes_per_s: u32,
     /// A fault to plant, to show that the checks catch it: every `Scene` a peer sends this
     /// client is lost on the way to its content machine, as a driver that dropped the event
-    /// would lose it. It never learns what is in a bubble. Default false.
+    /// would lose it. It never learns what is in a block. Default false.
     pub never_hears_scenes: bool,
     /// A fault to plant, to show that the checks catch it: of the `Scene`s a peer sends this
     /// client on one link, only the first reaches its content machine. It never learns of a
@@ -434,19 +434,19 @@ impl ClientSpec {
         self
     }
 
-    /// Makes it host a bubble in this box.
-    pub fn hosting(mut self, bounds: BubbleBounds) -> Self {
+    /// Makes it host a block in this box.
+    pub fn hosting(mut self, bounds: BlockBounds) -> Self {
         self.hosting = Some(bounds);
         self
     }
 
-    /// Sets the most visitors it serves at once in a bubble it hosts.
+    /// Sets the most visitors it serves at once in a block it hosts.
     pub fn max_visitors(mut self, max_visitors: u16) -> Self {
         self.max_visitors = max_visitors;
         self
     }
 
-    /// Plants a fault: it never asks to visit a bubble (see [`ClientSpec::never_visits`]).
+    /// Plants a fault: it never asks to visit a block (see [`ClientSpec::never_visits`]).
     pub fn never_visiting(mut self) -> Self {
         self.never_visits = true;
         self
@@ -459,7 +459,7 @@ impl ClientSpec {
         self
     }
 
-    /// Makes it serve this scene in a bubble it hosts.
+    /// Makes it serve this scene in a block it hosts.
     pub fn serving(mut self, scene: SceneSpec) -> Self {
         self.scene = Some(scene);
         self
@@ -531,16 +531,16 @@ pub enum Action {
     Teleport(ClientId, Vec3),
     /// A client starts to move differently.
     SetMovement(ClientId, Movement),
-    /// A client asks to host a bubble in this box, or to change the one it hosts to it
+    /// A client asks to host a block in this box, or to change the one it hosts to it
     /// (`Client::claim`). An offline client claims when it next comes online.
-    Claim(ClientId, BubbleBounds),
+    Claim(ClientId, BlockBounds),
     /// A client stops hosting (`Client::release`).
     Release(ClientId),
     /// A node dies: all its connections drop at once and everything it held is lost.
     KillNode(NodeHandle),
     /// A fresh node starts in a dead node's place, with the same name and nothing remembered.
     StartNode(NodeHandle),
-    /// A host reloads its bubble: one blob of its scene has changed, the next in turn at each
+    /// A host reloads its block: one blob of its scene has changed, the next in turn at each
     /// reload, and the rest are as they were. So the manifest is a new one, and its visitors
     /// need one blob they do not hold. A client that serves no scene does nothing. An offline
     /// client serves the changed scene when it next comes online.

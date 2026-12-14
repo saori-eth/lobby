@@ -36,9 +36,9 @@ The WASM build needs `rustup target add wasm32-unknown-unknown` and `cargo insta
 
 ## The development world
 
-A user service keeps one node, twelve bots (five of them hosting a bubble, which they pack up and place again somewhere else every minute or two) and the web client's dev server running on this machine. A few seconds after any Rust source file changes it rebuilds everything, restarts the node and bots, and the open page reloads with the new WASM; a change to the page's own files reloads it at once. A build that fails leaves the previous build running.
+A user service keeps one node, twelve bots (five of them hosting a block, which they pack up and place again somewhere else every minute or two) and the web client's dev server running on this machine. A few seconds after any Rust source file changes it rebuilds everything, restarts the node and bots, and the open page reloads with the new WASM; a change to the page's own files reloads it at once. A build that fails leaves the previous build running.
 
-The web client is at `http://127.0.0.1:7701`: open it and you are standing among the bots and their bubbles. Walk up to a bubble and you become a visitor of it, unless it is full: each serves two visitors here, so that a full one is easy to find. It signs in to the node on port 7700 of whatever host served the page, or to the one named by `?node=<id>@<ws url>`.
+The web client is at `http://127.0.0.1:7701`: open it and you are standing among the bots and their blocks. Walk up to a block and you become a visitor of it, unless it is full: each serves two visitors here, so that a full one is easy to find. It signs in to the node on port 7700 of whatever host served the page, or to the one named by `?node=<id>@<ws url>`.
 
 ```bash
 journalctl --user -u metaverse-dev -f          # follow the log (a counter line every 30 s)

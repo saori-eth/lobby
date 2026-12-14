@@ -13,7 +13,7 @@ use common::*;
 use mv_bot::{BotConfig, BotEvent, BotHandle, HostPlan, LeftCause, Movement, NodeAddr, Vanish};
 use mv_client_core::{NodeLostReason, VisitStatus, VisitView};
 use mv_node::{NodeHandle, NodeOptions, NodeServer, node_id};
-use mv_proto::{Bubble, BubbleBounds, Cell, ClaimRefusal, NodeId, VisitRefusal, cell_owner};
+use mv_proto::{Block, BlockBounds, Cell, ClaimRefusal, NodeId, VisitRefusal, cell_owner};
 
 /// Three bots standing a few metres apart, all joined to each other.
 async fn three_joined(nodes: &[mv_bot::NodeAddr], seed: u64) -> Vec<BotHandle> {
@@ -581,7 +581,7 @@ async fn a_second_copy_of_a_bot_takes_its_place_and_the_first_does_not_fight_bac
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_hosting_bot_claims_the_ground_it_stands_on_and_others_see_its_bubble_come_and_go() {
+async fn a_hosting_bot_claims_the_ground_it_stands_on_and_others_see_its_block_come_and_go() {
     let node = start_node(1).await;
     let nodes = [addr_of(&node)];
     let plan =
@@ -595,45 +595,41 @@ async fn a_hosting_bot_claims_the_ground_it_stands_on_and_others_see_its_bubble_
     let host = start(hosting(0, [30.0, 30.0])).await;
     let visitor = start(standing(&nodes, 300, 1, [20.0, 20.0])).await;
     let both = [&host, &visitor];
-    until("the host's bubble is live", || host.hosting().is_some(), || describe(&both)).await;
-    let bounds = BubbleBounds { min: [25, 25], size: [10, 10], height: 5 };
+    until("the host's block is live", || host.hosting().is_some(), || describe(&both)).await;
+    let bounds = BlockBounds { min: [25, 25], size: [10, 10], height: 5 };
     assert_eq!(host.hosting(), Some(bounds));
-    assert_eq!(node.counters().now.bubbles, 1);
+    assert_eq!(node.counters().now.blocks, 1);
 
     // The visitor is told of it; the host is not told of its own.
-    until("the visitor sees the bubble", || !visitor.bubbles().is_empty(), || describe(&both)).await;
-    let seen = Bubble { host: host.key(), owner: host.identity(), bounds, max_visitors: plan.max_visitors };
-    assert_eq!(visitor.bubbles(), [seen]);
-    assert_eq!(host.bubbles(), []);
-    assert_eq!((host.stats().hosting_now, visitor.stats().bubbles_seen_now), (1, 1));
+    until("the visitor sees the block", || !visitor.blocks().is_empty(), || describe(&both)).await;
+    let seen = Block { host: host.key(), owner: host.identity(), bounds, max_visitors: plan.max_visitors };
+    assert_eq!(visitor.blocks(), [seen]);
+    assert_eq!(host.blocks(), []);
+    assert_eq!((host.stats().hosting_now, visitor.stats().blocks_seen_now), (1, 1));
 
     // A second host two metres away wants ground that is taken, and keeps being refused.
     let rival = start(hosting(2, [32.0, 32.0])).await;
     let refused = |bot: &BotHandle| {
-        bot.log().iter().any(|entry| matches!(entry.event, BotEvent::BubbleRefused { reason: ClaimRefusal::Taken, .. }))
+        bot.log().iter().any(|entry| matches!(entry.event, BotEvent::BlockRefused { reason: ClaimRefusal::Taken, .. }))
     };
     until("the rival is refused", || refused(&rival), || describe(&[&host, &rival])).await;
     assert_eq!(rival.hosting(), None);
-    assert_eq!(node.counters().now.bubbles, 1);
+    assert_eq!(node.counters().now.blocks, 1);
 
-    // The bubble lasts as long as its host: when the host leaves, the ground is free, the visitor
-    // sees the bubble go, and the rival's next attempt is granted.
+    // The block lasts as long as its host: when the host leaves, the ground is free, the visitor
+    // sees the block go, and the rival's next attempt is granted.
     host.stop().await;
-    until("the rival's bubble is live", || rival.hosting().is_some(), || describe(&[&rival, &visitor])).await;
+    until("the rival's block is live", || rival.hosting().is_some(), || describe(&[&rival, &visitor])).await;
     let rivals =
-        Bubble { host: rival.key(), owner: rival.identity(), bounds: rival.hosting().unwrap(), max_visitors: 16 };
-    assert_eq!(rivals.bounds, BubbleBounds { min: [27, 27], size: [10, 10], height: 5 });
-    until(
-        "the visitor sees only the rival's bubble",
-        || visitor.bubbles() == [rivals],
-        || describe(&[&rival, &visitor]),
-    )
-    .await;
+        Block { host: rival.key(), owner: rival.identity(), bounds: rival.hosting().unwrap(), max_visitors: 16 };
+    assert_eq!(rivals.bounds, BlockBounds { min: [27, 27], size: [10, 10], height: 5 });
+    until("the visitor sees only the rival's block", || visitor.blocks() == [rivals], || describe(&[&rival, &visitor]))
+        .await;
     assert!(rival.stats().claims_refused >= 1 && rival.stats().claims_granted == 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_bubble_is_claimed_again_when_its_node_comes_back() {
+async fn a_block_is_claimed_again_when_its_node_comes_back() {
     let node = start_node(1).await;
     let (addr, nodes) = (node.local_addr(), [addr_of(&node)]);
     let mut config = standing(&nodes, 301, 0, [-30.0, 30.0]);
@@ -641,32 +637,32 @@ async fn a_bubble_is_claimed_again_when_its_node_comes_back() {
     let host = start(config).await;
     let visitor = start(standing(&nodes, 301, 1, [-20.0, 20.0])).await;
     let both = [&host, &visitor];
-    until("the visitor sees the bubble", || visitor.bubbles().len() == 1, || describe(&both)).await;
-    let bounds = host.hosting().expect("a bubble others see is live");
+    until("the visitor sees the block", || visitor.blocks().len() == 1, || describe(&both)).await;
+    let bounds = host.hosting().expect("a block others see is live");
 
     node.stop().await;
     until(
-        "both know the bubble is down",
-        || host.hosting().is_none() && visitor.bubbles().is_empty(),
+        "both know the block is down",
+        || host.hosting().is_none() && visitor.blocks().is_empty(),
         || describe(&both),
     )
     .await;
-    assert!(host.log().iter().any(|entry| entry.event == BotEvent::BubbleSuspended));
+    assert!(host.log().iter().any(|entry| entry.event == BotEvent::BlockSuspended));
 
     // The node remembers nothing, so the claim is the host's to make again, and it does.
     let node = start_node_at(addr, 1).await;
     until(
-        "the bubble is live and seen again",
-        || host.hosting() == Some(bounds) && visitor.bubbles().len() == 1,
+        "the block is live and seen again",
+        || host.hosting() == Some(bounds) && visitor.blocks().len() == 1,
         || describe(&both),
     )
     .await;
-    assert_eq!(node.counters().now.bubbles, 1);
+    assert_eq!(node.counters().now.blocks, 1);
     assert_eq!(host.stats().claims_granted, 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn with_two_nodes_each_bubble_is_held_by_the_node_that_arbitrates_its_cell() {
+async fn with_two_nodes_each_block_is_held_by_the_node_that_arbitrates_its_cell() {
     // Two nodes that agree on the world's list, so each knows which cells are its own.
     let world = [node_id([1; 32]), node_id([2; 32])];
     let mut running = Vec::new();
@@ -681,24 +677,20 @@ async fn with_two_nodes_each_bubble_is_held_by_the_node_that_arbitrates_its_cell
     let visitor = start(standing(&nodes, 302, 2, [0.0, 0.0])).await;
     let all = [&first, &second, &visitor];
 
-    until("the visitor sees both bubbles", || visitor.bubbles().len() == 2, || describe(&all)).await;
+    until("the visitor sees both blocks", || visitor.blocks().len() == 2, || describe(&all)).await;
     assert!(first.hosting().is_some() && second.hosting().is_some());
-    assert_eq!((running[0].counters().now.bubbles, running[1].counters().now.bubbles), (1, 1));
-    // Each host is told of the other's bubble, never of its own.
-    until("each host sees one bubble", || (first.bubbles().len(), second.bubbles().len()) == (1, 1), || describe(&all))
+    assert_eq!((running[0].counters().now.blocks, running[1].counters().now.blocks), (1, 1));
+    // Each host is told of the other's block, never of its own.
+    until("each host sees one block", || (first.blocks().len(), second.blocks().len()) == (1, 1), || describe(&all))
         .await;
-    assert_eq!((first.bubbles()[0].host, second.bubbles()[0].host), (second.key(), first.key()));
+    assert_eq!((first.blocks()[0].host, second.blocks()[0].host), (second.key(), first.key()));
 
-    // A bubble goes down with the node that holds its claim, and only that bubble.
+    // A block goes down with the node that holds its claim, and only that block.
     let second_node = running.pop().unwrap();
     second_node.stop().await;
-    until(
-        "the second bubble is down",
-        || second.hosting().is_none() && visitor.bubbles().len() == 1,
-        || describe(&all),
-    )
-    .await;
-    assert_eq!(visitor.bubbles()[0].host, first.key());
+    until("the second block is down", || second.hosting().is_none() && visitor.blocks().len() == 1, || describe(&all))
+        .await;
+    assert_eq!(visitor.blocks()[0].host, first.key());
     assert!(first.hosting().is_some());
     assert_eq!(second.stats().claims_refused, 0, "its host waits for the node, and claims nowhere else");
 }
@@ -728,13 +720,13 @@ fn middle_of_a_cell_of(world: &[NodeId], owner: usize) -> [f32; 2] {
     [cell.x as f32 * 64.0 + 32.0, cell.z as f32 * 64.0 + 32.0]
 }
 
-/// Whether `bot` is a visitor of `host`'s bubble, and neither visits nor asks to visit another.
+/// Whether `bot` is a visitor of `host`'s block, and neither visits nor asks to visit another.
 fn visits_only(bot: &BotHandle, host: &BotHandle) -> bool {
     bot.visits() == [VisitView { host: host.key(), status: VisitStatus::Visiting }]
 }
 
-/// What `bot`'s log says of visits, oldest first: its own to other bubbles, and those of others
-/// to its bubble.
+/// What `bot`'s log says of visits, oldest first: its own to other blocks, and those of others
+/// to its block.
 fn visit_log(bot: &BotHandle) -> Vec<BotEvent> {
     let about_a_visit = |event: &BotEvent| {
         matches!(
@@ -755,7 +747,7 @@ fn logged_at(bot: &BotHandle, event: BotEvent) -> Option<Instant> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_bot_that_walks_into_a_bubble_visits_it_and_is_linked_to_its_host_however_far_away_the_host_stands() {
+async fn a_bot_that_walks_into_a_block_visits_it_and_is_linked_to_its_host_however_far_away_the_host_stands() {
     let node = start_node(1).await;
     let nodes = [addr_of(&node)];
     let host = start(hosting_at(&nodes, 310, 0, [30.0, 30.0], 16)).await;
@@ -763,12 +755,12 @@ async fn a_bot_that_walks_into_a_bubble_visits_it_and_is_linked_to_its_host_howe
     let guest = start(standing(&nodes, 310, 1, [30.0, 0.0])).await;
     let both = [&host, &guest];
     until(
-        "the guest sees the bubble and has joined its host",
-        || guest.bubbles().len() == 1 && all_joined_each_other(&both),
+        "the guest sees the block and has joined its host",
+        || guest.blocks().len() == 1 && all_joined_each_other(&both),
         || describe(&both),
     )
     .await;
-    let bounds = BubbleBounds { min: [25, 25], size: [10, 10], height: 5 };
+    let bounds = BlockBounds { min: [25, 25], size: [10, 10], height: 5 };
     assert_eq!(host.hosting(), Some(bounds));
 
     // The host's avatar goes 600 m away. Its claim is its session's, not its avatar's, so the box stays where
@@ -781,13 +773,13 @@ async fn a_bot_that_walks_into_a_bubble_visits_it_and_is_linked_to_its_host_howe
     )
     .await;
     let apart = || {
-        (host.hosting(), guest.bubbles().len()) == (Some(bounds), 1)
+        (host.hosting(), guest.blocks().len()) == (Some(bounds), 1)
             && guest.visits().is_empty()
             && host.visitors().is_empty()
             && both.iter().all(|bot| bot.stats().introduced_now == 0)
     };
     stays(
-        "the bubble stands without its host's avatar, and seeing it from 25 m is not visiting it",
+        "the block stands without its host's avatar, and seeing it from 25 m is not visiting it",
         Duration::from_secs(1),
         apart,
         || describe(&both),
@@ -821,7 +813,7 @@ async fn a_bot_that_walks_into_a_bubble_visits_it_and_is_linked_to_its_host_howe
     println!("visitor and host were joined {} after the guest set off", ms(set_off.elapsed()));
     // Poses come at the slowest rate, and say where the host's avatar really is.
     until(
-        "the guest stands in the bubble and knows where its host stands",
+        "the guest stands in the block and knows where its host stands",
         || {
             let host_at = guest.joined().first().and_then(|peer| peer.pose).map(|pose| pose.position);
             guest.position() == [30.0, 0.0, 30.0] && host_at == Some([630.0, 0.0, 30.0])
@@ -839,7 +831,7 @@ async fn a_bot_that_walks_into_a_bubble_visits_it_and_is_linked_to_its_host_howe
     assert_eq!(visit_log(&guest), [BotEvent::VisitStarted { host: host.key() }]);
     assert_eq!(visit_log(&host), [BotEvent::VisitorJoined { peer: guest.key() }]);
 
-    // And out again, to where it only sees the bubble: beyond 12 m it leaves, and nothing holds the link.
+    // And out again, to where it only sees the block: beyond 12 m it leaves, and nothing holds the link.
     let turned = Instant::now();
     guest.set_movement(Movement::WalkTo { to: [30.0, 0.0], speed: 10.0 });
     until(
@@ -875,17 +867,17 @@ async fn a_bot_that_walks_into_a_bubble_visits_it_and_is_linked_to_its_host_howe
         [BotEvent::VisitorJoined { peer: guest.key() }, BotEvent::VisitorLeft { peer: guest.key() }]
     );
     until("the node counts no visit", || node.counters().now.visits == 0, || describe(&both)).await;
-    assert_eq!((host.hosting(), guest.bubbles().len()), (Some(bounds), 1), "the bubble is as it was");
+    assert_eq!((host.hosting(), guest.blocks().len()), (Some(bounds), 1), "the block is as it was");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_full_bubble_refuses_a_second_visitor_and_admits_it_once_the_first_has_left() {
+async fn a_full_block_refuses_a_second_visitor_and_admits_it_once_the_first_has_left() {
     /// How long a refused visitor waits before it asks again here: less than the usual five seconds, to
     /// keep the test short.
     const RETRY: Duration = Duration::from_secs(2);
     let node = start_node(1).await;
     let nodes = [addr_of(&node)];
-    // A bubble for one visitor, and two bots standing in it.
+    // A block for one visitor, and two bots standing in it.
     let host = start(hosting_at(&nodes, 311, 0, [30.0, 30.0], 1)).await;
     let standing_in_it = |index: u32, at: [f32; 2]| {
         let mut config = standing(&nodes, 311, index, at);
@@ -928,7 +920,7 @@ async fn a_full_bubble_refuses_a_second_visitor_and_admits_it_once_the_first_has
     let over = logged_at(&first, BotEvent::VisitOver { host: host.key() }).expect("the first left");
     let admitted = logged_at(&second, BotEvent::VisitStarted { host: host.key() }).expect("the second got in");
     let waited = admitted.checked_duration_since(over).expect("nobody is admitted before there is room");
-    println!("full bubble: the second was admitted {} after the first left", ms(waited));
+    println!("full block: the second was admitted {} after the first left", ms(waited));
     // The slack is for a slow machine. Nothing else would bring the second in: the node keeps no queue.
     assert!(waited < RETRY + Duration::from_secs(5), "the second's next attempt was admitted, {waited:?} later");
     assert_eq!(
@@ -979,7 +971,7 @@ async fn a_full_bubble_refuses_a_second_visitor_and_admits_it_once_the_first_has
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn when_a_host_stops_the_visits_to_its_bubble_end_and_nobody_counts_one() {
+async fn when_a_host_stops_the_visits_to_its_block_end_and_nobody_counts_one() {
     let node = start_node(1).await;
     let nodes = [addr_of(&node)];
     let host = start(hosting_at(&nodes, 312, 0, [30.0, 30.0], 16)).await;
@@ -1005,8 +997,8 @@ async fn when_a_host_stops_the_visits_to_its_bubble_end_and_nobody_counts_one() 
     assert_eq!((last.visitors_now, last.hosting_now, last.visiting_now), (0, 0, 0));
     let guests = [&guests[0], &guests[1]];
     until(
-        "the guests visit nothing and see no bubble",
-        || guests.iter().all(|guest| guest.visits().is_empty() && guest.bubbles().is_empty()),
+        "the guests visit nothing and see no block",
+        || guests.iter().all(|guest| guest.visits().is_empty() && guest.blocks().is_empty()),
         || describe(&guests),
     )
     .await;
@@ -1021,8 +1013,8 @@ async fn when_a_host_stops_the_visits_to_its_bubble_end_and_nobody_counts_one() 
         assert_eq!((stats.visiting_now, stats.visits_started, stats.visits_refused), (0, 1, 0));
     }
     until(
-        "the node holds no visit and no bubble",
-        || (node.counters().now.visits, node.counters().now.bubbles) == (0, 0),
+        "the node holds no visit and no block",
+        || (node.counters().now.visits, node.counters().now.blocks) == (0, 0),
         || describe(&guests),
     )
     .await;
@@ -1035,7 +1027,7 @@ async fn when_a_host_stops_the_visits_to_its_bubble_end_and_nobody_counts_one() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_bubble_that_is_packed_up_ends_its_visits_and_has_its_visitor_back_when_it_is_placed_again() {
+async fn a_block_that_is_packed_up_ends_its_visits_and_has_its_visitor_back_when_it_is_placed_again() {
     let node = start_node(1).await;
     let nodes = [addr_of(&node)];
     // A host that packs up after about two seconds and claims the same ground again two seconds later.
@@ -1045,8 +1037,8 @@ async fn a_bubble_that_is_packed_up_ends_its_visits_and_has_its_visitor_back_whe
         Some(HostPlan { keep_for: Some(Duration::from_secs(2)), packed_for: Duration::from_secs(2), ..plan });
     let host = start(config).await;
     // The guest may ask again a second after the node ended its visit. By then it has long been told that
-    // the bubble is gone (the node says so a quarter of a second after the host packs up), and the bubble is
-    // not placed again for another second. So the guest never asks for a bubble that is being packed up, and
+    // the block is gone (the node says so a quarter of a second after the host packs up), and the block is
+    // not placed again for another second. So the guest never asks for a block that is being packed up, and
     // asks at once each time it is placed. With the usual five seconds it would depend on where in the
     // host's comings and goings the five seconds happened to end.
     let mut config = standing(&nodes, 313, 1, [28.0, 30.0]);
@@ -1055,14 +1047,14 @@ async fn a_bubble_that_is_packed_up_ends_its_visits_and_has_its_visitor_back_whe
     let both = [&host, &guest];
 
     let started = Instant::now();
-    until("the guest has visited the bubble three times", || guest.stats().visits_started >= 3, || describe(&both))
+    until("the guest has visited the block three times", || guest.stats().visits_started >= 3, || describe(&both))
         .await;
     println!("packing up: the guest's third visit began {} after the start", ms(started.elapsed()));
     until("the host has seen its visitor come three times", || visit_log(&host).len() >= 5, || describe(&both)).await;
-    assert_eq!(host.stats().claims_granted, 3, "the guest was back every time the bubble was placed");
+    assert_eq!(host.stats().claims_granted, 3, "the guest was back every time the block was placed");
 
     // Each side saw visits begin and end in turn: every one ended when the host packed up, and none began
-    // while it had no bubble.
+    // while it had no block.
     for (index, event) in visit_log(&guest).into_iter().enumerate() {
         let wanted = match index % 2 {
             0 => BotEvent::VisitStarted { host: host.key() },
@@ -1083,7 +1075,7 @@ async fn a_bubble_that_is_packed_up_ends_its_visits_and_has_its_visitor_back_whe
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn with_two_nodes_a_visit_goes_down_with_the_node_that_holds_the_bubble_and_comes_back_with_it() {
+async fn with_two_nodes_a_visit_goes_down_with_the_node_that_holds_the_block_and_comes_back_with_it() {
     let world = [node_id([1; 32]), node_id([2; 32])];
     // The first node runs from the start. The second has an address, but nothing listens there yet.
     let first = start_node_of(&world, 0, "127.0.0.1:0".parse().unwrap()).await;
@@ -1092,7 +1084,7 @@ async fn with_two_nodes_a_visit_goes_down_with_the_node_that_holds_the_bubble_an
     let addr = reserved.local_addr().unwrap();
     let nodes = [addr_of(&first), NodeAddr { id: world[1], url: format!("ws://{addr}") }];
 
-    // A host that wants a bubble in a cell of the second node, and a guest standing where it will be. They
+    // A host that wants a block in a cell of the second node, and a guest standing where it will be. They
     // try the second node again every half second at most, to keep the test short.
     let at = middle_of_a_cell_of(&world, 1);
     let patient = |mut config: BotConfig| {
@@ -1124,7 +1116,7 @@ async fn with_two_nodes_a_visit_goes_down_with_the_node_that_holds_the_bubble_an
         || describe(&both),
     )
     .await;
-    let bounds = host.hosting().expect("a bubble with a visitor is live");
+    let bounds = host.hosting().expect("a block with a visitor is live");
     // The visit is with the node that holds the claim, and with no other.
     until(
         "the second node counts the visit",
@@ -1133,16 +1125,16 @@ async fn with_two_nodes_a_visit_goes_down_with_the_node_that_holds_the_bubble_an
     )
     .await;
 
-    // That node stops. Bubble and visit are gone on both sides, and the link stays: the other node goes on
+    // That node stops. Block and visit are gone on both sides, and the link stays: the other node goes on
     // introducing two bots that stand two metres apart.
     second.stop().await;
     until(
-        "bubble and visit are down on both sides",
+        "block and visit are down on both sides",
         || {
             host.hosting().is_none()
                 && host.visitors().is_empty()
                 && guest.visits().is_empty()
-                && guest.bubbles().is_empty()
+                && guest.blocks().is_empty()
         },
         || describe(&both),
     )
@@ -1156,13 +1148,13 @@ async fn with_two_nodes_a_visit_goes_down_with_the_node_that_holds_the_bubble_an
         visit_log(&host),
         [BotEvent::VisitorJoined { peer: guest.key() }, BotEvent::VisitorLeft { peer: guest.key() }]
     );
-    assert!(host.log().iter().any(|entry| entry.event == BotEvent::BubbleSuspended));
+    assert!(host.log().iter().any(|entry| entry.event == BotEvent::BlockSuspended));
     assert_eq!(first.counters().now.visits, 0, "the first node holds no visit");
 
     // The node comes back knowing nothing. The host claims again, and the guest asks to visit again.
     let second = start_node_of(&world, 1, addr).await;
     until(
-        "the bubble is live and visited again",
+        "the block is live and visited again",
         || host.hosting() == Some(bounds) && visits_only(&guest, &host) && host.visitors() == [guest.key()],
         || describe(&both),
     )
@@ -1181,7 +1173,7 @@ async fn with_two_nodes_a_visit_goes_down_with_the_node_that_holds_the_bubble_an
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_guest_that_steps_out_of_a_bubble_and_straight_back_in_waits_until_it_may_ask_again() {
+async fn a_guest_that_steps_out_of_a_block_and_straight_back_in_waits_until_it_may_ask_again() {
     /// The least time between two asks for one host here: less than the usual five seconds, to keep the test
     /// short, and far more than the stepping out and in takes.
     const RETRY: Duration = Duration::from_secs(3);
@@ -1195,7 +1187,7 @@ async fn a_guest_that_steps_out_of_a_bubble_and_straight_back_in_waits_until_it_
     let visiting = || visits_only(&guest, &host) && host.visitors() == [guest.key()];
     until("the guest is a visitor", visiting, || describe(&both)).await;
 
-    // Out, to where it still sees the bubble and is too far away to visit it. The client leaves at once.
+    // Out, to where it still sees the block and is too far away to visit it. The client leaves at once.
     guest.set_movement(Movement::Stand { at: [28.0, 0.0] });
     until(
         "the visit is over on both sides",
@@ -1204,7 +1196,7 @@ async fn a_guest_that_steps_out_of_a_bubble_and_straight_back_in_waits_until_it_
     )
     .await;
 
-    // And straight back in. The bubble is as near as before, but the guest asked its host a moment ago, so
+    // And straight back in. The block is as near as before, but the guest asked its host a moment ago, so
     // it waits: the handle shows the visit as waiting, and nobody is asked.
     guest.set_movement(Movement::Stand { at: [28.0, 30.0] });
     let waiting = VisitView { host: host.key(), status: VisitStatus::Waiting };
@@ -1239,17 +1231,17 @@ async fn a_guest_that_steps_out_of_a_bubble_and_straight_back_in_waits_until_it_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_guest_that_asks_again_before_it_is_told_the_bubble_is_gone_is_refused_for_want_of_a_bubble() {
+async fn a_guest_that_asks_again_before_it_is_told_the_block_is_gone_is_refused_for_want_of_a_block() {
     let node = start_node(1).await;
     let nodes = [addr_of(&node)];
     let (host, guest) = a_host_that_keeps_packing_up_and_a_hasty_guest(&nodes, 316, Duration::from_secs(1)).await;
     let both = [&host, &guest];
     let (started, over) = (BotEvent::VisitStarted { host: host.key() }, BotEvent::VisitOver { host: host.key() });
-    let refused = BotEvent::VisitRefused { host: host.key(), reason: VisitRefusal::NoBubble };
+    let refused = BotEvent::VisitRefused { host: host.key(), reason: VisitRefusal::NoBlock };
 
-    until("the guest is refused for want of a bubble", || logged_at(&guest, refused).is_some(), || describe(&both))
+    until("the guest is refused for want of a block", || logged_at(&guest, refused).is_some(), || describe(&both))
         .await;
-    // The refusal is one the bot gets over: the bubble is placed again, and the guest is let in again.
+    // The refusal is one the bot gets over: the block is placed again, and the guest is let in again.
     let so_far = guest.stats().visits_started;
     until("the guest is a visitor again", || guest.stats().visits_started > so_far, || describe(&both)).await;
 
@@ -1265,11 +1257,11 @@ async fn a_guest_that_asks_again_before_it_is_told_the_bubble_is_gone_is_refused
     let refusals: Vec<usize> =
         (0..log.len()).filter(|&index| matches!(log[index], BotEvent::VisitRefused { .. })).collect();
     for &index in &refusals {
-        // Never full, never too many: the guest was let in whenever there was a bubble. And each refusal
+        // Never full, never too many: the guest was let in whenever there was a block. And each refusal
         // came right after the node had ended a visit, which is when the host packed up.
         assert_eq!(log[index], refused, "entry {index} of {log:?}");
         assert_eq!(log[index - 1], over, "entry {index} of {log:?}");
-        // What follows a refusal is the bubble listed gone, unless the host placed it again before the node
+        // What follows a refusal is the block listed gone, unless the host placed it again before the node
         // had said so; then the guest's next attempt was let in.
         assert!(matches!(log.get(index + 1), Some(next) if *next == over || *next == started), "{index}: {log:?}");
     }

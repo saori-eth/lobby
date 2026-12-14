@@ -12,7 +12,7 @@
 //! # Content
 //!
 //! The client owns the links and the visits, and `mv-content` fetches and checks what is in the
-//! bubbles the client visits (see *How to drive it* in the `mv-content` docs). A [`WebClient`]
+//! blocks the client visits (see *How to drive it* in the `mv-content` docs). A [`WebClient`]
 //! drives the content machine itself, as `mv-content` asks of every driver: each event of the
 //! client that the content machine is told of goes to it, and what it wants of the client (a link
 //! closed for breaking the rules of the `blob` channel) goes back. So the two always agree on who
@@ -41,16 +41,16 @@
 //! blob's bytes in `mv-content`, where it is checked before the copy. A whole blob the page asks
 //! for is copied once, into a buffer JavaScript owns.
 //!
-//! In v1 the browser is a visitor and hosts no bubble, so the content machine's serving side has
+//! In v1 the browser is a visitor and hosts no block, so the content machine's serving side has
 //! nothing to serve: a peer that asks this client for a blob is answered that it is missing.
 //!
 //! # The world's list of nodes
 //!
 //! The page says which nodes make up the world with [`WebClient::set_world`]. The client needs the
-//! list to know whose word about a bubble counts: with it, a bubble listed by a node that does not
-//! arbitrate the cell of its box is dropped, so one bad node cannot redraw the world's bubbles or
-//! draw every visit to itself (see *Whose word about a bubble counts* in the `mv-client-core` docs).
-//! With no list set the client cannot tell, and takes every bubble a node lists. A page that is
+//! list to know whose word about a block counts: with it, a block listed by a node that does not
+//! arbitrate the cell of its box is dropped, so one bad node cannot redraw the world's blocks or
+//! draw every visit to itself (see *Whose word about a block counts* in the `mv-client-core` docs).
+//! With no list set the client cannot tell, and takes every block a node lists. A page that is
 //! given the nodes to connect to takes them to be the whole list, as `apps/bot` does.
 //!
 //! # A pose as numbers
@@ -70,7 +70,7 @@
 //! # An entity as numbers
 //!
 //! An entity of a [`Scene`] crosses as 17 floats ([`ENTITY_FLOATS`]), in metres in the frame of
-//! its bubble (see `mv_proto::Entity`: the origin is the corner of the bubble's box with the
+//! its block (see `mv_proto::Entity`: the origin is the corner of the block's box with the
 //! lowest x and z, on the ground):
 //!
 //! | Index | Meaning |
@@ -90,7 +90,7 @@ use mv_client_core::{Client, ClientConfig, ClientEvent, ClientOutput, NodeLostRe
 use mv_content::{Content, ContentConfig, ContentEvent, ContentOutput, Progress};
 use mv_proto::mv_identity::{Bytes32, DevicePublicKey, RootKey};
 use mv_proto::{
-    BlobRef, Bubble, Entity, Manifest, Message, NodeId, NodeToClient, PeerDatagram, PeerKey, PeerReliable, Pose,
+    BlobRef, Block, Entity, Manifest, Message, NodeId, NodeToClient, PeerDatagram, PeerKey, PeerReliable, Pose,
     Transform, VisitRefusal,
 };
 use wasm_bindgen::prelude::*;
@@ -101,10 +101,10 @@ pub const POSE_FLOATS: usize = 29;
 /// How many floats an entity of a [`Scene`] crosses as. See the crate docs for the layout.
 pub const ENTITY_FLOATS: usize = 17;
 
-/// The most bytes of blobs a tab holds for one bubble (`ContentConfig::scene_budget_bytes`): a
+/// The most bytes of blobs a tab holds for one block (`ContentConfig::scene_budget_bytes`): a
 /// scene whose blobs add up to more is refused before any of them is fetched. It is twice the
 /// largest blob. A tab cannot give memory back once this module has grown into it, and a phone
-/// closes a tab that takes much, so a tab holds less for a bubble than `mv-content` would by
+/// closes a tab that takes much, so a tab holds less for a block than `mv-content` would by
 /// itself.
 ///
 /// The budgets count the bytes of blobs. They bound the tab's memory only if a blob takes no
@@ -115,9 +115,9 @@ pub const ENTITY_FLOATS: usize = 17;
 /// client and holds `mv-content` to that.
 pub const SCENE_BUDGET_BYTES: u64 = 32 * 1024 * 1024;
 
-/// How many bytes of blobs a tab keeps beyond the scenes of the bubbles it visits
+/// How many bytes of blobs a tab keeps beyond the scenes of the blocks it visits
 /// (`ContentConfig::cache_budget_bytes`), for the reason given on [`SCENE_BUDGET_BYTES`]. With
-/// the four bubbles a client visits at once (`ClientConfig::max_visits`), the blobs the scenes
+/// the four blocks a client visits at once (`ClientConfig::max_visits`), the blobs the scenes
 /// list and the cache take at most 192 MiB, and the four manifests at most
 /// `mv_proto::MAX_MANIFEST_LEN` each besides.
 pub const CACHE_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
@@ -152,33 +152,33 @@ const CERT_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
 /// | `peer-joined` | `peer`, `text` | show the peer; `text` is its identity in hex |
 /// | `peer-pose` | `peer`, `pose`, `time`, `interval` | move the peer |
 /// | `peer-left` | `peer` | remove the peer |
-/// | `bubble-seen` | `peer`, `text`, `bounds` | show the bubble `peer` hosts, new or changed; `text` is its owner's identity in hex |
-/// | `bubble-gone` | `peer` | remove the bubble `peer` hosted |
-/// | `visit-started` | `peer` | know it is a visitor of the bubble `peer` hosts |
-/// | `visit-refused` | `peer`, `text` | know the bubble `peer` hosts did not admit it; `text` is why: `full`, `too-many` or `no-bubble` |
-/// | `visit-over` | `peer` | know it is no longer a visitor of the bubble `peer` hosts, or has given up a visit that was refused |
-/// | `scene-known` | `peer`, `text` | show what is in the bubble `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
+/// | `block-seen` | `peer`, `text`, `bounds` | show the block `peer` hosts, new or changed; `text` is its owner's identity in hex |
+/// | `block-gone` | `peer` | remove the block `peer` hosted |
+/// | `visit-started` | `peer` | know it is a visitor of the block `peer` hosts |
+/// | `visit-refused` | `peer`, `text` | know the block `peer` hosts did not admit it; `text` is why: `full`, `too-many` or `no-block` |
+/// | `visit-over` | `peer` | know it is no longer a visitor of the block `peer` hosts, or has given up a visit that was refused |
+/// | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
 /// | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
 /// | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes, and [`WebClient::entities_ready`] may have changed; `text` is the blob's name in hex |
 /// | `scene-complete` | `peer` | know every blob of that scene has arrived |
-/// | `scene-refused` | `peer`, `text` | show nothing of the bubble `peer` hosts, also not what was shown; `text` says why in a sentence |
+/// | `scene-refused` | `peer`, `text` | show nothing of the block `peer` hosts, also not what was shown; `text` says why in a sentence |
 /// | `scene-stalled` | `peer` | know the host has delivered nothing for a while; what is shown stands and the client goes on by itself |
-/// | `scene-gone` | `peer` | remove what was shown of the bubble `peer` hosts: the visit is over, the link closed, or the host says the bubble is empty |
+/// | `scene-gone` | `peer` | remove what was shown of the block `peer` hosts: the visit is over, the link closed, or the host says the block is empty |
 ///
 /// The `scene-` kinds and `blob-ready` are the events of `mv-content`, in its order: see
-/// `ContentEvent` there for what follows what. They come only for a bubble this client is a
+/// `ContentEvent` there for what follows what. They come only for a block this client is a
 /// visitor of. `scene-stalled` can come before any `scene-known`, when the manifest itself does
 /// not arrive; `scene-gone` comes only after a `scene-known` or a `scene-refused`.
 ///
-/// The client asks to visit the bubbles its avatar is near by itself (see *Visiting* in the
+/// The client asks to visit the blocks its avatar is near by itself (see *Visiting* in the
 /// `mv-client-core` docs), so the page is only told how each visit goes. `visit-refused` is
 /// repeated only when the reason changes or a `visit-over` came in between, and `visit-over` comes
-/// only after a `visit-started` or a `visit-refused` for the same bubble. After `visit-over` the
+/// only after a `visit-started` or a `visit-refused` for the same block. After `visit-over` the
 /// client may ask again by itself while the avatar stays near. These three say what changed;
 /// [`WebClient::visits`] says where every visit stands, also one that is asked for or waits to be,
 /// which no output tells of.
 ///
-/// A client that hosts a bubble is also told how its claim goes and who its visitors are. This one
+/// A client that hosts a block is also told how its claim goes and who its visitors are. This one
 /// offers no way to claim (in v1 the browser is a visitor), so the client never has such an event
 /// to report and there is no `kind` for one.
 #[wasm_bindgen]
@@ -192,7 +192,7 @@ pub struct Output {
     pose: Option<Pose>,
     time: f64,
     interval: u16,
-    bubble: Option<Bubble>,
+    block: Option<Block>,
     progress: Option<Progress>,
 }
 
@@ -253,20 +253,20 @@ impl Output {
         self.interval
     }
 
-    /// The bubble's box and visitor cap, for `bubble-seen`, as six whole numbers: the lowest
+    /// The block's box and visitor cap, for `block-seen`, as six whole numbers: the lowest
     /// corner's x and z, the size along x and along z, the height, and the most visitors. All but
-    /// the last are metres. See `mv_proto::BubbleBounds`.
+    /// the last are metres. See `mv_proto::BlockBounds`.
     #[wasm_bindgen(getter)]
     pub fn bounds(&self) -> Option<js_sys::Int32Array> {
-        let bubble = self.bubble.as_ref()?;
-        let bounds = bubble.bounds;
+        let block = self.block.as_ref()?;
+        let bounds = block.bounds;
         let numbers = [
             bounds.min[0],
             bounds.min[1],
             i32::from(bounds.size[0]),
             i32::from(bounds.size[1]),
             i32::from(bounds.height),
-            i32::from(bubble.max_visitors),
+            i32::from(block.max_visitors),
         ];
         Some(js_sys::Int32Array::from(numbers.as_slice()))
     }
@@ -293,7 +293,7 @@ impl Output {
             pose: None,
             time: 0.0,
             interval: 0,
-            bubble: None,
+            block: None,
             progress: None,
         }
     }
@@ -307,7 +307,7 @@ impl Output {
     }
 }
 
-/// What is in a bubble this client visits, as its host's manifest declares it
+/// What is in a block this client visits, as its host's manifest declares it
 /// (`mv_proto::Manifest`). [`WebClient::scene`] makes one, as things stood when it was asked.
 ///
 /// The lists that name a place in another list count from 0, as the manifest does.
@@ -385,12 +385,12 @@ impl Scene {
 #[wasm_bindgen]
 pub struct WebClient {
     client: Client,
-    /// Fetches and checks the content of the bubbles `client` visits. See *Content* in the crate
+    /// Fetches and checks the content of the blocks `client` visits. See *Content* in the crate
     /// docs.
     content: Content,
     /// The scene last reported known for each host, until it is refused or gone: what
     /// [`WebClient::scene`] gives. `mv-content` hands a manifest over once, with the event. There
-    /// is at most one for each bubble the client visits.
+    /// is at most one for each block the client visits.
     scenes: BTreeMap<PeerKey, (BlobRef, Manifest)>,
     /// Outputs not yet taken by [`WebClient::poll`]: those of both state machines, in the order
     /// they were produced.
@@ -533,8 +533,8 @@ impl WebClient {
     /// The world's list of nodes, each by its id in hex: the one list everybody in the world
     /// shares. An empty list means it is not known.
     ///
-    /// With a list set, a bubble listed by a node that does not arbitrate the cell of its box is
-    /// dropped; with none, every bubble a node lists is taken (see the crate docs, and
+    /// With a list set, a block listed by a node that does not arbitrate the cell of its box is
+    /// dropped; with none, every block a node lists is taken (see the crate docs, and
     /// `Client::set_world` in `mv-client-core`). This applies at once to what the nodes have
     /// listed already, so poll the outputs afterwards. A visit can end by it, which is why it is
     /// given the time like every other call.
@@ -545,14 +545,14 @@ impl WebClient {
         Ok(())
     }
 
-    /// Every bubble the client visits, is asking to visit or waits to ask for, as pairs of
-    /// strings: the key in hex of the peer that hosts the bubble, then where the visit stands.
+    /// Every block the client visits, is asking to visit or waits to ask for, as pairs of
+    /// strings: the key in hex of the peer that hosts the block, then where the visit stands.
     ///
     /// | Stands | Meaning |
     /// |---|---|
     /// | `asking` | the client has asked and the node has not answered yet |
     /// | `visiting` | the client is a visitor |
-    /// | `full`, `too-many`, `no-bubble` | the node refused, for the reason the `text` of `visit-refused` gives the same way; the client asks again by itself |
+    /// | `full`, `too-many`, `no-block` | the node refused, for the reason the `text` of `visit-refused` gives the same way; the client asks again by itself |
     /// | `waiting` | nothing is asked now and the client asks again by itself: the node ended the visit, or the client asked this host too recently |
     ///
     /// See `VisitStatus` in `mv-client-core`.
@@ -561,7 +561,7 @@ impl WebClient {
         visits.iter().flat_map(|visit| [hex(&visit.host.0.0), visit_status(visit.status).into()]).collect()
     }
 
-    /// What is in the bubble `host` hosts, if a `scene-known` output told of it and no
+    /// What is in the block `host` hosts, if a `scene-known` output told of it and no
     /// `scene-refused` or `scene-gone` came since. It is the scene the latest `scene-known` for
     /// that host told of.
     pub fn scene(&self, host: &str) -> Option<Scene> {
@@ -569,7 +569,7 @@ impl WebClient {
         Some(Scene { name: *name, manifest: manifest.clone(), ready: entities_ready(manifest, &self.content) })
     }
 
-    /// For every entity of the scene of the bubble `host` hosts, in the order of
+    /// For every entity of the scene of the block `host` hosts, in the order of
     /// [`Scene::entity_ids`], 1 if the client holds every blob of its blueprint and 0 if not.
     /// Nothing where [`WebClient::scene`] gives nothing. It can change with every `blob-ready`.
     pub fn entities_ready(&self, host: &str) -> Option<Vec<u8>> {
@@ -651,12 +651,12 @@ impl WebClient {
             ClientEvent::NodeReady { .. }
             | ClientEvent::NodeLost { .. }
             | ClientEvent::PeerPose { .. }
-            | ClientEvent::BubbleSeen { .. }
-            | ClientEvent::BubbleGone { .. }
+            | ClientEvent::BlockSeen { .. }
+            | ClientEvent::BlockGone { .. }
             | ClientEvent::VisitRefused { .. }
-            | ClientEvent::BubbleLive { .. }
-            | ClientEvent::BubbleRefused { .. }
-            | ClientEvent::BubbleSuspended => {}
+            | ClientEvent::BlockLive { .. }
+            | ClientEvent::BlockRefused { .. }
+            | ClientEvent::BlockSuspended => {}
         }
     }
 
@@ -680,7 +680,7 @@ impl WebClient {
         }
     }
 
-    /// One event of the content machine as the page takes it. The scene a host's bubble is
+    /// One event of the content machine as the page takes it. The scene a host's block is
     /// known to hold is kept here for [`WebClient::scene`], and dropped when it no longer stands.
     fn content_event(&mut self, event: ContentEvent) -> Output {
         match event {
@@ -774,12 +774,12 @@ fn output(output: ClientOutput) -> Option<Output> {
             ..Output::for_peer("peer-pose", &peer)
         },
         ClientOutput::Event(ClientEvent::PeerLeft { peer }) => Output::for_peer("peer-left", &peer),
-        ClientOutput::Event(ClientEvent::BubbleSeen { bubble }) => Output {
-            text: hex(bubble.owner.as_bytes()),
-            bubble: Some(bubble),
-            ..Output::for_peer("bubble-seen", &bubble.host)
+        ClientOutput::Event(ClientEvent::BlockSeen { block }) => Output {
+            text: hex(block.owner.as_bytes()),
+            block: Some(block),
+            ..Output::for_peer("block-seen", &block.host)
         },
-        ClientOutput::Event(ClientEvent::BubbleGone { host }) => Output::for_peer("bubble-gone", &host),
+        ClientOutput::Event(ClientEvent::BlockGone { host }) => Output::for_peer("block-gone", &host),
         ClientOutput::Event(ClientEvent::VisitStarted { host }) => Output::for_peer("visit-started", &host),
         ClientOutput::Event(ClientEvent::VisitRefused { host, reason }) => {
             Output { text: visit_refusal(reason).into(), ..Output::for_peer("visit-refused", &host) }
@@ -788,13 +788,13 @@ fn output(output: ClientOutput) -> Option<Output> {
         // What a host names is the content machine's to fetch and check. The page hears of it
         // from there, as `scene-known` or `scene-refused`.
         ClientOutput::Event(ClientEvent::PeerScene { .. }) => return None,
-        // Only a client that claims is told of a bubble of its own and of visitors to it, and
+        // Only a client that claims is told of a block of its own and of visitors to it, and
         // this one offers no way to claim (see the table on `Output`). The client never produces
         // these, so nothing is made of them.
         ClientOutput::Event(
-            ClientEvent::BubbleLive { .. }
-            | ClientEvent::BubbleRefused { .. }
-            | ClientEvent::BubbleSuspended
+            ClientEvent::BlockLive { .. }
+            | ClientEvent::BlockRefused { .. }
+            | ClientEvent::BlockSuspended
             | ClientEvent::VisitorJoined { .. }
             | ClientEvent::VisitorLeft { .. },
         ) => return None,
@@ -819,7 +819,7 @@ fn visit_refusal(reason: VisitRefusal) -> &'static str {
     match reason {
         VisitRefusal::Full => "full",
         VisitRefusal::TooMany => "too-many",
-        VisitRefusal::NoBubble => "no-bubble",
+        VisitRefusal::NoBlock => "no-block",
     }
 }
 
@@ -900,7 +900,7 @@ mod tests {
 
     use mv_proto::mv_identity::DeviceIdentity;
     use mv_proto::{
-        BLOB_CHUNK_LEN, Blueprint, BubbleBounds, CELL_SIZE_M, MAX_BLOB_LEN, PeerBlob, PeerUpdate, SessionParams,
+        BLOB_CHUNK_LEN, BlockBounds, Blueprint, CELL_SIZE_M, MAX_BLOB_LEN, PeerBlob, PeerUpdate, SessionParams,
         cell_owner,
     };
 
@@ -954,15 +954,15 @@ mod tests {
         RootKey::from_seed(&[n; 32]).device(&[n; 32], u64::MAX)
     }
 
-    /// A bubble of four metres each way, hosted by device `n`, with its lowest corner at `min`.
-    fn bubble(n: u8, min: [i32; 2]) -> Bubble {
+    /// A block of four metres each way, hosted by device `n`, with its lowest corner at `min`.
+    fn block(n: u8, min: [i32; 2]) -> Block {
         let host = device(n);
-        let bounds = BubbleBounds { min, size: [4, 4], height: 3 };
-        Bubble { host: host.key.public(), owner: host.id(), bounds, max_visitors: 2 }
+        let bounds = BlockBounds { min, size: [4, 4], height: 3 };
+        Block { host: host.key.public(), owner: host.id(), bounds, max_visitors: 2 }
     }
 
-    fn listed(client: &mut WebClient, bubbles: &[Bubble]) {
-        frame(client, NodeToClient::Bubbles { updates: bubbles.to_vec(), gone: vec![] }, T);
+    fn listed(client: &mut WebClient, blocks: &[Block]) {
+        frame(client, NodeToClient::Blocks { updates: blocks.to_vec(), gone: vec![] }, T);
     }
 
     /// The avatar stands still at this point on the ground.
@@ -972,28 +972,28 @@ mod tests {
         client.set_pose(&floats, now).expect("the pose is 29 finite numbers");
     }
 
-    fn peer_hex(bubble: &Bubble) -> String {
-        hex(&bubble.host.0.0)
+    fn peer_hex(block: &Block) -> String {
+        hex(&block.host.0.0)
     }
 
     #[test]
     fn the_visits_are_listed_as_host_and_standing_through_asking_visiting_waiting_and_refused() {
         let mut client = web_client();
         sign_in(&mut client, 1);
-        let near = bubble(9, [10, 10]);
+        let near = block(9, [10, 10]);
         let host = peer_hex(&near);
         listed(&mut client, &[near]);
         assert_eq!(client.visits(), Vec::<String>::new(), "no pose yet, so nothing is near");
 
         stand_at(&mut client, 8.0, 12.0, T);
         assert_eq!(client.visits(), [host.clone(), "asking".into()]);
-        assert_eq!(events(&mut client), [("bubble-seen", host.clone(), hex(near.owner.as_bytes()))]);
+        assert_eq!(events(&mut client), [("block-seen", host.clone(), hex(near.owner.as_bytes()))]);
 
         frame(&mut client, NodeToClient::Visiting { host: near.host }, T);
         assert_eq!(client.visits(), [host.clone(), "visiting".into()]);
         assert_eq!(events(&mut client), [("visit-started", host.clone(), String::new())]);
 
-        // The node ends the visit. The bubble is still listed and near, so the client waits to
+        // The node ends the visit. The block is still listed and near, so the client waits to
         // ask again, and no output says so.
         frame(&mut client, NodeToClient::VisitEnded { host: near.host }, T + 1.0);
         assert_eq!(client.visits(), [host.clone(), "waiting".into()]);
@@ -1013,50 +1013,50 @@ mod tests {
             VisitStatus::Visiting,
             VisitStatus::Refused(VisitRefusal::Full),
             VisitStatus::Refused(VisitRefusal::TooMany),
-            VisitStatus::Refused(VisitRefusal::NoBubble),
+            VisitStatus::Refused(VisitRefusal::NoBlock),
             VisitStatus::Waiting,
         ];
         let spelt: Vec<&str> = all.into_iter().map(visit_status).collect();
-        assert_eq!(spelt, ["asking", "visiting", "full", "too-many", "no-bubble", "waiting"]);
+        assert_eq!(spelt, ["asking", "visiting", "full", "too-many", "no-block", "waiting"]);
     }
 
-    /// Two bubbles in a world of nodes 1 and 2: one in a cell node 1 arbitrates and one in a cell
+    /// Two blocks in a world of nodes 1 and 2: one in a cell node 1 arbitrates and one in a cell
     /// node 2 arbitrates.
-    fn one_bubble_for_each_of_two_nodes() -> (Bubble, Bubble) {
+    fn one_block_for_each_of_two_nodes() -> (Block, Block) {
         let world = [node_id(1), node_id(2)];
         let in_a_cell_of = |n: u8| {
             (0..64)
-                .map(|x| bubble(10 + n, [x * CELL_SIZE_M + 10, 10]))
-                .find(|bubble| cell_owner(bubble.bounds.cell(), &world) == Some(node_id(n)))
+                .map(|x| block(10 + n, [x * CELL_SIZE_M + 10, 10]))
+                .find(|block| cell_owner(block.bounds.cell(), &world) == Some(node_id(n)))
                 .expect("each of two nodes arbitrates some cell out of 64")
         };
         (in_a_cell_of(1), in_a_cell_of(2))
     }
 
     #[test]
-    fn with_the_world_set_a_bubble_from_a_node_that_does_not_arbitrate_its_cell_is_not_shown() {
-        let (own, others) = one_bubble_for_each_of_two_nodes();
+    fn with_the_world_set_a_block_from_a_node_that_does_not_arbitrate_its_cell_is_not_shown() {
+        let (own, others) = one_block_for_each_of_two_nodes();
         let mut client = web_client();
         client.set_world(vec![node_hex(1), node_hex(2)], T).expect("both ids are hex");
         sign_in(&mut client, 1);
         listed(&mut client, &[own, others]);
-        assert_eq!(events(&mut client), [("bubble-seen", peer_hex(&own), hex(own.owner.as_bytes()))]);
+        assert_eq!(events(&mut client), [("block-seen", peer_hex(&own), hex(own.owner.as_bytes()))]);
     }
 
     #[test]
-    fn with_no_world_set_every_bubble_is_shown_and_setting_it_takes_back_what_does_not_count() {
-        let (own, others) = one_bubble_for_each_of_two_nodes();
+    fn with_no_world_set_every_block_is_shown_and_setting_it_takes_back_what_does_not_count() {
+        let (own, others) = one_block_for_each_of_two_nodes();
         let mut client = web_client();
         sign_in(&mut client, 1);
         listed(&mut client, &[own, others]);
         let seen: Vec<String> =
             events(&mut client).into_iter().map(|(kind, peer, _)| format!("{kind} {peer}")).collect();
         assert_eq!(seen.len(), 2);
-        assert!(seen.contains(&format!("bubble-seen {}", peer_hex(&own))));
-        assert!(seen.contains(&format!("bubble-seen {}", peer_hex(&others))));
+        assert!(seen.contains(&format!("block-seen {}", peer_hex(&own))));
+        assert!(seen.contains(&format!("block-seen {}", peer_hex(&others))));
 
         client.set_world(vec![node_hex(1), node_hex(2)], T).expect("both ids are hex");
-        assert_eq!(events(&mut client), [("bubble-gone", peer_hex(&others), String::new())]);
+        assert_eq!(events(&mut client), [("block-gone", peer_hex(&others), String::new())]);
     }
 
     #[test]
@@ -1068,12 +1068,12 @@ mod tests {
 
     #[test]
     fn nothing_about_hosting_is_an_output_for_the_page() {
-        let bounds = BubbleBounds { min: [10, 10], size: [4, 4], height: 3 };
-        let peer = bubble(9, [10, 10]).host;
+        let bounds = BlockBounds { min: [10, 10], size: [4, 4], height: 3 };
+        let peer = block(9, [10, 10]).host;
         for event in [
-            ClientEvent::BubbleLive { bounds },
-            ClientEvent::BubbleRefused { bounds, reason: mv_proto::ClaimRefusal::Taken },
-            ClientEvent::BubbleSuspended,
+            ClientEvent::BlockLive { bounds },
+            ClientEvent::BlockRefused { bounds, reason: mv_proto::ClaimRefusal::Taken },
+            ClientEvent::BlockSuspended,
             ClientEvent::VisitorJoined { peer },
             ClientEvent::VisitorLeft { peer },
         ] {
@@ -1090,15 +1090,15 @@ mod tests {
 
     // ---- content ----
 
-    /// The device that hosts the bubble the content tests visit.
+    /// The device that hosts the block the content tests visit.
     const HOST: u8 = 9;
 
-    /// A client that is a visitor of the bubble device [`HOST`] hosts and has joined its link,
+    /// A client that is a visitor of the block device [`HOST`] hosts and has joined its link,
     /// with no outputs pending, and that host's key in hex.
     fn visitor() -> (WebClient, String) {
         let mut client = web_client();
         sign_in(&mut client, 1);
-        let near = bubble(HOST, [10, 10]);
+        let near = block(HOST, [10, 10]);
         let host = peer_hex(&near);
         listed(&mut client, &[near]);
         stand_at(&mut client, 8.0, 12.0, T);
@@ -1353,7 +1353,7 @@ mod tests {
     fn the_blob_channel_is_ignored_before_the_peers_hello_and_bytes_that_do_not_decode_close_the_link_after_it() {
         let mut client = web_client();
         sign_in(&mut client, 1);
-        let near = bubble(HOST, [10, 10]);
+        let near = block(HOST, [10, 10]);
         let host = peer_hex(&near);
         let introduced = PeerUpdate { peer: near.host, identity: near.owner, receive: true, send: true };
         frame(&mut client, NodeToClient::Peers { updates: vec![introduced], gone: vec![] }, T);
@@ -1405,7 +1405,7 @@ mod tests {
     #[test]
     fn a_scene_that_is_refused_says_why_and_offers_nothing() {
         let (mut client, host) = visitor();
-        // Three blobs of the largest size are more than a tab holds for one bubble. They are
+        // Three blobs of the largest size are more than a tab holds for one block. They are
         // only named: a scene is refused before any of its blobs is asked for.
         let blobs: Vec<BlobRef> = (0..3).map(|n| BlobRef { hash: [n; 32], len: MAX_BLOB_LEN }).collect();
         let manifest = Manifest { blobs, blueprints: vec![], entities: vec![] };
@@ -1440,7 +1440,7 @@ mod tests {
     }
 
     #[test]
-    fn a_visit_that_ends_takes_the_scene_from_the_page_and_a_host_that_empties_its_bubble_does_too() {
+    fn a_visit_that_ends_takes_the_scene_from_the_page_and_a_host_that_empties_its_block_does_too() {
         let (mut client, host) = visitor();
         let (small, large) = two_blobs();
         let manifest = three_entities(&small, &large);
@@ -1448,7 +1448,7 @@ mod tests {
         assert_eq!(known[0].kind, "scene-known");
         assert!(client.scene(&host).is_some());
 
-        // The host says its bubble is empty.
+        // The host says its block is empty.
         named(&mut client, &host, None, T);
         let gone = outputs(&mut client);
         assert_eq!(gone.last().map(|output| output.kind), Some("scene-gone"));
@@ -1584,8 +1584,8 @@ mod tests {
             config,
             ContentConfig { scene_budget_bytes: SCENE_BUDGET_BYTES, cache_budget_bytes: CACHE_BUDGET_BYTES, ..default }
         );
-        // The numbers the two constants' docs give: twice the largest blob for a bubble, less
-        // than `mv-content` holds by itself, and 192 MiB with the bubbles a client visits at once.
+        // The numbers the two constants' docs give: twice the largest blob for a block, less
+        // than `mv-content` holds by itself, and 192 MiB with the blocks a client visits at once.
         assert_eq!(SCENE_BUDGET_BYTES, 2 * u64::from(MAX_BLOB_LEN));
         assert!(SCENE_BUDGET_BYTES < default.scene_budget_bytes && CACHE_BUDGET_BYTES < default.cache_budget_bytes);
         let visited = ClientConfig::default().max_visits as u64;
@@ -1598,8 +1598,8 @@ mod tests {
     /// so that a test can say how much memory the client took while it ran. A test runs on a
     /// thread of its own, so the tests beside it do not show in its count.
     ///
-    /// A block that is resized counts as the new block beside the old one until the old one is
-    /// freed: that is what an allocator does when it cannot grow a block where it lies, and
+    /// An allocation that is resized counts as the new one beside the old one until the old one is
+    /// freed: that is what an allocator does when it cannot grow an allocation where it lies, and
     /// memory a tab has once grown into stays taken (see [`SCENE_BUDGET_BYTES`]).
     struct Counting;
 
@@ -1629,14 +1629,14 @@ mod tests {
             unsafe { System.alloc(layout) }
         }
 
-        unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
             count(0, layout.size());
-            unsafe { System.dealloc(block, layout) }
+            unsafe { System.dealloc(pointer, layout) }
         }
 
-        unsafe fn realloc(&self, block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             count(new_size, layout.size());
-            unsafe { System.realloc(block, layout, new_size) }
+            unsafe { System.realloc(pointer, layout, new_size) }
         }
     }
 

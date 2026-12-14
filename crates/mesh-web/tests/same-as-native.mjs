@@ -43,7 +43,7 @@ for (const [number, k] of native.keys.entries()) {
 
 const counts = { passed: 0 };
 let [bytesCompared, merge] = [0, 0];
-const bubble = new wasm.Bubble();
+const block = new wasm.Block();
 for (const [number, v] of native.verdicts.entries()) {
   const [bytes, entity] = [unhex(v.bytes), floats(v.entity)];
   const verdict = wasm.place(v.vertices, v.triangles, bytes, entity);
@@ -57,13 +57,13 @@ for (const [number, v] of native.verdicts.entries()) {
     counts.passed += 1;
     bytesCompared += v.placed.length / 2;
   }
-  // The bubble's own check gives the same verdict and keeps what passed.
-  const kept = bubble.place(number % 90, v.vertices, v.triangles, bytes, entity);
-  same(`the bubble's verdict ${number}`, [kept.ok, kept.code, kept.message], [verdict.ok, verdict.code, verdict.message]);
-  same(`the bubble's verdict ${number} keeps its mesh`, kept.take(), undefined);
-  if (number % 7 === 0) bubble.remove(number % 13);
+  // The block's own check gives the same verdict and keeps what passed.
+  const kept = block.place(number % 90, v.vertices, v.triangles, bytes, entity);
+  same(`the block's verdict ${number}`, [kept.ok, kept.code, kept.message], [verdict.ok, verdict.code, verdict.message]);
+  same(`the block's verdict ${number} keeps its mesh`, kept.take(), undefined);
+  if (number % 7 === 0) block.remove(number % 13);
   if (number % 40 === 0) {
-    const [merged, expected] = [bubble.merge(), native.merges[merge]];
+    const [merged, expected] = [block.merge(), native.merges[merge]];
     same(`merge after ${number}: which`, number, expected.after);
     same(`merge after ${number}: over`, Array.from(merged.over), expected.over);
     same(`merge after ${number}: again`, Array.from(merged.again), expected.again);
@@ -87,6 +87,6 @@ console.log(
 );
 console.log(
   `limits: a mesh ${limits.maxMeshVertices} vertices and ${limits.maxMeshTriangles} triangles (${limits.maxMeshLen} bytes), ` +
-    `a bubble ${limits.maxBubbleVertices} and ${limits.maxBubbleTriangles}, a chunk ${limits.maxChunkVertices}, ` +
+    `a block ${limits.maxBlockVertices} and ${limits.maxBlockTriangles}, a chunk ${limits.maxChunkVertices}, ` +
     `${limits.buildMs} ms a build, ${limits.passMs} ms a pass, slack ${limits.boxSlackM} m`,
 );

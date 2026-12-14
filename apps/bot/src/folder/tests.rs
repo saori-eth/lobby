@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use mv_proto::{BUBBLE_MAX_SIDE_M, MAX_MANIFEST_BLUEPRINTS};
+use mv_proto::{BLOCK_MAX_SIDE_M, MAX_MANIFEST_BLUEPRINTS};
 
 use super::*;
 use crate::HostPlan;
@@ -294,12 +294,12 @@ fn an_entity_that_breaks_a_rule_is_refused_for_that_rule() {
 
     // The box stands on its position, half its width to either side: at the edge it is still inside.
     let at = |position: &str| with(&format!(r#""position": {position}, "size": [2, 64, 2]"#));
-    let largest = f32::from(BUBBLE_MAX_SIDE_M);
+    let largest = f32::from(BLOCK_MAX_SIDE_M);
     assert_eq!(load_from(&scene_file(&[&at("[1, 0, 1]")]), &[("a.js", b"a")]).scene.map(|_| ()), Ok(()));
     assert_eq!(load_from(&scene_file(&[&at("[59, 0, 59]")]), &[("a.js", b"a")]).scene.map(|_| ()), Ok(()));
     assert_eq!(largest, 60.0);
     for outside in ["[0.99, 0, 1]", "[1, 0, 59.01]", "[1, -0.01, 1]", "[1, 0.01, 1]"] {
-        assert!(matches!(rule(&at(outside)), ManifestError::OutsideBubble { .. }), "{outside}");
+        assert!(matches!(rule(&at(outside)), ManifestError::OutsideBlock { .. }), "{outside}");
     }
 }
 
@@ -602,8 +602,8 @@ fn a_folder_on_disk_that_is_not_there_or_has_files_that_cannot_be_used_says_whic
 }
 
 #[test]
-fn the_sample_folder_loads_and_fits_the_smallest_bubble_a_hosting_bot_claims() {
-    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dev/bubbles/sample");
+fn the_sample_folder_loads_and_fits_the_smallest_block_a_hosting_bot_claims() {
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dev/blocks/sample");
     let loaded = load_dir(&sample);
     let scene = match loaded.scene {
         Ok(scene) => scene,
@@ -621,7 +621,7 @@ fn the_sample_folder_loads_and_fits_the_smallest_bubble_a_hosting_bot_claims() {
         let [min, max] = entity.bounds();
         assert!(
             (0..3).all(|axis| min[axis] >= 0.0 && max[axis] <= smallest[axis]),
-            "entity {} reaches out of a bubble of {smallest:?}: {min:?} to {max:?}",
+            "entity {} reaches out of a block of {smallest:?}: {min:?} to {max:?}",
             entity.id
         );
     }

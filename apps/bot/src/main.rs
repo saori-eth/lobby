@@ -5,24 +5,26 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mv_bot::{BotConfig, BotStats, HostPlan, Movement, NodeAddr, Summary, Swarm};
+use mv_proto::BlockBounds;
 
 const USAGE: &str = "\
 mv-bot: headless metaverse clients
 
 USAGE:
-    mv-bot validate <dir>    Build and check a bubble folder as a visitor would; exits with 0 if
+    mv-bot validate <dir>    Build and check a block folder as a visitor would; exits with 0 if
                              every entity is ok, 1 if one is not, 2 if the folder does not load
     mv-bot validate --api    Print the contract a blueprint's module is written against
     mv-bot --node <id>@<url> [--node ...] [--count <n>] [--seed <n>] [--area <metres>] [--center <x,z>]
            [--speed <m/s>] [--seconds <n>] [--stats <seconds>] [--expect-joined <n>]
-           [--host <n>] [--bubble-seconds <n>] [--max-visitors <n>] [--bubble-dir <path>]
+           [--host <n>] [--block-seconds <n>] [--max-visitors <n>] [--block-dir <path>]
+           [--block-box <x,z,width,depth,height>]
            [--rtc-bind <addr:port>] [--rtc-advertise <addr>]
 
 OPTIONS:
     --node <id>@<url>        A node to connect to: its 64 hex digit name, an @, and ws://host:port.
                              Repeat it to connect every bot to several nodes. Give every node of the
-                             world: the list decides which node a bot claims its bubble at, and whose
-                             word about a bubble it takes.
+                             world: the list decides which node a bot claims its block at, and whose
+                             word about a block it takes.
     --count <n>              How many bots to run [default: 1]
     --seed <n>               Decides every bot's identity and path, so a run can be repeated [default: 1]
     --area <metres>          The bots walk inside a square with sides this long [default: 50]
@@ -31,16 +33,22 @@ OPTIONS:
     --seconds <n>            Leave and exit after this long; 0 runs until Ctrl-C [default: 0]
     --stats <seconds>        Print a line of counters this often; 0 turns it off [default: 5]
     --expect-joined <n>      Exit with status 1 unless every bot has at least this many peers joined at the end
-    --host <n>               The first n bots each host a bubble: a box claimed around where the bot
+    --host <n>               The first n bots each host a block: a box claimed around where the bot
                              stands [default: 0]
-    --bubble-seconds <n>     A hosting bot packs its bubble up after about this long and places it again
+    --block-seconds <n>     A hosting bot packs its block up after about this long and places it again
                              where it has walked to; 0 keeps it for good [default: 0]
     --max-visitors <n>       The most visitors a hosting bot says it will serve; the node admits no
-                             more to its bubble [default: 16]
-    --bubble-dir <path>      The bubble folder every hosting bot serves in its bubble: a scene.json
+                             more to its block [default: 16]
+    --block-dir <path>      The block folder every hosting bot serves in its block: a scene.json
                              and the files it names. It is read and checked again, as validate
                              checks it, whenever one of them changes, and a folder that cannot be
-                             used leaves the last good one in force. Without it the bubbles are empty
+                             used leaves the last good one in force. Without it the blocks are empty
+    --block-box <x,z,width,depth,height>
+                             The box every hosting bot claims, in whole metres: the corner with the
+                             lowest x and z, how far it runs along x and along z, and how high it
+                             stands. It must lie inside one 64 m cell, 2 m from the cell's edges.
+                             Two blocks cannot share ground, so this is for one host. Without it
+                             a hosting bot claims a small box around where it stands
     --rtc-bind <addr:port>   Where each bot binds the UDP socket for its peer links; port 0 gives each
                              bot a port of its own [default: 127.0.0.1:0]
     --rtc-advertise <addr>   The address peers are told to send to, if it is not the bound one
@@ -58,9 +66,10 @@ struct Args {
     stats: u64,
     expect_joined: Option<u64>,
     host: u32,
-    bubble_seconds: u64,
+    block_seconds: u64,
     max_visitors: u16,
-    bubble_dir: Option<PathBuf>,
+    block_dir: Option<PathBuf>,
+    block_box: Option<BlockBounds>,
     rtc_bind: SocketAddr,
     rtc_advertise: Option<IpAddr>,
 }
@@ -78,9 +87,10 @@ fn parse_args(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
         stats: 5,
         expect_joined: None,
         host: 0,
-        bubble_seconds: 0,
+        block_seconds: 0,
         max_visitors: HostPlan::default().max_visitors,
-        bubble_dir: None,
+        block_dir: None,
+        block_box: None,
         rtc_bind: "127.0.0.1:0".parse().unwrap(),
         rtc_advertise: None,
     };
@@ -98,9 +108,10 @@ fn parse_args(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--stats" => args.stats = value()?.parse().map_err(|e| format!("--stats: {e}"))?,
             "--expect-joined" => args.expect_joined = Some(value()?.parse().map_err(|e| format!("{flag}: {e}"))?),
             "--host" => args.host = value()?.parse().map_err(|e| format!("--host: {e}"))?,
-            "--bubble-seconds" => args.bubble_seconds = value()?.parse().map_err(|e| format!("{flag}: {e}"))?,
+            "--block-seconds" => args.block_seconds = value()?.parse().map_err(|e| format!("{flag}: {e}"))?,
             "--max-visitors" => args.max_visitors = value()?.parse().map_err(|e| format!("{flag}: {e}"))?,
-            "--bubble-dir" => args.bubble_dir = Some(PathBuf::from(value()?)),
+            "--block-dir" => args.block_dir = Some(PathBuf::from(value()?)),
+            "--block-box" => args.block_box = Some(parse_box(&value()?)?),
             "--rtc-bind" => args.rtc_bind = value()?.parse().map_err(|e| format!("--rtc-bind: {e}"))?,
             "--rtc-advertise" => args.rtc_advertise = Some(value()?.parse().map_err(|e| format!("{flag}: {e}"))?),
             "-h" | "--help" => return Err(String::new()),
@@ -119,6 +130,20 @@ fn parse_args(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
 /// A distance or speed: a number that is not negative, infinite or missing.
 fn parse_metres(text: &str) -> Option<f32> {
     text.parse::<f32>().ok().filter(|value| value.is_finite() && *value >= 0.0)
+}
+
+/// A block's box, written `x,z,width,depth,height` in whole metres, if a block may have it.
+fn parse_box(text: &str) -> Result<BlockBounds, String> {
+    const FORM: &str = "--block-box is written x,z,width,depth,height in whole metres";
+    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+    let [x, z, width, depth, height] = parts[..] else { return Err(FORM.into()) };
+    let bounds = BlockBounds {
+        min: [x.parse().map_err(|_| FORM)?, z.parse().map_err(|_| FORM)?],
+        size: [width.parse().map_err(|_| FORM)?, depth.parse().map_err(|_| FORM)?],
+        height: height.parse().map_err(|_| FORM)?,
+    };
+    bounds.check().map_err(|error| format!("--block-box: {error}"))?;
+    Ok(bounds)
 }
 
 /// A point on the ground, written `x,z`.
@@ -158,9 +183,14 @@ fn bot_configs(args: &Args) -> Vec<BotConfig> {
         let mut config = BotConfig::new(args.nodes.clone(), args.seed, index);
         config.movement = movement;
         if index < args.host {
-            let keep_for = (args.bubble_seconds > 0).then(|| Duration::from_secs(args.bubble_seconds));
-            config.hosting = Some(HostPlan { keep_for, max_visitors: args.max_visitors, ..HostPlan::default() });
-            config.bubble_dir = args.bubble_dir.clone();
+            let keep_for = (args.block_seconds > 0).then(|| Duration::from_secs(args.block_seconds));
+            config.hosting = Some(HostPlan {
+                place: args.block_box,
+                keep_for,
+                max_visitors: args.max_visitors,
+                ..HostPlan::default()
+            });
+            config.block_dir = args.block_dir.clone();
         }
         config.rtc_bind = args.rtc_bind;
         config.rtc_advertise = args.rtc_advertise;
@@ -258,7 +288,7 @@ fn print_line(
     println!(
         "{:>5.0}s | nodes ready {}/{} | introduced {} joined {} (per bot {}..{}) | poses/s out {:.0} in {:.0} | \
          B/s per bot out: node {:.0} reliable {:.0} datagram {:.0} | links opened {} failed {} | reconnects {} | \
-         bubbles hosted {} seen {} refused {} | visits now {} waiting {} started {} refused {} | visitors {} | \
+         blocks hosted {} seen {} refused {} | visits now {} waiting {} started {} refused {} | visitors {} | \
          content: scenes sent {} serving {} B/s per bot out {:.0} in {:.0} | scenes known {} complete {} refused {}{cpu}",
         elapsed.as_secs_f64(),
         total.nodes_ready_now,
@@ -276,7 +306,7 @@ fn print_line(
         total.link_failures,
         total.node_reconnects,
         total.hosting_now,
-        total.bubbles_seen_now,
+        total.blocks_seen_now,
         total.claims_refused,
         total.visiting_now,
         total.visits_waiting_now,
@@ -371,11 +401,24 @@ mod tests {
     }
 
     #[test]
+    fn a_block_box_is_read_and_given_to_the_hosting_bot_and_a_box_no_block_may_have_is_refused() {
+        let args = parse(&["--host", "1", "--block-box", "2,-58, 40,56,48"]).unwrap();
+        let place = BlockBounds { min: [2, -58], size: [40, 56], height: 48 };
+        assert_eq!(bot_configs(&args)[0].hosting.and_then(|plan| plan.place), Some(place));
+        assert_eq!(bot_configs(&parse(&["--host", "1"]).unwrap())[0].hosting.and_then(|plan| plan.place), None);
+
+        // Over the edge of a cell, no size, too few numbers, and a number that is not whole.
+        for refused in ["-10,2,40,40,10", "2,2,0,10,10", "2,2,10,10", "2.5,2,10,10,10"] {
+            assert!(parse(&["--block-box", refused]).is_err(), "{refused} was taken");
+        }
+    }
+
+    #[test]
     fn without_max_visitors_a_hosting_bot_serves_the_sixteen_the_usage_promises() {
         let args = parse(&["--host", "1"]).unwrap();
         assert_eq!(args.max_visitors, 16);
         assert_eq!(bot_configs(&args)[0].hosting.map(|plan| plan.max_visitors), Some(16));
-        assert!(USAGE.contains("more to its bubble [default: 16]"), "the usage states another default");
+        assert!(USAGE.contains("more to its block [default: 16]"), "the usage states another default");
     }
 
     #[test]
@@ -388,16 +431,16 @@ mod tests {
     }
 
     #[test]
-    fn the_bubble_folder_is_given_to_every_hosting_bot_and_to_no_other() {
-        let args = parse(&["--count", "3", "--host", "2", "--bubble-dir", "dev/bubbles/sample"]).unwrap();
-        let folders: Vec<Option<PathBuf>> = bot_configs(&args).into_iter().map(|config| config.bubble_dir).collect();
-        let sample = Some(PathBuf::from("dev/bubbles/sample"));
+    fn the_block_folder_is_given_to_every_hosting_bot_and_to_no_other() {
+        let args = parse(&["--count", "3", "--host", "2", "--block-dir", "dev/blocks/sample"]).unwrap();
+        let folders: Vec<Option<PathBuf>> = bot_configs(&args).into_iter().map(|config| config.block_dir).collect();
+        let sample = Some(PathBuf::from("dev/blocks/sample"));
         assert_eq!(folders, [sample.clone(), sample, None]);
 
         // Without it nobody serves a folder, and a folder with nobody to host it is served by nobody.
-        assert!(bot_configs(&parse(&["--host", "2"]).unwrap()).iter().all(|config| config.bubble_dir.is_none()));
-        assert!(bot_configs(&parse(&["--bubble-dir", "x"]).unwrap()).iter().all(|config| config.bubble_dir.is_none()));
-        assert_eq!(parse(&["--bubble-dir"]).unwrap_err(), "--bubble-dir needs a value");
+        assert!(bot_configs(&parse(&["--host", "2"]).unwrap()).iter().all(|config| config.block_dir.is_none()));
+        assert!(bot_configs(&parse(&["--block-dir", "x"]).unwrap()).iter().all(|config| config.block_dir.is_none()));
+        assert_eq!(parse(&["--block-dir"]).unwrap_err(), "--block-dir needs a value");
     }
 
     #[test]

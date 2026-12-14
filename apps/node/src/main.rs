@@ -16,7 +16,7 @@ OPTIONS:
     --bind <addr:port>       Address to listen on for WebSocket connections [default: 127.0.0.1:7700]
     --id <hex>               This node's 32-byte name, as published in the node list [default: random]
     --world <hex>            The name of another node on the world's list; repeat it for each. The list
-                             decides which node arbitrates bubble claims in which cell, so every node
+                             decides which node arbitrates block claims in which cell, so every node
                              and every host must be given the same one [default: this node alone]
     --max-connections <n>    Connections accepted at once [default: 20000]
     --stats <seconds>        Print a line of counters this often; 0 turns it off [default: 10]

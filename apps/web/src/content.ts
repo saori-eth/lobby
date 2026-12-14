@@ -1,32 +1,32 @@
-// What is inside the bubbles this client visits: what each thing's blueprint builds, and until that
+// What is inside the blocks this client visits: what each thing's blueprint builds, and until that
 // is there, the room the thing claims.
 //
-// A bubble's host declares its content in a manifest (see `Manifest` and `Entity` in crates/proto),
+// A block's host declares its content in a manifest (see `Manifest` and `Entity` in crates/proto),
 // which the state machine fetches while this client is a visitor and reports as a scene (see
 // *Content* in crates/client-web). Every entity of a scene declares the box it is drawn in, and that
-// box is drawn at once, as a placeholder: thin lines in the colour of the bubble's owner, a little
+// box is drawn at once, as a placeholder: thin lines in the colour of the block's owner, a little
 // brighter once every blob of the entity's blueprint has arrived. A visitor has the boxes before any
 // of the bulk, and is never kept waiting for it.
 //
 // Running the blueprints' code is not done here (see ./blueprint/client, which is handed every scene
-// as it is reported). What comes back is drawn here: the built entities of a bubble as a few merged
+// as it is reported). What comes back is drawn here: the built entities of a block as a few merged
 // chunks of triangles (see ./blueprint/material), and for each entity how its build stands. A built
 // entity's box gives way to its mesh, and the box of one whose build failed stays, dimmer. Why a
 // build failed is a stranger's text: it is kept for dev tools and is never put on the page or into
 // the world.
 //
-// A box and a chunk are given in the bubble's own frame, whose origin is the corner of the bubble's
+// A box and a chunk are given in the block's own frame, whose origin is the corner of the block's
 // box with the lowest x and z, on the ground. So all that is drawn of a scene hangs in one group that
-// stands at that corner, and a bubble that moves takes it along. Nothing of a scene is drawn outside
-// its bubble's box as the node describes it: a manifest is only checked against the largest box a
-// bubble can have, so an entity's box that reaches out of a smaller bubble is cut off at the bubble's
+// stands at that corner, and a block that moves takes it along. Nothing of a scene is drawn outside
+// its block's box as the node describes it: a manifest is only checked against the largest box a
+// block can have, so an entity's box that reaches out of a smaller block is cut off at the block's
 // sides here, and so is its mesh, by the material that draws it.
 
 import { Fn, attribute, cameraPosition, mix, positionWorld, smoothstep, userData, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { createBlueprints, type EntityState } from './blueprint/client';
 import { chunkMesh, contentLook, disposeChunk, resize, type ContentLook } from './blueprint/material';
-import type { BubbleInfo, Bubbles } from './bubbles';
+import type { BlockInfo, Blocks } from './blocks';
 import type { Scene, SceneProgress } from './net';
 import { identityTint } from './tint';
 import { display } from './world';
@@ -34,15 +34,15 @@ import { display } from './world';
 /** How the build of an entity stands (`EntityState` in ./blueprint/client). */
 type Build = EntityState['state'];
 
-/** What the panel and a check from outside read of one visited bubble's content. */
+/** What the panel and a check from outside read of one visited block's content. */
 export interface ContentInfo {
-  /** The peer that hosts the bubble, in hex. */
+  /** The peer that hosts the block, in hex. */
   host: string;
-  /** The identity the bubble belongs to, in hex, while a node lists the bubble. */
+  /** The identity the block belongs to, in hex, while a node lists the block. */
   owner: string | undefined;
   /** The scene, while one is known: its manifest's name, its blobs and its entities. */
   scene: Scene | undefined;
-  /** Why the scene the host named is refused, if it is. Nothing of the bubble is drawn then. */
+  /** Why the scene the host named is refused, if it is. Nothing of the block is drawn then. */
   refused: string | undefined;
   /** The host has delivered nothing for a while, and nothing has arrived since. */
   stalled: boolean;
@@ -52,11 +52,11 @@ export interface ContentInfo {
   progress: SceneProgress;
   /**
    * How many of the scene's entities have every blob of their blueprint, and how many have a box in the
-   * bubble. A box counts whether it shows or has given way to the entity's mesh.
+   * block. A box counts whether it shows or has given way to the entity's mesh.
    */
   ready: number;
   drawn: number;
-  /** The corner the boxes are placed from, in the world, while a node lists the bubble. */
+  /** The corner the boxes are placed from, in the world, while a node lists the block. */
   corner: { x: number; z: number } | undefined;
   /** How many of the scene's entities stand in each state of their build, of those a state is reported for. */
   states: Record<Build, number>;
@@ -77,9 +77,9 @@ export interface Contents {
   refused(host: string, why: string): void;
   stalled(host: string): void;
   gone(host: string): void;
-  /** A node listed the bubble `host` hosts anew, or no longer lists it: its box may have moved or changed. */
+  /** A node listed the block `host` hosts anew, or no longer lists it: its box may have moved or changed. */
   placed(host: string): void;
-  /** Every visited bubble whose scene is known or refused. */
+  /** Every visited block whose scene is known or refused. */
   list(): ContentInfo[];
   /**
    * The panel's text: a line for each of them, saying how much has arrived and how many entities are
@@ -99,7 +99,7 @@ export interface ContentOptions {
 /**
  * How far above the ground the lowest edges of a box are drawn, in metres. A box that stands on the
  * ground would otherwise share its lower edges with it, and the two would fight over the same pixels,
- * as a bubble's floor would (see ./bubbles).
+ * as a block's floor would (see ./blocks).
  */
 const LIFT = 0.02;
 
@@ -109,13 +109,13 @@ const EDGES = [0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6,
 /**
  * How bright an entity's box is drawn, as a part of its owner's colour, by how its build stands. A box
  * whose entity is drawn is not drawn at all: the mesh stands in its place. One whose build failed, or
- * whose turn never came because the bubble's budget was used up, is dimmer than one that still waits.
+ * whose turn never came because the block's budget was used up, is dimmer than one that still waits.
  */
 const LIGHT: Record<Build, number> = { waiting: 0.3, building: 0.8, drawn: 0, failed: 0.12, over: 0.12 };
 
 /**
  * What the materials read of the scene they are drawing, which every object of the scene carries as
- * its `userData`: the owner's colour for the boxes, and the bubble's size for the chunks.
+ * its `userData`: the owner's colour for the boxes, and the block's size for the chunks.
  */
 interface Look extends ContentLook {
   tint: THREE.Color;
@@ -123,7 +123,7 @@ interface Look extends ContentLook {
 
 // One material for the boxes of every scene, so that the renderer builds its shader once; it is a
 // node material, which three.js turns into WGSL for WebGPU and GLSL for the WebGL 2 it falls back to.
-// The lines are a pixel wide, like a bubble's edges, and fade with distance as those do.
+// The lines are a pixel wide, like a block's edges, and fade with distance as those do.
 const MATERIAL = new THREE.NodeMaterial();
 MATERIAL.fog = false;
 MATERIAL.fragmentNode = Fn(() => {
@@ -145,11 +145,11 @@ interface Entry {
   stalled: boolean;
   complete: boolean;
   progress: SceneProgress;
-  /** The bubble as it was when the content was last placed, if a node listed it. */
-  bubble: BubbleInfo | undefined;
-  /** All that is drawn of the scene. It stands at the bubble's corner, and is in the world while a node lists the bubble. */
+  /** The block as it was when the content was last placed, if a node listed it. */
+  block: BlockInfo | undefined;
+  /** All that is drawn of the scene. It stands at the block's corner, and is in the world while a node lists the block. */
   group: THREE.Group;
-  /** The boxes of `scene`, cut to `bubble`. */
+  /** The boxes of `scene`, cut to `block`. */
   boxes: THREE.LineSegments | undefined;
   /** For each entity, where its 24 corners begin in the boxes' attributes, or -1 if it has no box. */
   starts: Int32Array;
@@ -186,16 +186,16 @@ function sizes(bytes: number, total: number): string {
   return `${(bytes / unit).toFixed(1)} of ${(total / unit).toFixed(1)} ${name}`;
 }
 
-export function createContent(world: THREE.Scene, bubbles: Bubbles, options: ContentOptions): Contents {
+export function createContent(world: THREE.Scene, blocks: Blocks, options: ContentOptions): Contents {
   const entries = new Map<string, Entry>();
 
   const blueprints = createBlueprints({
     blob: options.blob,
     safemode: options.safemode,
-    // A host's budget and the mark of a crash are kept by the identity its bubble belongs to.
-    owner: (host) => bubbles.list().find((info) => info.host === host)?.owner,
+    // A host's budget and the mark of a crash are kept by the identity its block belongs to.
+    owner: (host) => blocks.list().find((info) => info.host === host)?.owner,
     chunk(host, index, buffer, vertices, triangles) {
-      // A chunk of a bubble that was left while it was made is nobody's.
+      // A chunk of a block that was left while it was made is nobody's.
       const known = entries.get(host);
       if (!known?.scene) return;
       drop(known, index);
@@ -225,7 +225,7 @@ export function createContent(world: THREE.Scene, bubbles: Bubbles, options: Con
         stalled: false,
         complete: false,
         progress: NOTHING,
-        bubble: undefined,
+        block: undefined,
         group: new THREE.Group(),
         boxes: undefined,
         starts: new Int32Array(),
@@ -270,37 +270,37 @@ export function createContent(world: THREE.Scene, bubbles: Bubbles, options: Con
   }
 
   /**
-   * Puts a host's content where its bubble is as the node lists it now, and builds the boxes of its scene
-   * afresh, since they are cut to the bubble. The chunks only move with the group and are cut to the new
+   * Puts a host's content where its block is as the node lists it now, and builds the boxes of its scene
+   * afresh, since they are cut to the block. The chunks only move with the group and are cut to the new
    * size as they are drawn: nothing of them is built again.
    */
   function place(known: Entry): void {
     clear(known);
-    const bubble = bubbles.list().find((info) => info.host === known.host);
-    known.bubble = bubble;
+    const block = blocks.list().find((info) => info.host === known.host);
+    known.block = block;
     const scene = known.scene;
     // No box is drawn until one is made below.
     known.starts = new Int32Array(scene?.entities.length ?? 0).fill(-1);
-    // A scene whose bubble no node lists has nowhere to stand. The visit ends with the bubble, so
+    // A scene whose block no node lists has nowhere to stand. The visit ends with the block, so
     // the scene is about to go too.
-    if (!scene || !bubble) {
+    if (!scene || !block) {
       world.remove(known.group);
       return;
     }
-    known.look.tint.set(identityTint(bubble.owner));
-    resize(known.look, bubble.size.x, bubble.size.y, bubble.size.z);
-    known.group.position.set(bubble.min.x, 0, bubble.min.z);
+    known.look.tint.set(identityTint(block.owner));
+    resize(known.look, block.size.x, block.size.y, block.size.z);
+    known.group.position.set(block.min.x, 0, block.min.z);
     world.add(known.group);
 
-    const top = [bubble.size.x, bubble.size.y, bubble.size.z];
+    const top = [block.size.x, block.size.y, block.size.z];
     const corners: number[] = [];
     scene.entities.forEach((entity, index) => {
-      // The box, cut to the bubble's own. What is left of a box that lies outside it has no size.
+      // The box, cut to the block's own. What is left of a box that lies outside it has no size.
       const low = entity.low.map((value) => Math.max(value, 0));
       const high = entity.high.map((value, axis) => Math.min(value, top[axis]));
       if (low.some((value, axis) => value >= high[axis])) return;
       // Its lowest edges are lifted off the ground. A thing that lies flatter on the ground than that
-      // is still a thing in the bubble: it is drawn as its outline alone, at that height.
+      // is still a thing in the block: it is drawn as its outline alone, at that height.
       low[1] = Math.max(low[1], LIFT);
       high[1] = Math.max(high[1], low[1]);
       known.starts[index] = corners.length / 3;
@@ -344,7 +344,7 @@ export function createContent(world: THREE.Scene, bubbles: Bubbles, options: Con
     const meshes = known.chunks.filter((mesh) => mesh !== undefined);
     return {
       host: known.host,
-      owner: known.bubble?.owner,
+      owner: known.block?.owner,
       scene: known.scene,
       refused: known.refused,
       stalled: known.stalled,
@@ -352,7 +352,7 @@ export function createContent(world: THREE.Scene, bubbles: Bubbles, options: Con
       progress: known.progress,
       ready: known.ready.reduce((count, ready) => count + ready, 0),
       drawn: known.starts.reduce((count, start) => count + Number(start >= 0), 0),
-      corner: known.bubble && { x: known.bubble.min.x, z: known.bubble.min.z },
+      corner: known.block && { x: known.block.min.x, z: known.block.min.z },
       states: counts(known),
       failures: [...known.states.values()].filter(({ state }) => state === 'failed'),
       chunks: meshes.length,
@@ -425,7 +425,7 @@ export function createContent(world: THREE.Scene, bubbles: Bubbles, options: Con
     list: () => [...entries.values()].map(info),
     line() {
       const parts = [...entries.values()].map((known) => {
-        const whose = `${(known.bubble?.owner ?? known.host).slice(0, 8)}'s`;
+        const whose = `${(known.block?.owner ?? known.host).slice(0, 8)}'s`;
         if (known.refused !== undefined) return `${whose} refused: ${known.refused}`;
         const { blobs, blobsTotal, bytes, bytesTotal } = known.progress;
         const stalled = known.stalled ? ', stalled' : '';

@@ -1,9 +1,9 @@
-//! The content of bubbles as a state machine with no I/O.
+//! The content of blocks as a state machine with no I/O.
 //!
 //! [`Content`] is both ends of the content protocol in `mv-proto`: the host's side, which names
 //! its [`Manifest`] to its visitors ([`PeerReliable::Scene`](mv_proto::PeerReliable::Scene)) and
 //! serves them its blobs, and the visitor's side, which fetches a host's manifest and blobs and
-//! checks every byte ([`PeerBlob`]). One machine does both, because one peer can host a bubble
+//! checks every byte ([`PeerBlob`]). One machine does both, because one peer can host a block
 //! and visit others at once. It is written "sans-IO" in the shape of `mv-client-core`, beside
 //! which it runs: it owns no socket, clock or random number. The caller feeds it what happened
 //! together with the current time, and drains [`ContentOutput`]s that say what to send.
@@ -68,7 +68,7 @@
 //! # Visiting
 //!
 //! The machine remembers the last scene each joined peer named, and acts on it while this
-//! client is a visitor of that peer's bubble. Acting on a scene is a **fetch**:
+//! client is a visitor of that peer's block. Acting on a scene is a **fetch**:
 //!
 //! 1. It refuses a manifest whose length is 0 or over [`MAX_MANIFEST_LEN`] before it asks for
 //!    anything ([`SceneRefusal::ManifestLen`]).
@@ -166,7 +166,7 @@
 //! | fetches | one for each host that is visited, joined and has named a scene |
 //! | a fetch's manifest | [`MAX_MANIFEST_LEN`] encoded, with the counts [`Manifest::validate`] allows |
 //! | a fetch's unfinished blobs | [`MAX_BLOB_REQUESTS`] blobs of its scene and one manifest: at most [`ContentConfig::scene_budget_bytes`] and [`MAX_MANIFEST_LEN`] of chunks, and [`MAX_BLOB_CHUNKS`](mv_proto::MAX_BLOB_CHUNKS) values each |
-//! | the cache | [`ContentConfig::cache_budget_bytes`], plus the scenes in force: the host's own, and at most `scene_budget_bytes` and one manifest for each bubble visited |
+//! | the cache | [`ContentConfig::cache_budget_bytes`], plus the scenes in force: the host's own, and at most `scene_budget_bytes` and one manifest for each block visited |
 //! | chunk values kept with a cached blob | 32 bytes for each [`BLOB_CHUNK_LEN`] of it, not counted against the budget |
 //! | outputs | drained by the driver; one call adds at most one burst of the upload rate, or one event for each blob of a manifest |
 //!
@@ -226,7 +226,7 @@ pub struct ContentConfig {
     /// *Back-pressure*). It must be at least the transport's low mark. Default 64 KiB, the low
     /// mark of `mv-rtc`.
     pub backlog_high_bytes: u32,
-    /// The most bytes this client holds for one bubble: a scene whose blobs add up to more
+    /// The most bytes this client holds for one block: a scene whose blobs add up to more
     /// ([`Manifest::blobs_len`]) is refused. Default 64 MiB.
     pub scene_budget_bytes: u64,
     /// How many bytes of blobs the cache keeps beyond the scenes in force (see the crate docs
@@ -285,17 +285,17 @@ pub enum ContentOutput {
     Event(ContentEvent),
 }
 
-/// Something the application should know. Every event is about the bubble of one host this
+/// Something the application should know. Every event is about the block of one host this
 /// client visits.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContentEvent {
-    /// The host's manifest has arrived and is valid: this is what is in its bubble. It replaces
+    /// The host's manifest has arrived and is valid: this is what is in its block. It replaces
     /// whatever was reported for this host before.
     ///
     /// For each blob the manifest lists, one [`ContentEvent::BlobReady`] follows when the cache
     /// holds it: at once for those it holds already, in the manifest's order.
     SceneKnown {
-        /// The bubble's host.
+        /// The block's host.
         host: PeerKey,
         /// The manifest's name.
         manifest: BlobRef,
@@ -305,7 +305,7 @@ pub enum ContentEvent {
     /// How much of the scene last reported for this host the client holds. Reported after
     /// `SceneKnown` and after every chunk that passes its check.
     SceneProgress {
-        /// The bubble's host.
+        /// The block's host.
         host: PeerKey,
         /// What is held.
         progress: Progress,
@@ -313,22 +313,22 @@ pub enum ContentEvent {
     /// A blob the host's scene lists is whole and checked: [`Content::blob`] gives its bytes
     /// for as long as the scene stands.
     BlobReady {
-        /// The bubble's host.
+        /// The block's host.
         host: PeerKey,
         /// The blob.
         blob: BlobRef,
     },
     /// Every blob the host's scene lists has been reported ready.
     SceneComplete {
-        /// The bubble's host.
+        /// The block's host.
         host: PeerKey,
     },
     /// The scene the host named is refused whole (see
     /// [`PeerReliable::Scene`](mv_proto::PeerReliable::Scene)): there is nothing to show of
-    /// this bubble, also not what was reported for it before. Nothing more is fetched until the
+    /// this block, also not what was reported for it before. Nothing more is fetched until the
     /// host names another manifest.
     SceneRefused {
-        /// The bubble's host.
+        /// The block's host.
         host: PeerKey,
         /// The manifest the host named.
         manifest: BlobRef,
@@ -340,14 +340,14 @@ pub enum ContentEvent {
     /// `Scene` since, or its answers do not come. What was reported stands, and the machine
     /// goes on by itself when the host does. Reported once until something arrives again.
     SceneStalled {
-        /// The bubble's host.
+        /// The block's host.
         host: PeerKey,
     },
     /// There is no scene of this host any more: the visit is over, the link is closed, or the
-    /// host says its bubble is empty. Emitted only after `SceneKnown` or `SceneRefused` for the
+    /// host says its block is empty. Emitted only after `SceneKnown` or `SceneRefused` for the
     /// same host, and once for each run of them.
     SceneGone {
-        /// The bubble's host.
+        /// The block's host.
         host: PeerKey,
     },
 }
@@ -434,7 +434,7 @@ impl core::error::Error for SetSceneError {}
 /// A read-only view of the scene of one host this client visits. See [`Content::scenes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SceneView {
-    /// The bubble's host.
+    /// The block's host.
     pub host: PeerKey,
     /// The manifest the host last named.
     pub manifest: BlobRef,
@@ -467,11 +467,11 @@ pub struct Content {
     settings: Settings,
     /// Every joined peer.
     links: BTreeMap<PeerKey, Link>,
-    /// The visitors of the bubble this client hosts.
+    /// The visitors of the block this client hosts.
     visitors: BTreeSet<PeerKey>,
-    /// The hosts of the bubbles this client visits.
+    /// The hosts of the blocks this client visits.
     visiting: BTreeSet<PeerKey>,
-    /// The scene in force for the bubble this client hosts.
+    /// The scene in force for the block this client hosts.
     own: Option<OwnScene>,
     /// What the client is doing about the scene of each host that is visited, joined and has
     /// named one.
@@ -563,7 +563,7 @@ struct Serving {
     part: Part,
 }
 
-/// The scene in force for the bubble this client hosts.
+/// The scene in force for the block this client hosts.
 struct OwnScene {
     /// The manifest's name.
     name: BlobRef,
@@ -929,7 +929,7 @@ impl Content {
 
     /// The link to `peer` is open and its `Hello` has arrived (`ClientEvent::PeerJoined`).
     ///
-    /// If the peer is a visitor of this client's bubble it is sent the scene in force. A peer
+    /// If the peer is a visitor of this client's block it is sent the scene in force. A peer
     /// that was joined already is taken to have left first: this is a new link.
     pub fn peer_joined(&mut self, peer: PeerKey, now_ms: u64) {
         self.forget_link(peer);
@@ -961,7 +961,7 @@ impl Content {
         self.serve(now_ms);
     }
 
-    /// This client is now a visitor of the bubble `host` hosts (`ClientEvent::VisitStarted`).
+    /// This client is now a visitor of the block `host` hosts (`ClientEvent::VisitStarted`).
     /// If the host is joined and has named a scene, the machine begins to fetch it.
     pub fn visit_started(&mut self, host: PeerKey, now_ms: u64) {
         if self.visiting.insert(host) {
@@ -969,7 +969,7 @@ impl Content {
         }
     }
 
-    /// This client is no longer a visitor of the bubble `host` hosts (`ClientEvent::VisitOver`).
+    /// This client is no longer a visitor of the block `host` hosts (`ClientEvent::VisitOver`).
     /// The machine gives up its requests to the host and forgets the scene
     /// ([`ContentEvent::SceneGone`]), but not what the host named: a new visit on the same link
     /// begins with it. Nor does it forget that the host answered `Missing` and has sent no
@@ -981,7 +981,7 @@ impl Content {
         }
     }
 
-    /// `peer` is now a visitor of the bubble this client hosts (`ClientEvent::VisitorJoined`).
+    /// `peer` is now a visitor of the block this client hosts (`ClientEvent::VisitorJoined`).
     /// If it is joined it is sent the scene in force.
     pub fn visitor_joined(&mut self, peer: PeerKey, now_ms: u64) {
         if self.visitors.insert(peer) && self.links.contains_key(&peer) {
@@ -990,7 +990,7 @@ impl Content {
         }
     }
 
-    /// `peer` is no longer a visitor of the bubble this client hosts
+    /// `peer` is no longer a visitor of the block this client hosts
     /// (`ClientEvent::VisitorLeft`). Each request it has open ends with [`PeerBlob::Missing`].
     pub fn visitor_left(&mut self, peer: PeerKey, now_ms: u64) {
         if self.visitors.remove(&peer) {
@@ -1000,7 +1000,7 @@ impl Content {
 
     /// A joined peer sent [`PeerReliable::Scene`](mv_proto::PeerReliable::Scene)
     /// (`ClientEvent::PeerScene`). It is remembered for as long as the link lasts, and acted
-    /// on while this client is a visitor of that peer's bubble. From a peer that is not joined
+    /// on while this client is a visitor of that peer's block. From a peer that is not joined
     /// it is dropped.
     pub fn scene_received(&mut self, peer: PeerKey, manifest: Option<BlobRef>, now_ms: u64) {
         let Some(link) = self.links.get_mut(&peer) else { return };
@@ -1054,7 +1054,7 @@ impl Content {
 
     // --- hosting ---
 
-    /// Puts a scene in force for the bubble this client hosts, in place of the one before:
+    /// Puts a scene in force for the block this client hosts, in place of the one before:
     /// `manifest` and the bytes of the blobs it lists, in any order. A blob the machine holds
     /// from the scene in force need not be given again ([`Content::has_blob`]). Returns the
     /// manifest's name.
@@ -1113,7 +1113,7 @@ impl Content {
         Ok(name)
     }
 
-    /// Takes the scene in force out: the bubble has no content. Every joined visitor is sent a
+    /// Takes the scene in force out: the block has no content. Every joined visitor is sent a
     /// `Scene` naming nothing, and every request ends with [`PeerBlob::Missing`].
     pub fn clear_scene(&mut self, now_ms: u64) {
         let Some(old) = self.own.take() else { return };
@@ -1123,7 +1123,7 @@ impl Content {
         self.serve(now_ms);
     }
 
-    /// The manifest of the scene in force for the bubble this client hosts.
+    /// The manifest of the scene in force for the block this client hosts.
     pub fn scene(&self) -> Option<BlobRef> {
         self.own.as_ref().map(|own| own.name)
     }

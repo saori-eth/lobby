@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { createAvatars, spareAvatar } from './avatars';
 import { spareChunk } from './blueprint/material';
-import { createBubbles, spareBubble, type BubbleInfo } from './bubbles';
+import { createBlocks, spareBlock, type BlockInfo } from './blocks';
 import { createContent, spareContent } from './content';
 import { createControls } from './controls';
+import { programOf } from './dev-program';
 import { hud } from './hud';
+import { createInteriors } from './interior';
 import { connect, type Net, type VisitStatus } from './net';
 import { CELL_SIZE, createWorld } from './world';
 
@@ -17,13 +19,17 @@ const world = await createWorld().catch((error: unknown) => {
 hud('gpu', world.backend);
 const controls = createControls(world.rig, world.camera, world.renderer.domElement);
 const avatars = createAvatars(world.scene);
-const bubbles = createBubbles(world.scene);
+const blocks = createBlocks(world.scene);
+// A block that has a program is another world inside: once the visitor has stepped through its wall,
+// the frame draws its interior in place of this world (see ./interior). Which block has one is the
+// dev world's own table for now.
+const interiors = createInteriors(world, blocks, (block) => programOf(block.owner), (text) => hud('interior', text));
 
 let net: Net | null = null;
-// What stands in a bubble is built from the blobs the state machine holds, which it gives by name once
-// there is one. `?safemode` in the address has no blueprint's code run at all: every thing in a bubble
+// What stands in a block is built from the blobs the state machine holds, which it gives by name once
+// there is one. `?safemode` in the address has no blueprint's code run at all: every thing in a block
 // keeps its box, which is the way back in when somebody's code takes the page down.
-const content = createContent(world.scene, bubbles, {
+const content = createContent(world.scene, blocks, {
   blob: (hash) => net?.blob(hash),
   safemode: new URLSearchParams(location.search).has('safemode'),
 });
@@ -33,17 +39,17 @@ connect({
   peerJoined: (peer, identity) => avatars.join(peer, identity),
   peerPose: (peer, pose, time, interval) => avatars.pose(peer, pose, time, interval),
   peerLeft: (peer) => avatars.leave(peer),
-  // What is drawn of a bubble's content stands in the bubble's box, so it is placed again whenever the
+  // What is drawn of a block's content stands in the block's box, so it is placed again whenever the
   // box may have changed.
-  bubbleSeen(host, owner, bounds) {
-    bubbles.seen(host, owner, bounds);
+  blockSeen(host, owner, bounds) {
+    blocks.seen(host, owner, bounds);
     content.placed(host);
   },
-  bubbleGone(host) {
-    bubbles.gone(host);
+  blockGone(host) {
+    blocks.gone(host);
     content.placed(host);
   },
-  visitsChanged: (visits) => bubbles.visits(visits),
+  visitsChanged: (visits) => blocks.visits(visits),
   sceneKnown: (host, scene, ready) => content.known(host, scene, ready),
   sceneProgress: (host, progress) => content.progress(host, progress),
   entitiesReady: (host, ready) => content.ready(host, ready),
@@ -59,10 +65,10 @@ connect({
   (error) => hud('node', `failed to start: ${error}`),
 );
 
-// What an avatar, a bubble's box, a scene's boxes and a chunk of what stands in them are drawn with is
+// What an avatar, a block's box, a scene's boxes and a chunk of what stands in them are drawn with is
 // built before the first frame and kept, so that nobody's arrival costs a long frame (see `World.keep`).
 // The node is being found meanwhile.
-await world.keep(spareAvatar(), spareBubble(), spareContent(), spareChunk());
+await world.keep(spareAvatar(), spareBlock(), spareContent(), spareChunk());
 
 // The local pose, in the layout crates/client-web describes: where the rig stands, how it moves,
 // and the head (the camera) in the world. A desktop has no tracked hands, so both stay unset.
@@ -79,55 +85,57 @@ function sendPose(): void {
   net.setPose(pose);
 }
 
-/** What the panel says of a bubble whose node refused this client's visit, by the reason. */
+/** What the panel says of a block whose node refused this client's visit, by the reason. */
 const REFUSED: Partial<Record<VisitStatus, string>> = {
   full: 'is full',
   'too-many': 'is one too many',
-  'no-bubble': 'is not there',
+  'no-block': 'is not there',
 };
 
 /**
- * The panel's line about bubbles: how many are near, and how this client stands with them. Each bubble is
+ * The panel's line about blocks: how many are near, and how this client stands with them. Each block is
  * named once, also the one the avatar is inside. A visit that is asked for or waits to be is not named:
  * the answer follows in a moment, or the state machine asks again in a few seconds.
  */
-function bubblesLine(): string {
-  const whose = (bubble: BubbleInfo) => `${bubble.owner.slice(0, 8)}'s`;
-  const refused = (bubble: BubbleInfo) => bubble.visit && REFUSED[bubble.visit];
-  const parts = [`${bubbles.count()} near`];
-  const inside = bubbles.at(world.rig.position);
+function blocksLine(): string {
+  const whose = (block: BlockInfo) => `${block.owner.slice(0, 8)}'s`;
+  const refused = (block: BlockInfo) => block.visit && REFUSED[block.visit];
+  const parts = [`${blocks.count()} near`];
+  const inside = blocks.at(world.rig.position);
   if (inside) {
     const why = refused(inside);
     const how = inside.visit === 'visiting' ? ', visiting' : why ? `, which ${why}` : '';
     parts.push(`inside ${whose(inside)}${how}`);
   }
-  const others = bubbles.list().filter((bubble) => bubble !== inside);
-  const visiting = others.filter((bubble) => bubble.visit === 'visiting');
+  const others = blocks.list().filter((block) => block !== inside);
+  const visiting = others.filter((block) => block.visit === 'visiting');
   if (visiting.length) parts.push(`visiting ${visiting.map(whose).join(', ')}`);
-  for (const bubble of others) {
-    const why = refused(bubble);
-    if (why) parts.push(`${whose(bubble)} ${why}`);
+  for (const block of others) {
+    const why = refused(block);
+    if (why) parts.push(`${whose(block)} ${why}`);
   }
   return parts.join(' · ');
 }
 
-// For poking at the running world from the browser's console. `mv.visits` is every bubble this
+// For poking at the running world from the browser's console. `mv.visits` is every block this
 // client visits, asks to visit or waits to ask for, with where the visit stands (`VisitStatus` in
 // ./net), read from the state machine as it is asked for. `mv.content.list()` is what is known of the
-// content of each visited bubble (`ContentInfo` in ./content): what has arrived, how the build of its
-// entities stands and why a build failed, which the page shows nowhere else. `mv.blob(hash)` is the bytes
-// of a blob that has arrived.
+// content of each visited block (`ContentInfo` in ./content): what has arrived, how the build of its
+// entities stands and why a build failed, which the page shows nowhere else. `mv.interiors.list()` is how
+// each block's interior stands (`InteriorInfo` in ./interior). `mv.blob(hash)` is the bytes of a blob that
+// has arrived.
 if (import.meta.env.DEV) {
   const mv = {
     world,
     avatars,
-    bubbles,
+    blocks,
     content,
+    interiors,
     controls,
     blob: (hash: string) => net?.blob(hash),
     get visits() {
-      if (net) bubbles.visits(net.visits());
-      return bubbles.list().flatMap(({ host, owner, visit }) => (visit ? [{ host, owner, status: visit }] : []));
+      if (net) blocks.visits(net.visits());
+      return blocks.list().flatMap(({ host, owner, visit }) => (visit ? [{ host, owner, status: visit }] : []));
     },
   };
   Object.assign(window, { mv });
@@ -146,8 +154,10 @@ void world.renderer.setAnimationLoop((time) => {
   world.scene.updateMatrixWorld();
   sendPose();
   avatars.update(time / 1000, delta);
-  bubbles.update(delta);
-  world.renderer.render(world.scene, world.camera);
+  blocks.update(delta);
+  // Inside a block's interior that is what is drawn, and the world is not. Everything else of the frame
+  // goes on as it does outside.
+  if (!interiors.draw(time / 1000, delta)) world.renderer.render(world.scene, world.camera);
 
   frames += 1;
   since += delta;
@@ -162,8 +172,8 @@ void world.renderer.setAnimationLoop((time) => {
       hud('links', `${stats.links} open${stats.opening ? `, ${stats.opening} opening` : ''}`);
       hud('peers', `${avatars.count()} joined`);
       hud('poses/s', (avatars.takePoseCount() / since).toFixed(0));
-      bubbles.visits(net.visits());
-      hud('bubbles', bubblesLine());
+      blocks.visits(net.visits());
+      hud('blocks', blocksLine());
       hud('content', content.line());
     }
     frames = 0;

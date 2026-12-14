@@ -12,14 +12,14 @@
 //!   link. It never carries poses.
 //! * Two peers the node has introduced open a **link** directly between them and exchange poses on
 //!   it.
-//! * A **bubble** is a box of the world that one peer, its **host**, has claimed and serves content
+//! * A **block** is a box of the world that one peer, its **host**, has claimed and serves content
 //!   in for as long as it is signed in. Each cell of the world's grid has one node that arbitrates
 //!   it ([`cell_owner`]): that node decides whose claim stands there ([`ClientToNode::Claim`]) and
-//!   tells peers of the bubbles near them ([`NodeToClient::Bubbles`]).
-//! * A **visitor** of a bubble is a peer the node has admitted to it ([`ClientToNode::Visit`]). The
+//!   tells peers of the blocks near them ([`NodeToClient::Blocks`]).
+//! * A **visitor** of a block is a peer the node has admitted to it ([`ClientToNode::Visit`]). The
 //!   node introduces each visitor to the host, so the two hold a link for as long as the visit
 //!   lasts, wherever the host's own avatar is.
-//! * A bubble's **content** is what its host declares is in it. It is described by one
+//! * A block's **content** is what its host declares is in it. It is described by one
 //!   [`Manifest`], which the host names to each visitor on their link ([`PeerReliable::Scene`]).
 //!   The manifest and everything it lists are **blobs**: runs of bytes named by their hash
 //!   ([`BlobRef`]), which a visitor asks the host for and checks as they arrive ([`PeerBlob`]).
@@ -83,16 +83,16 @@ const CELL_OWNER_CONTEXT: &str = "mv/cell-owner/v1";
 
 /// The side of a cell of the world's grid, in metres. See [`Cell`].
 pub const CELL_SIZE_M: i32 = 64;
-/// How far a bubble keeps from every edge of its cell, in metres. See [`BubbleBounds`].
-pub const BUBBLE_MARGIN_M: i32 = 2;
-/// The least ground between two bubbles, in metres. See [`BubbleBounds::clear_of`].
-pub const BUBBLE_GAP_M: i32 = 4;
-/// The tallest a bubble may be, in metres.
-pub const BUBBLE_MAX_HEIGHT_M: u16 = 64;
-/// The longest a bubble may be along x or along z, in metres: a cell less the margin at both of
-/// its edges. See [`BubbleBounds`].
-pub const BUBBLE_MAX_SIDE_M: u16 = (CELL_SIZE_M - 2 * BUBBLE_MARGIN_M) as u16;
-/// The most bubbles a peer may visit at once through one node. See [`ClientToNode::Visit`].
+/// How far a block keeps from every edge of its cell, in metres. See [`BlockBounds`].
+pub const BLOCK_MARGIN_M: i32 = 2;
+/// The least ground between two blocks, in metres. See [`BlockBounds::clear_of`].
+pub const BLOCK_GAP_M: i32 = 4;
+/// The tallest a block may be, in metres.
+pub const BLOCK_MAX_HEIGHT_M: u16 = 64;
+/// The longest a block may be along x or along z, in metres: a cell less the margin at both of
+/// its edges. See [`BlockBounds`].
+pub const BLOCK_MAX_SIDE_M: u16 = (CELL_SIZE_M - 2 * BLOCK_MARGIN_M) as u16;
+/// The most blocks a peer may visit at once through one node. See [`ClientToNode::Visit`].
 pub const MAX_VISITS: usize = 8;
 
 /// A point or direction in metres. `y` is up; the ground plane is `x` and `z`.
@@ -148,84 +148,84 @@ pub enum NodeToClient {
     /// The node is ending the session and closes the connection.
     Bye(ByeReason),
     /// The answer to a [`ClientToNode::Claim`] that stands: the peer now holds these bounds, and
-    /// any bounds it held before at this node are given up. The bubble is the same bubble, and
+    /// any bounds it held before at this node are given up. The block is the same block, and
     /// its visitors stay with it (see [`ClientToNode::Visit`]).
     Claimed {
         /// The bounds of the claim this answers.
-        bounds: BubbleBounds,
+        bounds: BlockBounds,
     },
     /// The answer to a [`ClientToNode::Claim`] that does not stand. Whatever the peer held before
     /// it still holds.
     ClaimRefused {
         /// The bounds of the claim this answers.
-        bounds: BubbleBounds,
+        bounds: BlockBounds,
         /// Why.
         reason: ClaimRefusal,
     },
-    /// Changes to the set of bubbles this peer is told of. See [`Bubble`].
+    /// Changes to the set of blocks this peer is told of. See [`Block`].
     ///
-    /// A node tells a peer that has announced where it is of the bubbles in the peer's **view**:
+    /// A node tells a peer that has announced where it is of the blocks in the peer's **view**:
     /// those near where the peer stood when the node last worked the view out. How near is the
-    /// node's choice. A peer is never told of its own bubble: the answer to its claim is how it
+    /// node's choice. A peer is never told of its own block: the answer to its claim is how it
     /// knows.
     ///
     /// The node works this out and sends it from time to time, not at every change, so what
-    /// counts is where the peer stands and what each bubble is at that moment, not the steps in
-    /// between. A bubble claimed and given up in between is never listed. A host that gives up
-    /// its claim and claims again in between has, for the peers that were told of its bubble,
-    /// only changed it: they are sent an update, nothing at all if the bubble is as they were
-    /// told, or the bubble listed gone if the new claim lies out of their view.
+    /// counts is where the peer stands and what each block is at that moment, not the steps in
+    /// between. A block claimed and given up in between is never listed. A host that gives up
+    /// its claim and claims again in between has, for the peers that were told of its block,
+    /// only changed it: they are sent an update, nothing at all if the block is as they were
+    /// told, or the block listed gone if the new claim lies out of their view.
     ///
-    /// A node lists only bubbles in the cells it arbitrates (see [`cell_owner`]): those are the
+    /// A node lists only blocks in the cells it arbitrates (see [`cell_owner`]): those are the
     /// claims it decides. A peer that knows the world's list of nodes therefore drops a
-    /// [`Bubble`] listed by a node that does not arbitrate the cell of its box. Otherwise one
-    /// node could put its own description over any bubble in the world and draw to itself the
+    /// [`Block`] listed by a node that does not arbitrate the cell of its box. Otherwise one
+    /// node could put its own description over any block in the world and draw to itself the
     /// visits meant for it. A peer that does not know the list cannot tell, and takes what it is
     /// told.
-    Bubbles {
-        /// Bubbles that are new to this peer, or that changed. An update replaces whatever this
-        /// node told the peer before about a bubble with the same host. That holds for an update
+    Blocks {
+        /// Blocks that are new to this peer, or that changed. An update replaces whatever this
+        /// node told the peer before about a block with the same host. That holds for an update
         /// the peer drops as well: what it was told before no longer stands either.
-        updates: Vec<Bubble>,
-        /// The hosts of bubbles this peer is no longer told of: the host gave up its claim or its
-        /// session ended, the peer moved out of view of the bubble, or its host moved it out of
-        /// the peer's view. If the peer was a visitor of such a bubble the visit is over (see
+        updates: Vec<Block>,
+        /// The hosts of blocks this peer is no longer told of: the host gave up its claim or its
+        /// session ended, the peer moved out of view of the block, or its host moved it out of
+        /// the peer's view. If the peer was a visitor of such a block the visit is over (see
         /// [`NodeToClient::VisitEnded`]).
         gone: Vec<PeerKey>,
     },
     /// The answer to a [`ClientToNode::Visit`] that is granted: the peer is now a visitor of the
-    /// bubble `host` hosts, or was one already.
+    /// block `host` hosts, or was one already.
     Visiting {
-        /// The host of the bubble, as the peer named it.
+        /// The host of the block, as the peer named it.
         host: PeerKey,
     },
     /// The answer to a [`ClientToNode::Visit`] that is refused. Nothing changes.
     VisitRefused {
-        /// The host of the bubble, as the peer named it.
+        /// The host of the block, as the peer named it.
         host: PeerKey,
         /// Why.
         reason: VisitRefusal,
     },
-    /// The node has ended the peer's visit to the bubble `host` hosts. It does so when the host
+    /// The node has ended the peer's visit to the block `host` hosts. It does so when the host
     /// gives up its claim or the host's session ends, and when the peer is no longer told of the
-    /// bubble, because the peer moved out of view of it or its host moved it out of the peer's
+    /// block, because the peer moved out of view of it or its host moved it out of the peer's
     /// view. Sent to a visitor only, and never in answer to its own [`ClientToNode::Leave`].
     ///
-    /// A peer takes this and the [`NodeToClient::Bubbles`] that lists the bubble gone in either
-    /// order. When the visit ends with the claim, `VisitEnded` is sent at once and the bubble is
+    /// A peer takes this and the [`NodeToClient::Blocks`] that lists the block gone in either
+    /// order. When the visit ends with the claim, `VisitEnded` is sent at once and the block is
     /// listed gone later, or not at all if by then the host has claimed again in the peer's
-    /// view. When it ends because the peer is no longer told of the bubble, the `Bubbles` that
+    /// view. When it ends because the peer is no longer told of the block, the `Blocks` that
     /// lists it gone is sent first and `VisitEnded` follows it.
     VisitEnded {
-        /// The host of the bubble.
+        /// The host of the block.
         host: PeerKey,
     },
-    /// Sent to a host: `peer` is now a visitor of its bubble. The node introduces the two when
+    /// Sent to a host: `peer` is now a visitor of its block. The node introduces the two when
     /// it next sends [`NodeToClient::Peers`], if they are not introduced already. A visit that
     /// has ended by then is never introduced.
     ///
     /// The node sends `VisitorJoined` for a claim only after the [`NodeToClient::Claimed`] that
-    /// granted it, and never for a bubble that has [`Bubble::max_visitors`] visitors or more,
+    /// granted it, and never for a block that has [`Block::max_visitors`] visitors or more,
     /// going by the claim it last answered `Claimed`. A host may treat one beyond that cap as a
     /// protocol error: the node admits nobody beyond it (see [`ClientToNode::Visit`]), so it
     /// never has cause to send one.
@@ -241,9 +241,9 @@ pub enum NodeToClient {
         /// The visitor.
         peer: PeerKey,
     },
-    /// Sent to a host: `peer` is no longer a visitor of its bubble. It sent
+    /// Sent to a host: `peer` is no longer a visitor of its block. It sent
     /// [`ClientToNode::Leave`], its session ended, or the node ended the visit because the peer
-    /// is no longer told of the bubble (see [`NodeToClient::VisitEnded`]). The node sends this
+    /// is no longer told of the block (see [`NodeToClient::VisitEnded`]). The node sends this
     /// for every visit that ends while the host's claim stands, so a host that follows
     /// [`NodeToClient::VisitorJoined`] and this knows its visitors.
     VisitorLeft {
@@ -268,8 +268,8 @@ pub enum ClientToNode {
         signature: DeviceSignature,
     },
     /// Where the peer is. The first one after `Welcome` places the peer in the world. Until then
-    /// it is selected for nobody and told of no bubbles, so it can visit none, and it is
-    /// introduced to nobody but the visitors of a bubble it hosts (see [`PeerUpdate`]).
+    /// it is selected for nobody and told of no blocks, so it can visit none, and it is
+    /// introduced to nobody but the visitors of a block it hosts (see [`PeerUpdate`]).
     ///
     /// A peer sends one when it has moved, no more often than
     /// [`SessionParams::announce_min_interval_ms`], and at least every
@@ -296,23 +296,23 @@ pub enum ClientToNode {
     },
     /// The peer is leaving. The node drops the session without waiting for it to expire.
     Bye,
-    /// The peer claims a box of the world as its bubble, or asks to change the one it holds (to
+    /// The peer claims a box of the world as its block, or asks to change the one it holds (to
     /// move it, grow it, shrink it or change `max_visitors`).
     ///
     /// The node answers every claim with [`NodeToClient::Claimed`] or
     /// [`NodeToClient::ClaimRefused`], in the order the claims arrived. It refuses with the first
     /// of these that applies:
     ///
-    /// 1. [`ClaimRefusal::OutOfBounds`] if [`BubbleBounds::check`] fails;
+    /// 1. [`ClaimRefusal::OutOfBounds`] if [`BlockBounds::check`] fails;
     /// 2. [`ClaimRefusal::NotOwner`] if the node does not arbitrate the bounds' cell (see
     ///    [`cell_owner`]);
     /// 3. [`ClaimRefusal::IdentityHosting`] if another device of the same identity holds a claim
     ///    at this node;
-    /// 4. [`ClaimRefusal::Taken`] if the bounds are not [clear of](BubbleBounds::clear_of) every
+    /// 4. [`ClaimRefusal::Taken`] if the bounds are not [clear of](BlockBounds::clear_of) every
     ///    claim another peer holds.
     ///
     /// So the earlier claim wins, and a change that would run into a neighbour fails and leaves
-    /// the bubble as it was. A claim lasts until the peer sends [`ClientToNode::Release`] or its
+    /// the block as it was. A claim lasts until the peer sends [`ClientToNode::Release`] or its
     /// session ends; the node keeps nothing afterwards. A peer whose session was lost claims
     /// again when it is back, and takes its chance against whoever claimed meanwhile.
     ///
@@ -322,45 +322,45 @@ pub enum ClientToNode {
     ///
     /// A peer holds one claim in the world. Before it claims in a cell another node arbitrates,
     /// it releases what it holds. This is a rule the peer follows and no node enforces: a node
-    /// knows only the claims made to it. A peer that breaks it holds one bubble at each node it
+    /// knows only the claims made to it. A peer that breaks it holds one block at each node it
     /// claimed at. The same goes for [`ClaimRefusal::IdentityHosting`], which each node applies
     /// to its own claims only.
     Claim {
         /// The box.
-        bounds: BubbleBounds,
-        /// The most visitors the host will serve at once. See [`Bubble::max_visitors`].
+        bounds: BlockBounds,
+        /// The most visitors the host will serve at once. See [`Block::max_visitors`].
         max_visitors: u16,
     },
     /// The peer gives up the claim it holds at this node. Nothing is answered; a release by a
-    /// peer that holds nothing is ignored. Every visit to the bubble ends with the claim: each
+    /// peer that holds nothing is ignored. Every visit to the block ends with the claim: each
     /// visitor is sent [`NodeToClient::VisitEnded`], and the host is told nothing (see
     /// [`NodeToClient::VisitorJoined`]).
     Release,
-    /// The peer asks to visit the bubble `host` hosts: to be linked to the host and served what
-    /// is in the bubble. A peer asks when it comes near a bubble; how near is its own choice.
+    /// The peer asks to visit the block `host` hosts: to be linked to the host and served what
+    /// is in the block. A peer asks when it comes near a block; how near is its own choice.
     ///
     /// The node answers every `Visit` with [`NodeToClient::Visiting`] or
     /// [`NodeToClient::VisitRefused`], at once and in the order they arrived. A peer may
-    /// therefore take a node that answers out of order to have broken the protocol. A peer that is a visitor of the bubble already is answered
-    /// `Visiting` again, whatever has become of the bubble since: the visit stands until the node
+    /// therefore take a node that answers out of order to have broken the protocol. A peer that is a visitor of the block already is answered
+    /// `Visiting` again, whatever has become of the block since: the visit stands until the node
     /// ends it. Otherwise the node refuses with the first of these that applies:
     ///
-    /// 1. [`VisitRefusal::NoBubble`] unless all three of these hold: `host` holds a claim at
-    ///    this node now; the node has told the peer of a bubble of `host` in
-    ///    [`NodeToClient::Bubbles`] and has not listed it gone since; and the claim as it stands
+    /// 1. [`VisitRefusal::NoBlock`] unless all three of these hold: `host` holds a claim at
+    ///    this node now; the node has told the peer of a block of `host` in
+    ///    [`NodeToClient::Blocks`] and has not listed it gone since; and the claim as it stands
     ///    now lies in the peer's view as the node last worked it out (see
-    ///    [`NodeToClient::Bubbles`]);
-    /// 2. [`VisitRefusal::TooMany`] if the peer is a visitor of [`MAX_VISITS`] bubbles at this
+    ///    [`NodeToClient::Blocks`]);
+    /// 2. [`VisitRefusal::TooMany`] if the peer is a visitor of [`MAX_VISITS`] blocks at this
     ///    node;
-    /// 3. [`VisitRefusal::Full`] if the bubble has [`Bubble::max_visitors`] visitors or more.
+    /// 3. [`VisitRefusal::Full`] if the block has [`Block::max_visitors`] visitors or more.
     ///
-    /// Rule 1 asks three things because what a peer was told is as old as the last `Bubbles` the
-    /// node sent it, and the host may have given up its claim, claimed again or moved its bubble
-    /// since. A bubble is named by its host, so the peer is admitted to whatever `host` holds
-    /// now, even before it has been told how the bubble changed. But the node admits nobody to a
-    /// bubble it is about to list gone to that peer: it would tell the host of a visitor only to
+    /// Rule 1 asks three things because what a peer was told is as old as the last `Blocks` the
+    /// node sent it, and the host may have given up its claim, claimed again or moved its block
+    /// since. A block is named by its host, so the peer is admitted to whatever `host` holds
+    /// now, even before it has been told how the block changed. But the node admits nobody to a
+    /// block it is about to list gone to that peer: it would tell the host of a visitor only to
     /// take it away again. It follows that a peer visits only what it has been told of, so
-    /// never its own bubble.
+    /// never its own block.
     ///
     /// The visitor cap is applied by the node, and earlier visitors keep their place: nobody is
     /// turned out to make room, nor when a host lowers its cap. While a peer is a visitor, the
@@ -369,18 +369,18 @@ pub enum ClientToNode {
     ///
     /// A visit lasts until the visitor sends [`ClientToNode::Leave`], its session ends, or the
     /// node ends it with [`NodeToClient::VisitEnded`]. It carries over when the host changes its
-    /// claim, since a bubble is named by its host, as long as the visitor is still told of the
-    /// bubble: a bubble moved out of the visitor's view ends the visit, as walking out of view
+    /// claim, since a block is named by its host, as long as the visitor is still told of the
+    /// block: a block moved out of the visitor's view ends the visit, as walking out of view
     /// of it does. The node keeps nothing of a visit afterwards.
     Visit {
-        /// The host of the bubble.
+        /// The host of the block.
         host: PeerKey,
     },
-    /// The peer stops visiting the bubble `host` hosts. Nothing is answered to the peer, and the
+    /// The peer stops visiting the block `host` hosts. Nothing is answered to the peer, and the
     /// host is sent [`NodeToClient::VisitorLeft`]; a `Leave` by a peer that is not a visitor of
     /// it is ignored.
     Leave {
-        /// The host of the bubble.
+        /// The host of the block.
         host: PeerKey,
     },
 }
@@ -427,7 +427,7 @@ pub enum ByeReason {
 ///
 /// The node sends an update when the peer first appears and whenever a flag changes. Two peers
 /// are introduced while either is selected for the other, and while one is a visitor of the
-/// other's bubble (see [`ClientToNode::Visit`]). Only in the second case can both flags be false;
+/// other's block (see [`ClientToNode::Visit`]). Only in the second case can both flags be false;
 /// a peer that is no longer introduced is listed in `gone`.
 ///
 /// The node sends [`NodeToClient::Peers`] from time to time, not at every change. So a visitor
@@ -436,7 +436,7 @@ pub enum ByeReason {
 /// visit ended. A visit that begins and ends in between is never introduced: the two would open a
 /// link only to close it. The `gone` that ends such an introduction never comes before the
 /// [`NodeToClient::VisitEnded`] or [`NodeToClient::VisitorLeft`] that ends the visit. Beyond that
-/// a peer assumes no order between `Peers` and [`NodeToClient::Bubbles`].
+/// a peer assumes no order between `Peers` and [`NodeToClient::Blocks`].
 ///
 /// A visit is also the only thing that introduces a peer that has not announced, as the host
 /// (see [`ClientToNode::Announce`]).
@@ -524,15 +524,15 @@ pub fn cell_owner(cell: Cell, nodes: &[NodeId]) -> Option<NodeId> {
     nodes.iter().copied().max_by_key(|node| rank(node))
 }
 
-/// The box a bubble fills: an upright box standing on the ground, measured in whole metres.
+/// The box a block fills: an upright box standing on the ground, measured in whole metres.
 ///
-/// A bubble lies inside one [`Cell`], at least [`BUBBLE_MARGIN_M`] from each of its edges. Two
-/// bubbles in different cells are therefore always [clear of](BubbleBounds::clear_of) each other,
+/// A block lies inside one [`Cell`], at least [`BLOCK_MARGIN_M`] from each of its edges. Two
+/// blocks in different cells are therefore always [clear of](BlockBounds::clear_of) each other,
 /// so the one node that arbitrates a cell can decide every claim in it without asking anybody.
-/// The largest bubble is a cell less its margins on a side ([`BUBBLE_MAX_SIDE_M`]) and
-/// [`BUBBLE_MAX_HEIGHT_M`] tall.
+/// The largest block is a cell less its margins on a side ([`BLOCK_MAX_SIDE_M`]) and
+/// [`BLOCK_MAX_HEIGHT_M`] tall.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-pub struct BubbleBounds {
+pub struct BlockBounds {
     /// The corner with the lowest x and z, as `[x, z]`.
     pub min: [i32; 2],
     /// How far the box runs along x and along z from that corner.
@@ -541,23 +541,23 @@ pub struct BubbleBounds {
     pub height: u16,
 }
 
-/// Why [`BubbleBounds`] are not allowed.
+/// Why [`BlockBounds`] are not allowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BoundsError {
     /// A side or the height is zero.
-    #[error("a bubble must be at least a metre each way")]
+    #[error("a block must be at least a metre each way")]
     Empty,
-    /// The box is taller than [`BUBBLE_MAX_HEIGHT_M`].
-    #[error("a bubble may be at most {BUBBLE_MAX_HEIGHT_M} m tall")]
+    /// The box is taller than [`BLOCK_MAX_HEIGHT_M`].
+    #[error("a block may be at most {BLOCK_MAX_HEIGHT_M} m tall")]
     TooTall,
-    /// The box comes nearer than [`BUBBLE_MARGIN_M`] to an edge of the cell its lowest corner is
+    /// The box comes nearer than [`BLOCK_MARGIN_M`] to an edge of the cell its lowest corner is
     /// in, or crosses one.
-    #[error("a bubble must stay {BUBBLE_MARGIN_M} m inside one cell")]
+    #[error("a block must stay {BLOCK_MARGIN_M} m inside one cell")]
     OutsideCell,
 }
 
-impl BubbleBounds {
-    /// The cell the box's lowest corner is in. For bounds that pass [`BubbleBounds::check`] it
+impl BlockBounds {
+    /// The cell the box's lowest corner is in. For bounds that pass [`BlockBounds::check`] it
     /// is the cell the whole box is in.
     pub fn cell(&self) -> Cell {
         Cell::of(self.min[0], self.min[1])
@@ -568,7 +568,7 @@ impl BubbleBounds {
         if self.size[0] == 0 || self.size[1] == 0 || self.height == 0 {
             return Err(BoundsError::Empty);
         }
-        if self.height > BUBBLE_MAX_HEIGHT_M {
+        if self.height > BLOCK_MAX_HEIGHT_M {
             return Err(BoundsError::TooTall);
         }
         let cell = self.cell();
@@ -576,19 +576,19 @@ impl BubbleBounds {
             // Where the box starts and ends, counted from the cell's own lowest edge.
             let start = i64::from(self.min[axis]) - i64::from(number) * i64::from(CELL_SIZE_M);
             let end = start + i64::from(self.size[axis]);
-            if start < i64::from(BUBBLE_MARGIN_M) || end > i64::from(CELL_SIZE_M - BUBBLE_MARGIN_M) {
+            if start < i64::from(BLOCK_MARGIN_M) || end > i64::from(CELL_SIZE_M - BLOCK_MARGIN_M) {
                 return Err(BoundsError::OutsideCell);
             }
         }
         Ok(cell)
     }
 
-    /// Whether the two boxes leave at least [`BUBBLE_GAP_M`] of ground between them along x or
-    /// along z. Height plays no part: bubbles do not stack.
+    /// Whether the two boxes leave at least [`BLOCK_GAP_M`] of ground between them along x or
+    /// along z. Height plays no part: blocks do not stack.
     pub fn clear_of(&self, other: &Self) -> bool {
         (0..2).any(|axis| {
             let (a, b) = (self.span(axis), other.span(axis));
-            a.1 + i64::from(BUBBLE_GAP_M) <= b.0 || b.1 + i64::from(BUBBLE_GAP_M) <= a.0
+            a.1 + i64::from(BLOCK_GAP_M) <= b.0 || b.1 + i64::from(BLOCK_GAP_M) <= a.0
         })
     }
 
@@ -623,10 +623,10 @@ impl BubbleBounds {
     }
 }
 
-/// A bubble, as a node describes it to the peers near it.
+/// A block, as a node describes it to the peers near it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct Bubble {
-    /// The peer that holds the claim and serves the bubble. A bubble is named by its host: a peer
+pub struct Block {
+    /// The peer that holds the claim and serves the block. A block is named by its host: a peer
     /// holds one at most at a node, and one in the world if it keeps the rule on
     /// [`ClientToNode::Claim`].
     pub host: PeerKey,
@@ -634,7 +634,7 @@ pub struct Bubble {
     /// hint, proven only by the host's certificate.
     pub owner: IdentityId,
     /// The box it fills.
-    pub bounds: BubbleBounds,
+    pub bounds: BlockBounds,
     /// The most visitors the host will serve at once, as the host gave it in its claim. A host
     /// sets it from the upload it has measured. The node admits no visitor beyond it (see
     /// [`ClientToNode::Visit`]).
@@ -644,28 +644,28 @@ pub struct Bubble {
 /// Why a node refused a [`ClientToNode::Claim`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ClaimRefusal {
-    /// The bounds fail [`BubbleBounds::check`].
+    /// The bounds fail [`BlockBounds::check`].
     OutOfBounds,
     /// This node does not arbitrate the cell the bounds are in.
     NotOwner,
     /// Another device of the same identity already holds a claim at this node: an identity has
-    /// one bubble. A node cannot see a claim held at another node (see [`ClientToNode::Claim`]).
+    /// one block. A node cannot see a claim held at another node (see [`ClientToNode::Claim`]).
     IdentityHosting,
-    /// The bounds overlap a claim another peer holds, or come within [`BUBBLE_GAP_M`] of one.
+    /// The bounds overlap a claim another peer holds, or come within [`BLOCK_GAP_M`] of one.
     Taken,
 }
 
 /// Why a node refused a [`ClientToNode::Visit`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum VisitRefusal {
-    /// There is no bubble of the host the peer named for it to visit: the host holds no claim at
-    /// this node now, or the node has not told the peer of a bubble of that host or has listed
+    /// There is no block of the host the peer named for it to visit: the host holds no claim at
+    /// this node now, or the node has not told the peer of a block of that host or has listed
     /// it gone since, or the claim as it stands now is out of the peer's view. See rule 1 of
     /// [`ClientToNode::Visit`].
-    NoBubble,
-    /// The peer already visits [`MAX_VISITS`] bubbles at this node.
+    NoBlock,
+    /// The peer already visits [`MAX_VISITS`] blocks at this node.
     TooMany,
-    /// The bubble has as many visitors as its host will serve.
+    /// The block has as many visitors as its host will serve.
     Full,
 }
 
@@ -731,16 +731,16 @@ pub enum PeerReliable {
         /// The sender's device certificate.
         cert: DeviceCert,
     },
-    /// What is in the sender's bubble: the manifest of its content, or nothing.
+    /// What is in the sender's block: the manifest of its content, or nothing.
     ///
     /// # When a host sends it
     ///
     /// A host sends `Scene` to a peer each time these two come to hold together: it has received
     /// the peer's valid [`PeerReliable::Hello`] on the link, and the node has told it that the
-    /// peer is a visitor of its bubble ([`NodeToClient::VisitorJoined`], and no
+    /// peer is a visitor of its block ([`NodeToClient::VisitorJoined`], and no
     /// [`NodeToClient::VisitorLeft`] since). So it sends it again when a visitor's link was lost
     /// and is open again, and when a peer left and is a visitor again. It also sends it to every
-    /// such peer whenever its content changes, which is when it reloads its bubble. It sends it
+    /// such peer whenever its content changes, which is when it reloads its block. It sends it
     /// to nobody else, and nothing when a visit ends.
     ///
     /// A host with no content sends `None`, so that a visitor knows there is nothing to wait
@@ -755,15 +755,15 @@ pub enum PeerReliable {
     /// # What the receiver does
     ///
     /// A peer remembers the last `Scene` each peer sent it, for as long as the link to that peer
-    /// stays open. It remembers it whether or not it is a visitor of that peer's bubble at that
+    /// stays open. It remembers it whether or not it is a visitor of that peer's block at that
     /// moment: `Scene` comes over the link and [`NodeToClient::Visiting`] from the node, and
     /// either may come first. A `Scene` from a peer that hosts nothing the receiver visits is
     /// remembered like any other, and is not an error.
     ///
-    /// A peer acts on what it remembers only while it is a visitor of the bubble the sender
+    /// A peer acts on what it remembers only while it is a visitor of the block the sender
     /// hosts: it fetches the manifest and then what the manifest lists, on the link to that host
     /// (see [`PeerBlob`]), in the order of its own choice. When the visit ends it cancels the
-    /// requests it has open for that bubble. What it has fetched and checked it may keep: a blob
+    /// requests it has open for that block. What it has fetched and checked it may keep: a blob
     /// is the same blob wherever it came from. A `Scene` also lets it ask again for what the
     /// host answered [`PeerBlob::Missing`] for (see there): a host that did not know the peer as
     /// a visitor when it asked sends `Scene` once it does.
@@ -776,7 +776,7 @@ pub enum PeerReliable {
     ///    [`MAX_MANIFEST_LEN`];
     /// 2. once it holds the manifest's bytes, if [`Manifest::decode`] refuses them;
     /// 3. before it fetches any blob the manifest lists, if those add up
-    ///    ([`Manifest::blobs_len`]) to more than the visitor will hold for one bubble, which is
+    ///    ([`Manifest::blobs_len`]) to more than the visitor will hold for one block, which is
     ///    its own choice.
     ///
     /// A scene that is refused is refused whole: the visitor shows nothing of it and fetches
@@ -784,8 +784,8 @@ pub enum PeerReliable {
     /// they are and the next `Scene` is taken like any other, so a host that published a bad
     /// manifest puts it right by reloading.
     Scene {
-        /// The manifest of the bubble's content, as a blob: its bytes are what
-        /// [`Manifest::encode`] gives. `None` if the bubble has no content.
+        /// The manifest of the block's content, as a blob: its bytes are what
+        /// [`Manifest::encode`] gives. `None` if the block has no content.
         manifest: Option<BlobRef>,
     },
 }
@@ -1001,16 +1001,16 @@ mod tests {
         let datagram = PeerDatagram::Pose { sequence: 65535, time_ms: u64::MAX, interval_ms: 65535, pose: pose() };
         assert_eq!(PeerDatagram::decode(&datagram.encode()), Ok(datagram));
 
-        let bounds = BubbleBounds { min: [-60, 130], size: [20, 12], height: 8 };
+        let bounds = BlockBounds { min: [-60, 130], size: [20, 12], height: 8 };
         let claim = ClientToNode::Claim { bounds, max_visitors: 24 };
         assert_eq!(ClientToNode::decode(&claim.encode()), Ok(claim));
         let refused = NodeToClient::ClaimRefused { bounds, reason: ClaimRefusal::Taken };
         assert_eq!(NodeToClient::decode(&refused.encode()), Ok(refused));
-        let bubbles = NodeToClient::Bubbles {
-            updates: vec![Bubble { host: other, owner: root.id(), bounds, max_visitors: 24 }],
+        let blocks = NodeToClient::Blocks {
+            updates: vec![Block { host: other, owner: root.id(), bounds, max_visitors: 24 }],
             gone: vec![other],
         };
-        assert_eq!(NodeToClient::decode(&bubbles.encode()), Ok(bubbles));
+        assert_eq!(NodeToClient::decode(&blocks.encode()), Ok(blocks));
 
         for message in [ClientToNode::Visit { host: other }, ClientToNode::Leave { host: other }] {
             assert_eq!(ClientToNode::decode(&message.encode()), Ok(message));
@@ -1026,8 +1026,8 @@ mod tests {
         }
     }
 
-    fn bounds(min: [i32; 2], size: [u16; 2]) -> BubbleBounds {
-        BubbleBounds { min, size, height: 8 }
+    fn bounds(min: [i32; 2], size: [u16; 2]) -> BlockBounds {
+        BlockBounds { min, size, height: 8 }
     }
 
     #[test]
@@ -1050,24 +1050,24 @@ mod tests {
         assert_eq!(bounds([-3, 10], [1, 1]).check(), Ok(Cell { x: -1, z: 0 }));
         assert_eq!(bounds([-2, 10], [1, 1]).check(), Err(BoundsError::OutsideCell));
         assert_eq!(bounds([10, 10], [0, 5]).check(), Err(BoundsError::Empty));
-        assert_eq!(BubbleBounds { min: [10, 10], size: [5, 5], height: 0 }.check(), Err(BoundsError::Empty));
-        assert_eq!(BubbleBounds { min: [10, 10], size: [5, 5], height: 65 }.check(), Err(BoundsError::TooTall));
+        assert_eq!(BlockBounds { min: [10, 10], size: [5, 5], height: 0 }.check(), Err(BoundsError::Empty));
+        assert_eq!(BlockBounds { min: [10, 10], size: [5, 5], height: 65 }.check(), Err(BoundsError::TooTall));
         assert_eq!(bounds([i32::MAX, i32::MIN], [u16::MAX, u16::MAX]).check(), Err(BoundsError::OutsideCell));
     }
 
     #[test]
-    fn the_largest_bubble_is_a_cell_less_its_margins_and_one_metre_more_does_not_fit() {
-        assert_eq!(BUBBLE_MAX_SIDE_M, 60);
-        let largest = BubbleBounds {
-            min: [BUBBLE_MARGIN_M, BUBBLE_MARGIN_M],
-            size: [BUBBLE_MAX_SIDE_M, BUBBLE_MAX_SIDE_M],
-            height: BUBBLE_MAX_HEIGHT_M,
+    fn the_largest_block_is_a_cell_less_its_margins_and_one_metre_more_does_not_fit() {
+        assert_eq!(BLOCK_MAX_SIDE_M, 60);
+        let largest = BlockBounds {
+            min: [BLOCK_MARGIN_M, BLOCK_MARGIN_M],
+            size: [BLOCK_MAX_SIDE_M, BLOCK_MAX_SIDE_M],
+            height: BLOCK_MAX_HEIGHT_M,
         };
         assert_eq!(largest.check(), Ok(Cell { x: 0, z: 0 }));
         for min in [[0, 2], [1, 2], [2, 2], [3, 2], [2, 1], [2, 3]] {
-            let wider = BubbleBounds { min, size: [BUBBLE_MAX_SIDE_M + 1, BUBBLE_MAX_SIDE_M], height: 1 };
+            let wider = BlockBounds { min, size: [BLOCK_MAX_SIDE_M + 1, BLOCK_MAX_SIDE_M], height: 1 };
             assert_eq!(wider.check(), Err(BoundsError::OutsideCell), "{min:?}");
-            let deeper = BubbleBounds { min, size: [BUBBLE_MAX_SIDE_M, BUBBLE_MAX_SIDE_M + 1], height: 1 };
+            let deeper = BlockBounds { min, size: [BLOCK_MAX_SIDE_M, BLOCK_MAX_SIDE_M + 1], height: 1 };
             assert_eq!(deeper.check(), Err(BoundsError::OutsideCell), "{min:?}");
         }
     }
@@ -1081,7 +1081,7 @@ mod tests {
     }
 
     #[test]
-    fn bubbles_are_clear_when_the_gap_lies_between_them_on_either_axis() {
+    fn blocks_are_clear_when_the_gap_lies_between_them_on_either_axis() {
         let a = bounds([10, 10], [10, 10]);
         assert!(a.clear_of(&bounds([24, 10], [5, 5])));
         assert!(!a.clear_of(&bounds([23, 10], [5, 5])));
@@ -1096,7 +1096,7 @@ mod tests {
     }
 
     #[test]
-    fn valid_bubbles_in_different_cells_are_always_clear() {
+    fn valid_blocks_in_different_cells_are_always_clear() {
         let edge = bounds([52, 2], [10, 60]);
         let across = bounds([66, 2], [10, 60]);
         assert!(edge.check().is_ok() && across.check().is_ok());

@@ -6,7 +6,7 @@
 //! sentence be rewritten.
 
 use mv_client_core::{VisitStatus, VisitView};
-use mv_proto::BubbleBounds;
+use mv_proto::BlockBounds;
 use mv_sim::{Action, Churn, ClientId, ClientSpec, Movement, OfferOnOpenLink, Rng, Sim, SimConfig, What};
 
 /// When `client` was told that `peer` joined, at or after `from_ms`.
@@ -93,9 +93,9 @@ fn with_two_nodes_a_restarted_device_is_rejoined_only_when_its_peer_gives_the_ol
     }
 }
 
-/// The weakness above reaches visits. A guest that stands by a host in the host's bubble is
+/// The weakness above reaches visits. A guest that stands by a host in the host's block is
 /// listed to the host by both nodes, through interest, so when either device restarts the other
-/// keeps the dead link. The node that arbitrates the bubble meanwhile ends the visit with the old
+/// keeps the dead link. The node that arbitrates the block meanwhile ends the visit with the old
 /// session and admits the guest again: at once if the guest restarted, and when the guest's
 /// client asks again five seconds later if the host did. From then on host and guest agree that
 /// the guest is a visitor, and they are not joined to each other until the old link is given up,
@@ -106,11 +106,11 @@ fn with_two_nodes_a_restarted_device_is_rejoined_only_when_its_peer_gives_the_ol
 /// Nothing else about the visit goes wrong: host and guest agree on it throughout, and every
 /// event has its counterpart. The only other count is the one of the test above, for the same
 /// pair as two peers that are near and not joined. The cure is the same too. A visitor whose
-/// host's avatar is far away is not affected, because only the node that arbitrates the bubble
+/// host's avatar is far away is not affected, because only the node that arbitrates the block
 /// lists the two to each other (see `visits.rs`).
 #[test]
 fn with_two_nodes_a_visit_across_a_restart_is_linked_again_only_when_the_old_link_is_given_up() {
-    let plot = BubbleBounds { min: [10, 10], size: [20, 20], height: 8 };
+    let plot = BlockBounds { min: [10, 10], size: [20, 20], height: 8 };
     for restart_host in [true, false] {
         for on_open in [OfferOnOpenLink::Close, OfferOnOpenLink::Ignore] {
             let mut config = SimConfig::default();
@@ -142,7 +142,7 @@ fn with_two_nodes_a_visit_across_a_restart_is_linked_again_only_when_the_old_lin
                 sim.run_until(16_000);
             } else {
                 // The guest's new client has asked nobody yet, so it asks as soon as it is shown
-                // the bubble.
+                // the block.
                 sim.run_until(11_000);
             }
             // Admitted again, and not linked.

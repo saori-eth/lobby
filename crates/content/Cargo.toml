@@ -1,6 +1,6 @@
 [package]
 name = "mv-content"
-description = "The content of bubbles as a state machine with no I/O: a host's serving side and a visitor's fetching side."
+description = "The content of blocks as a state machine with no I/O: a host's serving side and a visitor's fetching side."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

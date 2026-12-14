@@ -4,7 +4,7 @@
 //! `mv-client-core` and the content state machine of `mv-content`, WebSocket connections to nodes
 //! (`mv-ws`), WebRTC links to peers (`mv-rtc`) and a made-up avatar that stands or walks. All
 //! protocol behaviour is in the two state machines; this crate only carries bytes to and from
-//! them and between them, tells them the time, moves the avatar, and reads a hosting bot's bubble
+//! them and between them, tells them the time, moves the avatar, and reads a hosting bot's block
 //! folder.
 //!
 //! * [`Bot::spawn`] starts one bot on a task of its own and returns a [`BotHandle`] to watch it,
@@ -12,7 +12,7 @@
 //! * [`Swarm::spawn`] starts many in one process and adds their counters up.
 //! * [`bot_identity`] says which identity and device key a bot has: both follow from a seed and
 //!   the bot's index, so runs can be repeated.
-//! * [`folder`] says what a bubble folder is, and reads one into the manifest and blobs a host
+//! * [`folder`] says what a block folder is, and reads one into the manifest and blobs a host
 //!   serves, or into a list of what is wrong with it.
 //! * [`validate`] builds and places every entity of a folder as a visitor would, with no
 //!   browser, and is the command `mv-bot validate`.
@@ -29,35 +29,35 @@
 //!   another connection of the same device replaced this one: the bot leaves that node alone,
 //!   because taking the session back would start a tug of war between two copies of one bot.
 //!   The nodes a bot is given are taken to be the world's whole list. That list decides which node
-//!   the bot claims a bubble at and whose word about a bubble it takes, so a bot must be given
+//!   the bot claims a block at and whose word about a block it takes, so a bot must be given
 //!   every node of its world (see [`BotConfig::nodes`]).
 //! * **Links.** One UDP socket for all links. `mv-rtc` and `mv-client-core` expect slightly
 //!   different things of each other; the private `links` module sits between them and its docs
 //!   list every difference.
 //! * **Time.** Unix milliseconds from the wall clock at start plus the time elapsed since, so the
 //!   client never sees time go backwards.
-//! * **Hosting.** A bot given a [`HostPlan`] claims a bubble around where it stands, and if the
+//! * **Hosting.** A bot given a [`HostPlan`] claims a block around where it stands, and if the
 //!   plan says so packs it up after a while and places it again where it has walked to.
-//! * **Visiting.** The client asks to visit the bubbles the avatar comes near, and leaves them
+//! * **Visiting.** The client asks to visit the blocks the avatar comes near, and leaves them
 //!   again, by itself. It also waits by itself before it asks a host again, so a bot can stand
-//!   near a bubble it is not visiting. The bot only counts how that goes, and shows which bubbles
+//!   near a block it is not visiting. The bot only counts how that goes, and shows which blocks
 //!   it visits, asks for or waits to ask for ([`BotHandle::visits`]) and who visits its own
 //!   ([`BotHandle::visitors`]).
-//! * **Content.** What is in bubbles is the business of `mv-content`, a second state machine that
+//! * **Content.** What is in blocks is the business of `mv-content`, a second state machine that
 //!   the bot runs beside the client: it is told of the client's events, and what it asks for is
 //!   carried out (a `Scene` goes through the client, the messages of a link's `blob` channel go
 //!   to and from `mv-rtc`, and a peer that breaks the rules of that channel has its link closed
 //!   through the client). The bot tells it how much a link's `blob` channel has queued after it
 //!   writes to the link and when `mv-rtc` says the queue has run low, which is all the pacing
-//!   there is. As a visitor the bot fetches the scene of every bubble it visits and keeps it in
+//!   there is. As a visitor the bot fetches the scene of every block it visits and keeps it in
 //!   memory; nothing is drawn. [`BotHandle::scenes`] shows how far each has got.
-//! * **A bubble folder.** A hosting bot given one ([`BotConfig::bubble_dir`]) serves what the
+//! * **A block folder.** A hosting bot given one ([`BotConfig::block_dir`]) serves what the
 //!   folder declares: a scene file and the files it names, as the [`folder`] module describes.
 //!   It looks at the folder once a second and reads it again when one of those files has
 //!   changed. Looking and reading wait for the file system, so they run on a thread for blocking
 //!   work and the bot's own task goes on meanwhile; one look runs at a time. A folder that loads
 //!   is then checked as `mv-bot validate` checks it ([`validate`]): every entity is built and
-//!   placed as a visitor would. A folder that passes becomes the bubble's scene and every visitor
+//!   placed as a visitor would. A folder that passes becomes the block's scene and every visitor
 //!   is pointed at it. One that does not load or does not pass leaves the last good scene in
 //!   force, and what is wrong with it is written to standard error, once for each state of the
 //!   folder, and shown by [`BotHandle::folder_errors`].

@@ -1,4 +1,4 @@
-//! Visits in the simulator: clients that walk into and out of bubbles among caps, churn and dying
+//! Visits in the simulator: clients that walk into and out of blocks among caps, churn and dying
 //! nodes, checked against what only the simulator knows. The rules themselves are tested where
 //! they are written (`mv-node-core`, `mv-client-core`); these scenarios are about node, host and
 //! visitor keeping in step over a network.
@@ -6,19 +6,19 @@
 use std::collections::BTreeMap;
 
 use mv_client_core::VisitStatus;
-use mv_proto::{BubbleBounds, Cell, VisitRefusal};
+use mv_proto::{BlockBounds, Cell, VisitRefusal};
 use mv_sim::{Action, Churn, ClientId, ClientSpec, Movement, Report, Rng, Sim, SimConfig, What};
 
-fn bounds(min: [i32; 2], size: [u16; 2]) -> BubbleBounds {
-    BubbleBounds { min, size, height: 8 }
+fn bounds(min: [i32; 2], size: [u16; 2]) -> BlockBounds {
+    BlockBounds { min, size, height: 8 }
 }
 
-/// Far from every bubble in these scenarios, and from everybody else: where a host's avatar
-/// stands when it should not be near its own bubble.
+/// Far from every block in these scenarios, and from everybody else: where a host's avatar
+/// stands when it should not be near its own block.
 const AWAY: [f32; 3] = [-900.0, 0.0, -900.0];
 
 /// The middle of a box, on the ground.
-fn middle(bounds: BubbleBounds) -> [f32; 3] {
+fn middle(bounds: BlockBounds) -> [f32; 3] {
     let along = |axis: usize| bounds.min[axis] as f32 + f32::from(bounds.size[axis]) / 2.0;
     [along(0), 0.0, along(1)]
 }
@@ -41,7 +41,7 @@ fn assert_clean(report: &Report) {
     assert_eq!(bad, 0, "the run had anomalies:\n{report}");
 }
 
-/// Fails if the run broke any rule about bubbles or visits. For runs in which devices vanish or
+/// Fails if the run broke any rule about blocks or visits. For runs in which devices vanish or
 /// a node dies: sessions then expire and links wait out their timeouts, which the other checks
 /// count against the run (see `findings.rs`).
 ///
@@ -49,12 +49,12 @@ fn assert_clean(report: &Report) {
 /// host and its visitor to each other, a restart of either leaves the two unlinked long after
 /// the visitor is admitted again, and `visits_unlinked` counts it. That is pinned as a weakness
 /// in `findings.rs`. No scenario here has it: where there are several nodes every host's avatar
-/// is far from its visitors, so only the node that arbitrates the bubble lists the pair.
+/// is far from its visitors, so only the node that arbitrates the block lists the pair.
 fn assert_visits_clean(report: &Report) {
     let truth = &report.truth;
-    let broken = truth.bubble_overlaps
-        + truth.bubbles_unseen
-        + truth.bubble_ghosts
+    let broken = truth.block_overlaps
+        + truth.blocks_unseen
+        + truth.block_ghosts
         + truth.visitors_over_cap
         + truth.visitor_mismatches
         + truth.visits_missing
@@ -65,7 +65,7 @@ fn assert_visits_clean(report: &Report) {
     assert_eq!(report.anomalies.protocol_errors + report.anomalies.decode_errors, 0, "{report}");
 }
 
-/// Whether `visitor`'s own client says it is a visitor of `host`'s bubble.
+/// Whether `visitor`'s own client says it is a visitor of `host`'s block.
 fn is_visiting(sim: &Sim, visitor: ClientId, host: ClientId) -> bool {
     status(sim, visitor, host) == Some(VisitStatus::Visiting)
 }
@@ -75,7 +75,7 @@ fn status(sim: &Sim, visitor: ClientId, host: ClientId) -> Option<VisitStatus> {
     sim.client(visitor).visits().into_iter().find(|visit| visit.host == key).map(|visit| visit.status)
 }
 
-/// How many of `clients` say they are visitors of `host`'s bubble.
+/// How many of `clients` say they are visitors of `host`'s block.
 fn visiting_count(sim: &Sim, clients: &[ClientId], host: ClientId) -> usize {
     clients.iter().filter(|client| is_visiting(sim, **client, host)).count()
 }
@@ -100,12 +100,12 @@ fn a_visitor_is_linked_to_the_host_wherever_the_hosts_avatar_is_and_only_while_i
     let mut sim = Sim::new(SimConfig { seed: 31, ..SimConfig::default() });
     sim.add_node();
     let plot = bounds([200, 200], [20, 20]);
-    // The host's avatar is more than a kilometre from its bubble: interest never introduces it
-    // to anybody who is at the bubble.
+    // The host's avatar is more than a kilometre from its block: interest never introduces it
+    // to anybody who is at the block.
     let host = sim.add_client(ClientSpec::at(AWAY).hosting(plot));
     let visitor = sim.add_client(ClientSpec::at([210.0, 0.0, 100.0]));
     sim.run_until(5_000);
-    assert_eq!(sim.client(visitor).bubbles().len(), 1, "in view of the bubble, 100 m away");
+    assert_eq!(sim.client(visitor).blocks().len(), 1, "in view of the block, 100 m away");
     assert_eq!(sim.client(visitor).visits(), []);
     assert!(!sim.client(visitor).is_joined_to(host));
 
@@ -139,12 +139,12 @@ fn a_visitor_is_linked_to_the_host_wherever_the_hosts_avatar_is_and_only_while_i
 }
 
 #[test]
-fn a_full_bubble_turns_visitors_away_until_one_leaves_or_its_session_runs_out() {
+fn a_full_block_turns_visitors_away_until_one_leaves_or_its_session_runs_out() {
     let mut sim = Sim::new(SimConfig { seed: 32, ..SimConfig::default() });
     sim.add_node();
     let plot = bounds([10, 10], [20, 20]);
     let host = sim.add_client(ClientSpec::at(AWAY).hosting(plot).max_visitors(3));
-    // Six clients come to stand in the bubble, a second apart.
+    // Six clients come to stand in the block, a second apart.
     let guests: Vec<ClientId> = (0..6)
         .map(|n| {
             let at = [12.0 + 3.0 * n as f32, 0.0, 20.0];
@@ -181,10 +181,10 @@ fn a_full_bubble_turns_visitors_away_until_one_leaves_or_its_session_runs_out() 
 }
 
 #[test]
-fn a_crowd_walking_among_small_bubbles_visits_what_it_is_near_and_never_overfills_one() {
+fn a_crowd_walking_among_small_blocks_visits_what_it_is_near_and_never_overfills_one() {
     let mut sim = Sim::new(SimConfig { seed: 33, ..SimConfig::default() });
     sim.add_node();
-    // Five bubbles in a square the crowd walks across, each serving two or three visitors, so
+    // Five blocks in a square the crowd walks across, each serving two or three visitors, so
     // that some are full much of the time. Two are neighbours with only the gap between them:
     // a walker between them is near both.
     let plots = [
@@ -198,7 +198,7 @@ fn a_crowd_walking_among_small_bubbles_visits_what_it_is_near_and_never_overfill
         .iter()
         .enumerate()
         .map(|(n, (plot, cap))| {
-            // Two hosts stand in their own bubbles, the others are away.
+            // Two hosts stand in their own blocks, the others are away.
             let at = if n < 2 { middle(*plot) } else { [AWAY[0] - 200.0 * n as f32, 0.0, AWAY[2]] };
             sim.add_client(ClientSpec::at(at).hosting(*plot).max_visitors(*cap))
         })
@@ -218,7 +218,7 @@ fn a_crowd_walking_among_small_bubbles_visits_what_it_is_near_and_never_overfill
     let started: u64 = walkers.iter().map(|walker| sim.client(*walker).counters().visits_started).sum();
     let refused: u64 = walkers.iter().map(|walker| sim.client(*walker).counters().visits_refused).sum();
     assert!(started > 60 && refused > 20, "started {started}, refused {refused}:\n{report}");
-    // By the end every bubble has had visitors, and no host lists more than it serves.
+    // By the end every block has had visitors, and no host lists more than it serves.
     for (host, (_, cap)) in hosts.iter().zip(plots) {
         let cap: u16 = cap;
         let joined = visit_log(&sim, *host).iter().filter(|what| matches!(what, What::VisitorJoined(_))).count();
@@ -227,10 +227,10 @@ fn a_crowd_walking_among_small_bubbles_visits_what_it_is_near_and_never_overfill
     }
 }
 
-/// One walk through the gap between two neighbouring bubbles, at three metres a second. The
+/// One walk through the gap between two neighbouring blocks, at three metres a second. The
 /// walker is near both for about eight seconds: less than the settling time plus the time a
 /// client waits before it asks again.
-fn a_walk_between_two_bubbles(walker: impl Fn(ClientSpec) -> ClientSpec) -> (Sim, ClientId, [ClientId; 2]) {
+fn a_walk_between_two_blocks(walker: impl Fn(ClientSpec) -> ClientSpec) -> (Sim, ClientId, [ClientId; 2]) {
     let mut sim = Sim::new(SimConfig { seed: 37, ..SimConfig::default() });
     sim.add_node();
     let plots = [bounds([4, 4], [14, 14]), bounds([22, 4], [14, 14])];
@@ -241,10 +241,10 @@ fn a_walk_between_two_bubbles(walker: impl Fn(ClientSpec) -> ClientSpec) -> (Sim
 }
 
 #[test]
-fn a_walker_between_two_bubbles_visits_both_and_one_that_never_asks_is_caught_on_that_one_pass() {
+fn a_walker_between_two_blocks_visits_both_and_one_that_never_asks_is_caught_on_that_one_pass() {
     // Half way through the gap the walker is a visitor of both at once, and it is out again
     // before it turns round.
-    let (mut sim, walker, hosts) = a_walk_between_two_bubbles(|spec| spec);
+    let (mut sim, walker, hosts) = a_walk_between_two_blocks(|spec| spec);
     sim.run_until(10_000);
     assert!(hosts.iter().all(|host| is_visiting(&sim, walker, *host)));
     sim.run_until(22_000);
@@ -252,10 +252,10 @@ fn a_walker_between_two_bubbles_visits_both_and_one_that_never_asks_is_caught_on
     assert_eq!(sim.client(walker).counters().visits_started, 2);
     assert_clean(&sim.report());
 
-    // The same walk by a client that never asks. A client that is near a bubble with room has
+    // The same walk by a client that never asks. A client that is near a block with room has
     // no cause to wait, so the truth gives it the settling time and no more, and counts each
-    // bubble it passed. Nothing else is wrong with the run.
-    let (mut sim, walker, _) = a_walk_between_two_bubbles(ClientSpec::never_visiting);
+    // block it passed. Nothing else is wrong with the run.
+    let (mut sim, walker, _) = a_walk_between_two_blocks(ClientSpec::never_visiting);
     sim.run_until(22_000);
     assert_eq!(sim.client(walker).counters().visits_started, 0);
     let report = sim.report();
@@ -277,7 +277,7 @@ fn a_host_that_flaps_its_claim_makes_its_visitors_ask_and_link_again_no_more_tha
     assert_eq!(visiting_count(&sim, &guests, host), 3);
 
     // For twenty seconds the host gives its claim up and takes it again in one breath, every two
-    // seconds. The node ends every visit each time, and the bubble is back before anybody is told
+    // seconds. The node ends every visit each time, and the block is back before anybody is told
     // it was gone.
     for flap in 0..10 {
         sim.schedule(5_000 + 2_000 * flap, Action::Release(host));
@@ -350,16 +350,16 @@ fn a_guest_that_steps_out_of_reach_and_back_asks_again_only_five_seconds_after_i
 }
 
 #[test]
-fn a_client_swaying_among_more_bubbles_than_it_may_visit_keeps_the_visits_it_has() {
+fn a_client_swaying_among_more_blocks_than_it_may_visit_keeps_the_visits_it_has() {
     let config = SimConfig { seed: 39, ..SimConfig::default() };
     let max_visits = config.client.max_visits;
     let mut sim = Sim::new(config);
     sim.add_node();
-    // Six small bubbles in two rows of three. Between the rows, by the middle pair, the client is
+    // Six small blocks in two rows of three. Between the rows, by the middle pair, the client is
     // two metres from two of them and a little over six from the other four: six within reach,
     // of which it may visit four, and which two of the far four are nearer changes with every
     // step it sways.
-    let plots: Vec<BubbleBounds> = (0..6).map(|n| bounds([20 + 8 * (n % 3), 20 + 8 * (n / 3)], [4, 4])).collect();
+    let plots: Vec<BlockBounds> = (0..6).map(|n| bounds([20 + 8 * (n % 3), 20 + 8 * (n / 3)], [4, 4])).collect();
     let hosts: Vec<ClientId> = plots
         .iter()
         .enumerate()
@@ -381,13 +381,13 @@ fn a_client_swaying_among_more_bubbles_than_it_may_visit_keeps_the_visits_it_has
 }
 
 #[test]
-fn a_bubble_whose_host_vanished_keeps_its_place_among_a_clients_visits_until_the_node_lists_it_gone() {
+fn a_block_whose_host_vanished_keeps_its_place_among_a_clients_visits_until_the_node_lists_it_gone() {
     let config = SimConfig { seed: 41, ..SimConfig::default() };
     let max_visits = config.client.max_visits;
     let session_ttl = u64::from(config.node.session.session_ttl_ms);
     let mut sim = Sim::new(config);
     sim.add_node();
-    // Five small bubbles around one spot, all nearer than the distance at which a client asks:
+    // Five small blocks around one spot, all nearer than the distance at which a client asks:
     // one more than a client visits. From the spot they are 1.9, 2.1, 5.2, 5.2 and 5.5 m away,
     // in this order.
     let plots = [[26, 20], [26, 26], [20, 20], [20, 26], [32, 20]].map(|min| bounds(min, [2, 2]));
@@ -397,7 +397,7 @@ fn a_bubble_whose_host_vanished_keeps_its_place_among_a_clients_visits_until_the
         .enumerate()
         .map(|(n, plot)| sim.add_client(ClientSpec::at([AWAY[0] - 200.0 * n as f32, 0.0, AWAY[2]]).hosting(*plot)))
         .collect();
-    // Two clients come to stand on the spot once all five bubbles are there, so that they are
+    // Two clients come to stand on the spot once all five blocks are there, so that they are
     // shown all five at once. One visits what it may: the nearest four. The other never asks (the
     // planted fault), to show what the truth holds a client to here and when.
     let guest = sim.add_client(ClientSpec::at(spot).joining_at(3_000));
@@ -407,28 +407,28 @@ fn a_bubble_whose_host_vanished_keeps_its_place_among_a_clients_visits_until_the
     assert_eq!(status(&sim, guest, hosts[4]), None);
 
     // The host of the nearest loses power. The node keeps its claim until its session runs out,
-    // so the bubble is still listed and the guest keeps its visit to it: four visits, of which
-    // three are to bubbles that are there. With more bubbles in reach than a client visits, live
+    // so the block is still listed and the guest keeps its visit to it: four visits, of which
+    // three are to blocks that are there. With more blocks in reach than a client visits, live
     // or still shown, the truth holds neither client to any of them.
     sim.schedule(10_000, Action::Vanish(hosts[0]));
     sim.run_until(10_000 + session_ttl - 2_200);
     for client in [guest, idler] {
-        assert_eq!(sim.client(client).bubbles().len(), plots.len(), "the dead host's bubble is still listed");
+        assert_eq!(sim.client(client).blocks().len(), plots.len(), "the dead host's block is still listed");
     }
     assert!(is_visiting(&sim, guest, hosts[0]));
     assert_eq!(status(&sim, guest, hosts[4]), None);
     assert_eq!(sim.report().violations(), 0, "{}", sim.report());
 
-    // The session runs out and the node lists the bubble gone. That ends the visit, and the
-    // guest takes the bubble it had no place for.
+    // The session runs out and the node lists the block gone. That ends the visit, and the
+    // guest takes the block it had no place for.
     sim.run_until(10_000 + session_ttl + 1_000);
     for client in [guest, idler] {
-        assert_eq!(sim.client(client).bubbles().len(), plots.len() - 1);
+        assert_eq!(sim.client(client).blocks().len(), plots.len() - 1);
     }
     assert!(hosts[1..].iter().all(|host| is_visiting(&sim, guest, *host)));
     assert_eq!(visit_log(&sim, guest)[max_visits..], [What::VisitOver(hosts[0]), What::VisitStarted(hosts[4])]);
 
-    // Four bubbles are left in reach, which is what a client visits, so from here the truth
+    // Four blocks are left in reach, which is what a client visits, so from here the truth
     // holds a client to all four: it counts each against the one that never asked, and nothing
     // against the other.
     sim.run_until(30_000);
@@ -450,7 +450,7 @@ fn hosts_and_visitors_that_come_and_go_never_disagree_for_long_on_who_visits() {
     let mut sim = Sim::new(config);
     let node = sim.add_node();
     let plots = [bounds([6, 6], [20, 20]), bounds([34, 6], [20, 20]), bounds([6, 34], [20, 20])];
-    // The hosts' avatars are far from their bubbles and from each other, so interest introduces
+    // The hosts' avatars are far from their blocks and from each other, so interest introduces
     // no host to anybody: every link between a host and a visitor is there for the visit alone,
     // and comes and goes with it.
     let hosts: Vec<ClientId> = plots
@@ -492,11 +492,11 @@ fn hosts_and_visitors_that_come_and_go_never_disagree_for_long_on_who_visits() {
     sim.run_until(285_000);
     assert!(sim.client_ids().all(|client| sim.client(client).is_online()));
     let stats = sim.node_stats(node).unwrap();
-    assert_eq!(stats.bubbles, hosts.len());
+    assert_eq!(stats.blocks, hosts.len());
     assert!(hosts.iter().all(|host| sim.client(*host).hosting().is_some_and(|hosting| hosting.live)));
     let visiting: usize = hosts.iter().map(|host| visiting_count(&sim, &walkers, *host)).sum();
     let listed: usize = hosts.iter().map(|host| sim.client(*host).visitors().len()).sum();
-    assert!(visiting > 0, "nobody came to rest near a bubble");
+    assert!(visiting > 0, "nobody came to rest near a block");
     assert_eq!((stats.visits, listed), (visiting, visiting), "{}", sim.report());
     assert_visits_clean(&sim.report());
 }
@@ -518,13 +518,13 @@ fn absences(sim: &Sim) -> Vec<u64> {
 }
 
 #[test]
-fn with_three_nodes_visits_end_with_the_node_that_arbitrates_the_bubble_and_start_again_with_it() {
+fn with_three_nodes_visits_end_with_the_node_that_arbitrates_the_block_and_start_again_with_it() {
     let mut sim = Sim::new(SimConfig { seed: 35, ..SimConfig::default() });
     let nodes = [sim.add_node(), sim.add_node(), sim.add_node()];
-    // One bubble in each of nine cells, its host away and one guest standing in it. Interest
+    // One block in each of nine cells, its host away and one guest standing in it. Interest
     // introduces guests to each other (neighbours stand 64 m apart) and no host to anybody, so
     // each link between a host and its guest is there for the visit alone, and only the node that
-    // arbitrates the bubble lists the two to each other.
+    // arbitrates the block lists the two to each other.
     let cells: Vec<Cell> = (0..3).flat_map(|x| (0..3).map(move |z| Cell { x, z })).collect();
     let pairs: Vec<(ClientId, ClientId, Cell)> = cells
         .iter()
@@ -546,7 +546,7 @@ fn with_three_nodes_visits_end_with_the_node_that_arbitrates_the_bubble_and_star
     assert_eq!(sim.node_stats(dying).unwrap().visits, share, "each node admits the visitors of its own cells");
     assert_clean(&sim.report());
 
-    // The node dies. Visits to its bubbles are over, hosts and guests unlinked; the rest go on.
+    // The node dies. Visits to its blocks are over, hosts and guests unlinked; the rest go on.
     sim.schedule(10_000, Action::KillNode(dying));
     sim.run_until(25_000);
     for (host, guest, cell) in &pairs {
@@ -576,7 +576,7 @@ fn with_three_nodes_visits_end_with_the_node_that_arbitrates_the_bubble_and_star
 }
 
 #[test]
-fn a_visit_follows_what_the_host_does_with_its_bubble() {
+fn a_visit_follows_what_the_host_does_with_its_block() {
     let mut sim = Sim::new(SimConfig { seed: 36, ..SimConfig::default() });
     sim.add_node();
     let (here, there) = (bounds([10, 10], [20, 20]), bounds([74, 10], [20, 20]));
@@ -585,13 +585,13 @@ fn a_visit_follows_what_the_host_does_with_its_bubble() {
     sim.run_until(5_000);
     assert!(is_visiting(&sim, stayer, host) && !is_visiting(&sim, mover, host));
 
-    // The host grows its bubble: the visit carries over without a word.
+    // The host grows its block: the visit carries over without a word.
     let grown = bounds([10, 10], [30, 30]);
     sim.schedule(5_000, Action::Claim(host, grown));
     sim.run_until(8_000);
     assert_eq!(visit_log(&sim, stayer), [What::VisitStarted(host)]);
 
-    // It moves the bubble a cell away: whoever stands at the old place is far from it now and
+    // It moves the block a cell away: whoever stands at the old place is far from it now and
     // leaves, and whoever stands at the new place comes in.
     sim.schedule(8_000, Action::Claim(host, there));
     sim.run_until(12_000);

@@ -1,0 +1,448 @@
+// One program behind the wall, looked at by itself: a page with no node, no network and no world but
+// a dark ground, one box, and the program of ?program run through the sandbox exactly as the world's
+// page will run a stranger's (./runtime/program). It is how a program is looked at while it is written,
+// and what scripts/look.mjs takes its pictures through. A development page: it reads the program's
+// files from the repository through the dev server, and is not part of a production build.
+//
+//   runtime-check.html?program=street     the folder under dev/blocks: main.js and the other .js files
+//                                         beside it (but exterior.js, which is the block's outside, and
+//                                         program.js, which is stage 1's trusted program)
+//   runtime-check.html?test=flood         or a test's program: the folder under tests/runtime/programs
+//   &size=19,22,24                        the block's box along x, y, z in metres
+//   &view=hero                            stands at one of the program's views (the table below)
+//   &eye=x,y,z,yaw,pitch                  or anywhere: metres in the box's frame, degrees (yaw to the
+//                                         left of -Z, pitch up), and a sixth number for the field of view
+//   &outside                              starts outside the box, in front of its south wall
+//   &webgl                                draws with WebGL 2
+//
+// THE FRAME is the box's: the origin in the middle of its floor, +Y up, the axes the world's. The box
+// stands at this page's origin, so the page's frame and the interior's are one, and one camera is both
+// the page's and the eye handed to the interior.
+//
+// The page drives the interior as ./interior does, so that what works here works in the world: `create`
+// when the page starts (the visit begins), `resize`, `enter` when the eye is 0.3 m inside a wall,
+// `update` and `render` for each frame inside, `leave` when it is 0.3 m outside, `dispose` when the
+// page goes. Outside, the page draws its own ground and the box's edges. On leaving it checks that the
+// renderer came back as it was, as ./interior does, and warns if not.
+//
+// Drag to look, W A S D or the arrows to walk (Shift is faster), R and F up and down. For a test,
+// `window.check` holds the state, every line the interior reported, the views, and calls to place the
+// eye, step in and out, give a starting program up, and read how long frames take, how long one
+// picture takes until the GPU has done it, and what the gate counts for the program.
+
+import { Fn, abs, cameraPosition, fract, fwidth, min, oneMinus, positionWorld, smoothstep, vec3, vec4 } from 'three/tsl';
+import * as THREE from 'three/webgpu';
+import type { Interior, InteriorHost, InteriorState } from './interior';
+import { heldFor, sandboxedProgram } from './runtime/program';
+
+/** A program's files as `sandboxedProgram` takes them (ProgramFiles in ./runtime/host). */
+type Files = Parameters<typeof sandboxedProgram>[0];
+type Vec = [number, number, number];
+/** A place to look from: the eye, what it looks at, the vertical field of view in degrees. In the box's frame. */
+type View = [eye: Vec, at: Vec, fov: number];
+
+/** How far past a wall the eye must be before the picture changes, as in ./interior. */
+const STEP = 0.3;
+/** The most device pixels to one CSS pixel while an interior is drawn, as in ./interior. */
+const INSIDE_PIXEL_RATIO = 1.5;
+/** The dark the page clears to, as the screen shows it, as in ./world. */
+const DARK = new THREE.Color().setHex(0x000205, THREE.LinearSRGBColorSpace);
+/** Where a standing visitor's eye is above their feet, in metres. */
+const HEAD = 1.6;
+
+/**
+ * The street's views, in the box's frame. They are the standalone showpiece's cameras
+ * (dev/blocks/street/program.js `views`, whose numbers are in the street's own frame around the middle
+ * of the main street), moved to the frame stage 1 gave the page (its origin at the mouth of the alley),
+ * and turned as the street turns itself in the box (dev/blocks/street/main.js): three quarter turns
+ * to the left, (x, y, z) to (-z, y, x). `entry` is half a metre in from where stage 1 puts a visitor
+ * who walks in through the south wall (the place itself is on the wall, where this page still draws
+ * the outside), looking the way they then face.
+ */
+function streetViews(): Record<string, View> {
+  const place = ([x, y, z]: Vec): Vec => [-(z + 4.5), y, x + 1];
+  const own: Record<string, View> = {
+    hero: [[8.6, 1.62, 2.3], [-3.5, 3.0, -6.5], 58], alley: [[0.4, 1.6, -1.2], [-0.6, 2.6, -12], 60], konbini: [[-5.5, 1.55, -1.4], [-8.5, 1.5, -6], 55],
+    izakaya: [[5.2, 1.5, -1.7], [6.8, 1.7, -5], 55], vending: [[-3.0, 1.5, 1.2], [-4.9, 1.05, 4.2], 50], bicycle: [[-2.2, 1.0, 2.6], [-3.3, 0.6, 4.0], 45],
+    silhouette: [[10.5, 1.6, 3.2], [-2, 11, -6], 70], wide: [[13.5, 5.5, 2.5], [-2, 1.5, -5], 62],
+    entry: [[10.5, 1.62, 2.6], [10.5 - Math.sin(0.98), 1.62, 2.6 - Math.cos(0.98)], 70],
+  };
+  return Object.fromEntries(Object.entries(own).map(([name, [eye, at, fov]]) => [name, [place(eye), place(at), fov]]));
+}
+
+/** The views of the programs this page knows. A program without any is looked at from the middle of its floor, or from ?eye. */
+const VIEWS: Record<string, Record<string, View>> = { street: streetViews() };
+/** The boxes of the programs this page knows, where ?size does not say. */
+const SIZES: Record<string, Vec> = { street: [19, 22, 24] };
+
+/** The text of every JavaScript file under dev/blocks, each read from the dev server when it is asked for. Nothing in a production build. */
+const SOURCES: Record<string, () => Promise<string>> = import.meta.env.DEV
+  ? {
+      ...import.meta.glob<string>('../../../dev/blocks/*/*.js', { query: '?raw', import: 'default' }),
+      ...import.meta.glob<string>('../tests/runtime/programs/*/*.js', { query: '?raw', import: 'default' }),
+    }
+  : {};
+
+/** Reads a program's files as bytes: main.js and every other .js file of its folder that belongs to the program. */
+async function readProgram(name: string, test: boolean): Promise<Files> {
+  const folder = test ? `../tests/runtime/programs/${name}/` : `../../../dev/blocks/${name}/`;
+  const paths = Object.keys(SOURCES).filter((path) => path.startsWith(folder) && !['exterior.js', 'program.js'].includes(path.slice(folder.length)));
+  if (!paths.includes(`${folder}main.js`)) throw new Error(`${folder.replace(/^(\.\.\/)+/, '')}main.js is not there`);
+  const files = await Promise.all(paths.map(async (path): Promise<[string, Uint8Array]> => [path.slice(folder.length), new TextEncoder().encode(await SOURCES[path]())]));
+  return { main: 'main.js', files };
+}
+
+/** `count` numbers from a parameter like "19,22,24", or undefined if it is not that. */
+function numbers(text: string | null, least: number, most = least): number[] | undefined {
+  const parts = (text ?? '').split(',').map(Number);
+  return text !== null && parts.length >= least && parts.length <= most && parts.every(Number.isFinite) ? parts : undefined;
+}
+
+/** A flat dark plane with a faint line every metre and a stronger one every eight, as the world's ground has them. */
+function createGround(): THREE.Mesh {
+  const material = new THREE.NodeMaterial();
+  material.fog = false;
+  const line = (spacing: number, width: number) => {
+    const q = positionWorld.xz.div(spacing);
+    const d = abs(fract(q.sub(0.5)).sub(0.5)).div(fwidth(q));
+    return oneMinus(min(min(d.x, d.y).div(width), 1));
+  };
+  material.fragmentNode = Fn(() => {
+    const far = oneMinus(smoothstep(40, 160, positionWorld.sub(cameraPosition).length()));
+    return vec4(vec3(0, 0.85, 1).mul(line(1, 1).mul(0.22).max(line(8, 1.2).mul(0.55))).mul(far).add(vec3(0, 0.012, 0.02)), 1);
+  })();
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), material);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
+/** What an interior may change on the renderer between `enter` and `leave`, read so that it can be compared after. */
+function rendererState(renderer: THREE.WebGPURenderer): Record<string, unknown> {
+  const clear = renderer.getClearColor(new THREE.Color());
+  return {
+    toneMapping: renderer.toneMapping, toneMappingExposure: renderer.toneMappingExposure, outputColorSpace: renderer.outputColorSpace,
+    'shadowMap.enabled': renderer.shadowMap.enabled, 'shadowMap.type': renderer.shadowMap.type, 'the render target': renderer.getRenderTarget(),
+    'the clear colour': `${clear.getHexString()} ${renderer.getClearAlpha()}`,
+  };
+}
+
+async function main(): Promise<void> {
+  const query = new URLSearchParams(location.search);
+  const test = query.get('test');
+  const name = test ?? query.get('program') ?? 'street';
+  const size = (numbers(query.get('size'), 3) ?? (test === null ? SIZES[name] : undefined) ?? [16, 16, 16]) as Vec;
+  const views = (test === null ? VIEWS[name] : undefined) ?? {};
+  const said = document.getElementById('say')!;
+
+  // The renderer as the world makes it (./world): it converts no colours, maps no tones, has no shadow maps.
+  const { gpu } = navigator as { gpu?: { requestAdapter(): Promise<object | null> } };
+  const renderer = new THREE.WebGPURenderer({
+    antialias: true,
+    alpha: false,
+    powerPreference: 'high-performance',
+    forceWebGL: query.has('webgl') || gpu === undefined || (await gpu.requestAdapter()) === null,
+  });
+  renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setClearColor(DARK);
+  document.body.appendChild(renderer.domElement);
+  await renderer.init();
+  const backend = 'isWebGPUBackend' in renderer.backend ? 'webgpu' : 'webgl2';
+
+  // Outside: the ground, and the box's edges so that it is seen where the block is.
+  const outside = new THREE.Scene();
+  outside.add(createGround());
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(...size)), new THREE.LineBasicNodeMaterial({ color: 0x3fb8e0 }));
+  edges.position.y = size[1] / 2;
+  outside.add(edges);
+
+  // The eye. It has no parent: its place is its place in the box's frame.
+  const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 2000);
+  const eye = { x: 0, y: HEAD, z: 0, yaw: 0, pitch: 0 };
+  const setEye = (x: number, y: number, z: number, yawDegrees = 0, pitchDegrees = 0, fov = 70): void => {
+    Object.assign(eye, { x, y, z, yaw: (yawDegrees * Math.PI) / 180, pitch: (pitchDegrees * Math.PI) / 180 });
+    if (camera.fov !== fov) {
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+    }
+  };
+  const setView = (view: string): boolean => {
+    if (!views[view]) return false;
+    const [from, at, fov] = views[view];
+    const d = [at[0] - from[0], at[1] - from[1], at[2] - from[2]];
+    setEye(...from, (Math.atan2(-d[0], -d[2]) * 180) / Math.PI, (Math.asin(d[1] / Math.hypot(...d)) * 180) / Math.PI, fov);
+    return true;
+  };
+  /** In front of the south wall, looking at it. */
+  const standOutside = (): void => setEye(0, HEAD, size[2] / 2 + 6, 0, 8);
+  /** Somewhere inside: the view asked for, else the program's first, else the middle of the floor. */
+  const standInside = (): void => {
+    const at = numbers(query.get('eye'), 3, 6);
+    if (at) setEye(at[0], at[1], at[2], at[3], at[4], at[5]);
+    else if (!setView(query.get('view') ?? '') && !setView(Object.keys(views)[0] ?? '')) setEye(0, HEAD, 0);
+  };
+  if (query.has('outside')) standOutside();
+  else standInside();
+  const placeCamera = (): void => {
+    camera.position.set(eye.x, eye.y, eye.z);
+    camera.rotation.set(eye.pitch, eye.yaw, 0, 'YXZ');
+    camera.updateMatrixWorld();
+  };
+  placeCamera();
+
+  // Looking and walking.
+  const keys = new Set<string>();
+  window.addEventListener('keydown', (event) => keys.add(event.code));
+  window.addEventListener('keyup', (event) => keys.delete(event.code));
+  window.addEventListener('blur', () => keys.clear());
+  renderer.domElement.addEventListener('pointermove', (event) => {
+    if (event.buttons === 0) return;
+    eye.yaw -= event.movementX * 0.004;
+    eye.pitch = Math.max(-1.5, Math.min(1.5, eye.pitch - event.movementY * 0.004));
+  });
+  const walk = (delta: number): void => {
+    const held = (...codes: string[]) => (codes.some((code) => keys.has(code)) ? 1 : 0);
+    const forward = held('KeyW', 'ArrowUp') - held('KeyS', 'ArrowDown');
+    const right = held('KeyD', 'ArrowRight') - held('KeyA', 'ArrowLeft');
+    const speed = (held('ShiftLeft', 'ShiftRight') ? 8 : 2.5) * delta;
+    eye.x += (-Math.sin(eye.yaw) * forward + Math.cos(eye.yaw) * right) * speed;
+    eye.z += (-Math.cos(eye.yaw) * forward - Math.sin(eye.yaw) * right) * speed;
+    eye.y = Math.max(0.1, eye.y + (held('KeyR') - held('KeyF')) * speed);
+  };
+
+  // The interior, and how the page stands with it.
+  let state: InteriorState = 'starting';
+  let interior: Interior | undefined;
+  let inside = false;
+  let drawing = false;
+  let before: Record<string, unknown> | undefined;
+  let ratio: number | undefined;
+  let readyMs: number | undefined;
+  const started = performance.now();
+  const reports: [ms: number, text: string][] = [];
+  const report = (text: string): void => {
+    reports.push([Math.round(performance.now() - started), text]);
+  };
+  const fail = (error: unknown): void => {
+    console.error('the interior failed', error);
+    if (state === 'entered') stepOut();
+    state = 'failed';
+    report(`failed: ${String(error).split('\n')[0].slice(0, 300)}`);
+  };
+  const stepIn = (): void => {
+    before = rendererState(renderer);
+    state = 'entered';
+    try {
+      const now = renderer.getPixelRatio();
+      if (now > INSIDE_PIXEL_RATIO) {
+        ratio = now;
+        renderer.setPixelRatio(INSIDE_PIXEL_RATIO);
+        interior!.resize(window.innerWidth, window.innerHeight, INSIDE_PIXEL_RATIO);
+      }
+      interior!.enter();
+    } catch (error) {
+      fail(error);
+    }
+  };
+  function stepOut(): void {
+    state = 'ready';
+    try {
+      interior?.leave();
+    } catch (error) {
+      console.error('the interior failed as the visitor left', error);
+    }
+    // The world must come back exactly as it was: what the interior left changed is said, and put back by the page's next clear.
+    const after = rendererState(renderer);
+    const left = before ? Object.keys(before).filter((key) => before![key] !== after[key]) : [];
+    before = undefined;
+    if (left.length) {
+      report(`leave() did not put back ${left.join(', ')}`);
+      console.warn(`the interior did not put back ${left.join(', ')} when the visitor left`);
+    }
+    if (ratio !== undefined) {
+      renderer.setPixelRatio(ratio);
+      ratio = undefined;
+      try {
+        interior?.resize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
+      } catch (error) {
+        console.error('the interior failed as the canvas changed', error);
+      }
+    }
+  }
+  /** Whether the eye is in the box, given whether it was: with the step at the wall, and none at the floor or the roof. */
+  const isInside = (was: boolean): boolean => {
+    const margin = was ? -STEP : STEP;
+    return Math.abs(eye.x) <= size[0] / 2 - margin && Math.abs(eye.z) <= size[2] / 2 - margin && eye.y >= (was ? -STEP : 0) && eye.y < size[1];
+  };
+
+  const host: InteriorHost = {
+    renderer,
+    camera,
+    report(text) {
+      if (state === 'starting') report(text);
+    },
+  };
+  // The visit begins with the page. No identity is in play here: the two names only have to be some host's and some owner's.
+  const HOST = 'c0'.repeat(32);
+  const OWNER = 'd0'.repeat(32);
+  let program: ReturnType<typeof sandboxedProgram> | undefined;
+  readProgram(name, test !== null)
+    .then((files) => (program = sandboxedProgram(files, HOST, OWNER, size)).create(host))
+    .then((made) => {
+      made.resize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
+      interior = made;
+      readyMs = performance.now() - started;
+      state = 'ready';
+    })
+    .catch(fail);
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    try {
+      interior?.resize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
+    } catch (error) {
+      fail(error);
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (state === 'entered') stepOut();
+    interior?.dispose();
+    interior = undefined;
+  });
+
+  // Frames: how long from one to the next, and how long the page's own part of drawing one took.
+  const between: number[] = [];
+  const drawn: number[] = [];
+  /** Every frame of the page since it started: when it began (ms since the page started) and how long after the one before. */
+  const gaps: [at: number, ms: number][] = [];
+  /** While `alone` measures: how many pictures are still to be timed, and the times so far. */
+  let sampling: { left: number; took: number[] } | null = null;
+  /** Resolves when the GPU has done everything handed to it so far. */
+  const gpuDone = async (): Promise<void> => {
+    const backend = renderer.backend as unknown as { device?: { queue: { onSubmittedWorkDone(): Promise<void> } }; gl?: { finish(): void } };
+    if (backend.device) await backend.device.queue.onSubmittedWorkDone();
+    else backend.gl?.finish();
+  };
+  let frames = 0;
+  let last = performance.now();
+  let lastSaid = 0;
+  const median = (list: number[]): number => (list.length ? [...list].sort((a, b) => a - b)[list.length >> 1] : 0);
+  const say = (): void => {
+    const fps = between.length ? 1000 / (between.reduce((a, b) => a + b, 0) / between.length) : 0;
+    const where = `${eye.x.toFixed(1)}, ${eye.y.toFixed(1)}, ${eye.z.toFixed(1)}`;
+    said.textContent = `${name} in ${size.join(' x ')} m, ${backend}: ${state}${state === 'entered' ? '' : inside ? ' (inside the box)' : ' (outside the box)'}\n${reports.at(-1)?.[1] ?? ''}\n${fps.toFixed(0)} frames a second, eye at ${where}`;
+  };
+
+  renderer.setAnimationLoop((ms: number) => {
+    const now = performance.now();
+    const delta = Math.min(0.1, (now - last) / 1000);
+    between.push(now - last);
+    if (between.length > 120) between.shift();
+    if (gaps.length < 200_000) gaps.push([Math.round(now - started), +(now - last).toFixed(1)]);
+    last = now;
+    frames += 1;
+    walk(delta);
+    placeCamera();
+    inside = isInside(inside);
+    if (state === 'ready' && inside) stepIn();
+    else if (state === 'entered' && !inside) stepOut();
+    if (now - lastSaid > 250) {
+      lastSaid = now;
+      say();
+    }
+    if (state !== 'entered' || !interior) return void renderer.render(outside, camera);
+    // The picture before is still being drawn: it stays on the canvas.
+    if (drawing) return;
+    try {
+      interior.update(ms / 1000, delta);
+      const picture = interior.render();
+      if (picture) {
+        drawing = true;
+        picture.then(
+          () => (drawing = false),
+          (error: unknown) => {
+            drawing = false;
+            fail(error);
+          },
+        );
+      }
+    } catch (error) {
+      fail(error);
+    }
+    drawn.push(performance.now() - now);
+    if (drawn.length > 120) drawn.shift();
+    if (sampling && sampling.left > 0) {
+      const { took } = sampling;
+      sampling.left -= 1;
+      void gpuDone().then(() => took.push(+(performance.now() - now).toFixed(2)));
+    }
+  });
+
+  Object.assign(window, {
+    check: {
+      get state() {
+        return state;
+      },
+      reports,
+      views,
+      setEye,
+      setView,
+      /** Puts the eye inside the box: the page steps in with its next frame, if the interior is ready. */
+      enter: standInside,
+      /** Puts the eye outside the box: the page steps out with its next frame. */
+      leave: standOutside,
+      /** Gives up a program that is still starting: its sandbox is closed and the state becomes `failed`. */
+      stop: () => program?.stop(),
+      /** Ends the visit: steps out and disposes of the interior, as the page does when it goes. */
+      dispose: () => {
+        if (state === 'entered') stepOut();
+        interior?.dispose();
+        interior = undefined;
+        state = 'failed';
+      },
+      /** What the gate counts for the program now (./runtime/wire Held). */
+      held: () => heldFor(HOST),
+      /** How many frames the page holds: one for each sandbox that lives. */
+      sandboxes: () => document.querySelectorAll('iframe').length,
+      /** Every frame since the page started: [when it began in ms, ms since the one before]. */
+      gaps: () => gaps,
+      /**
+       * How long each of the next `count` pictures takes, in ms from the page's call until the GPU
+       * has done it. One picture for each frame of the page, as always: three draws a scene's passes
+       * once a frame, so pictures asked for faster than that would not be whole ones. Only while inside.
+       */
+      alone: async (count: number): Promise<number[]> => {
+        if (state !== 'entered' || !interior) return [];
+        const took: number[] = [];
+        sampling = { left: count, took };
+        while (took.length < count && state === 'entered') await new Promise((next) => setTimeout(next, 20));
+        sampling = null;
+        return took;
+      },
+      stats: () => ({
+        program: name,
+        size,
+        backend,
+        state,
+        readyMs: readyMs === undefined ? null : Math.round(readyMs),
+        frames,
+        pixelRatio: renderer.getPixelRatio(),
+        /** Milliseconds from one frame to the next, and of the page's own work in a frame inside (the GPU's is not in it), over the last 120 frames. */
+        frameMs: { median: +median(between).toFixed(2), worst: +Math.max(0, ...between).toFixed(2) },
+        drawMs: { median: +median(drawn).toFixed(2), worst: +Math.max(0, ...drawn).toFixed(2) },
+        drawCalls: renderer.info.render.drawCalls,
+        triangles: renderer.info.render.triangles,
+        eye: { ...eye, fov: camera.fov },
+      }),
+    },
+  });
+}
+
+main().catch((error: unknown) => {
+  console.error(error);
+  document.getElementById('say')!.textContent = `failed: ${String(error)}`;
+});

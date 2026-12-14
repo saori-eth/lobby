@@ -784,7 +784,7 @@ fn a_scene_that_came_before_the_visit_is_acted_on_when_the_visit_begins() {
     let mut visitor = Content::new(ContentConfig::default());
     visitor.peer_joined(key(H), T);
     visitor.scene_received(key(H), Some(manifest), T);
-    assert_eq!(drain(&mut visitor), vec![], "remembered, and nothing asked of a bubble that is not visited");
+    assert_eq!(drain(&mut visitor), vec![], "remembered, and nothing asked of a block that is not visited");
     assert_eq!(visitor.scenes(), vec![]);
     assert_eq!(visitor.next_deadline_ms(), None);
 
@@ -816,7 +816,7 @@ fn a_scene_that_comes_after_the_visit_is_remembered_and_not_acted_on() {
     visitor.visit_over(key(H), T);
     assert_eq!(drain(&mut visitor), vec![ContentOutput::Event(ContentEvent::SceneGone { host: key(H) })]);
     visitor.scene_received(key(H), Some(second), T);
-    assert_eq!(drain(&mut visitor), vec![], "nothing is asked of a bubble that is not visited");
+    assert_eq!(drain(&mut visitor), vec![], "nothing is asked of a block that is not visited");
     // A host this client does not visit is ignored when a visit to it is said to be over.
     visitor.visit_over(key(H), T);
     visitor.visit_over(key(9), T);

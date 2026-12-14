@@ -2,7 +2,7 @@
 // build in the sandboxed frame here, and do they while a VR session runs (decision 42)?
 //
 // Nobody has run the sandbox on a headset. Once a second this page builds a few modules in the
-// real sandbox (./blueprint/sandbox.ts: a fresh frame for each round, as a bubble's pass gets),
+// real sandbox (./blueprint/sandbox.ts: a fresh frame for each round, as a block's pass gets),
 // has the real check judge each mesh (mv_mesh::place) and says what happened: as text, and on a
 // panel in the world that is green or red and counts the rounds, since a page's text is not seen
 // in VR. "Enter VR" is offered where the browser has immersive VR, and the rounds go on inside.
@@ -25,7 +25,7 @@ const MODULES: [string, string, string][] = [
   ['lamp', `export function build(mesh, entity) { const [w, h] = entity.size; mesh.box(0, h / 4, 0, w / 4, h / 2, w / 4, 0x444444); mesh.sphere(0, h * 0.75, 0, w / 2, h / 4, w / 2, { colour: '#ffcc00', kind: 'glow' }, 24, 16); }`, ''],
   ['scatter', `export function build(mesh, entity) { const [w, h, d] = entity.size; for (let n = 0; n < 200; n++) mesh.box((entity.random() - 0.5) * w * 0.9, 0.05 + entity.random() * h * 0.9, (entity.random() - 0.5) * d * 0.9, 0.05, 0.05, 0.05, [entity.random(), 0.5, 1]); }`, ''],
 ];
-/** The entity each is built for: at the bubble's corner, not turned, scale 1, a box of 1 by 2 by 1 m. */
+/** The entity each is built for: at the block's corner, not turned, scale 1, a box of 1 by 2 by 1 m. */
 const ENTITY = Float32Array.of(0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 1);
 const SIZE: [number, number, number] = [1, 2, 1];
 const SEED = Uint8Array.from({ length: 32 }, (_, at) => at * 7 + 1);

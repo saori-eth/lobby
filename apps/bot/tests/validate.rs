@@ -1,4 +1,4 @@
-//! `mv-bot validate`: the check a host makes of a bubble folder, run as the command an agent runs.
+//! `mv-bot validate`: the check a host makes of a block folder, run as the command an agent runs.
 
 mod common;
 
@@ -9,9 +9,9 @@ use common::Folder;
 use mv_bot::folder::{SCENE_FILE, load_dir};
 use mv_bot::validate::{Verdict, check};
 
-/// The sample bubble folder, which the dev world serves.
+/// The sample block folder, which the dev world serves.
 fn sample() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev/bubbles/sample")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev/blocks/sample")
 }
 
 /// Runs `mv-bot validate` with these words after it.
@@ -61,7 +61,7 @@ fn the_sample_folder_validates_clean() {
     let last = out.lines().last().unwrap();
     assert!(last.starts_with("7 entities: 7 ok, 0 failed while running, 0 built but refused. 5 builds. "), "{last}");
 
-    // The four pillars are two builds, and every entity is its own mesh in the bubble all the same.
+    // The four pillars are two builds, and every entity is its own mesh in the block all the same.
     let report = check(&load_dir(&sample()).scene.expect("the sample loads"));
     assert!(report.is_ok() && report.failures().is_empty());
     assert_eq!((report.entities.len(), report.builds), (7, 5));
@@ -73,23 +73,23 @@ fn one_broken_module_is_reported_by_file_line_and_column_and_the_other_entities_
     let ran = validate(&[folder.path().to_str().unwrap()]);
     let out = text(&ran.stdout);
     assert_eq!(ran.status.code(), Some(1), "{out}");
-    let blocks: Vec<&str> = out.split("\n\n").collect();
-    assert_eq!(blocks.len(), 5, "four entities in the order of their ids, and the summary: {out}");
+    let paragraphs: Vec<&str> = out.split("\n\n").collect();
+    assert_eq!(paragraphs.len(), 5, "four entities in the order of their ids, and the summary: {out}");
     assert_eq!(
-        blocks[0],
+        paragraphs[0],
         "entity 1 (good.js): ok\n  24 vertices, 12 triangles, 1 of 4096 steps\n  reaches 1 x 1 x 1 m of its 1 x 1 x 1 m box"
     );
     assert_eq!(
-        blocks[1],
+        paragraphs[1],
         "entity 2 (throws.js): FAILED while running (threw)\n  throws.js:3:23: TypeError: cannot read property 'width' of null\n  after 1 of 4096 steps\n  log: params null"
     );
-    assert!(blocks[2].starts_with("entity 3 (wide.js): REFUSED after building (mesh-outside)\n  24 vertices, 12 triangles, 1 of 4096 steps\n  vertex 0, built at "), "{}", blocks[2]);
-    assert!(blocks[2].ends_with("Make \"size\" larger in scene.json, or the thing smaller"), "{}", blocks[2]);
-    assert!(blocks[3].starts_with("entity 4 (parts/also-good.js): ok\n"), "{}", blocks[3]);
+    assert!(paragraphs[2].starts_with("entity 3 (wide.js): REFUSED after building (mesh-outside)\n  24 vertices, 12 triangles, 1 of 4096 steps\n  vertex 0, built at "), "{}", paragraphs[2]);
+    assert!(paragraphs[2].ends_with("Make \"size\" larger in scene.json, or the thing smaller"), "{}", paragraphs[2]);
+    assert!(paragraphs[3].starts_with("entity 4 (parts/also-good.js): ok\n"), "{}", paragraphs[3]);
     assert!(
-        blocks[4].starts_with("4 entities: 2 ok, 1 failed while running, 1 built but refused. 4 builds. "),
+        paragraphs[4].starts_with("4 entities: 2 ok, 1 failed while running, 1 built but refused. 4 builds. "),
         "{}",
-        blocks[4]
+        paragraphs[4]
     );
 
     let report = check(&load_dir(&folder.path()).scene.expect("the folder loads"));
@@ -102,8 +102,8 @@ fn one_broken_module_is_reported_by_file_line_and_column_and_the_other_entities_
 }
 
 #[test]
-fn entities_over_the_bubbles_budget_are_built_and_refused_and_those_before_them_are_drawn() {
-    // Each entity is 65,520 vertices, and a bubble draws 131,072: the third does not fit.
+fn entities_over_the_blocks_budget_are_built_and_refused_and_those_before_them_are_drawn() {
+    // Each entity is 65,520 vertices, and a block draws 131,072: the third does not fit.
     let folder = Folder::new("validate-budget");
     folder.write("dense.js", b"export function build(mesh, { size }) {\n  for (let i = 0; i < 2730; i++) mesh.box(0, 0.5, 0, size[0], 1, 1);\n}\n");
     let scene = br#"{ "entities": [
@@ -117,8 +117,8 @@ fn entities_over_the_bubbles_budget_are_built_and_refused_and_those_before_them_
     let verdicts: Vec<bool> = report.entities.iter().map(|entity| entity.verdict.is_ok()).collect();
     assert_eq!(verdicts, [true, true, false]);
     assert!(matches!(report.entities[2].verdict, Verdict::OverBudget { .. }));
-    assert!(report.entities[2].headline().ends_with("REFUSED after building (bubble-budget)"));
-    assert!(report.summary().contains("The bubble draws 131040 of 131072 vertices"), "{}", report.summary());
+    assert!(report.entities[2].headline().ends_with("REFUSED after building (block-budget)"));
+    assert!(report.summary().contains("The block draws 131040 of 131072 vertices"), "{}", report.summary());
 }
 
 #[test]

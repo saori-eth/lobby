@@ -48,7 +48,7 @@
 //!   `mv-content` says one is: joins, visits, visitors and `Scene` messages go from the client's
 //!   events to the machine, the machine's `Scene` messages and closed links go back, and its
 //!   outputs are drained after every call. A client given a [`SceneSpec`] serves a scene made
-//!   from the seed to the visitors of its bubble, and [`Action::Reload`] changes one blob of it.
+//!   from the seed to the visitors of its block, and [`Action::Reload`] changes one blob of it.
 //! * **The `blob` channel** of a link between peers is reliable and ordered, and unlike the
 //!   others it carries bytes at a rate. A client has one uplink of
 //!   [`ClientSpec::uplink_bytes_per_s`] that carries its `blob` messages one after the other,
@@ -65,7 +65,7 @@
 //!   tries again with a growing delay.
 //! * **Nodes** do not talk to each other. Each client connects to all of them or to a chosen
 //!   few. Every node and every client is given the same list of the world's nodes, which is all
-//!   of them: it decides which node arbitrates a cell, and a client believes a bubble only from
+//!   of them: it decides which node arbitrates a cell, and a client believes a block only from
 //!   that node. A node can be killed and a fresh one started in its place.
 //!
 //! # What is measured
@@ -73,7 +73,7 @@
 //! [`Sim::report`] gives a [`Report`]: bytes per second by kind of traffic, peers and links per
 //! client, how long joins take, how stale held poses are at each distance, how long scenes take
 //! to fetch, and the count of everything that disagrees with the true positions, the true
-//! bubbles and the scenes their hosts truly serve ([`TruthReport`]). It prints as a plain-text
+//! blocks and the scenes their hosts truly serve ([`TruthReport`]). It prints as a plain-text
 //! table.
 //!
 //! A check that never fires proves little, so a scenario can plant a fault and assert that it is

@@ -1,10 +1,10 @@
-//! The manifest: what a host declares is in its bubble. See [`Manifest`].
+//! The manifest: what a host declares is in its block. See [`Manifest`].
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BUBBLE_MAX_HEIGHT_M, BUBBLE_MAX_SIDE_M, BlobRef, Vec3};
+use crate::{BLOCK_MAX_HEIGHT_M, BLOCK_MAX_SIDE_M, BlobRef, Vec3};
 
 /// The largest encoded [`Manifest`], in bytes. A visitor refuses a
 /// [`PeerReliable::Scene`](crate::PeerReliable::Scene) that names a longer one without fetching
@@ -27,17 +27,17 @@ pub const MAX_ENTITY_PARAMS_LEN: usize = 256;
 /// at all, does not allow.
 pub const ROTATION_TOLERANCE: f32 = 0.01;
 
-/// What a host declares is in its bubble: the blobs its content is made of, the blueprints that
+/// What a host declares is in its block: the blobs its content is made of, the blueprints that
 /// say how a kind of thing is drawn, and the entities, which are the things themselves and
 /// where they stand.
 ///
 /// A manifest is itself a blob: its encoding, of at most [`MAX_MANIFEST_LEN`] bytes, named by
-/// its hash like any other (see [`BlobRef`]). It never changes. A host that reloads its bubble
+/// its hash like any other (see [`BlobRef`]). It never changes. A host that reloads its block
 /// makes a new manifest with a new name and points its visitors at it with
 /// [`PeerReliable::Scene`](crate::PeerReliable::Scene). What did not change keeps its name in
 /// the new manifest, so a visitor fetches only what it does not hold.
 ///
-/// A manifest holds what the bubble declares and nothing that changes while the bubble runs. It
+/// A manifest holds what the block declares and nothing that changes while the block runs. It
 /// holds no file names either: how a host lays out its files is its own affair.
 ///
 /// # Encoding
@@ -93,10 +93,10 @@ pub struct Manifest {
     /// Every blob the content is made of, in the order the host suggests fetching them.
     /// Blueprints name blobs by their place in this list, counted from 0.
     pub blobs: Vec<BlobRef>,
-    /// The kinds of thing in the bubble. Entities name blueprints by their place in this list,
+    /// The kinds of thing in the block. Entities name blueprints by their place in this list,
     /// counted from 0.
     pub blueprints: Vec<Blueprint>,
-    /// The things in the bubble, in ascending order of [`Entity::id`].
+    /// The things in the block, in ascending order of [`Entity::id`].
     pub entities: Vec<Entity>,
 }
 
@@ -115,33 +115,33 @@ pub struct Blueprint {
     pub assets: Vec<u16>,
 }
 
-/// One thing in a bubble: which blueprint draws it and where it stands.
+/// One thing in a block: which blueprint draws it and where it stands.
 ///
-/// # The bubble's frame
+/// # The block's frame
 ///
-/// An entity is placed in the frame of its bubble, in metres. The origin is the corner of the
-/// bubble's box with the lowest x and z, on the ground, and the axes are the world's. So a point
+/// An entity is placed in the frame of its block, in metres. The origin is the corner of the
+/// block's box with the lowest x and z, on the ground, and the axes are the world's. So a point
 /// `[x, y, z]` of this frame is at `[min[0] + x, y, min[1] + z]` in the world, where `min` is
-/// [`BubbleBounds::min`](crate::BubbleBounds::min) of the bubble. A host that moves its bubble
+/// [`BlockBounds::min`](crate::BlockBounds::min) of the block. A host that moves its block
 /// therefore needs no new manifest.
 ///
 /// # The entity's box
 ///
 /// An entity declares the box it is drawn in: a visitor shows the box while it does not hold the
 /// entity's blueprint yet, and draws nothing of the entity outside it. The box is upright and
-/// stands on `position`, as a bubble's box stands on the ground: it runs half of `size[0]` to
+/// stands on `position`, as a block's box stands on the ground: it runs half of `size[0]` to
 /// either side of `position` along x, half of `size[2]` to either side along z, and `size[1]` up
 /// from it ([`Entity::bounds`]). It does not turn with `rotation` or grow with `scale`: it is
 /// the room the entity claims, whichever way the thing in it is turned.
 ///
-/// The box lies inside the largest box a bubble can have, which is
-/// [`BUBBLE_MAX_SIDE_M`] along x and z and [`BUBBLE_MAX_HEIGHT_M`] high. A manifest cannot know
-/// its bubble's own box, since the host may change its claim without a new manifest. A visitor
-/// draws nothing outside the bubble's box as its node describes it, so an entity that reaches
-/// out of a smaller bubble is cut off there.
+/// The box lies inside the largest box a block can have, which is
+/// [`BLOCK_MAX_SIDE_M`] along x and z and [`BLOCK_MAX_HEIGHT_M`] high. A manifest cannot know
+/// its block's own box, since the host may change its claim without a new manifest. A visitor
+/// draws nothing outside the block's box as its node describes it, so an entity that reaches
+/// out of a smaller block is cut off there.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Entity {
-    /// The entity's name within its bubble. It is higher than the id of the entity before it in
+    /// The entity's name within its block. It is higher than the id of the entity before it in
     /// [`Manifest::entities`], so no two entities share one. A host gives a thing the same id in
     /// every manifest it makes, so that a visitor knows a thing that was changed from one that
     /// was replaced.
@@ -149,7 +149,7 @@ pub struct Entity {
     /// The blueprint that draws it, as its place in [`Manifest::blueprints`]. It is a place the
     /// list has.
     pub blueprint: u16,
-    /// Where it stands, in the bubble's frame. Every coordinate is a finite number.
+    /// Where it stands, in the block's frame. Every coordinate is a finite number.
     pub position: Vec3,
     /// How it is turned: a quaternion `[x, y, z, w]` with the axes of
     /// [`Transform`](crate::Transform). Every part is a finite number, and its squared length is
@@ -168,7 +168,7 @@ pub struct Entity {
 }
 
 impl Entity {
-    /// The entity's box as its lowest and its highest corner, in the bubble's frame.
+    /// The entity's box as its lowest and its highest corner, in the block's frame.
     pub fn bounds(&self) -> [Vec3; 2] {
         let [min, max] = self.bounds_exact();
         [min.map(|value| value as f32), max.map(|value| value as f32)]
@@ -280,12 +280,12 @@ pub enum ManifestError {
         /// The entity.
         entity: usize,
     },
-    /// An entity's box reaches out of the largest box a bubble can have.
+    /// An entity's box reaches out of the largest box a block can have.
     #[error(
-        "entity {entity} has a box that reaches out of the largest bubble, \
-         {BUBBLE_MAX_SIDE_M} by {BUBBLE_MAX_HEIGHT_M} by {BUBBLE_MAX_SIDE_M} m"
+        "entity {entity} has a box that reaches out of the largest block, \
+         {BLOCK_MAX_SIDE_M} by {BLOCK_MAX_HEIGHT_M} by {BLOCK_MAX_SIDE_M} m"
     )]
-    OutsideBubble {
+    OutsideBlock {
         /// The entity.
         entity: usize,
     },
@@ -355,9 +355,9 @@ impl Manifest {
                 return Err(ManifestError::SizeNotPositive { entity });
             }
             let [min, max] = thing.bounds_exact();
-            let most = [f64::from(BUBBLE_MAX_SIDE_M), f64::from(BUBBLE_MAX_HEIGHT_M), f64::from(BUBBLE_MAX_SIDE_M)];
+            let most = [f64::from(BLOCK_MAX_SIDE_M), f64::from(BLOCK_MAX_HEIGHT_M), f64::from(BLOCK_MAX_SIDE_M)];
             if (0..3).any(|axis| min[axis] < 0.0 || max[axis] > most[axis]) {
-                return Err(ManifestError::OutsideBubble { entity });
+                return Err(ManifestError::OutsideBlock { entity });
             }
         }
         Ok(())
@@ -394,8 +394,8 @@ impl Manifest {
     }
 
     /// The lengths of all the blobs the manifest lists, added up: what a visitor that takes the
-    /// whole bubble ends up holding, besides the manifest itself. A visitor compares it with
-    /// what it is willing to hold for one bubble before it fetches any of them.
+    /// whole block ends up holding, besides the manifest itself. A visitor compares it with
+    /// what it is willing to hold for one block before it fetches any of them.
     pub fn blobs_len(&self) -> u64 {
         self.blobs.iter().map(|blob| u64::from(blob.len)).sum()
     }
@@ -740,12 +740,12 @@ mod tests {
     }
 
     #[test]
-    fn an_entitys_box_lies_inside_the_largest_box_a_bubble_can_have() {
+    fn an_entitys_box_lies_inside_the_largest_box_a_block_can_have() {
         let placed = |position: Vec3, size: Vec3| with_entity(|e| (e.position, e.size) = (position, size));
-        let outside = ManifestError::OutsideBubble { entity: 0 };
-        assert_eq!((BUBBLE_MAX_SIDE_M, BUBBLE_MAX_HEIGHT_M), (60, 64));
+        let outside = ManifestError::OutsideBlock { entity: 0 };
+        assert_eq!((BLOCK_MAX_SIDE_M, BLOCK_MAX_HEIGHT_M), (60, 64));
 
-        // The whole of the largest bubble, and boxes that touch each of its faces from inside.
+        // The whole of the largest block, and boxes that touch each of its faces from inside.
         assert_eq!(placed([30.0, 0.0, 30.0], [60.0, 64.0, 60.0]).validate(), Ok(()));
         assert_eq!(placed([1.0, 0.0, 1.0], [2.0, 1.0, 2.0]).validate(), Ok(()));
         assert_eq!(placed([59.0, 63.0, 59.0], [2.0, 1.0, 2.0]).validate(), Ok(()));

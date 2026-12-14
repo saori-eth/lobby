@@ -368,7 +368,7 @@ async fn a_host_serves_its_scene_to_a_visitor_that_checks_every_byte_and_to_nobo
 
     let mut stage = Stage::with(3200, |config| {
         config.hosting = Some(HostPlan { side: [10, 10], height: [5, 5], ..HostPlan::default() });
-        config.bubble_dir = Some(folder.path());
+        config.block_dir = Some(folder.path());
     })
     .await;
     stage.signed_in(1).await;

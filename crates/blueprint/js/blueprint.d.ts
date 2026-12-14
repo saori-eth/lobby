@@ -53,8 +53,8 @@
  *
  *   vertices in one mesh                      65,535
  *   triangles in one mesh                     131,070
- *   vertices drawn in one bubble              131,072
- *   triangles drawn in one bubble             262,144
+ *   vertices drawn in one block              131,072
+ *   triangles drawn in one block             262,144
  *   bytes of one module's source              262,144
  *   bytes of one blueprint's assets together  4,194,304
  *   assets of one blueprint                   16
@@ -65,10 +65,10 @@
  *   bytes of engine memory for one build      67,108,864
  *   bytes of engine stack for one build       262,144
  *   milliseconds for one build at a visitor   500
- *   milliseconds for one bubble at a visitor  4,000
+ *   milliseconds for one block at a visitor  4,000
  *   millimetres outside the box, tolerated    0.5
  *
- * A bubble's vertices and triangles are counted over its entities in the order of their ids, and
+ * A block's vertices and triangles are counted over its entities in the order of their ids, and
  * an entity counts its whole mesh even if it shares the build with another. An entity that does
  * not fit is not drawn. A step is a few thousand loop turns or calls: the sample lamp (289
  * vertices) takes 2, and a mesh at the vertex cap takes 200 to 400. The memory holds everything a
@@ -77,7 +77,7 @@
  *
  * WHAT A FAILURE LOOKS LIKE
  *
- * `mv-bot validate <folder>` prints one block for each entity and ends with status 1 if any is
+ * `mv-bot validate <folder>` prints one paragraph for each entity and ends with status 1 if any is
  * not ok. An entity is one of three things:
  *
  *     entity 20 (parts/lamp.js): ok
@@ -91,14 +91,14 @@
  *     entity 1 (wide.js): REFUSED after building (mesh-outside)
  *       82 vertices, 52 triangles, 1 of 4096 steps
  *       vertex 58, built at [-0.3000, 2.4000, 0.3000], stands at [0.7000, 2.4000, 1.3000] in the
- *       bubble, 0.1000 m beyond the low face of the entity's box along x: ...
+ *       block, 0.1000 m beyond the low face of the entity's box along x: ...
  *
  * "ok" comes with what the mesh measures beside the box that was declared for it. FAILED means
  * `build` did not run to its end: the line names the file, line and column in the module, and
  * the kind of failure in brackets is one of FailureKind below. REFUSED means the mesh was built
  * and then did not pass the check every visitor makes: a vertex outside the entity's box
- * (mesh-outside: make `size` larger in scene.json, or the thing smaller), or the bubble's budget
- * used up by the entities before it (bubble-budget). Lines that begin with "log:" are what the
+ * (mesh-outside: make `size` larger in scene.json, or the thing smaller), or the block's budget
+ * used up by the entities before it (block-budget). Lines that begin with "log:" are what the
  * module wrote with console.log. At a visitor an entity that failed or was refused stays a
  * plain box.
  *

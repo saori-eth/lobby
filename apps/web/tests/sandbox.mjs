@@ -438,6 +438,14 @@ const hostile = (urls) => ({
     says: /^no(,no)*$/,
     after: 'same',
   },
+  // A canvas of the worker's own would be a graphics context with no page in between.
+  'graphics of its own': {
+    source: `export function build() { const said = []; for (const reach of [() => new OffscreenCanvas(8, 8).getContext('webgl2'), () => new self.OffscreenCanvas(8, 8).getContext('2d'), () => navigator.gpu.requestAdapter(), () => new VideoDecoder({ output() {}, error() {} })])
+      try { said.push(reach() ? 'DONE' : 'no'); } catch (error) { said.push('no'); } throw new Error(said.join(',')); }`,
+    ends: 'threw',
+    says: /^no(,no)*$/,
+    after: 'same',
+  },
   // A listener of the module's own for errors, which throws errors while it is called: none of them has an event that could be caught.
   'errors thrown while an error is told': {
     source: `export function build(mesh) { const target = new EventTarget(); target.addEventListener('x', () => { throw new Error('nested'); }); let inside = false;

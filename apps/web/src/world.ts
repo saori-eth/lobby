@@ -5,7 +5,7 @@
 // every material of the page is a node material written in TSL, which three.js turns into WGSL for
 // the one and GLSL for the other. `?webgl` in the address asks for WebGL 2 outright.
 //
-// The page's materials write the colours the screen shows, and blend in them: a bubble's walls add
+// The page's materials write the colours the screen shows, and blend in them: a block's walls add
 // their light to what is behind them as the eye sees it. So the renderer is told that its output is
 // already in its working colour space and converts nothing. Its other way, to draw into a half-float
 // target and convert in a second pass over the whole screen, would dim every glow and cost a phone or
@@ -35,7 +35,7 @@ export function display(color: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
   return sRGBTransferOETF(color) as THREE.Node<'vec3'>;
 }
 
-/** The side of a cell of the world's grid in metres (`mv_proto::CELL_SIZE_M`). A bubble lies inside one cell. */
+/** The side of a cell of the world's grid in metres (`mv_proto::CELL_SIZE_M`). A block lies inside one cell. */
 export const CELL_SIZE = 64;
 
 export interface World {
@@ -54,7 +54,7 @@ export interface World {
    *
    * The renderer builds the shaders and the pipeline for a material and a kind of object within the frame
    * that first draws such a thing, and gives them up when the last such thing is disposed of. Avatars,
-   * bubbles and their content come and go, so each arrival into a world that had emptied would cost a long
+   * blocks and their content come and go, so each arrival into a world that had emptied would cost a long
    * frame: 20 to 60 ms were measured where a frame is 17, and 160 ms without a GPU. A spare is one more
    * thing of its kind, made as the others are, that is never put in the scene and never disposed of. What
    * is built for it here, off the frame, is what the next thing of its kind is drawn with, and it stays.
@@ -105,7 +105,7 @@ export async function createWorld(): Promise<World> {
 
   const scene = new THREE.Scene();
   // Only a material that asks for the scene's fog gets it (the avatars' does). The ground, the sky
-  // and the bubbles fade by themselves.
+  // and the blocks fade by themselves.
   scene.fog = new THREE.Fog(DARK, 60, VIEW_DISTANCE);
   scene.backgroundNode = sky();
 

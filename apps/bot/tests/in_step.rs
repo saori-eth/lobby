@@ -10,7 +10,7 @@
 //! ruled out by how the bot is built, not here: its task hands a whole pass of its loop over as one value,
 //! and the crate's own tests check that all of the value is taken. What this test finds every time is a
 //! fault that lasts: a list that is not brought up to date when the log says it changed, or a log that
-//! lacks what a list shows, also when the same bubble, visit or visitor comes a second time.
+//! lacks what a list shows, also when the same block, visit or visitor comes a second time.
 
 mod common;
 
@@ -46,8 +46,8 @@ fn logged(log: &[LogEntry]) -> [u64; 8] {
             BotEvent::NodeLost { .. } => 1,
             BotEvent::PeerJoined { .. } => 2,
             BotEvent::PeerLeft { .. } => 3,
-            BotEvent::BubbleLive { .. } => 4,
-            BotEvent::BubbleRefused { .. } => 5,
+            BotEvent::BlockLive { .. } => 4,
+            BotEvent::BlockRefused { .. } => 5,
             BotEvent::VisitStarted { .. } => 6,
             BotEvent::VisitRefused { .. } => 7,
             _ => continue,
@@ -60,11 +60,11 @@ fn logged(log: &[LogEntry]) -> [u64; 8] {
 /// One of the lists of a handle that show things whose beginning the log tells of.
 #[derive(Clone, Copy, Debug)]
 enum List {
-    /// [`BotHandle::hosting`]: the bot's own bubble while it is live.
+    /// [`BotHandle::hosting`]: the bot's own block while it is live.
     Hosting,
-    /// [`BotHandle::visits`]: the bubbles the bot is a visitor of.
+    /// [`BotHandle::visits`]: the blocks the bot is a visitor of.
     Visits,
-    /// [`BotHandle::visitors`]: the visitors of the bot's own bubble.
+    /// [`BotHandle::visitors`]: the visitors of the bot's own block.
     Visitors,
 }
 
@@ -72,7 +72,7 @@ impl List {
     /// What the list shows of `bot` now, each thing named by the log entry that tells of its beginning.
     fn shown(self, bot: &BotHandle) -> Vec<BotEvent> {
         match self {
-            List::Hosting => bot.hosting().map(|bounds| BotEvent::BubbleLive { bounds }).into_iter().collect(),
+            List::Hosting => bot.hosting().map(|bounds| BotEvent::BlockLive { bounds }).into_iter().collect(),
             List::Visits => {
                 let visits = bot.visits();
                 let visiting = visits.iter().filter(|visit| visit.status == VisitStatus::Visiting);
@@ -85,7 +85,7 @@ impl List {
     /// Whether `event` tells of the beginning of something this list shows.
     fn begins_with(self, event: BotEvent) -> bool {
         match self {
-            List::Hosting => matches!(event, BotEvent::BubbleLive { .. }),
+            List::Hosting => matches!(event, BotEvent::BlockLive { .. }),
             List::Visits => matches!(event, BotEvent::VisitStarted { .. }),
             List::Visitors => matches!(event, BotEvent::VisitorJoined { .. }),
         }
@@ -93,7 +93,7 @@ impl List {
 }
 
 /// The log entry that tells of the end of what `begun` tells the beginning of. `None` for a bot's own
-/// bubble: a bot that packs its bubble up logs nothing.
+/// block: a bot that packs its block up logs nothing.
 fn end_of(begun: BotEvent) -> Option<BotEvent> {
     match begun {
         BotEvent::VisitStarted { host } => Some(BotEvent::VisitOver { host }),
@@ -134,7 +134,7 @@ fn look_for_disagreement(bot: &BotHandle, absences: &mut Absences) {
     for (list, shown, after) in lists {
         // The list, then the log. Whatever the list shows has begun since the list last did not show it, so
         // the log read after the list tells of one beginning more than the log read before that earlier
-        // look did. This can fail each time a bubble is placed, a visit starts or a visitor joins, not only
+        // look did. This can fail each time a block is placed, a visit starts or a visitor joins, not only
         // the first time.
         for &begun in &shown {
             let absent_at = absences.iter().find(|(thing, _)| *thing == begun).map_or(0, |(_, told)| *told);
@@ -166,7 +166,7 @@ fn look_for_disagreement(bot: &BotHandle, absences: &mut Absences) {
 async fn whatever_a_handle_shows_first_what_it_shows_next_already_tells_of() {
     let node = start_node(1).await;
     let nodes = [addr_of(&node)];
-    // Two bots to which much happens: a bubble packed up and placed again about once a second, and a guest
+    // Two bots to which much happens: a block packed up and placed again about once a second, and a guest
     // that is let in, turned out and refused each time.
     let (host, guest) = a_host_that_keeps_packing_up_and_a_hasty_guest(&nodes, 317, Duration::from_millis(400)).await;
     let (host, guest) = (Arc::new(host), Arc::new(guest));

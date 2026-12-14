@@ -1,8 +1,8 @@
-// One host's bubble as the page's own worker holds it (./worker.ts): which entity needs which
+// One host's block as the page's own worker holds it (./worker.ts): which entity needs which
 // build, what each build gave, and the merged chunks the page draws.
 //
 // Nothing in here runs a blueprint's code. It decides what to ask of the host's sandbox, and it
-// takes every answer as a stranger's: the bytes go to the check (`Bubble.place` of mv-mesh-web,
+// takes every answer as a stranger's: the bytes go to the check (`Block.place` of mv-mesh-web,
 // which is mv_mesh::place), and only what passes is kept there, placed, and merged.
 //
 // Everything is kept by entity id and by build key, never by a place in the manifest's lists,
@@ -10,13 +10,13 @@
 // one realm in its sandbox and can disturb each other, so no mesh of one host is ever used for
 // another.
 
-import { Bubble, buildKey, handedSize } from '../wasm/mv_mesh_web.js';
+import { Block, buildKey, handedSize } from '../wasm/mv_mesh_web.js';
 import type { Built, EntityState, Job, WorkerEntity } from './protocol';
 
 /** The bytes one vertex and one triangle take in a mesh (the shape mv-mesh documents). */
 const VERTEX_BYTES = 20;
 const TRIANGLE_BYTES = 6;
-/** How often a merge is run again for entities the bubble asks to have placed again. Each round can only make room, so it settles; this is the stop if it does not. */
+/** How often a merge is run again for entities the block asks to have placed again. Each round can only make room, so it settles; this is the stop if it does not. */
 const MERGE_ROUNDS = 4;
 
 /** The failures with which the page hands a job back before any code ran (./client.ts). */
@@ -50,7 +50,7 @@ interface Held {
   /**
    * The last verdict of the check for this entity: for which key and which place it was given,
    * and why the mesh was refused, if it was. While it stands for another key than `key`, the
-   * bubble still holds the mesh of that old key: a changed entity keeps its old mesh until the
+   * block still holds the mesh of that old key: a changed entity keeps its old mesh until the
    * new one is built or fails.
    */
   judged: { key: string; floats: Float32Array; refused: Failure | undefined } | undefined;
@@ -67,8 +67,8 @@ export interface ChunkOut {
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 const same = (a: Float32Array, b: Float32Array) => a.length === b.length && a.every((value, at) => Object.is(value, b[at]));
 
-export class HostBubble {
-  private readonly bubble = new Bubble();
+export class HostBlock {
+  private readonly block = new Block();
   /** The entities of the scene, in the order of their ids. */
   private entities = new Map<number, Held>();
   /** The ids in the order the manifest lists them, which is the order of a `ready` list. */
@@ -79,7 +79,7 @@ export class HostBubble {
   private heldBytes = 0;
   /** Builds that gave nothing through no fault of their own. They are tried again when the host names its next manifest. */
   private readonly postponed = new Map<string, Failure>();
-  /** Why nothing more is built for this scene: the host's sandbox was ended, or its meshes are over the bubble's budget. */
+  /** Why nothing more is built for this scene: the host's sandbox was ended, or its meshes are over the block's budget. */
   private struck: Failure | undefined;
   /** The key of the build that is out. */
   private out: string | undefined;
@@ -94,13 +94,13 @@ export class HostBubble {
   private retried = new Set<string>();
   /** The key that is built first in the next pass: alone in a fresh worker, it answers for itself. */
   private first: string | undefined;
-  /** The entities the last merge found over the bubble's budget. */
+  /** The entities the last merge found over the block's budget. */
   private over = new Set<number>();
   /** What the page was told of each entity last, to tell it only what changed. */
   private told = new Map<number, string>();
 
-  /** `maxBubbleLen` is the most bytes of built meshes that are kept for the host: what a bubble at its caps draws (`bubbleLen`). */
-  constructor(private readonly maxBubbleLen: number) {}
+  /** `maxBlockLen` is the most bytes of built meshes that are kept for the host: what a block at its caps draws (`blockLen`). */
+  constructor(private readonly maxBlockLen: number) {}
 
   /** The host named a manifest: the whole scene, and which of its entities hold all their blobs. */
   scene(entities: WorkerEntity[], ready: Uint8Array): void {
@@ -121,7 +121,7 @@ export class HostBubble {
       this.entities.set(entity.id, { entity, key, ask, ready: ready[at] === 1, judged: before.get(entity.id)?.judged });
     }
     this.entities = new Map([...this.entities].sort(([a], [b]) => a - b));
-    for (const id of before.keys()) if (!this.entities.has(id)) this.bubble.remove(id);
+    for (const id of before.keys()) if (!this.entities.has(id)) this.block.remove(id);
     // A new manifest is a new try for what was put off, and the builds nothing names any more are let go.
     this.struck = undefined;
     this.postponed.clear();
@@ -174,8 +174,8 @@ export class HostBubble {
       // A stranger's answer: the page checked its shape, and nothing is read from the bytes here.
       const length = built.buffer.byteLength;
       if (!wanted) return;
-      // A host can name thousands of entities that each build a mesh of their own. What is over a bubble's worth is never drawn, so it is not kept and not built.
-      if (this.heldBytes + length > this.maxBubbleLen) this.struck = { code: 'bubble-budget', message: `the meshes built for this bubble are over the ${this.maxBubbleLen} bytes a bubble draws` };
+      // A host can name thousands of entities that each build a mesh of their own. What is over a block's worth is never drawn, so it is not kept and not built.
+      if (this.heldBytes + length > this.maxBlockLen) this.struck = { code: 'block-budget', message: `the meshes built for this block are over the ${this.maxBlockLen} bytes a block draws` };
       else {
         this.builds.set(key, { vertices: built.vertices, triangles: built.triangles, bytes: new Uint8Array(built.buffer) });
         this.heldBytes += length;
@@ -208,7 +208,7 @@ export class HostBubble {
       if (build === undefined) {
         // Not built yet: the old mesh stays. Not to be built for this scene: it goes, so that only a drawn entity has a mesh.
         if (held.judged && held.judged.key !== held.key && (!held.ask || this.struck || this.postponed.has(held.key))) {
-          this.bubble.remove(id);
+          this.block.remove(id);
           held.judged = undefined;
         }
         continue;
@@ -216,11 +216,11 @@ export class HostBubble {
       if (held.judged && held.judged.key === held.key && same(held.judged.floats, held.entity.floats)) continue;
       let refused: Failure | undefined;
       if (isMesh(build)) {
-        const verdict = this.bubble.place(id, build.vertices, build.triangles, build.bytes, held.entity.floats);
+        const verdict = this.block.place(id, build.vertices, build.triangles, build.bytes, held.entity.floats);
         if (!verdict.ok) refused = { code: verdict.code ?? 'mesh', message: verdict.message ?? '' };
         verdict.free();
       } else refused = build;
-      if (refused) this.bubble.remove(id);
+      if (refused) this.block.remove(id);
       held.judged = { key: held.key, floats: held.entity.floats, refused };
     }
   }
@@ -229,7 +229,7 @@ export class HostBubble {
   changes(): { chunks: ChunkOut[]; states: EntityState[] } {
     const chunks = new Map<number, ChunkOut>();
     for (let round = 0; round < MERGE_ROUNDS; round++) {
-      const merged = this.bubble.merge();
+      const merged = this.block.merge();
       for (let at = 0; at < merged.chunks; at++) {
         const index = merged.index(at) ?? 0;
         chunks.set(index, { index, buffer: (merged.take(at)?.buffer as ArrayBuffer | undefined) ?? null, vertices: merged.vertices(at) ?? 0, triangles: merged.triangles(at) ?? 0 });
@@ -238,7 +238,7 @@ export class HostBubble {
       const again = new Set(merged.again);
       merged.free();
       if (again.size === 0) break;
-      // The bubble let go of these meshes while they did not fit, and now they would.
+      // The block let go of these meshes while they did not fit, and now they would.
       for (const id of again) {
         const held = this.entities.get(id);
         if (held) held.judged = undefined;
@@ -262,7 +262,7 @@ export class HostBubble {
     if (!held.ask) return failed('failed', { code: 'manifest', message: 'the manifest does not name the blobs of this entity' });
     if (held.judged?.key === held.key) {
       if (held.judged.refused) return failed('failed', held.judged.refused);
-      if (this.over.has(id)) return failed('over', { code: 'bubble-budget', message: 'the bubble draws no more vertices or triangles than its budget' });
+      if (this.over.has(id)) return failed('over', { code: 'block-budget', message: 'the block draws no more vertices or triangles than its budget' });
       return { id, state: 'drawn' };
     }
     if (!held.ready) return { id, state: 'waiting' };
@@ -272,11 +272,11 @@ export class HostBubble {
     return { id, state: 'building' };
   }
 
-  /** The host is gone: the bubble's memory in mv-mesh-web is given back. */
+  /** The host is gone: the block's memory in mv-mesh-web is given back. */
   free(): void {
-    this.bubble.free();
+    this.block.free();
   }
 }
 
-/** The bytes of a bubble's meshes at both of its caps: the most a host's builds are kept of. */
-export const bubbleLen = (maxVertices: number, maxTriangles: number) => VERTEX_BYTES * maxVertices + TRIANGLE_BYTES * maxTriangles;
+/** The bytes of a block's meshes at both of its caps: the most a host's builds are kept of. */
+export const blockLen = (maxVertices: number, maxTriangles: number) => VERTEX_BYTES * maxVertices + TRIANGLE_BYTES * maxTriangles;

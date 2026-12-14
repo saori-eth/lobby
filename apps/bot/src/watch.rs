@@ -1,4 +1,4 @@
-//! Watching a bubble folder: reading it again when one of its files changes.
+//! Watching a block folder: reading it again when one of its files changes.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,8 +10,8 @@ use tokio::time::Instant;
 use crate::folder::{FolderError, Loaded, Look, SCENE_FILE, Scene, load_dir_looking, look};
 use crate::validate;
 
-/// How often a hosting bot looks at its bubble folder for a change. A second is short enough
-/// that whoever edits the folder sees the bubble follow, and looking costs one question to the
+/// How often a hosting bot looks at its block folder for a change. A second is short enough
+/// that whoever edits the folder sees the block follow, and looking costs one question to the
 /// file system for each part of the path of each file the scene names.
 pub(crate) const FOLDER_POLL: Duration = Duration::from_secs(1);
 
@@ -31,7 +31,7 @@ fn checked(reading: Reading) -> Checked {
     if report.is_ok() { Ok(scene) } else { Err(report.failures()) }
 }
 
-/// A bubble folder and what it looked like when it was last read.
+/// A block folder and what it looked like when it was last read.
 ///
 /// The folder is read at the first look, and after that only at a look that finds the scene
 /// file, or a file the last reading named, written since or of another length. So a folder

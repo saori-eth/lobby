@@ -1,4 +1,4 @@
-//! The check a host makes of a bubble folder before it serves it: every entity is built and
+//! The check a host makes of a block folder before it serves it: every entity is built and
 //! placed as a visitor would build and place it, with no browser.
 //!
 //! [`check`] takes a folder that loaded ([`Scene`]) and gives a [`Report`] with one verdict for
@@ -11,14 +11,14 @@
 //!   are the same share one build (`mv_mesh::build_key`), as they do at a visitor. Each build
 //!   runs in an engine of its own under the host's limits (`mv_blueprint::build`), so one
 //!   entity's verdict does not depend on another's, and one that fails hides no other.
-//! * **Every entity is placed.** What a build hands back is checked and moved into the bubble's
+//! * **Every entity is placed.** What a build hands back is checked and moved into the block's
 //!   frame by `mv_mesh::place`, the one rule a visitor uses too, with the host's limits
 //!   (`Limits::host`), which are the stricter ones.
-//! * **The bubble's budget.** The placed meshes are merged as a visitor merges them
-//!   (`mv_mesh::Bubble`), which says which entities are over the caps of a bubble.
+//! * **The block's budget.** The placed meshes are merged as a visitor merges them
+//!   (`mv_mesh::Block`), which says which entities are over the caps of a block.
 //!
 //! An entity is **ok**, or it **failed while running** (the build did not run to its end), or it
-//! was **built but refused** (the mesh did not pass the check, or the bubble's budget was used
+//! was **built but refused** (the mesh did not pass the check, or the block's budget was used
 //! up). The words are fixed, so that a tool or an agent can key on them.
 
 use std::collections::BTreeMap;
@@ -27,7 +27,7 @@ use std::io::Write;
 use std::path::Path;
 
 use mv_blueprint::{Built, Failure, Job};
-use mv_mesh::{Bubble, BuildKey, HOST_BUILD_STEPS, Limits, RawMesh, Refusal, build_key, handed_size, place};
+use mv_mesh::{Block, BuildKey, HOST_BUILD_STEPS, Limits, RawMesh, Refusal, build_key, handed_size, place};
 use mv_proto::{Entity, Vec3};
 
 use crate::folder::{Scene, load_dir};
@@ -62,7 +62,7 @@ pub enum Verdict {
         /// What its build measured.
         mesh: Measured,
         /// The lowest and the highest corner of the box around its placed vertices, in the
-        /// bubble's frame.
+        /// block's frame.
         reach: [Vec3; 2],
     },
     /// Its build did not run to its end.
@@ -74,7 +74,7 @@ pub enum Verdict {
         /// The rule the mesh broke.
         refusal: Refusal,
     },
-    /// It was built and placed, and the bubble's budget was used up by the entities before it.
+    /// It was built and placed, and the block's budget was used up by the entities before it.
     OverBudget {
         /// What its build measured.
         mesh: Measured,
@@ -113,7 +113,7 @@ impl Report {
         failing.map(|entity| format!("{}: {}", entity.headline(), entity.reason())).collect()
     }
 
-    /// The last line of the report: how many entities are which, and what the bubble draws.
+    /// The last line of the report: how many entities are which, and what the block draws.
     pub fn summary(&self) -> String {
         let count =
             |wanted: fn(&Verdict) -> bool| self.entities.iter().filter(|entity| wanted(&entity.verdict)).count();
@@ -126,26 +126,26 @@ impl Report {
         let (vertices, triangles) = drawn.fold((0, 0), |sum, mesh| (sum.0 + mesh.0, sum.1 + mesh.1));
         let limits = Limits::host();
         format!(
-            "{} entities: {} ok, {failed} failed while running, {refused} built but refused. {} builds. The bubble \
+            "{} entities: {} ok, {failed} failed while running, {refused} built but refused. {} builds. The block \
              draws {vertices} of {} vertices and {triangles} of {} triangles.",
             self.entities.len(),
             count(Verdict::is_ok),
             self.builds,
-            limits.bubble_vertices,
-            limits.bubble_triangles,
+            limits.block_vertices,
+            limits.block_triangles,
         )
     }
 }
 
 impl EntityReport {
-    /// The first line of the entity's block: which entity, which file, and the verdict in its
+    /// The first line of the entity's paragraph: which entity, which file, and the verdict in its
     /// fixed words.
     pub fn headline(&self) -> String {
         let verdict = match &self.verdict {
             Verdict::Ok { .. } => "ok".to_owned(),
             Verdict::Failed(failure) => format!("FAILED while running ({})", failure.kind),
             Verdict::Refused { refusal, .. } => format!("REFUSED after building ({})", refusal.code()),
-            Verdict::OverBudget { .. } => "REFUSED after building (bubble-budget)".to_owned(),
+            Verdict::OverBudget { .. } => "REFUSED after building (block-budget)".to_owned(),
         };
         format!("entity {} ({}): {verdict}", self.id, self.file)
     }
@@ -168,46 +168,46 @@ impl EntityReport {
             Verdict::OverBudget { .. } => {
                 let limits = Limits::host();
                 format!(
-                    "the entities with lower ids leave no room for it in the bubble's budget of {} vertices and {} triangles. Draw coarser meshes or fewer entities",
-                    limits.bubble_vertices, limits.bubble_triangles
+                    "the entities with lower ids leave no room for it in the block's budget of {} vertices and {} triangles. Draw coarser meshes or fewer entities",
+                    limits.block_vertices, limits.block_triangles
                 )
             }
         }
     }
 
-    /// The entity's block: the headline, then what was measured, why it is not ok, and what the
+    /// The entity's paragraph: the headline, then what was measured, why it is not ok, and what the
     /// module logged, each on lines of their own.
-    pub fn block(&self) -> String {
-        let mut block = self.headline();
+    pub fn paragraph(&self) -> String {
+        let mut paragraph = self.headline();
         let measured = match &self.verdict {
             Verdict::Ok { mesh, .. } | Verdict::Refused { mesh, .. } | Verdict::OverBudget { mesh } => Some(mesh),
             Verdict::Failed(_) => None,
         };
         if let Some(mesh) = measured {
             let _ = write!(
-                block,
+                paragraph,
                 "\n  {} vertices, {} triangles, {} of {HOST_BUILD_STEPS} steps",
                 mesh.vertices, mesh.triangles, mesh.steps
             );
         }
         if let Verdict::Ok { reach, .. } = &self.verdict {
             let measured: Vec3 = std::array::from_fn(|axis| reach[1][axis] - reach[0][axis]);
-            let _ = write!(block, "\n  reaches {} m of its {} m box", sides(measured), sides(self.size));
+            let _ = write!(paragraph, "\n  reaches {} m of its {} m box", sides(measured), sides(self.size));
         }
         if !self.verdict.is_ok() {
-            let _ = write!(block, "\n  {}", self.reason());
+            let _ = write!(paragraph, "\n  {}", self.reason());
         }
         if let Verdict::Failed(failure) = &self.verdict {
-            let _ = write!(block, "\n  after {} of {HOST_BUILD_STEPS} steps", failure.steps);
+            let _ = write!(paragraph, "\n  after {} of {HOST_BUILD_STEPS} steps", failure.steps);
         }
         let log = match &self.verdict {
             Verdict::Failed(failure) => &failure.log,
             Verdict::Ok { mesh, .. } | Verdict::Refused { mesh, .. } | Verdict::OverBudget { mesh } => &mesh.log,
         };
         for line in log.lines() {
-            let _ = write!(block, "\n  log: {line}");
+            let _ = write!(paragraph, "\n  log: {line}");
         }
-        block
+        paragraph
     }
 }
 
@@ -229,7 +229,7 @@ pub fn check(scene: &Scene) -> Report {
     let manifest = &scene.manifest;
     let limits = Limits::host();
     let mut builds: BTreeMap<BuildKey, Result<Built, Failure>> = BTreeMap::new();
-    let mut bubble = Bubble::new(limits);
+    let mut block = Block::new(limits);
     let mut entities: Vec<EntityReport> = Vec::new();
     for (entity, file) in manifest.entities.iter().zip(&scene.modules) {
         // A scene of the loader has every place its entities and blueprints name.
@@ -247,11 +247,11 @@ pub fn check(scene: &Scene) -> Report {
         });
         let verdict = match built {
             Err(failure) => Verdict::Failed(failure.clone()),
-            Ok(built) => placed(built, entity, &limits, &mut bubble),
+            Ok(built) => placed(built, entity, &limits, &mut block),
         };
         entities.push(EntityReport { id: entity.id, file: file.clone(), size: entity.size, verdict });
     }
-    for over in bubble.merge().over {
+    for over in block.merge().over {
         let Some(entity) = entities.iter_mut().find(|entity| entity.id == over) else { continue };
         if let Verdict::Ok { mesh, .. } = &entity.verdict {
             entity.verdict = Verdict::OverBudget { mesh: mesh.clone() };
@@ -260,15 +260,15 @@ pub fn check(scene: &Scene) -> Report {
     Report { entities, builds: builds.len() }
 }
 
-/// Places what a build handed back for one entity, and puts the mesh into the bubble if it passes.
-fn placed(built: &Built, entity: &Entity, limits: &Limits, bubble: &mut Bubble) -> Verdict {
+/// Places what a build handed back for one entity, and puts the mesh into the block if it passes.
+fn placed(built: &Built, entity: &Entity, limits: &Limits, block: &mut Block) -> Verdict {
     let mesh =
         Measured { vertices: built.vertices, triangles: built.triangles, steps: built.steps, log: built.log.clone() };
     let raw = RawMesh { vertices: built.vertices, triangles: built.triangles, bytes: &built.bytes };
     match place(raw, entity, limits) {
         Ok(placed) => {
             let reach = placed.reach();
-            bubble.put(entity.id, placed);
+            block.put(entity.id, placed);
             Verdict::Ok { mesh, reach }
         }
         Err(refusal) => Verdict::Refused { mesh, refusal },
@@ -278,7 +278,7 @@ fn placed(built: &Built, entity: &Entity, limits: &Limits, bubble: &mut Bubble) 
 /// What `mv-bot validate` says when it is called wrongly.
 const USAGE: &str = "\
 USAGE:
-    mv-bot validate <dir>    Build and check the bubble folder <dir> as a visitor would
+    mv-bot validate <dir>    Build and check the block folder <dir> as a visitor would
     mv-bot validate --api    Print the contract a blueprint's module is written against
 ";
 
@@ -311,7 +311,7 @@ pub fn command(words: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i3
             };
             let report = check(&scene);
             for entity in &report.entities {
-                let _ = writeln!(out, "{}\n", entity.block());
+                let _ = writeln!(out, "{}\n", entity.paragraph());
             }
             let _ = writeln!(out, "{}", report.summary());
             i32::from(!report.is_ok())

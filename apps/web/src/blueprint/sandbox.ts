@@ -69,7 +69,7 @@ const MAX_MESSAGE_CHARS = 300;
 // A page that starts and finds a mark knows that a page before it ended while that host's code
 // ran, or may have run, and runs none of that host's code for ten minutes.
 //
-// Before a host's pass is given its frame the page writes the identity the bubble belongs to, and
+// Before a host's pass is given its frame the page writes the identity the block belongs to, and
 // the time, to localStorage. What becomes of the mark depends on how the pass ends:
 //
 // - Stopped: the worker said so, and the mark is taken out at once. An honest host therefore
@@ -349,7 +349,7 @@ function answer(data: unknown, id: number, limits: PageLimits): Built | string {
 let quiet: Promise<unknown> = Promise.resolve();
 
 /**
- * The sandbox of one host. `owner` is the identity its bubble belongs to, which the crash guard
+ * The sandbox of one host. `owner` is the identity its block belongs to, which the crash guard
  * and the host's budget of time are kept by.
  */
 export function createSandbox(owner: string, limits: PageLimits): Sandbox {

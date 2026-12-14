@@ -1,5 +1,5 @@
-//! Content over the whole stack: a hosting bot serves a bubble folder from disk, and the bots that visit
-//! its bubble fetch it over real WebRTC links on 127.0.0.1.
+//! Content over the whole stack: a hosting bot serves a block folder from disk, and the bots that visit
+//! its block fetch it over real WebRTC links on 127.0.0.1.
 //!
 //! Each test writes its folder itself and works out by hand, from what it wrote, the manifest the folder
 //! must load as. So what a visitor ends up holding is checked against the files, not against what the
@@ -162,12 +162,12 @@ fn scene_log(bot: &BotHandle) -> Vec<BotEvent> {
     bot.log().into_iter().map(|entry| entry.event).filter(about_a_scene).collect()
 }
 
-/// A host that stands at 30, 30 in a bubble of ten metres on a side and serves `folder`, and a guest that
-/// stands inside the bubble and may ask to visit it again after 20 ms.
+/// A host that stands at 30, 30 in a block of ten metres on a side and serves `folder`, and a guest that
+/// stands inside the block and may ask to visit it again after 20 ms.
 async fn host_and_guest(node: &mv_node::NodeHandle, seed: u64, folder: &Folder) -> (BotHandle, BotHandle) {
     let nodes = [addr_of(node)];
     let mut config = hosting_at(&nodes, seed, 0, [30.0, 30.0], 16);
-    config.bubble_dir = Some(folder.path());
+    config.block_dir = Some(folder.path());
     let host = start(config).await;
     let mut config = standing(&nodes, seed, 1, [28.0, 30.0]);
     config.client.visit_retry_ms = 20;
@@ -181,7 +181,7 @@ async fn a_visitor_ends_up_holding_exactly_the_folders_manifest_and_every_blob_a
     let expected = write_scene(&folder, LAMP, &big_blob(1), [5.0, 0.0, 5.0]);
     assert!(expected.blobs[2].len() > 512 * 1024, "one blob of several hundred KiB");
     let (host, guest) = host_and_guest(&node, 4000, &folder).await;
-    // 20 m from the box: near enough to join the host, too far to visit its bubble.
+    // 20 m from the box: near enough to join the host, too far to visit its block.
     let bystander = start(standing(&[addr_of(&node)], 4000, 2, [30.0, 5.0])).await;
     let all = [&host, &guest, &bystander];
 
@@ -325,7 +325,7 @@ async fn a_visitor_that_leaves_and_comes_back_fetches_nothing_it_already_holds()
     let (served, fetched) = (host.stats(), guest.stats());
     let blob_bytes = |bot: &BotHandle| (bot.stats().blob_bytes_sent, bot.stats().blob_bytes_received);
 
-    // Out of the bubble, to where the guest still sees it and stays linked to the host: the visit is over
+    // Out of the block, to where the guest still sees it and stays linked to the host: the visit is over
     // and so is the scene. What was fetched is kept.
     guest.set_movement(Movement::Stand { at: [30.0, 5.0] });
     until(
@@ -505,14 +505,14 @@ async fn an_edit_that_breaks_a_modules_build_is_not_served_and_the_last_good_sce
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_host_with_no_folder_or_one_that_never_loaded_has_an_empty_bubble_and_its_visitors_wait_for_nothing() {
+async fn a_host_with_no_folder_or_one_that_never_loaded_has_an_empty_block_and_its_visitors_wait_for_nothing() {
     let node = start_node(5).await;
     let nodes = [addr_of(&node)];
     // One host is given no folder, the other a folder with nothing in it.
     let folder = Folder::new("never-loaded");
     let bare = start(hosting_at(&nodes, 4400, 0, [30.0, 30.0], 16)).await;
     let mut config = hosting_at(&nodes, 4400, 1, [30.0, 100.0], 16);
-    config.bubble_dir = Some(folder.path());
+    config.block_dir = Some(folder.path());
     let broken = start(config).await;
     let guest_of_bare = start(standing(&nodes, 4400, 2, [28.0, 30.0])).await;
     let guest_of_broken = start(standing(&nodes, 4400, 3, [28.0, 100.0])).await;

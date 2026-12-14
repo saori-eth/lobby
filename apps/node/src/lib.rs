@@ -54,7 +54,7 @@ impl NodeOptions {
 /// What a running node has done so far, for display and for tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NodeCounters {
-    /// How busy the state machine is now: connections, sessions, placed peers, bubbles and visits.
+    /// How busy the state machine is now: connections, sessions, placed peers, blocks and visits.
     pub now: NodeStats,
     /// Frames received from peers.
     pub frames_in: u64,
@@ -158,11 +158,11 @@ impl NodeServer {
                 () = tokio::time::sleep(wake) => {}
                 _ = stats.tick(), if self.stats_every.is_some() => {
                     println!(
-                        "connections {} sessions {} placed {} bubbles {} visits {} | in {} frames {} B | out {} frames {} B",
+                        "connections {} sessions {} placed {} blocks {} visits {} | in {} frames {} B | out {} frames {} B",
                         counters.now.connections,
                         counters.now.sessions,
                         counters.now.placed,
-                        counters.now.bubbles,
+                        counters.now.blocks,
                         counters.now.visits,
                         counters.frames_in,
                         counters.bytes_in,
@@ -193,7 +193,7 @@ impl NodeServer {
 ///
 /// The counters are shown here, before the caller has anything to send. So whoever has heard something
 /// from the node finds that its counters already tell of it: a peer that was sent Welcome is counted as
-/// a session, and a host that was sent Claimed as a bubble. A test may then read a counter the moment it
+/// a session, and a host that was sent Claimed as a block. A test may then read a counter the moment it
 /// has an answer, without waiting for it.
 fn pass(
     node: &mut Node,
@@ -340,7 +340,7 @@ mod tests {
     #[test]
     fn a_pass_shows_the_counters_before_it_hands_over_what_it_made_due() {
         use mv_proto::mv_identity::RootKey;
-        use mv_proto::{BubbleBounds, DOMAIN_NODE_AUTH, NodeToClient, auth_message};
+        use mv_proto::{BlockBounds, DOMAIN_NODE_AUTH, NodeToClient, auth_message};
 
         let mut node = Node::new(NodeConfig::new(node_id([7; 32])), [1; 32]);
         let shown = Mutex::new(NodeCounters::default());
@@ -372,21 +372,21 @@ mod tests {
         node.received(ConnId(4), auth, 1_010);
         let seen = pass_at(&mut node, 1_010, &mut due);
         assert!(matches!(only_frame(&due), NodeToClient::Welcome(_)));
-        assert_eq!((seen.now.sessions, seen.now.bubbles, seen.frames_out), (1, 0, 2));
+        assert_eq!((seen.now.sessions, seen.now.blocks, seen.frames_out), (1, 0, 2));
 
-        // And for a granted claim and the bubble it tells of.
-        let bounds = BubbleBounds { min: [2, 2], size: [10, 10], height: 5 };
+        // And for a granted claim and the block it tells of.
+        let bounds = BlockBounds { min: [2, 2], size: [10, 10], height: 5 };
         node.received(ConnId(4), ClientToNode::Claim { bounds, max_visitors: 4 }, 1_020);
         let seen = pass_at(&mut node, 1_020, &mut due);
         assert_eq!(only_frame(&due), NodeToClient::Claimed { bounds });
-        assert_eq!((seen.now.sessions, seen.now.bubbles, seen.frames_out), (1, 1, 3));
+        assert_eq!((seen.now.sessions, seen.now.blocks, seen.frames_out), (1, 1, 3));
 
         // A connection the node gives up is handed over in the node's order, its goodbye and then its
         // close, and is counted as gone with all it held.
         node.protocol_error(ConnId(4), 1_030);
         let seen = pass_at(&mut node, 1_030, &mut due);
         assert!(matches!(&due[..], [(4, Some(_)), (4, None)]), "{due:?}");
-        assert_eq!((seen.now.connections, seen.now.sessions, seen.now.bubbles, seen.frames_out), (0, 0, 0, 4));
+        assert_eq!((seen.now.connections, seen.now.sessions, seen.now.blocks, seen.frames_out), (0, 0, 0, 4));
     }
 
     #[test]

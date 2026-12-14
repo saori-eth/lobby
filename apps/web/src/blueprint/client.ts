@@ -1,4 +1,4 @@
-// What the page calls to have a bubble's blueprints built: it joins the page's own build worker
+// What the page calls to have a block's blueprints built: it joins the page's own build worker
 // (./worker.ts), which decides and judges, to the sandbox of each host (./sandbox.ts), where the
 // code runs.
 //
@@ -30,14 +30,14 @@ export interface Blueprints {
 export interface BlueprintOptions {
   /** The bytes of a blob the client holds, by its hash in hex. A copy of its own each time. */
   blob(hash: string): Uint8Array | undefined;
-  /** One merged chunk of a host's bubble, in the shape mv-mesh documents and in the bubble's frame. `null`: the chunk is empty now. */
+  /** One merged chunk of a host's block, in the shape mv-mesh documents and in the block's frame. `null`: the chunk is empty now. */
   chunk(host: string, index: number, buffer: ArrayBuffer | null, vertices: number, triangles: number): void;
   /** Where entities of a host's scene stand now: those that changed, and after a new scene all of them. */
   states(host: string, states: EntityState[]): void;
   /** Run no blueprint's code at all: no worker and no frame is made. */
   safemode: boolean;
   /**
-   * The identity a host's bubble belongs to, in hex, if the page knows it. The crash guard and a
+   * The identity a host's block belongs to, in hex, if the page knows it. The crash guard and a
    * host's budget of time are kept by it, so that a host cannot shed them by coming back as
    * another device. Where it is not known they are kept by the host's own name.
    */

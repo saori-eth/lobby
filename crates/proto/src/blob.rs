@@ -277,7 +277,7 @@ pub fn verify_chunk(index: u32, data: &[u8], expected_value: &[u8; 32], len: u32
 /// request.
 ///
 /// Whom a peer serves is its own choice, and [`Missing`](PeerBlob::Missing) is how it declines.
-/// For now only a host serves, and only to the visitors of its bubble: a visitor can count on
+/// For now only a host serves, and only to the visitors of its block: a visitor can count on
 /// the manifest the host last named to it in a
 /// [`PeerReliable::Scene`](crate::PeerReliable::Scene) and on the blobs that manifest lists.
 /// Everybody else answers every request with `Missing`. The messages are the same in both

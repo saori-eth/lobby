@@ -8,9 +8,9 @@ use mv_blueprint::{Built, CONTRACT, Failure, FailureKind, Job, PRELUDE_JS, WRITE
 use mv_mesh::{Limits, RawMesh, Refusal, build_key, handed_size, place};
 use mv_proto::Entity;
 
-/// The sample bubble folder, which the dev world serves.
+/// The sample block folder, which the dev world serves.
 fn sample() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev/bubbles/sample")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev/blocks/sample")
 }
 
 /// One build of the sample folder: a module, its params, the entity's size and scale, its assets.
@@ -88,7 +88,7 @@ impl Sample {
         build(self.file, &self.source(), &job)
     }
 
-    /// An entity of this size, scale and turn, standing in the middle of a bubble.
+    /// An entity of this size, scale and turn, standing in the middle of a block.
     fn entity(&self) -> Entity {
         entity(self.size, self.scale, self.rotation)
     }
@@ -441,8 +441,8 @@ fn every_limit_the_contract_and_the_scripts_state_is_the_constant_the_check_uses
     let limits: [(&str, u64); 15] = [
         ("vertices in one mesh", u64::from(mv_mesh::MAX_MESH_VERTICES)),
         ("triangles in one mesh", u64::from(mv_mesh::MAX_MESH_TRIANGLES)),
-        ("vertices drawn in one bubble", u64::from(mv_mesh::MAX_BUBBLE_VERTICES)),
-        ("triangles drawn in one bubble", u64::from(mv_mesh::MAX_BUBBLE_TRIANGLES)),
+        ("vertices drawn in one block", u64::from(mv_mesh::MAX_BLOCK_VERTICES)),
+        ("triangles drawn in one block", u64::from(mv_mesh::MAX_BLOCK_TRIANGLES)),
         ("bytes of one module's source", mv_mesh::MAX_MODULE_SOURCE_LEN as u64),
         ("bytes of one blueprint's assets together", mv_mesh::MAX_BLUEPRINT_ASSETS_LEN as u64),
         ("assets of one blueprint", mv_proto::MAX_BLUEPRINT_ASSETS as u64),
@@ -453,7 +453,7 @@ fn every_limit_the_contract_and_the_scripts_state_is_the_constant_the_check_uses
         ("bytes of engine memory for one build", mv_mesh::HOST_ENGINE_MEMORY_LEN as u64),
         ("bytes of engine stack for one build", mv_mesh::HOST_ENGINE_STACK_LEN as u64),
         ("milliseconds for one build at a visitor", u64::from(mv_mesh::VISITOR_BUILD_MS)),
-        ("milliseconds for one bubble at a visitor", u64::from(mv_mesh::VISITOR_PASS_MS)),
+        ("milliseconds for one block at a visitor", u64::from(mv_mesh::VISITOR_PASS_MS)),
     ];
     let table: Vec<&str> = CONTRACT.lines().filter_map(|line| line.strip_prefix(" *   ")).collect();
     for (label, limit) in limits {

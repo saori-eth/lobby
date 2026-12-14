@@ -1,18 +1,18 @@
-//! Bubbles in the simulator: hosts that claim ground among crowds, churn and dying nodes, checked
+//! Blocks in the simulator: hosts that claim ground among crowds, churn and dying nodes, checked
 //! against what only the simulator knows. The rules themselves are tested where they are written
 //! (`mv-node-core`, `mv-client-core`); these scenarios are about the two keeping in step over a
 //! network.
 
 use mv_client_core::VisitStatus;
-use mv_proto::{Bubble, BubbleBounds, Cell, ClaimRefusal};
+use mv_proto::{Block, BlockBounds, Cell, ClaimRefusal};
 use mv_sim::{Action, Churn, ClientId, ClientSpec, Movement, Report, Rng, Sim, SimConfig, What};
 
-fn bounds(min: [i32; 2], size: [u16; 2]) -> BubbleBounds {
-    BubbleBounds { min, size, height: 8 }
+fn bounds(min: [i32; 2], size: [u16; 2]) -> BlockBounds {
+    BlockBounds { min, size, height: 8 }
 }
 
 /// A host standing in the middle of the box it claims.
-fn host(sim: &mut Sim, bounds: BubbleBounds) -> ClientId {
+fn host(sim: &mut Sim, bounds: BlockBounds) -> ClientId {
     let middle = |axis: usize| bounds.min[axis] as f32 + f32::from(bounds.size[axis]) / 2.0;
     sim.add_client(ClientSpec::at([middle(0), 0.0, middle(1)]).hosting(bounds))
 }
@@ -35,19 +35,19 @@ fn assert_clean(report: &Report) {
     assert_eq!(bad, 0, "the run had anomalies:\n{report}");
 }
 
-/// `client`'s bubble as others should be shown it, if it holds `bounds`.
-fn bubble_of(sim: &Sim, client: ClientId, bounds: BubbleBounds) -> Bubble {
+/// `client`'s block as others should be shown it, if it holds `bounds`.
+fn block_of(sim: &Sim, client: ClientId, bounds: BlockBounds) -> Block {
     let client = sim.client(client);
-    Bubble { host: client.key(), owner: client.identity(), bounds, max_visitors: 16 }
+    Block { host: client.key(), owner: client.identity(), bounds, max_visitors: 16 }
 }
 
-/// Fails if the run broke any rule about bubbles. For runs in which a node dies among walking
+/// Fails if the run broke any rule about blocks. For runs in which a node dies among walking
 /// clients: a link that was opening through that node waits out its timeout, which the other
-/// checks count against the run (see `findings.rs`) and which has nothing to do with bubbles.
-fn assert_bubbles_clean(report: &Report) {
+/// checks count against the run (see `findings.rs`) and which has nothing to do with blocks.
+fn assert_blocks_clean(report: &Report) {
     let truth = &report.truth;
-    let broken = truth.bubble_overlaps + truth.bubbles_unseen + truth.bubble_ghosts;
-    assert_eq!(broken, 0, "the run disagrees with the truth about bubbles:\n{report}");
+    let broken = truth.block_overlaps + truth.blocks_unseen + truth.block_ghosts;
+    assert_eq!(broken, 0, "the run disagrees with the truth about blocks:\n{report}");
     assert_eq!(report.anomalies.protocol_errors + report.anomalies.decode_errors, 0, "{report}");
 }
 
@@ -55,18 +55,18 @@ fn is_live(sim: &Sim, client: ClientId) -> bool {
     sim.client(client).hosting().is_some_and(|hosting| hosting.live)
 }
 
-/// What `client`'s log says about its bubble, in order.
+/// What `client`'s log says about its block, in order.
 fn hosting_log(sim: &Sim, client: ClientId) -> Vec<What> {
     let about_hosting =
-        |what: &What| matches!(what, What::BubbleLive(_) | What::BubbleRefused(..) | What::BubbleSuspended);
+        |what: &What| matches!(what, What::BlockLive(_) | What::BlockRefused(..) | What::BlockSuspended);
     sim.events().iter().filter(|event| event.client == client).map(|event| event.what).filter(about_hosting).collect()
 }
 
 #[test]
-fn hosts_among_a_walking_crowd_keep_their_ground_and_everyone_in_view_is_shown_every_bubble() {
+fn hosts_among_a_walking_crowd_keep_their_ground_and_everyone_in_view_is_shown_every_block() {
     let mut sim = Sim::new(SimConfig { seed: 21, ..SimConfig::default() });
     sim.add_node();
-    // Seven bubbles in six cells, two of them neighbours in one cell with exactly the gap between.
+    // Seven blocks in six cells, two of them neighbours in one cell with exactly the gap between.
     let plots = [
         bounds([4, 4], [20, 12]),
         bounds([28, 4], [10, 30]),
@@ -77,7 +77,7 @@ fn hosts_among_a_walking_crowd_keep_their_ground_and_everyone_in_view_is_shown_e
         bounds([200, 200], [10, 10]),
     ];
     let hosts: Vec<ClientId> = plots.iter().map(|plot| host(&mut sim, *plot)).collect();
-    // Walkers cross a square wider than anyone can see across, so bubbles come into and go out of
+    // Walkers cross a square wider than anyone can see across, so blocks come into and go out of
     // their view all the time.
     let mut rng = Rng::new(21, 500);
     let walkers: Vec<ClientId> = (0..30)
@@ -91,16 +91,16 @@ fn hosts_among_a_walking_crowd_keep_their_ground_and_everyone_in_view_is_shown_e
 
     assert_clean(&sim.report());
     for (host, plot) in hosts.iter().zip(plots) {
-        assert_eq!(hosting_log(&sim, *host), [What::BubbleLive(plot)]);
+        assert_eq!(hosting_log(&sim, *host), [What::BlockLive(plot)]);
         assert!(is_live(&sim, *host));
     }
-    assert_eq!(sim.node_stats(mv_sim::NodeHandle(0)).unwrap().bubbles, 7);
-    // The host by the origin is shown the five bubbles within two cells, not its own and not the
+    assert_eq!(sim.node_stats(mv_sim::NodeHandle(0)).unwrap().blocks, 7);
+    // The host by the origin is shown the five blocks within two cells, not its own and not the
     // far one. The far host is shown none.
-    assert_eq!(sim.client(hosts[0]).bubbles().len(), 5);
-    assert_eq!(sim.client(hosts[6]).bubbles(), []);
-    // The walkers did walk in and out of view of bubbles: they were shown some, never all at once.
-    let shown: Vec<usize> = walkers.iter().map(|walker| sim.client(*walker).bubbles().len()).collect();
+    assert_eq!(sim.client(hosts[0]).blocks().len(), 5);
+    assert_eq!(sim.client(hosts[6]).blocks(), []);
+    // The walkers did walk in and out of view of blocks: they were shown some, never all at once.
+    let shown: Vec<usize> = walkers.iter().map(|walker| sim.client(*walker).blocks().len()).collect();
     assert!(shown.iter().any(|count| *count > 0) && shown.iter().any(|count| *count < 7), "{shown:?}");
 }
 
@@ -114,29 +114,29 @@ fn the_earlier_claim_wins_and_the_ground_goes_to_the_next_to_ask_once_it_is_free
     let viewer = sim.add_client(ClientSpec::at([50.0, 0.0, 50.0]));
     sim.run_until(8_000);
     assert!(is_live(&sim, first));
-    assert_eq!(hosting_log(&sim, second), [What::BubbleRefused(across, ClaimRefusal::Taken)]);
+    assert_eq!(hosting_log(&sim, second), [What::BlockRefused(across, ClaimRefusal::Taken)]);
     assert_eq!(sim.client(second).hosting(), None);
-    assert_eq!(sim.client(viewer).bubbles(), [bubble_of(&sim, first, plot)]);
-    assert_eq!(sim.client(second).bubbles(), [bubble_of(&sim, first, plot)]);
+    assert_eq!(sim.client(viewer).blocks(), [block_of(&sim, first, plot)]);
+    assert_eq!(sim.client(second).blocks(), [block_of(&sim, first, plot)]);
 
     // The first host leaves. The second asks again and now has it.
     sim.schedule(8_000, Action::Leave(first));
     sim.schedule(9_000, Action::Claim(second, across));
     sim.run_until(16_000);
     assert!(is_live(&sim, second));
-    let of_second = bubble_of(&sim, second, across);
-    assert_eq!(sim.client(viewer).bubbles(), [of_second]);
+    let of_second = block_of(&sim, second, across);
+    assert_eq!(sim.client(viewer).blocks(), [of_second]);
 
     // Back online, the first host wants its old ground, which is no longer free.
     sim.schedule(16_000, Action::Join(first));
     sim.run_until(24_000);
-    assert_eq!(hosting_log(&sim, first), [What::BubbleLive(plot), What::BubbleRefused(plot, ClaimRefusal::Taken)]);
-    assert_eq!(sim.client(viewer).bubbles(), [of_second]);
+    assert_eq!(hosting_log(&sim, first), [What::BlockLive(plot), What::BlockRefused(plot, ClaimRefusal::Taken)]);
+    assert_eq!(sim.client(viewer).blocks(), [of_second]);
     assert_clean(&sim.report());
 }
 
 #[test]
-fn a_host_may_move_grow_and_pack_up_its_bubble_and_viewers_follow() {
+fn a_host_may_move_grow_and_pack_up_its_block_and_viewers_follow() {
     let mut sim = Sim::new(SimConfig { seed: 23, ..SimConfig::default() });
     sim.add_node();
     let start = bounds([10, 10], [10, 10]);
@@ -145,7 +145,7 @@ fn a_host_may_move_grow_and_pack_up_its_bubble_and_viewers_follow() {
     let viewer = sim.add_client(ClientSpec::at([-20.0, 0.0, -20.0]));
     let shown = |sim: &Sim| {
         let key = sim.client(owner).key();
-        sim.client(viewer).bubbles().into_iter().find(|bubble| bubble.host == key).map(|bubble| bubble.bounds)
+        sim.client(viewer).blocks().into_iter().find(|block| block.host == key).map(|block| block.bounds)
     };
     sim.run_until(5_000);
     assert_eq!(shown(&sim), Some(start));
@@ -170,10 +170,10 @@ fn a_host_may_move_grow_and_pack_up_its_bubble_and_viewers_follow() {
     assert_eq!(
         hosting_log(&sim, owner),
         [
-            What::BubbleLive(start),
-            What::BubbleLive(grown),
-            What::BubbleRefused(too_far, ClaimRefusal::Taken),
-            What::BubbleLive(moved),
+            What::BlockLive(start),
+            What::BlockLive(grown),
+            What::BlockRefused(too_far, ClaimRefusal::Taken),
+            What::BlockLive(moved),
         ]
     );
     assert!(is_live(&sim, neighbour));
@@ -224,19 +224,19 @@ fn hosts_that_fight_over_ground_while_coming_and_going_never_share_it_and_leave_
         assert_eq!(live, 1, "{live} hosts are live on one plot");
     }
     let stats = sim.node_stats(node).unwrap();
-    assert_eq!(stats.bubbles, 8);
+    assert_eq!(stats.blocks, 8);
     let visiting = |client: &ClientId| {
         sim.client(*client).visits().iter().filter(|visit| visit.status == VisitStatus::Visiting).count()
     };
     let (visiting, listed): (usize, usize) =
         (hosts.iter().map(visiting).sum(), hosts.iter().map(|host| sim.client(*host).visitors().len()).sum());
-    assert!(visiting > 0, "no would-be host visits the bubble that has its ground");
+    assert!(visiting > 0, "no would-be host visits the block that has its ground");
     assert_eq!((stats.visits, listed), (visiting, visiting), "{}", sim.report());
     assert_clean(&sim.report());
 }
 
 #[test]
-fn with_three_nodes_each_bubble_goes_down_with_the_node_that_arbitrates_its_cell_and_comes_back_with_it() {
+fn with_three_nodes_each_block_goes_down_with_the_node_that_arbitrates_its_cell_and_comes_back_with_it() {
     let mut sim = Sim::new(SimConfig { seed: 25, ..SimConfig::default() });
     let nodes = [sim.add_node(), sim.add_node(), sim.add_node()];
     // One host in each of sixteen cells, which the three nodes share out between them.
@@ -261,27 +261,27 @@ fn with_three_nodes_each_bubble_goes_down_with_the_node_that_arbitrates_its_cell
     sim.run_until(10_000);
     assert!(hosts.iter().all(|(host, _)| is_live(&sim, *host)));
     for (node, share) in nodes.iter().zip(&shares) {
-        assert_eq!(sim.node_stats(*node).unwrap().bubbles, *share, "each node holds exactly its own cells' claims");
+        assert_eq!(sim.node_stats(*node).unwrap().blocks, *share, "each node holds exactly its own cells' claims");
     }
     assert_clean(&sim.report());
 
-    // The first node dies. Its bubbles are down, the others never notice.
+    // The first node dies. Its blocks are down, the others never notice.
     sim.schedule(10_000, Action::KillNode(nodes[0]));
     sim.run_until(25_000);
     for (host, cell) in &hosts {
         let on_dead_node = sim.arbiter(*cell) == Some(nodes[0]);
         assert_eq!(is_live(&sim, *host), !on_dead_node);
-        let suspended = hosting_log(&sim, *host).contains(&What::BubbleSuspended);
+        let suspended = hosting_log(&sim, *host).contains(&What::BlockSuspended);
         assert_eq!(suspended, on_dead_node);
     }
-    assert_bubbles_clean(&sim.report());
+    assert_blocks_clean(&sim.report());
 
     // A fresh node in its place remembers nothing; the hosts claim again and are all back.
     sim.schedule(25_000, Action::StartNode(nodes[0]));
     sim.run_until(45_000);
     assert!(hosts.iter().all(|(host, _)| is_live(&sim, *host)));
-    assert_eq!(sim.node_stats(nodes[0]).unwrap().bubbles, shares[0]);
-    assert_bubbles_clean(&sim.report());
+    assert_eq!(sim.node_stats(nodes[0]).unwrap().blocks, shares[0]);
+    assert_blocks_clean(&sim.report());
 }
 
 #[test]
@@ -297,8 +297,8 @@ fn a_host_that_restarts_or_vanishes_gets_its_ground_back_unless_somebody_took_it
     // A restart: the device is back at once with the same keys, and claims again.
     sim.schedule(5_000, Action::Restart(owner));
     sim.run_until(12_000);
-    assert_eq!(hosting_log(&sim, owner), [What::BubbleLive(plot), What::BubbleLive(plot)]);
-    assert_eq!(sim.client(viewer).bubbles().len(), 1);
+    assert_eq!(hosting_log(&sim, owner), [What::BlockLive(plot), What::BlockLive(plot)]);
+    assert_eq!(sim.client(viewer).blocks().len(), 1);
 
     // It vanishes. Its claim lasts as long as its session at the node, so a rival who asks at
     // once is refused, and one who asks after the session has run out is not.
@@ -306,12 +306,12 @@ fn a_host_that_restarts_or_vanishes_gets_its_ground_back_unless_somebody_took_it
     sim.schedule(13_000, Action::Claim(rival, plot));
     sim.schedule(30_000, Action::Claim(rival, plot));
     sim.run_until(35_000);
-    assert_eq!(hosting_log(&sim, rival), [What::BubbleRefused(plot, ClaimRefusal::Taken), What::BubbleLive(plot)]);
-    assert_eq!(sim.client(viewer).bubbles().len(), 1);
-    assert_eq!(sim.client(viewer).bubbles()[0].host, sim.client(rival).key());
+    assert_eq!(hosting_log(&sim, rival), [What::BlockRefused(plot, ClaimRefusal::Taken), What::BlockLive(plot)]);
+    assert_eq!(sim.client(viewer).blocks().len(), 1);
+    assert_eq!(sim.client(viewer).blocks()[0].host, sim.client(rival).key());
 
     sim.schedule(35_000, Action::Join(owner));
     sim.run_until(42_000);
-    assert_eq!(hosting_log(&sim, owner).last(), Some(&What::BubbleRefused(plot, ClaimRefusal::Taken)));
+    assert_eq!(hosting_log(&sim, owner).last(), Some(&What::BlockRefused(plot, ClaimRefusal::Taken)));
     assert_clean(&sim.report());
 }

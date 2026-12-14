@@ -1,17 +1,17 @@
-// The bubbles nearby: one box per bubble a node lists, in its owner's colour.
+// The blocks nearby: one box per block a node lists, in its owner's colour.
 //
-// A bubble is a box of the world its host has claimed (see `Bubble` and `BubbleBounds` in
+// A block is a box of the world its host has claimed (see `Block` and `BlockBounds` in
 // crates/proto). What is inside one is its host's to serve, and nothing serves it yet, so this
 // draws only the claim: where the box stands and how tall it is.
 //
-// How a box is drawn also says how this client stands with the bubble (see *Visiting* in
+// How a box is drawn also says how this client stands with the block (see *Visiting* in
 // crates/client-core), so that it can be read without text:
 //   * told of it only: faint walls and thin edges in the owner's colour;
 //   * a visitor of it: the same box lit up, with a bright frame along every edge of its walls
 //     and floor;
 //   * refused because it is full: closed, which is the colour gone to grey, broken edges and a
 //     broken rail around it at waist height.
-// A refusal for another reason says nothing about the bubble itself, and a visit that is asked
+// A refusal for another reason says nothing about the block itself, and a visit that is asked
 // for or waits to be is not yet anything to show, so those change nothing here.
 
 import { Fn, abs, cameraPosition, exp, fract, fwidth, max, min, mix, oneMinus, positionLocal, positionWorld, pow, saturate, smoothstep, step, userData, vec3, vec4 } from 'three/tsl';
@@ -20,8 +20,8 @@ import type { Visits, VisitStatus } from './net';
 import { identityTint } from './tint';
 import { display } from './world';
 
-export interface BubbleInfo {
-  /** The peer that hosts it, in hex. A bubble is named by its host. */
+export interface BlockInfo {
+  /** The peer that hosts it, in hex. A block is named by its host. */
   host: string;
   /** The identity it belongs to, in hex. */
   owner: string;
@@ -35,16 +35,16 @@ export interface BubbleInfo {
   visit: VisitStatus | undefined;
 }
 
-export interface Bubbles {
-  /** A node listed a bubble, new or changed. `bounds` is the six numbers crates/client-web describes. */
+export interface Blocks {
+  /** A node listed a block, new or changed. `bounds` is the six numbers crates/client-web describes. */
   seen(host: string, owner: string, bounds: Int32Array): void;
   gone(host: string): void;
-  /** Where each of this client's visits stands now, by host. A bubble that is not among them is not visited. */
+  /** Where each of this client's visits stands now, by host. A block that is not among them is not visited. */
   visits(all: Visits): void;
   count(): number;
-  /** The bubble whose box holds this point, if any. Boxes never overlap. */
-  at(position: THREE.Vector3): BubbleInfo | null;
-  list(): BubbleInfo[];
+  /** The block whose box holds this point, if any. Boxes never overlap. */
+  at(position: THREE.Vector3): BlockInfo | null;
+  list(): BlockInfo[];
   /** Call once a frame: a box changes its look over a moment, not at once. */
   update(delta: number): void;
 }
@@ -52,7 +52,7 @@ export interface Bubbles {
 /** How fast a box takes on a new look: it is most of the way there in a third of a second. */
 const EASE_PER_SECOND = 7;
 
-// One box a metre each way, standing on the ground around the origin. A bubble scales it.
+// One box a metre each way, standing on the ground around the origin. A block scales it.
 const WALLS = walls();
 const FLOOR = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 const EDGES = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0));
@@ -81,7 +81,7 @@ function walls(): THREE.BufferGeometry {
 
 /**
  * What the materials read of the box they are drawing. Every box is drawn with the same three
- * materials, so that the renderer builds their shaders once and not again for each bubble that comes
+ * materials, so that the renderer builds their shaders once and not again for each block that comes
  * into view; what differs between boxes is this, which each of a box's objects carries as its `userData`.
  */
 interface Look {
@@ -156,7 +156,9 @@ function surface(isFloor: boolean): THREE.NodeMaterial {
     const far = oneMinus(smoothstep(150, 420, distance));
     const near = oneMinus(smoothstep(10, 70, distance));
     const open = oneMinus(closed);
-    const brighter = visiting.mul(0.5).add(1);
+    // A box one visits steps back: what its host put in it is the thing to see, and light added over
+    // all of that would wash it out. The frame below is what says that one is a visitor.
+    const opened = mix(1, 0.15, visiting);
 
     // In metres: how far in from the box's sides along x and along z, and how far up.
     const inset = abs(positionLocal.xz).negate().add(0.5).mul(size.xz);
@@ -169,10 +171,10 @@ function surface(isFloor: boolean): THREE.NodeMaterial {
     let rim: Float;
     if (isFloor) {
       rim = min(inset.x, inset.y);
-      light = brighter
+      light = opened
         .mul(0.07)
         .mul(mix(1, 0.3, closed))
-        .add(max(lines(positionWorld.x), lines(positionWorld.z)).mul(0.1).mul(near).mul(open));
+        .add(max(lines(positionWorld.x), lines(positionWorld.z)).mul(0.1).mul(near).mul(open).mul(opened));
     } else {
       rim = min(min(up, size.y.sub(up)), max(inset.x, inset.y));
       // A wall right in front of the eye covers the whole view, so there it is thinner: what is
@@ -183,9 +185,9 @@ function surface(isFloor: boolean): THREE.NodeMaterial {
       const rail = band(up.sub(1.05), 0.05).mul(oneMinus(breaks(positionWorld.x.add(positionWorld.z))));
       light = fade
         .mul(thin)
-        .mul(brighter)
+        .mul(opened)
         .mul(mix(1, 0.7, closed))
-        .add(lines(positionWorld.y).mul(0.1).mul(near).mul(open))
+        .add(lines(positionWorld.y).mul(0.1).mul(near).mul(open).mul(opened))
         .add(rail.mul(0.55).mul(closed));
     }
     // A visitor's box is framed: a narrow bright band along every edge, and a glow beside it.
@@ -205,7 +207,7 @@ FLOOR_MATERIAL.polygonOffsetFactor = -2;
 FLOOR_MATERIAL.polygonOffsetUnits = -8;
 
 // The twelve edges of the box, a pixel wide: whole in the owner's colour, brighter for a
-// visitor, grey and broken when the bubble is closed. They fade with distance as the scene's fog
+// visitor, grey and broken when the block is closed. They fade with distance as the scene's fog
 // fades everything else.
 const EDGES_MATERIAL = new THREE.NodeMaterial();
 EDGES_MATERIAL.fog = false;
@@ -222,21 +224,21 @@ class Box {
   readonly object = new THREE.Group();
   private readonly floor: THREE.Mesh;
   private readonly look: Look;
-  info: BubbleInfo;
+  info: BlockInfo;
 
-  constructor(info: BubbleInfo) {
+  constructor(info: BlockInfo) {
     this.info = info;
     this.look = { tint: new THREE.Color(identityTint(info.owner)), size: new THREE.Vector3(), visiting: 0, closed: 0 };
     this.floor = new THREE.Mesh(FLOOR, FLOOR_MATERIAL);
     this.object.add(new THREE.Mesh(WALLS, WALLS_MATERIAL), this.floor, new THREE.LineSegments(EDGES, EDGES_MATERIAL));
     for (const part of this.object.children) part.userData = this.look;
-    this.object.name = `bubble ${info.host}`;
+    this.object.name = `block ${info.host}`;
     this.place(info);
     // A box that is new to the eye is drawn as it stands; only a change after that is eased.
     this.update(Infinity);
   }
 
-  place(info: BubbleInfo): void {
+  place(info: BlockInfo): void {
     this.info = info;
     this.look.size.set(info.size.x, info.size.y, info.size.z);
     this.object.position.set(info.min.x + info.size.x / 2, 0, info.min.z + info.size.z / 2);
@@ -259,13 +261,13 @@ class Box {
   }
 }
 
-/** A box for `World.keep` (see ./world): of a bubble that is nowhere, never shown and never disposed of. */
-export function spareBubble(): THREE.Object3D {
+/** A box for `World.keep` (see ./world): of a block that is nowhere, never shown and never disposed of. */
+export function spareBlock(): THREE.Object3D {
   const nowhere = { host: '', owner: '', min: { x: 0, z: 0 }, size: { x: 1, y: 1, z: 1 }, maxVisitors: 0, visit: undefined };
   return new Box(nowhere).object;
 }
 
-export function createBubbles(scene: THREE.Scene): Bubbles {
+export function createBlocks(scene: THREE.Scene): Blocks {
   const boxes = new Map<string, Box>();
 
   function remove(host: string): void {
@@ -280,16 +282,16 @@ export function createBubbles(scene: THREE.Scene): Bubbles {
     seen(host, owner, bounds) {
       const [minX, minZ, sizeX, sizeZ, height, maxVisitors] = bounds;
       const known = boxes.get(host);
-      const info: BubbleInfo = {
+      const info: BlockInfo = {
         host,
         owner,
         min: { x: minX, z: minZ },
         size: { x: sizeX, y: height, z: sizeZ },
         maxVisitors,
-        // A bubble that changed keeps where the visit to it stands until `visits` says otherwise.
+        // A block that changed keeps where the visit to it stands until `visits` says otherwise.
         visit: known?.info.visit,
       };
-      // The colour is the owner's, so a bubble whose owner changed is drawn afresh.
+      // The colour is the owner's, so a block whose owner changed is drawn afresh.
       if (known && known.info.owner === owner) return known.place(info);
       remove(host);
       const box = new Box(info);

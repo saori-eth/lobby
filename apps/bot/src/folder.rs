@@ -1,4 +1,4 @@
-//! A bubble folder: what a host's bubble holds, written as files.
+//! A block folder: what a host's block holds, written as files.
 //!
 //! A host serves a folder. [`load`] turns the folder's files into the [`Manifest`] the host
 //! publishes and the blobs that manifest lists, or into a list of everything that is wrong with
@@ -28,14 +28,14 @@
 //! # The scene file
 //!
 //! [`SCENE_FILE`] is JSON: one object with one member, `entities`, a list of the things in the
-//! bubble. Each is an object with these members and no others:
+//! block. Each is an object with these members and no others:
 //!
 //! | Member | | Meaning |
 //! |---|---|---|
 //! | `id` | required | A whole number from 0 to 4 294 967 295 that no other entity of the file has. It is the thing's name. Keep it when the thing is edited, so that a visitor knows a thing that was changed from one that was replaced. |
 //! | `module` | required | The file whose code draws the thing, as a path within the folder. |
 //! | `assets` | optional | More files that code may read, as paths within the folder, in the order the code counts them: at most [`MAX_BLUEPRINT_ASSETS`]. Without it, none. |
-//! | `position` | required | `[x, y, z]` in metres, measured from the corner of the bubble's box with the lowest x and z, on the ground. The thing's own box stands on this point. |
+//! | `position` | required | `[x, y, z]` in metres, measured from the corner of the block's box with the lowest x and z, on the ground. The thing's own box stands on this point. |
 //! | `rotation` | optional | A quaternion `[x, y, z, w]` of unit length. Without it `[0, 0, 0, 1]`, which turns nothing. A turn by the angle `a` about the upright axis is `[0, sin(a/2), 0, cos(a/2)]`, written out as numbers: a quarter turn is `[0, 0.70710677, 0, 0.70710677]`. |
 //! | `scale` | optional | How much larger the thing is drawn than its code makes it. Without it 1. |
 //! | `size` | required | `[x, y, z]`, the sides of the thing's box in metres: half of x and z to either side of `position`, and y up from it. Nothing of the thing is drawn outside it. |
@@ -64,8 +64,8 @@
 //! The rules on the numbers are those of [`Entity`] in `mv-proto`, and [`load`] checks them with
 //! that crate's own function: every number is finite, the rotation is of unit length, the scale
 //! and every side of the size are greater than 0, and the thing's box lies inside the largest
-//! box a bubble can have. A manifest cannot know the box of the bubble it is served in, so a
-//! thing that reaches out of a smaller bubble is not an error here: visitors cut it off there.
+//! box a block can have. A manifest cannot know the box of the block it is served in, so a
+//! thing that reaches out of a smaller block is not an error here: visitors cut it off there.
 //!
 //! # From the folder to the manifest
 //!
@@ -321,8 +321,8 @@ impl fmt::Display for EntityReason {
             Self::Rule(ManifestError::SizeNotPositive { .. }) => {
                 write!(f, "has a size with a side that is not greater than 0")
             }
-            Self::Rule(ManifestError::OutsideBubble { .. }) => {
-                write!(f, "has a box that reaches out of the largest box a bubble can have")
+            Self::Rule(ManifestError::OutsideBlock { .. }) => {
+                write!(f, "has a box that reaches out of the largest box a block can have")
             }
             Self::Rule(other) => write!(f, "breaks a rule of the manifest: {other}"),
         }

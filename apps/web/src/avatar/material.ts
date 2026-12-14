@@ -1,6 +1,6 @@
 // The one material that paints every avatar surface, from what the mesh writer stored per vertex:
 // a colour, a kind of surface and a baked shade. How those are lit is in ../surface.ts, which what
-// stands in a bubble is lit by too.
+// stands in a block is lit by too.
 //
 // It is a node material written in TSL, so the one description runs under WebGPU and under the WebGL 2
 // the renderer falls back to (world.ts). The renderer moves the vertices with their bones itself for a

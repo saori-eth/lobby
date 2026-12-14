@@ -56,7 +56,7 @@ pub const WRITER_JS: &str = include_str!("../js/writer.js");
 pub const PRELUDE_JS: &str = include_str!("../js/prelude.js");
 
 /// The names the two scripts carry in the engine, which a module's own file cannot have: a path
-/// of a bubble folder holds no `:`.
+/// of a block folder holds no `:`.
 const WRITER_NAME: &str = "mv:writer";
 const PRELUDE_NAME: &str = "mv:prelude";
 

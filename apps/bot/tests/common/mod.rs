@@ -66,11 +66,11 @@ pub fn hosting_at(nodes: &[NodeAddr], seed: u64, index: u32, at: [f32; 2], max_v
     config
 }
 
-/// A host that stands at `at` and packs its bubble up and places it again for ever, each for about `each`,
-/// and a guest that stands in the bubble and may ask to visit it again after 20 ms.
+/// A host that stands at `at` and packs its block up and places it again for ever, each for about `each`,
+/// and a guest that stands in the block and may ask to visit it again after 20 ms.
 ///
-/// The node ends a visit the moment the host packs up, and lists the bubble gone at its next flush, a
-/// quarter of a second later. A guest that asks again after 20 ms does so in between: for a bubble it is
+/// The node ends a visit the moment the host packs up, and lists the block gone at its next flush, a
+/// quarter of a second later. A guest that asks again after 20 ms does so in between: for a block it is
 /// still told of and nobody holds. The usual five seconds are there so that this does not happen.
 pub async fn a_host_that_keeps_packing_up_and_a_hasty_guest(
     nodes: &[NodeAddr],
@@ -132,7 +132,7 @@ pub fn describe(bots: &[&BotHandle]) -> String {
             let visitors: Vec<String> = bot.visitors().iter().map(short).collect();
             format!(
                 "bot {} {}: nodes ready {} introduced {} joined {:?} opens {} failures {} timeouts {} second offers {} \
-                 left {} sign-ins {} losses {} connect failures {} | hosting {:?} sees {} bubbles | visits {:?} \
+                 left {} sign-ins {} losses {} connect failures {} | hosting {:?} sees {} blocks | visits {:?} \
                  started {} refused {} | visitors {:?}\n",
                 bot.index(),
                 short(&bot.key()),
@@ -148,7 +148,7 @@ pub fn describe(bots: &[&BotHandle]) -> String {
                 stats.node_losses,
                 stats.node_connect_failures,
                 bot.hosting(),
-                stats.bubbles_seen_now,
+                stats.blocks_seen_now,
                 visits,
                 stats.visits_started,
                 stats.visits_refused,
@@ -207,14 +207,14 @@ pub fn ms(duration: Duration) -> String {
     format!("{:.0} ms", duration.as_secs_f64() * 1000.0)
 }
 
-/// A bubble folder of a test's own, empty at first and removed when the test is over. It lies under the
+/// A block folder of a test's own, empty at first and removed when the test is over. It lies under the
 /// build's folder for test files, so nothing is left elsewhere on the machine.
 pub struct Folder(PathBuf);
 
 impl Folder {
     /// A new, empty folder. `name` is the test's own: two tests that run at once must not share one.
     pub fn new(name: &str) -> Folder {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bubble-{name}"));
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("block-{name}"));
         // A run that was killed may have left one behind.
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a folder for the test can be made");

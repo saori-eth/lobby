@@ -1,5 +1,5 @@
 // The colour that stands for a person: taken from their identity, so the same person has the same
-// colour for everyone, and what belongs to them (their avatar, their bubble) can be told by it.
+// colour for everyone, and what belongs to them (their avatar, their block) can be told by it.
 
 import * as THREE from 'three';
 

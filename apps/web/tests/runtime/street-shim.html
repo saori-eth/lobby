@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>metaverse: the street's port, without the wall</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #000205; }
+      canvas { display: block; }
+      #say { position: fixed; left: 8px; top: 8px; color: #d8d8e8; font: 12px/1.4 ui-monospace, monospace; white-space: pre; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <!-- dev/blocks/street/main.js run in this page with real three, to check the port apart from the runtime: street-shim.mjs. -->
+    <div id="say">starting</div>
+    <script type="module" src="./street-shim.mjs"></script>
+  </body>
+</html>

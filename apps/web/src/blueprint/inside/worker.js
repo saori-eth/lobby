@@ -71,12 +71,19 @@
     'Worker', 'SharedWorker', 'fetch', 'XMLHttpRequest', 'WebSocket', 'WebSocketStream', 'EventSource', 'WebTransport',
     'importScripts', 'indexedDB', 'caches', 'BroadcastChannel', 'MessageChannel', 'MessagePort',
     'setTimeout', 'setInterval', 'requestAnimationFrame', 'scheduler', 'close', 'postMessage', 'reportError',
+    // A canvas of the worker's own gives a module a graphics context with no page in between: its
+    // own shaders on the visitor's GPU, loops and all, which was measured to take the page's
+    // pictures from 60 a second to 7. A build draws nothing, so the canvas goes, and with it the
+    // coders that reach the same hardware.
+    'OffscreenCanvas', 'VideoDecoder', 'VideoEncoder', 'ImageDecoder',
   ];
   for (const name of TAKEN_AWAY) {
     for (let holder = scope; holder; holder = Object.getPrototypeOf(holder)) {
       try { delete holder[name]; } catch (_) { /* a browser that keeps it has the policy still */ }
     }
   }
+  // WebGPU, where a browser gives it to a worker.
+  try { delete Object.getPrototypeOf(scope.navigator).gpu; } catch (_) { /* none to take */ }
 
   for (const script of MV_SCRIPTS) {
     const url = urlOf(new BlobOf([script], { type: 'text/javascript' }));

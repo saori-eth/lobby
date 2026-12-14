@@ -2,25 +2,25 @@
 //
 // Launches headless Chromium, a private node with nobody on it and a dev server of its own on a free port,
 // and opens the page as that server serves it: the checks reach into the page through `window.mv`, which
-// only a dev build has (see src/main.ts). The cases that need what a bubble holds start a bot that hosts
-// one, and have it serve a copy of dev/bubbles/sample, so that a case can edit the folder.
+// only a dev build has (see src/main.ts). The cases that need what a block holds start a bot that hosts
+// one, and have it serve a copy of dev/blocks/sample, so that a case can edit the folder.
 //
 // Cases:
 //   text      A second page sends the first one text message on each channel of their link. Every message is
 //             to be binary, and a text is taken for its UTF-8 bytes (src/net.ts). It must never be taken for
 //             a number of bytes to make: the first page's WASM memory may not grow by it, and since the text
 //             decodes to nothing the link is closed and opened again.
-//   boxes     A made-up scene in a made-up bubble (src/content.ts): a thing lying flat on the ground still
-//             gets a box, nothing is drawn outside the bubble, and when no node lists the bubble any more no
+//   boxes     A made-up scene in a made-up block (src/content.ts): a thing lying flat on the ground still
+//             gets a box, nothing is drawn outside the block, and when no node lists the block any more no
 //             box counts as drawn.
-//   arrivals  An avatar, a bubble and its content arrive in an empty world and leave again, three times. The
+//   arrivals  An avatar, a block and its content arrive in an empty world and leave again, three times. The
 //             renderer builds nothing for them and gives nothing up (`World.keep` in src/world.ts): its count
 //             of shader programs stays what it was before the first of them came. The longest frame of each
 //             arrival is printed and not judged, since it depends on the machine.
-//   geometry  The sample bubble, served by a real host: every entity is built in the sandbox and drawn as
+//   geometry  The sample block, served by a real host: every entity is built in the sandbox and drawn as
 //             triangles, as many vertices and triangles as `mv-bot validate` counts for the same folder. No
-//             box of a drawn entity shows, the panel says so, and nothing is drawn outside the bubble: with
-//             the bubble's box made narrower, a picture of the part that was cut off is the same with the
+//             box of a drawn entity shows, the panel says so, and nothing is drawn outside the block: with
+//             the block's box made narrower, a picture of the part that was cut off is the same with the
 //             meshes and without them.
 //   reload    The host's folder is edited while the page is inside. In every frame until the new meshes are
 //             in, all that was drawn before is still drawn, and afterwards no sandbox frame is left in the
@@ -44,7 +44,7 @@
 //                 repository root.
 //   MV_BOT        path of the built bot, likewise. Only the cases with a real host need it.
 //   MV_SHOTS      a directory. If set, the case `geometry` saves pictures there, at two device pixels to a
-//                 CSS pixel: from outside the bubble, from inside it, and with the bubble cut narrower.
+//                 CSS pixel: from outside the block, from inside it, and with the block cut narrower.
 //   NODE_PATH     must lead to a `playwright` package if Node cannot find one from this directory.
 //   CHROMIUM_ARGS extra Chromium flags, space separated, e.g. --enable-unsafe-webgpu --use-angle=vulkan
 //
@@ -145,16 +145,16 @@ async function startWeb() {
 const started = [];
 
 /**
- * Starts a bot that stands still and hosts a bubble around itself, serving a copy of dev/bubbles/sample.
+ * Starts a bot that stands still and hosts a block around itself, serving a copy of dev/blocks/sample.
  * Gives the copy's directory, which the case may edit: the host looks at it once a second. The bot
- * stands in the middle of the cell the page starts at a corner of, so that the bubble, which must lie
+ * stands in the middle of the cell the page starts at a corner of, so that the block, which must lie
  * within one cell, is not pushed off the bot.
  */
 function startHost(node) {
   check(existsSync(botBin), `bot not found at ${botBin}; run: cargo build -p mv-bot`);
-  const dir = mkdtempSync(join(tmpdir(), 'mv-page-test-bubble-'));
-  cpSync(resolve(root, 'dev/bubbles/sample'), dir, { recursive: true });
-  const args = ['--node', node, '--count', '1', '--area', '10', '--center', '32,32', '--speed', '0', '--stats', '0', '--host', '1', '--max-visitors', '8', '--bubble-dir', dir];
+  const dir = mkdtempSync(join(tmpdir(), 'mv-page-test-block-'));
+  cpSync(resolve(root, 'dev/blocks/sample'), dir, { recursive: true });
+  const args = ['--node', node, '--count', '1', '--area', '10', '--center', '32,32', '--speed', '0', '--stats', '0', '--host', '1', '--max-visitors', '8', '--block-dir', dir];
   const child = spawn(botBin, args, { stdio: ['ignore', 'ignore', 'inherit'] });
   started.push(() => {
     child.kill();
@@ -163,7 +163,7 @@ function startHost(node) {
   return dir;
 }
 
-/** What `mv-bot validate` counts for a bubble folder: its entities, and the vertices and triangles the bubble draws. */
+/** What `mv-bot validate` counts for a block folder: its entities, and the vertices and triangles the block draws. */
 function validated(dir) {
   const { status, stdout } = spawnSync(botBin, ['validate', dir], { encoding: 'utf8' });
   check(status === 0, `mv-bot validate ${dir} ended with ${status}:\n${stdout}`);
@@ -264,13 +264,13 @@ async function text(browser, node) {
 async function boxes(browser, node) {
   const { page, errors } = await openPage(browser, node);
   const seen = await page.evaluate(async () => {
-    const { content, bubbles, world } = window.mv;
+    const { content, blocks, world } = window.mv;
     const frames = async (count) => {
       for (let frame = 0; frame < count; frame += 1) await new Promise(requestAnimationFrame);
     };
     const host = 'b1'.padEnd(64, '0');
-    // A bubble of 10 by 8 metres, 4 high, with its lowest corner at (2, -12).
-    bubbles.seen(host, '10'.padEnd(64, '0'), Int32Array.from([2, -12, 10, 8, 4, 8]));
+    // A block of 10 by 8 metres, 4 high, with its lowest corner at (2, -12).
+    blocks.seen(host, '10'.padEnd(64, '0'), Int32Array.from([2, -12, 10, 8, 4, 8]));
     const entity = (id, low, high) => ({
       id,
       blueprint: 0,
@@ -286,7 +286,7 @@ async function boxes(browser, node) {
       entity(1, [1, 0, 1], [2, 1, 2]), // inside
       entity(2, [1, 0, 3], [6, 0.02, 7]), // a rug two centimetres thick, on the ground
       entity(3, [1, 0, 3], [6, 0.01, 7]), // one a centimetre thick
-      entity(4, [8, 0, 6], [14, 9, 12]), // reaches out of the bubble on three sides
+      entity(4, [8, 0, 6], [14, 9, 12]), // reaches out of the block on three sides
       entity(5, [20, 0, 20], [21, 1, 21]), // wholly outside
     ];
     content.known(host, { manifest: '1'.padStart(64, '0'), blobs: [], blueprints: [], entities }, new Uint8Array(5));
@@ -300,8 +300,8 @@ async function boxes(browser, node) {
       low: min.toArray(),
       high: max.toArray(),
     };
-    // The node no longer lists the bubble while the scene is still known, as src/main.ts passes it on.
-    bubbles.gone(host);
+    // The node no longer lists the block while the scene is still known, as src/main.ts passes it on.
+    blocks.gone(host);
     content.placed(host);
     await frames(2);
     const unlisted = { count: content.list()[0].drawn, object: Boolean(world.scene.getObjectByName(`content ${host}`)) };
@@ -309,21 +309,21 @@ async function boxes(browser, node) {
     return { drawn, unlisted, left: content.list().length };
   });
   const { drawn, unlisted } = seen;
-  check(drawn.count === 4, `4 of the 5 entities lie in the bubble, and ${drawn.count} have a box`);
+  check(drawn.count === 4, `4 of the 5 entities lie in the block, and ${drawn.count} have a box`);
   check(drawn.corners === 4 * 24, `4 boxes are 96 corners, and ${drawn.corners} are drawn`);
   const inside = drawn.low.every((value) => value >= 0) && drawn.high.every((value, axis) => value <= [10, 4, 8][axis]);
-  check(inside, `the boxes reach from ${drawn.low} to ${drawn.high}, out of a bubble of 10, 4, 8`);
+  check(inside, `the boxes reach from ${drawn.low} to ${drawn.high}, out of a block of 10, 4, 8`);
   check(Math.abs(drawn.low[1] - 0.02) < 1e-6, `the lowest edges are at ${drawn.low[1]} m, not lifted off the ground`);
-  check(unlisted.count === 0 && !unlisted.object, `with the bubble unlisted, ${unlisted.count} boxes count as drawn`);
+  check(unlisted.count === 0 && !unlisted.object, `with the block unlisted, ${unlisted.count} boxes count as drawn`);
   check(seen.left === 0, 'a scene that is gone is still listed');
   check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
-  return `${drawn.count} boxes from ${drawn.low} to ${drawn.high}, none once the bubble is unlisted`;
+  return `${drawn.count} boxes from ${drawn.low} to ${drawn.high}, none once the block is unlisted`;
 }
 
 async function arrivals(browser, node) {
   const { page, errors } = await openPage(browser, node);
   const rounds = await page.evaluate(async () => {
-    const { world, avatars, bubbles, content } = window.mv;
+    const { world, avatars, blocks, content } = window.mv;
     const frame = () => new Promise(requestAnimationFrame);
     const hex = (head) => head.padEnd(64, '0');
     const counts = () => {
@@ -345,7 +345,7 @@ async function arrivals(browser, node) {
       avatars.join(hex('01'), hex('08'));
       avatars.pose(hex('01'), pose, performance.now(), 100);
       avatars.pose(hex('01'), pose, performance.now() + 100, 100);
-      bubbles.seen(hex('b1'), hex('10'), Int32Array.from([-6, -14, 12, 8, 4, 8]));
+      blocks.seen(hex('b1'), hex('10'), Int32Array.from([-6, -14, 12, 8, 4, 8]));
       content.known(hex('b1'), scene, new Uint8Array([1]));
       let longest = 0;
       let last = performance.now();
@@ -358,7 +358,7 @@ async function arrivals(browser, node) {
       const full = counts();
       avatars.leave(hex('01'));
       content.gone(hex('b1'));
-      bubbles.gone(hex('b1'));
+      blocks.gone(hex('b1'));
       for (let count = 0; count < 5; count += 1) await frame();
       rounds.push({ empty, full, after: counts(), longest: Math.round(longest) });
     }
@@ -379,27 +379,27 @@ async function arrivals(browser, node) {
 // ---- a real host ----
 
 /**
- * Puts the page's person in front of the one bubble there is, `back` metres outside its side of highest z
- * and `along` metres from its lowest x. The person faces -z as the page starts, which is into the bubble.
+ * Puts the page's person in front of the one block there is, `back` metres outside its side of highest z
+ * and `along` metres from its lowest x. The person faces -z as the page starts, which is into the block.
  */
 async function standBefore(page, back, along) {
-  await page.waitForFunction(() => window.mv.bubbles.count() > 0, null, { timeout: WAIT_MS });
+  await page.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
   await page.evaluate(
     ([back, along]) => {
-      const [bubble] = window.mv.bubbles.list();
-      window.mv.world.rig.position.set(bubble.min.x + (along ?? bubble.size.x / 2), 0, bubble.min.z + bubble.size.z + back);
+      const [block] = window.mv.blocks.list();
+      window.mv.world.rig.position.set(block.min.x + (along ?? block.size.x / 2), 0, block.min.z + block.size.z + back);
     },
     [back, along],
   );
 }
 
-/** Walks the page's person forward with the keyboard until they stand `depth` metres inside the bubble. */
+/** Walks the page's person forward with the keyboard until they stand `depth` metres inside the block. */
 async function walkIn(page, depth) {
   await page.keyboard.down('KeyW');
   const inside = (depth) => {
-    const { bubbles, world } = window.mv;
-    const [bubble] = bubbles.list();
-    return bubbles.at(world.rig.position) !== null && world.rig.position.z <= bubble.min.z + bubble.size.z - depth;
+    const { blocks, world } = window.mv;
+    const [block] = blocks.list();
+    return blocks.at(world.rig.position) !== null && world.rig.position.z <= block.min.z + block.size.z - depth;
   };
   await page.waitForFunction(inside, depth, { timeout: WAIT_MS });
   await page.keyboard.up('KeyW');
@@ -419,16 +419,16 @@ function settled(page, not = '') {
   return page.waitForFunction(done, not, { timeout: WAIT_MS });
 }
 
-/** What the page knows and draws of the one visited bubble's content. */
+/** What the page knows and draws of the one visited block's content. */
 function seenInside(page) {
   return page.evaluate(() => {
-    const { content, bubbles, world } = window.mv;
+    const { content, blocks, world } = window.mv;
     const [info] = content.list();
-    const [bubble] = bubbles.list();
+    const [block] = blocks.list();
     const group = world.scene.getObjectByName(`inside ${info.host}`);
     const boxes = group?.getObjectByName(`content ${info.host}`);
     const lights = boxes ? Array.from(boxes.geometry.getAttribute('light').array) : [];
-    // How far the chunks' vertices reach, in the bubble's frame.
+    // How far the chunks' vertices reach, in the block's frame.
     const low = [Infinity, Infinity, Infinity];
     const high = [-Infinity, -Infinity, -Infinity];
     for (const chunk of group?.children.filter((child) => child.name.startsWith('chunk ')) ?? []) {
@@ -453,7 +453,7 @@ function seenInside(page) {
       lit: lights.filter((light) => light > 0).length / 24,
       low,
       high,
-      size: [bubble.size.x, bubble.size.y, bubble.size.z],
+      size: [block.size.x, block.size.y, block.size.z],
       panel: document.getElementById('hud').textContent.split('\n').find((line) => line.startsWith('content')) ?? '',
       frames: document.querySelectorAll('iframe').length,
     };
@@ -493,7 +493,7 @@ async function differing(context, first, second, margin) {
 }
 
 /**
- * One more picture for a person to look at: the sign's face, which is turned to the bubble's lowest
+ * One more picture for a person to look at: the sign's face, which is turned to the block's lowest
  * corner. The pointer is locked with a real click, and the view is then turned round with mouse moves
  * that are made up in the page, since how far a locked pointer moves when Playwright moves the mouse
  * is the browser's business. Where the browser does not lock the pointer no picture is taken.
@@ -504,10 +504,10 @@ async function shootSign(page, shoot) {
   if (!locked) return;
   for (let step = 0; step < 3; step += 1) {
     await page.evaluate(() => {
-      const { world, bubbles } = window.mv;
-      const [bubble] = bubbles.list();
+      const { world, blocks } = window.mv;
+      const [block] = blocks.list();
       for (const id of ['hud', 'hint']) document.getElementById(id).style.visibility = 'hidden';
-      world.rig.position.set(bubble.min.x + 2.0, 0, bubble.min.z + 0.2);
+      world.rig.position.set(block.min.x + 2.0, 0, block.min.z + 0.2);
       // Facing +x and +z, and a little down: 0.0022 radians to a pixel (src/controls.ts).
       const { x, y, z } = world.camera.getWorldDirection(world.camera.position.clone());
       const turn = Math.atan2(-x, -z) + 0.75 * Math.PI;
@@ -543,7 +543,7 @@ async function geometry(browser, node) {
   check(seen.vertices === vertices && seen.triangles === triangles, `${seen.vertices} vertices and ${seen.triangles} triangles are drawn, and validate counts ${vertices} and ${triangles}`);
   check(seen.boxes === entities && seen.lit === 0, `${seen.lit} of ${seen.boxes} boxes still show`);
   const within = seen.low.every((value) => value >= -0.001) && seen.high.every((value, axis) => value <= seen.size[axis] + 0.001);
-  check(within, `the sample reaches from ${seen.low} to ${seen.high}, out of a bubble of ${seen.size}`);
+  check(within, `the sample reaches from ${seen.low} to ${seen.high}, out of a block of ${seen.size}`);
   const line = new RegExp(`^content\\s+\\S+ ${seen.blobs} of ${seen.blobs} blobs, .*, ${entities} of ${entities} drawn$`);
   check(line.test(seen.panel), `the panel says: ${seen.panel}`);
   check(page.workers().length > 0, 'the page has no worker');
@@ -551,28 +551,28 @@ async function geometry(browser, node) {
 
   await walkIn(page, 0.6);
   for (let count = 0; count < 20; count += 1) await page.evaluate(() => new Promise(requestAnimationFrame));
-  const visiting = await page.evaluate(() => window.mv.bubbles.at(window.mv.world.rig.position)?.visit);
+  const visiting = await page.evaluate(() => window.mv.blocks.at(window.mv.world.rig.position)?.visit);
   check(visiting === 'visiting', `the person walked in, and their visit stands at: ${visiting}`);
   await shoot('inside');
 
-  // Nothing is drawn outside the bubble. The page is told of a narrower box for the same bubble, as a
+  // Nothing is drawn outside the block. The page is told of a narrower box for the same block, as a
   // node would tell it, which cuts the sample through its middle. Seen from in front of the cut, all
   // that was cut off lies right of the middle of the picture, and there the picture must be the same
   // with the meshes and without them. The panel and the host's avatar change by themselves, so the one
   // is hidden and the other is taken out as if the host had left.
   const cut = 3;
   await standBefore(page, 4, cut);
-  await page.evaluate(() => window.mv.avatars.leave(window.mv.bubbles.list()[0].host));
+  await page.evaluate(() => window.mv.avatars.leave(window.mv.blocks.list()[0].host));
   const frames = (count) => page.evaluate(async (count) => {
     for (let frame = 0; frame < count; frame += 1) await new Promise(requestAnimationFrame);
   }, count);
   const narrow = (wide) => page.evaluate(([wide, width]) => {
-    const { bubbles, content } = window.mv;
-    const [bubble] = bubbles.list();
-    window.__whole ??= { ...bubble.size };
+    const { blocks, content } = window.mv;
+    const [block] = blocks.list();
+    window.__whole ??= { ...block.size };
     const { x, y, z } = window.__whole;
-    bubbles.seen(bubble.host, bubble.owner, Int32Array.from([bubble.min.x, bubble.min.z, wide ? x : width, z, y, bubble.maxVisitors]));
-    content.placed(bubble.host);
+    blocks.seen(block.host, block.owner, Int32Array.from([block.min.x, block.min.z, wide ? x : width, z, y, block.maxVisitors]));
+    content.placed(block.host);
     for (const id of ['hud', 'hint']) document.getElementById(id).style.visibility = 'hidden';
   }, [wide, cut]);
   const meshes = (visible) => page.evaluate((visible) => {
@@ -581,7 +581,7 @@ async function geometry(browser, node) {
     for (const child of group.children) if (child.name.startsWith('chunk ')) child.visible = visible;
   }, visible);
   const picture = async () => {
-    // A bubble's box takes on a new look over a moment.
+    // A block's box takes on a new look over a moment.
     await frames(60);
     return page.screenshot({ scale: 'css' });
   };
@@ -596,17 +596,17 @@ async function geometry(browser, node) {
   await shoot('cut');
   await narrow(true);
   const MARGIN = 12;
-  // The check can fail: in the whole bubble the meshes do show right of the middle.
+  // The check can fail: in the whole block the meshes do show right of the middle.
   const control = await differing(context, whole, wholeWithout, MARGIN);
   const outside = await differing(context, cutOff, without, MARGIN);
-  check(control.right > 500, `only ${control.right} pixels of the meshes show right of the middle in the whole bubble: the check sees nothing`);
+  check(control.right > 500, `only ${control.right} pixels of the meshes show right of the middle in the whole block: the check sees nothing`);
   check(outside.left > 500, `only ${outside.left} pixels of the meshes show left of the cut`);
-  check(outside.right === 0, `${outside.right} pixels of the meshes are drawn outside the narrowed bubble`);
+  check(outside.right === 0, `${outside.right} pixels of the meshes are drawn outside the narrowed block`);
   if (shots) await shootSign(page, shoot);
 
   check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
   check(complaints.length === 0, `the page's console has errors: ${complaints.join('; ')}`);
-  return `${seen.backend}: ${seen.states.drawn} of ${entities} drawn as ${seen.chunks} chunk of ${seen.vertices} vertices and ${seen.triangles} triangles, as validate counts; no box shows; cut narrower, ${outside.left} pixels of it show inside and 0 outside (${control.right} there in the whole bubble)`;
+  return `${seen.backend}: ${seen.states.drawn} of ${entities} drawn as ${seen.chunks} chunk of ${seen.vertices} vertices and ${seen.triangles} triangles, as validate counts; no box shows; cut narrower, ${outside.left} pixels of it show inside and 0 outside (${control.right} there in the whole block)`;
 }
 
 async function reload(browser, node) {

@@ -6,7 +6,7 @@ use mv_proto::{Entity, Vec3};
 
 use crate::{KINDS, Limits, NORMAL_BYTES, PAINT_BYTES, POSITION_BYTES, RawMesh, TRIANGLE_BYTES, VERTEX_BYTES};
 
-/// A mesh that passed [`place`], in its bubble's frame, in the shape the crate's docs give.
+/// A mesh that passed [`place`], in its block's frame, in the shape the crate's docs give.
 ///
 /// It can only be made by [`place`], so whoever holds one may rely on it: its buffer has the
 /// exact length for its counts, every index names a vertex and every kind is one of
@@ -41,7 +41,7 @@ impl Placed {
     }
 
     /// The lowest and the highest corner of the upright box around the mesh's vertices, in the
-    /// bubble's frame: what `validate` prints beside the entity's declared box. A mesh of no
+    /// block's frame: what `validate` prints beside the entity's declared box. A mesh of no
     /// vertices reaches nowhere, and both corners are the entity's position.
     pub fn reach(&self) -> [Vec3; 2] {
         self.reach
@@ -102,7 +102,7 @@ pub enum Refusal {
         vertex: u32,
         /// Its position as the module built it, in the entity's own frame.
         built: Vec3,
-        /// Where that puts it, in the bubble's frame.
+        /// Where that puts it, in the block's frame.
         at: Vec3,
         /// The axis along which it is furthest out: 0 for x, 1 for y, 2 for z.
         axis: u8,
@@ -160,7 +160,7 @@ impl fmt::Display for Refusal {
                 let (face, along) = (if by < 0.0 { "low" } else { "high" }, ["x", "y", "z"][usize::from(axis % 3)]);
                 write!(
                     f,
-                    "vertex {vertex}, built at {}, stands at {} in the bubble, {:.4} m beyond the {face} face of the \
+                    "vertex {vertex}, built at {}, stands at {} in the block, {:.4} m beyond the {face} face of the \
                      entity's box along {along}: the box runs from {} to {} and the mesh from {} to {}, with {count} of its vertices \
                      outside",
                     Point(built),
@@ -178,7 +178,7 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// Checks a mesh a build handed over and moves it into its bubble's frame, in one pass, so that
+/// Checks a mesh a build handed over and moves it into its block's frame, in one pass, so that
 /// what is drawn is exactly what was checked.
 ///
 /// `entity` is an entity of a valid manifest. A mesh passes when
@@ -295,7 +295,7 @@ pub fn place(mesh: RawMesh<'_>, entity: &Entity, limits: &Limits) -> Result<Plac
     Ok(Placed { vertices, triangles, bytes: out, reach })
 }
 
-/// How an entity's own frame lies in its bubble's: what takes a point from one to the other.
+/// How an entity's own frame lies in its block's: what takes a point from one to the other.
 struct Frame {
     /// The rotation as a matrix, by rows.
     turn: [[f64; 3]; 3],
@@ -319,18 +319,18 @@ impl Frame {
         }
     }
 
-    /// A direction of the entity's frame, turned into the bubble's.
+    /// A direction of the entity's frame, turned into the block's.
     fn turned(&self, v: [f64; 3]) -> [f64; 3] {
         self.turn.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
     }
 
-    /// A point of the entity's frame in the bubble's, rounded to what is drawn.
+    /// A point of the entity's frame in the block's, rounded to what is drawn.
     fn point(&self, built: Vec3) -> Vec3 {
         let turned = self.turned(built.map(|value| f64::from(value) * self.scale));
         [0, 1, 2].map(|axis| (self.position[axis] + turned[axis]) as f32)
     }
 
-    /// A normal of the entity's frame in the bubble's, at length [`NORMAL_LENGTH`]. A normal of
+    /// A normal of the entity's frame in the block's, at length [`NORMAL_LENGTH`]. A normal of
     /// no length faces up.
     fn normal(&self, normal: [i8; 3]) -> [i8; 3] {
         let turned = self.turned(normal.map(f64::from));
@@ -381,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_that_fills_its_entitys_box_passes_and_is_moved_into_the_bubbles_frame() {
+    fn a_mesh_that_fills_its_entitys_box_passes_and_is_moved_into_the_blocks_frame() {
         let thing = entity([10.0, 1.0, 20.0], [2.0, 3.0, 4.0]);
         let (vertices, triangles) = slab(thing.size);
         let bytes = mesh(&vertices, &triangles);
@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(refusal.code(), "mesh-outside");
         assert_eq!(
             refusal.to_string(),
-            "vertex 3, built at [0.5000, 1.0000, -2.5000], stands at [10.5000, 2.0000, 17.5000] in the bubble, \
+            "vertex 3, built at [0.5000, 1.0000, -2.5000], stands at [10.5000, 2.0000, 17.5000] in the block, \
              0.5000 m beyond the low face of the entity's box along z: the box runs from [9.0000, 1.0000, 18.0000] to \
              [11.0000, 4.0000, 22.0000] and the mesh from [9.0000, 1.0000, 17.5000] to [11.0000, 4.2500, 22.0000], \
              with 2 of its vertices outside"

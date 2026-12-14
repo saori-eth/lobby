@@ -41,12 +41,12 @@ pub struct Limits {
     /// `mv_mesh::MAX_MESH_LEN`: the longest buffer a build may post.
     #[wasm_bindgen(readonly, js_name = maxMeshLen)]
     pub max_mesh_len: u32,
-    /// `mv_mesh::MAX_BUBBLE_VERTICES`.
-    #[wasm_bindgen(readonly, js_name = maxBubbleVertices)]
-    pub max_bubble_vertices: u32,
-    /// `mv_mesh::MAX_BUBBLE_TRIANGLES`.
-    #[wasm_bindgen(readonly, js_name = maxBubbleTriangles)]
-    pub max_bubble_triangles: u32,
+    /// `mv_mesh::MAX_BLOCK_VERTICES`.
+    #[wasm_bindgen(readonly, js_name = maxBlockVertices)]
+    pub max_block_vertices: u32,
+    /// `mv_mesh::MAX_BLOCK_TRIANGLES`.
+    #[wasm_bindgen(readonly, js_name = maxBlockTriangles)]
+    pub max_block_triangles: u32,
     /// `mv_mesh::MAX_CHUNK_VERTICES`.
     #[wasm_bindgen(readonly, js_name = maxChunkVertices)]
     pub max_chunk_vertices: u32,
@@ -89,8 +89,8 @@ pub fn limits() -> Limits {
         max_mesh_vertices: mv_mesh::MAX_MESH_VERTICES,
         max_mesh_triangles: mv_mesh::MAX_MESH_TRIANGLES,
         max_mesh_len: mv_mesh::MAX_MESH_LEN as u32,
-        max_bubble_vertices: mv_mesh::MAX_BUBBLE_VERTICES,
-        max_bubble_triangles: mv_mesh::MAX_BUBBLE_TRIANGLES,
+        max_block_vertices: mv_mesh::MAX_BLOCK_VERTICES,
+        max_block_triangles: mv_mesh::MAX_BLOCK_TRIANGLES,
         max_chunk_vertices: mv_mesh::MAX_CHUNK_VERTICES,
         max_module_source_len: mv_mesh::MAX_MODULE_SOURCE_LEN as u32,
         max_blueprint_assets_len: mv_mesh::MAX_BLUEPRINT_ASSETS_LEN as u32,
@@ -163,15 +163,15 @@ impl Verdict {
         self.result.as_ref().err().map(ToString::to_string)
     }
 
-    /// The placed mesh's buffer, in the bubble's frame, given away: a second call gives nothing.
-    /// Nothing too if the mesh did not pass, or if the verdict came from [`Bubble::place`], which
+    /// The placed mesh's buffer, in the block's frame, given away: a second call gives nothing.
+    /// Nothing too if the mesh did not pass, or if the verdict came from [`Block::place`], which
     /// keeps the mesh.
     pub fn take(&mut self) -> Option<Vec<u8>> {
         self.result.as_mut().ok().and_then(Option::take).map(mv_mesh::Placed::into_bytes)
     }
 }
 
-/// Checks a mesh a build handed over and moves it into its bubble's frame (`mv_mesh::place`, with
+/// Checks a mesh a build handed over and moves it into its block's frame (`mv_mesh::place`, with
 /// a visitor's limits). `entity` is the 11 floats of *An entity as numbers*; anything else is
 /// the caller's fault and throws.
 #[wasm_bindgen]
@@ -181,32 +181,32 @@ pub fn place(vertices: u32, triangles: u32, bytes: &[u8], entity: &[f32]) -> Res
     Ok(Verdict::of(result.map(Some)))
 }
 
-/// The placed meshes of one bubble and their merged chunks (`mv_mesh::Bubble`, with a visitor's
+/// The placed meshes of one block and their merged chunks (`mv_mesh::Block`, with a visitor's
 /// limits). The meshes stay in this module's memory, so a mesh is copied out only as part of a
 /// chunk.
 #[wasm_bindgen]
-pub struct Bubble {
-    inner: mv_mesh::Bubble,
+pub struct Block {
+    inner: mv_mesh::Block,
 }
 
-impl Default for Bubble {
+impl Default for Block {
     fn default() -> Self {
         Self::new()
     }
 }
 
 #[wasm_bindgen]
-impl Bubble {
-    /// A bubble with no meshes.
+impl Block {
+    /// A block with no meshes.
     #[wasm_bindgen(constructor)]
-    pub fn new() -> Bubble {
-        Bubble { inner: mv_mesh::Bubble::new(MeshLimits::visitor()) }
+    pub fn new() -> Block {
+        Block { inner: mv_mesh::Block::new(MeshLimits::visitor()) }
     }
 
     /// Checks and places the mesh of the entity with this id, as [`place`] does, and keeps it if
     /// it passed, in place of the one the entity had. A mesh that did not pass changes nothing:
     /// the entity keeps the mesh it had until it is removed. Nothing is merged until
-    /// [`merge`](Bubble::merge).
+    /// [`merge`](Block::merge).
     pub fn place(
         &mut self,
         id: u32,
@@ -223,19 +223,19 @@ impl Bubble {
         })))
     }
 
-    /// Forgets the entity with this id. An id the bubble does not hold is no fault.
+    /// Forgets the entity with this id. An id the block does not hold is no fault.
     pub fn remove(&mut self, id: u32) {
         self.inner.remove(id);
     }
 
-    /// Works out the bubble's budget and its chunks again and says what changed since the last
-    /// call (`mv_mesh::Bubble::merge`).
+    /// Works out the block's budget and its chunks again and says what changed since the last
+    /// call (`mv_mesh::Block::merge`).
     pub fn merge(&mut self) -> Merged {
         Merged { inner: self.inner.merge() }
     }
 }
 
-/// What one [`Bubble::merge`] changed (`mv_mesh::Merged`).
+/// What one [`Block::merge`] changed (`mv_mesh::Merged`).
 #[wasm_bindgen]
 pub struct Merged {
     inner: mv_mesh::Merged,
@@ -243,13 +243,13 @@ pub struct Merged {
 
 #[wasm_bindgen]
 impl Merged {
-    /// The ids of every entity that is over the bubble's budget now, in ascending order.
+    /// The ids of every entity that is over the block's budget now, in ascending order.
     #[wasm_bindgen(getter)]
     pub fn over(&self) -> Vec<u32> {
         self.inner.over.clone()
     }
 
-    /// The ids among `over` that would fit now, but whose meshes the bubble let go of: place them
+    /// The ids among `over` that would fit now, but whose meshes the block let go of: place them
     /// again.
     #[wasm_bindgen(getter)]
     pub fn again(&self) -> Vec<u32> {
@@ -262,7 +262,7 @@ impl Merged {
         self.inner.chunks.len() as u32
     }
 
-    /// The number of a changed chunk within its bubble: the `index` of the page's `chunk` call.
+    /// The number of a changed chunk within its block: the `index` of the page's `chunk` call.
     pub fn index(&self, at: u32) -> Option<u32> {
         self.inner.chunks.get(at as usize).map(|chunk| chunk.index)
     }

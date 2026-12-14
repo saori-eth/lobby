@@ -148,7 +148,7 @@ fn a_new_connection_is_challenged_with_the_nodes_name_and_a_nonce_of_its_own() {
     let first = connect(&mut node, 1, T0);
     let second = connect(&mut node, 2, T0);
     assert_ne!(first, second);
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 0, placed: 0, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 0, placed: 0, blocks: 0, visits: 0 });
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn a_valid_auth_is_answered_with_welcome_and_the_session_rules() {
             })
         )]
     );
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 0, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 0, blocks: 0, visits: 0 });
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn a_signature_that_is_not_the_devices_over_this_nodes_challenge_is_rejected() {
         let _ = connect(&mut node, conn, T0);
         node.received(ConnId(1), attempt, T0);
         assert_eq!(drain(&mut node), [reject(1, RejectReason::BadSignature), close(1)], "attempt {index}");
-        assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 0, placed: 0, bubbles: 0, visits: 0 });
+        assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 0, placed: 0, blocks: 0, visits: 0 });
     }
 }
 
@@ -262,7 +262,7 @@ fn a_full_node_rejects_new_devices_but_lets_a_signed_in_device_reconnect() {
         drain(&mut node),
         [bye(1, ByeReason::Replaced), close(1), send(3, NodeToClient::Welcome(config().session))]
     );
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 0, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 0, blocks: 0, visits: 0 });
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn several_devices_of_one_person_are_signed_in_side_by_side_and_introduced() {
     let (desktop, headset) = (root.device(&[2; 32], u64::MAX), root.device(&[3; 32], u64::MAX));
     assert_eq!(desktop.id(), headset.id());
     introduce(&mut node, &desktop, &headset);
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 2, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 2, blocks: 0, visits: 0 });
 }
 
 #[test]
@@ -289,13 +289,13 @@ fn a_connection_that_does_not_sign_in_is_closed_at_the_auth_timeout() {
     node.tick(T0 + 10_000);
     // Only the silent connection is closed, and without a word: it never signed in.
     assert_eq!(drain(&mut node), [close(1)]);
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0 });
 
     // An `Auth` that was already on the wire arrives too late and is ignored.
     node.received(ConnId(1), auth(&alice, node_id(), nonce), T0 + 10_001);
     node.disconnected(ConnId(1), T0 + 10_002);
     assert_eq!(drain(&mut node), []);
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0 });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -362,7 +362,7 @@ fn a_position_that_is_not_a_finite_number_ends_the_session_with_bye_protocol_err
 
         announce(&mut node, 1, bad, flushed + 500);
         assert_eq!(drain(&mut node), [bye(1, ByeReason::ProtocolError), close(1)]);
-        assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, bubbles: 0, visits: 0 });
+        assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0 });
 
         node.tick(flushed + 750);
         assert_eq!(drain(&mut node), [peers(2, vec![], vec![key(&alice)])]);
@@ -386,13 +386,13 @@ fn a_device_that_signs_in_again_replaces_its_old_session_and_must_announce_again
         drain(&mut node),
         [bye(1, ByeReason::Replaced), close(1), send(3, NodeToClient::Welcome(config().session))]
     );
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 1, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 1, blocks: 0, visits: 0 });
 
     // The old connection has nothing more to say, and its closing does not hurt the new session.
     announce(&mut node, 1, [1.0, 0.0, 0.0], now);
     node.disconnected(ConnId(1), now);
     assert_eq!(drain(&mut node), []);
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 1, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 1, blocks: 0, visits: 0 });
 
     // Bob hears that the old Alice is gone, and nothing of the new one until she announces.
     node.tick(now + 250);
@@ -448,7 +448,7 @@ fn a_session_without_announces_expires_and_the_survivors_hear_gone() {
     assert_eq!(node.next_deadline_ms(), Some(T0 + 10_000));
     node.tick(T0 + 10_000);
     assert_eq!(drain(&mut node), [bye(1, ByeReason::Expired), close(1)]);
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0 });
 
     // Bob learns at the next flush, not before.
     node.tick(T0 + 10_249);
@@ -479,7 +479,7 @@ fn a_peer_that_says_bye_is_dropped_at_once_and_the_survivors_hear_gone() {
 
     node.received(ConnId(1), ClientToNode::Bye, flushed + 100);
     assert_eq!(drain(&mut node), [close(1)]);
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0 });
     node.tick(flushed + 350);
     assert_eq!(drain(&mut node), [peers(2, vec![], vec![key(&alice)])]);
 }
@@ -493,7 +493,7 @@ fn a_peer_whose_connection_drops_is_forgotten_and_the_survivors_hear_gone() {
     node.disconnected(ConnId(1), flushed + 100);
     node.disconnected(ConnId(1), flushed + 101);
     assert_eq!(drain(&mut node), []);
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0 });
     node.tick(flushed + 350);
     assert_eq!(drain(&mut node), [peers(2, vec![], vec![key(&alice)])]);
 }
@@ -511,7 +511,7 @@ fn two_peers_near_each_other_are_introduced_at_the_flush_and_not_before() {
 
     announce(&mut node, 1, [0.0, 0.0, 0.0], T0 + 40);
     announce(&mut node, 2, [5.0, 0.0, 0.0], T0 + 90);
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 2, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 2, blocks: 0, visits: 0 });
     assert_eq!(drain(&mut node), []);
 
     // The flush comes one interval after the first change.
@@ -576,7 +576,7 @@ fn peers_that_move_apart_hear_gone() {
     assert_eq!(drain(&mut node), []);
     node.tick(flushed + 1_250);
     assert_eq!(by_conn(drain(&mut node)), [peers(1, vec![], vec![key(&bob)]), peers(2, vec![], vec![key(&alice)])]);
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 2, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 2, blocks: 0, visits: 0 });
 }
 
 #[test]
@@ -602,7 +602,7 @@ fn only_where_a_peer_stands_at_the_flush_counts() {
     announce(&mut node, 1, [0.0, 0.0, 0.0], T0 + 2_100);
     node.tick(T0 + 2_250);
     assert_eq!(drain(&mut node), []);
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 2, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 2, blocks: 0, visits: 0 });
 }
 
 #[test]
@@ -673,7 +673,7 @@ fn a_signal_is_passed_on_unchanged_between_introduced_peers_only() {
     send_signal(&mut node, 1, &stranger, &signal(&alice, &stranger, T0, b"offer".to_vec()), T0 + 320);
     send_signal(&mut node, 1, &alice, &signal(&alice, &alice, T0, b"offer".to_vec()), T0 + 320);
     assert_eq!(drain(&mut node), []);
-    assert_eq!(node.stats(), NodeStats { connections: 3, sessions: 3, placed: 3, bubbles: 0, visits: 0 });
+    assert_eq!(node.stats(), NodeStats { connections: 3, sessions: 3, placed: 3, blocks: 0, visits: 0 });
 }
 
 #[test]
@@ -841,40 +841,40 @@ fn time_never_runs_backwards_inside_the_node() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Bubbles
+// Blocks
 // ---------------------------------------------------------------------------------------------
 
-fn bounds(min: [i32; 2], size: [u16; 2]) -> BubbleBounds {
-    BubbleBounds { min, size, height: 8 }
+fn bounds(min: [i32; 2], size: [u16; 2]) -> BlockBounds {
+    BlockBounds { min, size, height: 8 }
 }
 
-fn claim(node: &mut Node, conn: u64, bounds: BubbleBounds, now: u64) {
+fn claim(node: &mut Node, conn: u64, bounds: BlockBounds, now: u64) {
     node.received(ConnId(conn), ClientToNode::Claim { bounds, max_visitors: 16 }, now);
 }
 
-fn claimed(conn: u64, bounds: BubbleBounds) -> NodeOutput {
+fn claimed(conn: u64, bounds: BlockBounds) -> NodeOutput {
     send(conn, NodeToClient::Claimed { bounds })
 }
 
-fn refused(conn: u64, bounds: BubbleBounds, reason: ClaimRefusal) -> NodeOutput {
+fn refused(conn: u64, bounds: BlockBounds, reason: ClaimRefusal) -> NodeOutput {
     send(conn, NodeToClient::ClaimRefused { bounds, reason })
 }
 
-fn bubble(host: &DeviceIdentity, bounds: BubbleBounds) -> Bubble {
-    Bubble { host: key(host), owner: host.id(), bounds, max_visitors: 16 }
+fn block(host: &DeviceIdentity, bounds: BlockBounds) -> Block {
+    Block { host: key(host), owner: host.id(), bounds, max_visitors: 16 }
 }
 
-/// A `Bubbles` message as it should reach `conn`.
-fn bubbles(conn: u64, updates: Vec<Bubble>, gone: Vec<PeerKey>) -> NodeOutput {
-    send(conn, NodeToClient::Bubbles { updates, gone })
+/// A `Blocks` message as it should reach `conn`.
+fn blocks(conn: u64, updates: Vec<Block>, gone: Vec<PeerKey>) -> NodeOutput {
+    send(conn, NodeToClient::Blocks { updates, gone })
 }
 
-/// What the node has to say about bubbles, leaving out the `Peers` messages a test here does not
+/// What the node has to say about blocks, leaving out the `Peers` messages a test here does not
 /// care for.
-fn drain_bubbles(node: &mut Node) -> Vec<NodeOutput> {
-    let about_bubbles =
+fn drain_blocks(node: &mut Node) -> Vec<NodeOutput> {
+    let about_blocks =
         |output: &NodeOutput| !matches!(output, NodeOutput::Send { message: NodeToClient::Peers { .. }, .. });
-    by_conn(drain(node).into_iter().filter(about_bubbles).collect())
+    by_conn(drain(node).into_iter().filter(about_blocks).collect())
 }
 
 /// Signs `host` in on connection 1 and `viewer` on connection 2, standing in the same cell, and
@@ -890,7 +890,7 @@ fn host_and_viewer(node: &mut Node, host: &DeviceIdentity, viewer: &DeviceIdenti
 }
 
 #[test]
-fn a_claim_is_answered_at_once_and_peers_in_view_hear_of_the_bubble_at_the_flush() {
+fn a_claim_is_answered_at_once_and_peers_in_view_hear_of_the_block_at_the_flush() {
     let mut node = node();
     let (host, viewer) = (device(1), device(2));
     let t = host_and_viewer(&mut node, &host, &viewer);
@@ -898,16 +898,16 @@ fn a_claim_is_answered_at_once_and_peers_in_view_hear_of_the_bubble_at_the_flush
     let b = bounds([4, 4], [20, 12]);
     claim(&mut node, 1, b, t + 10);
     assert_eq!(drain(&mut node), [claimed(1, b)]);
-    assert_eq!(node.stats().bubbles, 1);
+    assert_eq!(node.stats().blocks, 1);
     assert_eq!(node.next_deadline_ms(), Some(t + 260));
 
     // The viewer hears; the host, who has its answer, does not.
     node.tick(t + 260);
-    assert_eq!(drain_bubbles(&mut node), [bubbles(2, vec![bubble(&host, b)], vec![])]);
+    assert_eq!(drain_blocks(&mut node), [blocks(2, vec![block(&host, b)], vec![])]);
 }
 
 #[test]
-fn a_claim_needs_no_position_and_a_peer_without_one_is_told_of_no_bubbles() {
+fn a_claim_needs_no_position_and_a_peer_without_one_is_told_of_no_blocks() {
     let mut node = node();
     let (host, other) = (device(1), device(2));
     sign_in(&mut node, &host, 1, T0);
@@ -922,7 +922,7 @@ fn a_claim_needs_no_position_and_a_peer_without_one_is_told_of_no_bubbles() {
     // Once the other says where it is, it hears of what is there.
     announce(&mut node, 2, [0.0, 0.0, 0.0], T0 + 300);
     node.tick(T0 + 550);
-    assert_eq!(drain_bubbles(&mut node), [bubbles(2, vec![bubble(&host, b)], vec![])]);
+    assert_eq!(drain_blocks(&mut node), [blocks(2, vec![block(&host, b)], vec![])]);
 }
 
 #[test]
@@ -930,13 +930,13 @@ fn bounds_that_break_the_rules_are_refused_as_out_of_bounds() {
     let mut node = node();
     sign_in(&mut node, &device(1), 1, T0);
     let across_an_edge = bounds([60, 4], [10, 10]);
-    let too_tall = BubbleBounds { min: [4, 4], size: [10, 10], height: 65 };
+    let too_tall = BlockBounds { min: [4, 4], size: [10, 10], height: 65 };
     let empty = bounds([4, 4], [0, 10]);
     for bad in [across_an_edge, too_tall, empty] {
         claim(&mut node, 1, bad, T0);
         assert_eq!(drain(&mut node), [refused(1, bad, ClaimRefusal::OutOfBounds)]);
     }
-    assert_eq!(node.stats().bubbles, 0);
+    assert_eq!(node.stats().blocks, 0);
     assert_eq!(node.next_deadline_ms(), Some(T0 + 10_000), "a refused claim schedules no flush");
 }
 
@@ -977,17 +977,17 @@ fn the_earlier_claim_wins_and_a_later_one_must_keep_the_gap() {
     let clear = bounds([24, 10], [5, 5]);
     claim(&mut node, 2, clear, t + 2);
     assert_eq!(drain(&mut node), [claimed(2, clear)]);
-    assert_eq!(node.stats().bubbles, 2);
+    assert_eq!(node.stats().blocks, 2);
 
     node.tick(t + 250);
     assert_eq!(
-        drain_bubbles(&mut node),
-        [bubbles(1, vec![bubble(&second, clear)], vec![]), bubbles(2, vec![bubble(&first, held)], vec![])]
+        drain_blocks(&mut node),
+        [blocks(1, vec![block(&second, clear)], vec![]), blocks(2, vec![block(&first, held)], vec![])]
     );
 }
 
 #[test]
-fn a_change_that_runs_into_a_neighbour_fails_and_leaves_the_bubble_as_it_was() {
+fn a_change_that_runs_into_a_neighbour_fails_and_leaves_the_block_as_it_was() {
     let mut node = node();
     let (a, b, viewer) = (device(1), device(2), device(3));
     let t = host_and_viewer(&mut node, &a, &b);
@@ -1006,19 +1006,19 @@ fn a_change_that_runs_into_a_neighbour_fails_and_leaves_the_bubble_as_it_was() {
     claim(&mut node, 1, too_far, t + 300);
     assert_eq!(drain(&mut node), [refused(1, too_far, ClaimRefusal::Taken)]);
     node.tick(t + 550);
-    assert_eq!(drain_bubbles(&mut node), [], "nothing changed, so nobody is told anything");
+    assert_eq!(drain_blocks(&mut node), [], "nothing changed, so nobody is told anything");
 
     claim(&mut node, 1, grown, t + 600);
     assert_eq!(drain(&mut node), [claimed(1, grown)]);
     node.tick(t + 850);
     assert_eq!(
-        drain_bubbles(&mut node),
-        [bubbles(2, vec![bubble(&a, grown)], vec![]), bubbles(3, vec![bubble(&a, grown)], vec![])]
+        drain_blocks(&mut node),
+        [blocks(2, vec![block(&a, grown)], vec![]), blocks(3, vec![block(&a, grown)], vec![])]
     );
 }
 
 #[test]
-fn a_host_may_move_its_bubble_over_where_it_was_and_into_another_cell() {
+fn a_host_may_move_its_block_over_where_it_was_and_into_another_cell() {
     let mut node = node();
     let (host, viewer) = (device(1), device(2));
     let t = host_and_viewer(&mut node, &host, &viewer);
@@ -1029,14 +1029,14 @@ fn a_host_may_move_its_bubble_over_where_it_was_and_into_another_cell() {
     claim(&mut node, 1, first, t);
     claim(&mut node, 1, shifted, t + 1);
     assert_eq!(drain(&mut node), [claimed(1, first), claimed(1, shifted)]);
-    assert_eq!(node.stats().bubbles, 1);
+    assert_eq!(node.stats().blocks, 1);
     node.tick(t + 250);
-    assert_eq!(drain_bubbles(&mut node), [bubbles(2, vec![bubble(&host, shifted)], vec![])]);
+    assert_eq!(drain_blocks(&mut node), [blocks(2, vec![block(&host, shifted)], vec![])]);
 
     claim(&mut node, 1, next_cell, t + 300);
     assert_eq!(drain(&mut node), [claimed(1, next_cell)]);
     node.tick(t + 550);
-    assert_eq!(drain_bubbles(&mut node), [bubbles(2, vec![bubble(&host, next_cell)], vec![])]);
+    assert_eq!(drain_blocks(&mut node), [blocks(2, vec![block(&host, next_cell)], vec![])]);
 
     // The ground it left is free for somebody else.
     claim(&mut node, 2, first, t + 600);
@@ -1061,11 +1061,11 @@ fn a_claim_repeated_unchanged_is_granted_again_and_tells_nobody() {
     node.received(ConnId(1), ClientToNode::Claim { bounds: b, max_visitors: 4 }, t + 400);
     assert_eq!(drain(&mut node), [claimed(1, b)]);
     node.tick(t + 650);
-    assert_eq!(drain_bubbles(&mut node), [bubbles(2, vec![Bubble { max_visitors: 4, ..bubble(&host, b) }], vec![])]);
+    assert_eq!(drain_blocks(&mut node), [blocks(2, vec![Block { max_visitors: 4, ..block(&host, b) }], vec![])]);
 }
 
 #[test]
-fn an_identity_has_one_bubble_whichever_of_its_devices_holds_it() {
+fn an_identity_has_one_block_whichever_of_its_devices_holds_it() {
     let mut node = node();
     let root = RootKey::from_seed(&[1; 32]);
     let (desktop, headset) = (root.device(&[2; 32], u64::MAX), root.device(&[3; 32], u64::MAX));
@@ -1081,11 +1081,11 @@ fn an_identity_has_one_bubble_whichever_of_its_devices_holds_it() {
     node.received(ConnId(1), ClientToNode::Release, T0 + 1);
     claim(&mut node, 2, there, T0 + 2);
     assert_eq!(drain(&mut node), [claimed(2, there)]);
-    assert_eq!(node.stats().bubbles, 1);
+    assert_eq!(node.stats().blocks, 1);
 }
 
 #[test]
-fn an_identity_still_has_one_bubble_after_its_host_changes_the_claim() {
+fn an_identity_still_has_one_block_after_its_host_changes_the_claim() {
     let mut node = node();
     let root = RootKey::from_seed(&[1; 32]);
     let (desktop, headset) = (root.device(&[2; 32], u64::MAX), root.device(&[3; 32], u64::MAX));
@@ -1100,7 +1100,7 @@ fn an_identity_still_has_one_bubble_after_its_host_changes_the_claim() {
         drain(&mut node),
         [claimed(1, here), claimed(1, grown), refused(2, there, ClaimRefusal::IdentityHosting)]
     );
-    assert_eq!(node.stats().bubbles, 1);
+    assert_eq!(node.stats().blocks, 1);
 
     // And once the host lets go of the changed claim, the other device may claim.
     node.received(ConnId(1), ClientToNode::Release, T0 + 3);
@@ -1131,7 +1131,7 @@ fn a_second_device_of_a_hosting_identity_is_refused_as_such_even_where_the_groun
 }
 
 #[test]
-fn a_release_frees_the_ground_and_the_peers_that_knew_the_bubble_hear_gone() {
+fn a_release_frees_the_ground_and_the_peers_that_knew_the_block_hear_gone() {
     let mut node = node();
     let (host, viewer) = (device(1), device(2));
     let t = host_and_viewer(&mut node, &host, &viewer);
@@ -1142,9 +1142,9 @@ fn a_release_frees_the_ground_and_the_peers_that_knew_the_bubble_hear_gone() {
 
     node.received(ConnId(1), ClientToNode::Release, t + 300);
     assert_eq!(drain(&mut node), [], "a release is not answered");
-    assert_eq!(node.stats().bubbles, 0);
+    assert_eq!(node.stats().blocks, 0);
     node.tick(t + 550);
-    assert_eq!(drain_bubbles(&mut node), [bubbles(2, vec![], vec![key(&host)])]);
+    assert_eq!(drain_blocks(&mut node), [blocks(2, vec![], vec![key(&host)])]);
 
     // Releasing nothing is ignored.
     node.received(ConnId(1), ClientToNode::Release, t + 600);
@@ -1156,7 +1156,7 @@ fn a_release_frees_the_ground_and_the_peers_that_knew_the_bubble_hear_gone() {
 }
 
 #[test]
-fn a_bubble_ends_with_its_hosts_session_however_that_ends() {
+fn a_block_ends_with_its_hosts_session_however_that_ends() {
     for ending in 0..4 {
         let mut node = node();
         let (host, viewer) = (device(1), device(2));
@@ -1182,16 +1182,16 @@ fn a_bubble_ends_with_its_hosts_session_however_that_ends() {
                 node.received(ConnId(3), auth(&host, node_id(), nonce), now);
             }
         }
-        assert_eq!(node.stats().bubbles, 0, "ending {ending}");
+        assert_eq!(node.stats().blocks, 0, "ending {ending}");
         node.tick(now + 250);
-        assert!(drain(&mut node).contains(&bubbles(2, vec![], vec![key(&host)])), "ending {ending}");
+        assert!(drain(&mut node).contains(&blocks(2, vec![], vec![key(&host)])), "ending {ending}");
         claim(&mut node, 2, b, now + 300);
         assert_eq!(drain(&mut node), [claimed(2, b)], "ending {ending}");
     }
 }
 
 #[test]
-fn a_peer_hears_of_bubbles_as_it_walks_into_view_and_gone_as_it_walks_away() {
+fn a_peer_hears_of_blocks_as_it_walks_into_view_and_gone_as_it_walks_away() {
     let mut node = node();
     let (host, walker) = (device(1), device(2));
     sign_in(&mut node, &host, 1, T0);
@@ -1200,23 +1200,23 @@ fn a_peer_hears_of_bubbles_as_it_walks_into_view_and_gone_as_it_walks_away() {
     claim(&mut node, 1, b, T0);
     drain(&mut node);
 
-    // The bubble is in cell (0, 0). Three cells away is out of view, two is in.
+    // The block is in cell (0, 0). Three cells away is out of view, two is in.
     let mut now = T0;
     let mut walk_to = |node: &mut Node, x: f32| {
         now += 1_000;
         announce(node, 2, [x, 0.0, 5.0], now);
         node.tick(now + 250);
-        drain_bubbles(node)
+        drain_blocks(node)
     };
     assert_eq!(walk_to(&mut node, 3.0 * 64.0 + 1.0), []);
-    assert_eq!(walk_to(&mut node, 3.0 * 64.0 - 1.0), [bubbles(2, vec![bubble(&host, b)], vec![])]);
+    assert_eq!(walk_to(&mut node, 3.0 * 64.0 - 1.0), [blocks(2, vec![block(&host, b)], vec![])]);
     assert_eq!(walk_to(&mut node, 20.0), [], "moving within view says nothing more");
     assert_eq!(walk_to(&mut node, -2.0 * 64.0 + 1.0), []);
-    assert_eq!(walk_to(&mut node, -2.0 * 64.0 - 1.0), [bubbles(2, vec![], vec![key(&host)])]);
+    assert_eq!(walk_to(&mut node, -2.0 * 64.0 - 1.0), [blocks(2, vec![], vec![key(&host)])]);
 }
 
 #[test]
-fn a_peer_far_from_a_bubble_hears_nothing_of_it() {
+fn a_peer_far_from_a_block_hears_nothing_of_it() {
     let mut node = node();
     let (host, far) = (device(1), device(2));
     sign_in(&mut node, &host, 1, T0);
@@ -1245,16 +1245,16 @@ fn a_claim_made_and_released_between_two_flushes_is_never_announced() {
 }
 
 #[test]
-fn a_bubble_changed_and_changed_back_between_two_flushes_tells_nobody_and_ends_no_visit() {
+fn a_block_changed_and_changed_back_between_two_flushes_tells_nobody_and_ends_no_visit() {
     let mut node = node();
     let (host, visitor, viewer) = (device(1), device(2), device(3));
-    let (b, t) = bubble_in_view(&mut node, &host, &[&visitor, &viewer], 16);
+    let (b, t) = block_in_view(&mut node, &host, &[&visitor, &viewer], 16);
     visit(&mut node, 2, &host, t);
     node.tick(t + 250);
     drain(&mut node);
 
     // Moved out of everybody's view, moved within it, grown, and closed to new visitors: each
-    // time the host puts the bubble back as it was before the flush.
+    // time the host puts the block back as it was before the flush.
     let mut now = t + 300;
     for (changed, max_visitors) in
         [(bounds_in_cell(10), 16), (bounds_in_cell(1), 16), (bounds([10, 10], [30, 30]), 16), (b, 0)]
@@ -1264,7 +1264,7 @@ fn a_bubble_changed_and_changed_back_between_two_flushes_tells_nobody_and_ends_n
         assert_eq!(drain(&mut node), [claimed(1, changed), claimed(1, b)]);
         assert_eq!(node.next_deadline_ms(), Some(now + 250));
 
-        // Only what the bubble is at the flush counts, and that is what everybody was told.
+        // Only what the block is at the flush counts, and that is what everybody was told.
         node.tick(now + 250);
         assert_eq!(drain(&mut node), [], "{changed:?} with room for {max_visitors}");
         assert_eq!(node.stats().visits, 1);
@@ -1280,20 +1280,16 @@ fn a_bubble_changed_and_changed_back_between_two_flushes_tells_nobody_and_ends_n
     node.tick(now + 260);
     assert_eq!(
         by_conn(drain(&mut node)),
-        [
-            claimed(1, grown),
-            bubbles(2, vec![bubble(&host, grown)], vec![]),
-            bubbles(3, vec![bubble(&host, grown)], vec![])
-        ]
+        [claimed(1, grown), blocks(2, vec![block(&host, grown)], vec![]), blocks(3, vec![block(&host, grown)], vec![])]
     );
 }
 
 #[test]
-fn a_bubble_that_hops_across_cells_between_two_flushes_is_told_only_where_it_was_and_where_it_is() {
+fn a_block_that_hops_across_cells_between_two_flushes_is_told_only_where_it_was_and_where_it_is() {
     let mut node = node();
     let (host, near_first, near_second, near_third) = (device(1), device(2), device(3), device(4));
     sign_in(&mut node, &host, 1, T0);
-    // Three peers ten cells apart, each in view of one of the three cells the bubble stands in.
+    // Three peers ten cells apart, each in view of one of the three cells the block stands in.
     for (conn, watcher) in (2..).zip([&near_first, &near_second, &near_third]) {
         sign_in(&mut node, watcher, conn, T0);
         announce(&mut node, conn, [(conn - 2) as f32 * 640.0 + 30.0, 0.0, 30.0], T0);
@@ -1301,28 +1297,28 @@ fn a_bubble_that_hops_across_cells_between_two_flushes_is_told_only_where_it_was
     let (first, second, third) = (bounds_in_cell(0), bounds_in_cell(10), bounds_in_cell(20));
     claim(&mut node, 1, first, T0);
     node.tick(T0 + 250);
-    assert_eq!(drain(&mut node), [claimed(1, first), bubbles(2, vec![bubble(&host, first)], vec![])]);
+    assert_eq!(drain(&mut node), [claimed(1, first), blocks(2, vec![block(&host, first)], vec![])]);
 
     // From the first cell through the second to the third. The peer near the second never knew
-    // the bubble and is not to know it now, so it hears nothing.
+    // the block and is not to know it now, so it hears nothing.
     claim(&mut node, 1, second, T0 + 300);
     claim(&mut node, 1, third, T0 + 310);
     assert_eq!(drain(&mut node), [claimed(1, second), claimed(1, third)]);
     node.tick(T0 + 550);
     assert_eq!(
         by_conn(drain(&mut node)),
-        [bubbles(2, vec![], vec![key(&host)]), bubbles(4, vec![bubble(&host, third)], vec![])]
+        [blocks(2, vec![], vec![key(&host)]), blocks(4, vec![block(&host, third)], vec![])]
     );
 
     // And on through the first to the second. Now it is the peer near the first that hears
-    // nothing, although the bubble stood in its view for a moment.
+    // nothing, although the block stood in its view for a moment.
     claim(&mut node, 1, first, T0 + 600);
     claim(&mut node, 1, second, T0 + 610);
     assert_eq!(drain(&mut node), [claimed(1, first), claimed(1, second)]);
     node.tick(T0 + 850);
     assert_eq!(
         by_conn(drain(&mut node)),
-        [bubbles(3, vec![bubble(&host, second)], vec![]), bubbles(4, vec![], vec![key(&host)])]
+        [blocks(3, vec![block(&host, second)], vec![]), blocks(4, vec![], vec![key(&host)])]
     );
     assert_eq!(node.next_deadline_ms(), Some(T0 + 10_000), "no further flush is due");
 }
@@ -1331,9 +1327,9 @@ fn a_bubble_that_hops_across_cells_between_two_flushes_is_told_only_where_it_was
 fn a_change_of_the_visitor_cap_alone_tells_each_peer_in_view_once() {
     let mut node = node();
     let (host, a, b) = (device(1), device(2), device(3));
-    // The host stands in view of its own bubble too, and is told nothing of it.
-    let (held, t) = bubble_in_view(&mut node, &host, &[&a, &b], 16);
-    let with_cap = |max_visitors| Bubble { max_visitors, ..bubble(&host, held) };
+    // The host stands in view of its own block too, and is told nothing of it.
+    let (held, t) = block_in_view(&mut node, &host, &[&a, &b], 16);
+    let with_cap = |max_visitors| Block { max_visitors, ..block(&host, held) };
     let cap = |node: &mut Node, max_visitors, now| {
         node.received(ConnId(1), ClientToNode::Claim { bounds: held, max_visitors }, now);
     };
@@ -1341,10 +1337,7 @@ fn a_change_of_the_visitor_cap_alone_tells_each_peer_in_view_once() {
     cap(&mut node, 4, t + 10);
     assert_eq!(drain(&mut node), [claimed(1, held)]);
     node.tick(t + 260);
-    assert_eq!(
-        by_conn(drain(&mut node)),
-        [bubbles(2, vec![with_cap(4)], vec![]), bubbles(3, vec![with_cap(4)], vec![])]
-    );
+    assert_eq!(by_conn(drain(&mut node)), [blocks(2, vec![with_cap(4)], vec![]), blocks(3, vec![with_cap(4)], vec![])]);
     assert_eq!(node.next_deadline_ms(), Some(T0 + 10_000), "no further flush is due");
 
     // Several changes before one flush are one change to those who are told.
@@ -1353,16 +1346,13 @@ fn a_change_of_the_visitor_cap_alone_tells_each_peer_in_view_once() {
     }
     assert_eq!(drain(&mut node), [claimed(1, held), claimed(1, held), claimed(1, held)]);
     node.tick(t + 550);
-    assert_eq!(
-        by_conn(drain(&mut node)),
-        [bubbles(2, vec![with_cap(6)], vec![]), bubbles(3, vec![with_cap(6)], vec![])]
-    );
+    assert_eq!(by_conn(drain(&mut node)), [blocks(2, vec![with_cap(6)], vec![]), blocks(3, vec![with_cap(6)], vec![])]);
     node.tick(t + 5_000);
     assert_eq!(drain(&mut node), []);
 }
 
 #[test]
-fn a_peer_that_changes_cell_as_the_bubbles_near_it_change_hears_it_all_in_one_message() {
+fn a_peer_that_changes_cell_as_the_blocks_near_it_change_hears_it_all_in_one_message() {
     let mut node = node();
     let (leaving, changing, arriving, walker, stayer) = (device(1), device(2), device(3), device(4), device(5));
     for (conn, host) in (1..).zip([&leaving, &changing, &arriving]) {
@@ -1377,18 +1367,18 @@ fn a_peer_that_changes_cell_as_the_bubbles_near_it_change_hears_it_all_in_one_me
     claim(&mut node, 1, of_leaving, T0);
     claim(&mut node, 2, of_changing, T0);
     node.tick(T0 + 250);
-    let mut both = vec![bubble(&leaving, of_leaving), bubble(&changing, of_changing)];
-    both.sort_by_key(|bubble| bubble.host);
+    let mut both = vec![block(&leaving, of_leaving), block(&changing, of_changing)];
+    both.sort_by_key(|block| block.host);
     assert_eq!(
         by_conn(drain(&mut node)),
-        [claimed(1, of_leaving), claimed(2, of_changing), bubbles(4, both.clone(), vec![]), bubbles(5, both, vec![])]
+        [claimed(1, of_leaving), claimed(2, of_changing), blocks(4, both.clone(), vec![]), blocks(5, both, vec![])]
     );
 
-    // All before one flush: the walker goes three cells along, which takes the first bubble out
-    // of its view; that bubble changes its cap, the second grows, and a third appears in the
+    // All before one flush: the walker goes three cells along, which takes the first block out
+    // of its view; that block changes its cap, the second grows, and a third appears in the
     // cell at the far edge of the walker's new view.
     announce(&mut node, 4, [3.0 * 64.0 + 5.0, 0.0, 5.0], T0 + 300);
-    let closed = Bubble { max_visitors: 0, ..bubble(&leaving, of_leaving) };
+    let closed = Block { max_visitors: 0, ..block(&leaving, of_leaving) };
     let grown = bounds([74, 10], [30, 30]);
     let of_arriving = bounds_in_cell(5);
     node.received(ConnId(1), ClientToNode::Claim { bounds: of_leaving, max_visitors: 0 }, T0 + 310);
@@ -1396,21 +1386,18 @@ fn a_peer_that_changes_cell_as_the_bubbles_near_it_change_hears_it_all_in_one_me
     claim(&mut node, 3, of_arriving, T0 + 330);
     assert_eq!(drain(&mut node), [claimed(1, of_leaving), claimed(2, grown), claimed(3, of_arriving)]);
 
-    // Each peer gets one message with everything in it, each bubble once, sorted by host.
-    let mut for_walker = vec![bubble(&changing, grown), bubble(&arriving, of_arriving)];
-    let mut for_stayer = vec![closed, bubble(&changing, grown)];
-    for_walker.sort_by_key(|bubble| bubble.host);
-    for_stayer.sort_by_key(|bubble| bubble.host);
+    // Each peer gets one message with everything in it, each block once, sorted by host.
+    let mut for_walker = vec![block(&changing, grown), block(&arriving, of_arriving)];
+    let mut for_stayer = vec![closed, block(&changing, grown)];
+    for_walker.sort_by_key(|block| block.host);
+    for_stayer.sort_by_key(|block| block.host);
     node.tick(T0 + 550);
-    assert_eq!(
-        by_conn(drain(&mut node)),
-        [bubbles(4, for_walker, vec![key(&leaving)]), bubbles(5, for_stayer, vec![])]
-    );
+    assert_eq!(by_conn(drain(&mut node)), [blocks(4, for_walker, vec![key(&leaving)]), blocks(5, for_stayer, vec![])]);
     assert_eq!(node.next_deadline_ms(), Some(T0 + 10_000), "no further flush is due");
 }
 
 #[test]
-fn a_flush_looks_at_nobody_for_a_bubble_that_is_what_it_was_and_only_at_the_peers_in_view_of_one_that_is_not() {
+fn a_flush_looks_at_nobody_for_a_block_that_is_what_it_was_and_only_at_the_peers_in_view_of_one_that_is_not() {
     let mut node = node();
     let (host, neighbour, near, far) = (device(1), device(2), device(3), device(4));
     for (conn, peer) in (1..).zip([&host, &neighbour, &near, &far]) {
@@ -1426,26 +1413,26 @@ fn a_flush_looks_at_nobody_for_a_bubble_that_is_what_it_was_and_only_at_the_peer
     assert!(node.changed_hosts.is_empty());
 
     // Moved to where the far peer would see it, and back. The node remembers that the host
-    // changed its claim, finds the bubble to be what everybody was told, and has nobody to tell.
+    // changed its claim, finds the block to be what everybody was told, and has nobody to tell.
     claim(&mut node, 1, bounds_in_cell(10), T0 + 300);
     claim(&mut node, 1, held, T0 + 310);
     assert_eq!(node.changed_hosts.keys().collect::<Vec<_>>(), [&key(&host)]);
-    assert_eq!(node.bubble_viewers(node.changed_hosts.clone(), Vec::new()), BTreeMap::new());
+    assert_eq!(node.block_viewers(node.changed_hosts.clone(), Vec::new()), BTreeMap::new());
     node.tick(T0 + 550);
     assert_eq!(drain(&mut node), [claimed(1, bounds_in_cell(10)), claimed(1, held)]);
     assert!(node.changed_hosts.is_empty());
 
     // Changed for good, it is looked at for the peer in view of it and for nobody else, and it
-    // alone: the neighbour's bubble, which that peer is told of too, is not gone over again.
+    // alone: the neighbour's block, which that peer is told of too, is not gone over again.
     node.received(ConnId(1), ClientToNode::Claim { bounds: held, max_visitors: 4 }, T0 + 600);
     assert_eq!(
-        node.bubble_viewers(node.changed_hosts.clone(), Vec::new()),
+        node.block_viewers(node.changed_hosts.clone(), Vec::new()),
         BTreeMap::from([(key(&near), vec![key(&host)])])
     );
     node.tick(T0 + 850);
     assert_eq!(
         drain(&mut node),
-        [claimed(1, held), bubbles(3, vec![Bubble { max_visitors: 4, ..bubble(&host, held) }], vec![])]
+        [claimed(1, held), blocks(3, vec![Block { max_visitors: 4, ..block(&host, held) }], vec![])]
     );
 }
 
@@ -1455,7 +1442,7 @@ fn a_claim_before_signing_in_closes_the_connection() {
     connect(&mut node, 1, T0);
     claim(&mut node, 1, bounds([10, 10], [10, 10]), T0);
     assert_eq!(drain(&mut node), [close(1)]);
-    assert_eq!(node.stats().bubbles, 0);
+    assert_eq!(node.stats().blocks, 0);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1499,14 +1486,14 @@ fn visitor_left(conn: u64, visitor: &DeviceIdentity) -> NodeOutput {
 }
 
 /// Signs `host` in on connection 1 and each of `visitors` on connections 2, 3, ..., has the host
-/// claim a bubble for `max_visitors`, and runs the flush that tells the visitors of it. Nobody is
+/// claim a block for `max_visitors`, and runs the flush that tells the visitors of it. Nobody is
 /// introduced to anybody. Returns the bounds and the time of that flush.
-fn bubble_in_view(
+fn block_in_view(
     node: &mut Node,
     host: &DeviceIdentity,
     visitors: &[&DeviceIdentity],
     max_visitors: u16,
-) -> (BubbleBounds, u64) {
+) -> (BlockBounds, u64) {
     sign_in(node, host, 1, T0);
     announce(node, 1, HOST_AT, T0);
     for (conn, visitor) in (2..).zip(visitors) {
@@ -1519,7 +1506,7 @@ fn bubble_in_view(
     node.tick(T0 + 250);
     let told = drain(node);
     assert_eq!(told.len(), visitors.len());
-    assert!(told.iter().all(|output| matches!(output, NodeOutput::Send { message: NodeToClient::Bubbles { .. }, .. })));
+    assert!(told.iter().all(|output| matches!(output, NodeOutput::Send { message: NodeToClient::Blocks { .. }, .. })));
     (b, T0 + 250)
 }
 
@@ -1527,7 +1514,7 @@ fn bubble_in_view(
 fn a_visit_is_answered_at_once_and_the_two_are_introduced_at_the_flush() {
     let mut node = node();
     let (host, visitor) = (device(1), device(2));
-    let (_, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor], 16);
 
     // Until the visit, the node passes no signalling between the two.
     let hello = signal(&visitor, &host, 1, b"offer".to_vec());
@@ -1560,7 +1547,7 @@ fn a_visit_is_answered_at_once_and_the_two_are_introduced_at_the_flush() {
 fn a_leave_is_not_answered_and_the_two_stop_being_introduced_at_the_flush() {
     let mut node = node();
     let (host, visitor) = (device(1), device(2));
-    let (_, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor], 16);
     visit(&mut node, 2, &host, t);
     node.tick(t + 250);
     drain(&mut node);
@@ -1571,7 +1558,7 @@ fn a_leave_is_not_answered_and_the_two_stop_being_introduced_at_the_flush() {
     node.tick(t + 550);
     assert_eq!(by_conn(drain(&mut node)), [peers(1, vec![], vec![key(&visitor)]), peers(2, vec![], vec![key(&host)])]);
 
-    // Leaving a bubble the peer is not a visitor of is ignored.
+    // Leaving a block the peer is not a visitor of is ignored.
     leave(&mut node, 2, &host, t + 600);
     leave(&mut node, 1, &visitor, t + 600);
     assert_eq!(drain(&mut node), []);
@@ -1581,7 +1568,7 @@ fn a_leave_is_not_answered_and_the_two_stop_being_introduced_at_the_flush() {
 fn a_leave_by_a_peer_that_is_not_a_visitor_schedules_no_flush() {
     let mut node = node();
     let (host, visitor) = (device(1), device(2));
-    let (_, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor], 16);
     let idle = node.next_deadline_ms();
     assert_eq!(idle, Some(T0 + 10_000), "only the sessions' expiry is waiting");
 
@@ -1593,7 +1580,7 @@ fn a_leave_by_a_peer_that_is_not_a_visitor_schedules_no_flush() {
 }
 
 #[test]
-fn a_visit_to_no_bubble_the_peer_was_told_of_is_refused() {
+fn a_visit_to_no_block_the_peer_was_told_of_is_refused() {
     let mut node = node();
     let (host, visitor, far, nobody) = (device(1), device(2), device(3), device(4));
     sign_in(&mut node, &host, 1, T0);
@@ -1603,47 +1590,47 @@ fn a_visit_to_no_bubble_the_peer_was_told_of_is_refused() {
     announce(&mut node, 3, [5_000.0, 0.0, 0.0], T0);
     node.tick(T0 + 250);
     drain(&mut node);
-    let no_bubble = |conn, host| visit_refused(conn, host, VisitRefusal::NoBubble);
+    let no_block = |conn, host| visit_refused(conn, host, VisitRefusal::NoBlock);
 
     // A peer that hosts nothing, a peer that is not signed in, and the visitor itself.
     visit(&mut node, 2, &host, T0 + 300);
     visit(&mut node, 2, &nobody, T0 + 300);
     visit(&mut node, 2, &visitor, T0 + 300);
-    assert_eq!(drain(&mut node), [no_bubble(2, &host), no_bubble(2, &nobody), no_bubble(2, &visitor)]);
+    assert_eq!(drain(&mut node), [no_block(2, &host), no_block(2, &nobody), no_block(2, &visitor)]);
 
-    // A bubble the node has not told the peer of yet, and one too far away to be told of.
+    // A block the node has not told the peer of yet, and one too far away to be told of.
     let b = bounds([10, 10], [10, 10]);
     claim(&mut node, 1, b, T0 + 400);
     visit(&mut node, 2, &host, T0 + 410);
-    assert_eq!(drain(&mut node), [claimed(1, b), no_bubble(2, &host)]);
+    assert_eq!(drain(&mut node), [claimed(1, b), no_block(2, &host)]);
     node.tick(T0 + 650);
     drain(&mut node);
     visit(&mut node, 3, &host, T0 + 700);
-    assert_eq!(drain(&mut node), [no_bubble(3, &host)]);
+    assert_eq!(drain(&mut node), [no_block(3, &host)]);
 
-    // A host does not visit its own bubble.
+    // A host does not visit its own block.
     visit(&mut node, 1, &host, T0 + 700);
-    assert_eq!(drain(&mut node), [no_bubble(1, &host)]);
+    assert_eq!(drain(&mut node), [no_block(1, &host)]);
 
-    // A bubble that is gone, although the peer has not heard so yet.
+    // A block that is gone, although the peer has not heard so yet.
     node.received(ConnId(1), ClientToNode::Release, T0 + 800);
     visit(&mut node, 2, &host, T0 + 810);
-    assert_eq!(drain(&mut node), [no_bubble(2, &host)]);
+    assert_eq!(drain(&mut node), [no_block(2, &host)]);
     assert_eq!(node.stats().visits, 0);
 }
 
 /// A box in the cell `cells` along x from cell (0, 0). A visitor at `VISITOR_AT` stands in cell
-/// (2, 0), so it is told of the bubbles in cells 0 to 4 along x and of none in cell 5.
-fn bounds_in_cell(cells: i32) -> BubbleBounds {
+/// (2, 0), so it is told of the blocks in cells 0 to 4 along x and of none in cell 5.
+fn bounds_in_cell(cells: i32) -> BlockBounds {
     bounds([cells * 64 + 10, 10], [10, 10])
 }
 
 #[test]
-fn bubbles_are_shown_and_visited_as_far_as_the_node_is_set_to_show_them_and_no_farther() {
+fn blocks_are_shown_and_visited_as_far_as_the_node_is_set_to_show_them_and_no_farther() {
     // Not the default of 2: no cell, one cell and three cells around a peer, along x and along z.
     for (reach, along_z) in [(0u16, false), (1, false), (3, false), (0, true), (1, true), (3, true)] {
         let what = format!("a view of {reach} cells, along {}", if along_z { "z" } else { "x" });
-        let mut node = Node::new(NodeConfig { bubble_view_cells: reach, ..config() }, [7; 32]);
+        let mut node = Node::new(NodeConfig { block_view_cells: reach, ..config() }, [7; 32]);
         let (host, walker) = (device(1), device(2));
         sign_in(&mut node, &host, 1, T0);
         sign_in(&mut node, &walker, 2, T0);
@@ -1656,17 +1643,17 @@ fn bubbles_are_shown_and_visited_as_far_as_the_node_is_set_to_show_them_and_no_f
         let (edge, home) = (i32::from(reach), box_in(0));
         claim(&mut node, 1, home, T0);
         assert_eq!(drain(&mut node), [claimed(1, home)]);
-        let told = || bubbles(2, vec![bubble(&host, home)], vec![]);
-        let gone = || bubbles(2, vec![], vec![key(&host)]);
+        let told = || blocks(2, vec![block(&host, home)], vec![]);
+        let gone = || blocks(2, vec![], vec![key(&host)]);
 
         // The host never says where it is, so interest introduces nobody and only the view of
-        // bubbles decides what the walker hears.
+        // blocks decides what the walker hears.
         let mut now = T0;
         let mut walk_to = |node: &mut Node, cells: i32| {
             now += 300;
             announce(node, 2, spot_in(cells), now);
             node.tick(now + 250);
-            drain_bubbles(node)
+            drain_blocks(node)
         };
         assert_eq!(walk_to(&mut node, edge + 1), [], "{what}: one cell beyond the view");
         assert_eq!(walk_to(&mut node, edge), [told()], "{what}: the last cell in view");
@@ -1674,19 +1661,19 @@ fn bubbles_are_shown_and_visited_as_far_as_the_node_is_set_to_show_them_and_no_f
         assert_eq!(walk_to(&mut node, -edge - 1), [gone()], "{what}: one cell beyond it");
         assert_eq!(walk_to(&mut node, -edge), [told()], "{what}: and back");
 
-        // The host moves the bubble one cell farther from the walker, which is one too many. The
-        // walker has not heard that yet, but where the bubble now stands it is not told of it.
+        // The host moves the block one cell farther from the walker, which is one too many. The
+        // walker has not heard that yet, but where the block now stands it is not told of it.
         let away = box_in(1);
         claim(&mut node, 1, away, now + 300);
         visit(&mut node, 2, &host, now + 310);
-        assert_eq!(drain(&mut node), [claimed(1, away), visit_refused(2, &host, VisitRefusal::NoBubble)], "{what}");
+        assert_eq!(drain(&mut node), [claimed(1, away), visit_refused(2, &host, VisitRefusal::NoBlock)], "{what}");
         node.tick(now + 550);
-        assert_eq!(drain_bubbles(&mut node), [gone()], "{what}");
+        assert_eq!(drain_blocks(&mut node), [gone()], "{what}");
 
-        // Back at the edge of the walker's view the bubble is told again, and can be visited.
+        // Back at the edge of the walker's view the block is told again, and can be visited.
         claim(&mut node, 1, home, now + 600);
         node.tick(now + 850);
-        assert_eq!(drain_bubbles(&mut node), [claimed(1, home), told()], "{what}");
+        assert_eq!(drain_blocks(&mut node), [claimed(1, home), told()], "{what}");
         visit(&mut node, 2, &host, now + 900);
         assert_eq!(drain(&mut node), [visiting(2, &host), visitor_joined(1, &walker)], "{what}");
         node.tick(now + 1_150);
@@ -1695,19 +1682,19 @@ fn bubbles_are_shown_and_visited_as_far_as_the_node_is_set_to_show_them_and_no_f
         // And the visit ends as the walker steps out of that view.
         announce(&mut node, 2, spot_in(-edge - 1), now + 1_200);
         node.tick(now + 1_450);
-        assert_eq!(drain_bubbles(&mut node), [visitor_left(1, &walker), gone(), visit_ended(2, &host)], "{what}");
+        assert_eq!(drain_blocks(&mut node), [visitor_left(1, &walker), gone(), visit_ended(2, &host)], "{what}");
         assert_eq!(node.stats().visits, 0, "{what}");
     }
 }
 
 #[test]
-fn a_visit_to_a_bubble_given_up_and_claimed_elsewhere_before_the_flush_is_granted_if_it_is_still_in_view() {
+fn a_visit_to_a_block_given_up_and_claimed_elsewhere_before_the_flush_is_granted_if_it_is_still_in_view() {
     let mut node = node();
     let (host, visitor) = (device(1), device(2));
-    let (_, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor], 16);
 
-    // The visitor was told of a bubble that is gone, and has not been told of the new one. But a
-    // bubble is named by its host, and this host's bubble is where the visitor will be told of it.
+    // The visitor was told of a block that is gone, and has not been told of the new one. But a
+    // block is named by its host, and this host's block is where the visitor will be told of it.
     let near = bounds_in_cell(4);
     node.received(ConnId(1), ClientToNode::Release, t + 10);
     claim(&mut node, 1, near, t + 20);
@@ -1719,7 +1706,7 @@ fn a_visit_to_a_bubble_given_up_and_claimed_elsewhere_before_the_flush_is_grante
         by_conn(drain(&mut node)),
         [
             peers(1, vec![update(&visitor, false, false)], vec![]),
-            bubbles(2, vec![bubble(&host, near)], vec![]),
+            blocks(2, vec![block(&host, near)], vec![]),
             peers(2, vec![update(&host, false, false)], vec![]),
         ]
     );
@@ -1727,58 +1714,58 @@ fn a_visit_to_a_bubble_given_up_and_claimed_elsewhere_before_the_flush_is_grante
 }
 
 #[test]
-fn a_visit_to_a_bubble_given_up_and_claimed_out_of_view_before_the_flush_is_refused() {
+fn a_visit_to_a_block_given_up_and_claimed_out_of_view_before_the_flush_is_refused() {
     let mut node = node();
     let (host, visitor) = (device(1), device(2));
-    let (_, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor], 16);
 
-    // The visitor has not heard that the bubble it was told of is gone. The host's new one is
+    // The visitor has not heard that the block it was told of is gone. The host's new one is
     // where the visitor will never be told of it, so there is nothing for it to visit.
     let far = bounds_in_cell(5);
     node.received(ConnId(1), ClientToNode::Release, t + 10);
     claim(&mut node, 1, far, t + 20);
     visit(&mut node, 2, &host, t + 30);
-    assert_eq!(drain(&mut node), [claimed(1, far), visit_refused(2, &host, VisitRefusal::NoBubble)]);
+    assert_eq!(drain(&mut node), [claimed(1, far), visit_refused(2, &host, VisitRefusal::NoBlock)]);
     assert_eq!(node.stats().visits, 0);
 
     // The flush has nobody to introduce and no visit to end.
     node.tick(t + 260);
-    assert_eq!(drain(&mut node), [bubbles(2, vec![], vec![key(&host)])]);
+    assert_eq!(drain(&mut node), [blocks(2, vec![], vec![key(&host)])]);
     assert_eq!(node.next_deadline_ms(), Some(T0 + 10_000), "only the sessions' expiry is waiting");
 }
 
 #[test]
-fn a_visit_to_a_bubble_its_host_moved_out_of_view_before_the_flush_is_refused() {
+fn a_visit_to_a_block_its_host_moved_out_of_view_before_the_flush_is_refused() {
     let mut node = node();
     let (host, visitor) = (device(1), device(2));
-    let (_, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor], 16);
 
-    // The claim never lapsed, and the visitor has been told of this host's bubble and not that it
-    // is gone. But where the bubble now stands the visitor is not told of it.
+    // The claim never lapsed, and the visitor has been told of this host's block and not that it
+    // is gone. But where the block now stands the visitor is not told of it.
     let far = bounds_in_cell(5);
     claim(&mut node, 1, far, t + 10);
     visit(&mut node, 2, &host, t + 20);
-    assert_eq!(drain(&mut node), [claimed(1, far), visit_refused(2, &host, VisitRefusal::NoBubble)]);
+    assert_eq!(drain(&mut node), [claimed(1, far), visit_refused(2, &host, VisitRefusal::NoBlock)]);
     assert_eq!(node.stats().visits, 0);
     node.tick(t + 260);
-    assert_eq!(drain(&mut node), [bubbles(2, vec![], vec![key(&host)])]);
+    assert_eq!(drain(&mut node), [blocks(2, vec![], vec![key(&host)])]);
 
     // Moved back into view, it can be visited as soon as the visitor has been told of it again.
     let back = bounds_in_cell(4);
     claim(&mut node, 1, back, t + 300);
     visit(&mut node, 2, &host, t + 310);
-    assert_eq!(drain(&mut node), [claimed(1, back), visit_refused(2, &host, VisitRefusal::NoBubble)]);
+    assert_eq!(drain(&mut node), [claimed(1, back), visit_refused(2, &host, VisitRefusal::NoBlock)]);
     node.tick(t + 550);
-    assert_eq!(drain(&mut node), [bubbles(2, vec![bubble(&host, back)], vec![])]);
+    assert_eq!(drain(&mut node), [blocks(2, vec![block(&host, back)], vec![])]);
     visit(&mut node, 2, &host, t + 600);
     assert_eq!(drain(&mut node), [visiting(2, &host), visitor_joined(1, &visitor)]);
 }
 
 #[test]
-fn a_peer_that_is_a_visitor_is_answered_visiting_even_after_the_bubble_moved_out_of_its_view() {
+fn a_peer_that_is_a_visitor_is_answered_visiting_even_after_the_block_moved_out_of_its_view() {
     let mut node = node();
     let (host, visitor) = (device(1), device(2));
-    let (_, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor], 16);
     visit(&mut node, 2, &host, t);
     node.tick(t + 250);
     drain(&mut node);
@@ -1796,20 +1783,20 @@ fn a_peer_that_is_a_visitor_is_answered_visiting_even_after_the_bubble_moved_out
         [
             visitor_left(1, &visitor),
             peers(1, vec![], vec![key(&visitor)]),
-            bubbles(2, vec![], vec![key(&host)]),
+            blocks(2, vec![], vec![key(&host)]),
             visit_ended(2, &host),
             peers(2, vec![], vec![key(&host)]),
         ]
     );
     visit(&mut node, 2, &host, t + 600);
-    assert_eq!(drain(&mut node), [visit_refused(2, &host, VisitRefusal::NoBubble)]);
+    assert_eq!(drain(&mut node), [visit_refused(2, &host, VisitRefusal::NoBlock)]);
 }
 
 #[test]
 fn the_visitor_cap_is_applied_in_the_order_visitors_arrive_and_nobody_is_turned_out() {
     let mut node = node();
     let (host, a, b, c) = (device(1), device(2), device(3), device(4));
-    let (bubble_bounds, t) = bubble_in_view(&mut node, &host, &[&a, &b, &c], 2);
+    let (block_bounds, t) = block_in_view(&mut node, &host, &[&a, &b, &c], 2);
     let full = |conn| visit_refused(conn, &host, VisitRefusal::Full);
 
     visit(&mut node, 2, &host, t);
@@ -1832,27 +1819,27 @@ fn the_visitor_cap_is_applied_in_the_order_visitors_arrive_and_nobody_is_turned_
     assert_eq!(drain(&mut node), [visitor_left(1, &a), visiting(4, &host), visitor_joined(1, &c), full(2)]);
 
     // A host that lowers its cap keeps the visitors it has, and takes no more until enough left.
-    node.received(ConnId(1), ClientToNode::Claim { bounds: bubble_bounds, max_visitors: 1 }, t + 20);
-    assert_eq!(drain(&mut node), [claimed(1, bubble_bounds)]);
+    node.received(ConnId(1), ClientToNode::Claim { bounds: block_bounds, max_visitors: 1 }, t + 20);
+    assert_eq!(drain(&mut node), [claimed(1, block_bounds)]);
     assert_eq!(node.stats().visits, 2);
     leave(&mut node, 3, &host, t + 30);
     visit(&mut node, 2, &host, t + 31);
     assert_eq!(drain(&mut node), [visitor_left(1, &b), full(2)]);
 
     // A cap of zero admits nobody.
-    node.received(ConnId(1), ClientToNode::Claim { bounds: bubble_bounds, max_visitors: 0 }, t + 40);
+    node.received(ConnId(1), ClientToNode::Claim { bounds: block_bounds, max_visitors: 0 }, t + 40);
     leave(&mut node, 4, &host, t + 41);
     visit(&mut node, 4, &host, t + 42);
-    assert_eq!(drain(&mut node), [claimed(1, bubble_bounds), visitor_left(1, &c), full(4)]);
+    assert_eq!(drain(&mut node), [claimed(1, block_bounds), visitor_left(1, &c), full(4)]);
 }
 
 #[test]
-fn a_peer_visits_at_most_the_protocols_number_of_bubbles_at_once() {
+fn a_peer_visits_at_most_the_protocols_number_of_blocks_at_once() {
     let mut node = node();
     let visitor = device(100);
     sign_in(&mut node, &visitor, 100, T0);
     announce(&mut node, 100, VISITOR_AT, T0);
-    // One more bubble than a peer may visit, in a grid in cell (0, 0). The last admits nobody.
+    // One more block than a peer may visit, in a grid in cell (0, 0). The last admits nobody.
     let hosts: Vec<DeviceIdentity> = (1..=MAX_VISITS as u8 + 1).map(device).collect();
     for (n, host) in hosts.iter().enumerate() {
         let conn = n as u64 + 1;
@@ -1887,7 +1874,7 @@ fn a_visit_ends_with_the_claim_and_the_visitor_is_told_at_once() {
     for ending in 0..3 {
         let mut node = node();
         let (host, visitor) = (device(1), device(2));
-        let (b, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+        let (b, t) = block_in_view(&mut node, &host, &[&visitor], 16);
         visit(&mut node, 2, &host, t);
         node.tick(t + 250);
         drain(&mut node);
@@ -1913,12 +1900,12 @@ fn a_visit_ends_with_the_claim_and_the_visitor_is_told_at_once() {
                 after,
                 [
                     peers(1, vec![], vec![key(&visitor)]),
-                    bubbles(2, vec![], vec![key(&host)]),
+                    blocks(2, vec![], vec![key(&host)]),
                     peers(2, vec![], vec![key(&host)])
                 ]
             ),
-            1 => assert_eq!(after, [bubbles(2, vec![], vec![key(&host)]), peers(2, vec![], vec![key(&host)])]),
-            // The bubble is as the visitor was told, so it hears nothing of it and may ask again.
+            1 => assert_eq!(after, [blocks(2, vec![], vec![key(&host)]), peers(2, vec![], vec![key(&host)])]),
+            // The block is as the visitor was told, so it hears nothing of it and may ask again.
             _ => {
                 assert_eq!(after, [peers(1, vec![], vec![key(&visitor)]), peers(2, vec![], vec![key(&host)])]);
                 visit(&mut node, 2, &host, t + 600);
@@ -1932,7 +1919,7 @@ fn a_visit_ends_with_the_claim_and_the_visitor_is_told_at_once() {
 fn a_visit_ends_with_the_visitors_session_and_the_host_is_told_at_once() {
     let mut node = node();
     let (host, visitor) = (device(1), device(2));
-    let (_, t) = bubble_in_view(&mut node, &host, &[&visitor], 1);
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor], 1);
     visit(&mut node, 2, &host, t);
     node.tick(t + 250);
     drain(&mut node);
@@ -1954,15 +1941,15 @@ fn a_visit_ends_with_the_visitors_session_and_the_host_is_told_at_once() {
 }
 
 #[test]
-fn a_visit_ends_when_the_visitor_walks_out_of_view_of_the_bubble() {
+fn a_visit_ends_when_the_visitor_walks_out_of_view_of_the_block() {
     let mut node = node();
     let (host, visitor) = (device(1), device(2));
-    let (_, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor], 16);
     visit(&mut node, 2, &host, t);
     node.tick(t + 250);
     drain(&mut node);
 
-    // Three cells from the bubble's cell is out of view. The visit and the introduction that
+    // Three cells from the block's cell is out of view. The visit and the introduction that
     // rested on it end at the same flush, the visit first.
     announce(&mut node, 2, [3.0 * 64.0 + 1.0, 0.0, 10.0], t + 300);
     node.tick(t + 550);
@@ -1971,7 +1958,7 @@ fn a_visit_ends_when_the_visitor_walks_out_of_view_of_the_bubble() {
         [
             visitor_left(1, &visitor),
             peers(1, vec![], vec![key(&visitor)]),
-            bubbles(2, vec![], vec![key(&host)]),
+            blocks(2, vec![], vec![key(&host)]),
             visit_ended(2, &host),
             peers(2, vec![], vec![key(&host)]),
         ]
@@ -1985,11 +1972,11 @@ fn a_visit_that_ends_at_the_flush_that_would_have_introduced_it_introduces_nobod
     for cause in 0..2 {
         let mut node = node();
         let (host, visitor) = (device(1), device(2));
-        let (_, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+        let (_, t) = block_in_view(&mut node, &host, &[&visitor], 16);
         visit(&mut node, 2, &host, t + 10);
         assert_eq!(drain(&mut node), [visiting(2, &host), visitor_joined(1, &visitor)]);
 
-        // Before the flush the bubble leaves the visitor's view: its host moves it away, or the
+        // Before the flush the block leaves the visitor's view: its host moves it away, or the
         // visitor walks off.
         match cause {
             0 => claim(&mut node, 1, bounds_in_cell(5), t + 20),
@@ -2002,7 +1989,7 @@ fn a_visit_that_ends_at_the_flush_that_would_have_introduced_it_introduces_nobod
         node.tick(t + 260);
         assert_eq!(
             by_conn(drain(&mut node)),
-            [visitor_left(1, &visitor), bubbles(2, vec![], vec![key(&host)]), visit_ended(2, &host)],
+            [visitor_left(1, &visitor), blocks(2, vec![], vec![key(&host)]), visit_ended(2, &host)],
             "cause {cause}"
         );
         assert_eq!(node.stats().visits, 0, "cause {cause}");
@@ -2016,7 +2003,7 @@ fn a_visit_that_ends_at_the_flush_that_would_have_introduced_it_introduces_nobod
 fn a_visit_carries_over_when_the_host_changes_its_claim() {
     let mut node = node();
     let (host, visitor) = (device(1), device(2));
-    let (_, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor], 16);
     visit(&mut node, 2, &host, t);
     node.tick(t + 250);
     drain(&mut node);
@@ -2025,17 +2012,17 @@ fn a_visit_carries_over_when_the_host_changes_its_claim() {
     claim(&mut node, 1, moved, t + 300);
     assert_eq!(drain(&mut node), [claimed(1, moved)]);
     node.tick(t + 550);
-    assert_eq!(drain(&mut node), [bubbles(2, vec![bubble(&host, moved)], vec![])]);
+    assert_eq!(drain(&mut node), [blocks(2, vec![block(&host, moved)], vec![])]);
     assert_eq!(node.stats().visits, 1);
     visit(&mut node, 2, &host, t + 600);
     assert_eq!(drain(&mut node), [visiting(2, &host)]);
 }
 
 #[test]
-fn a_visit_ends_when_the_host_moves_its_bubble_out_of_the_visitors_view() {
+fn a_visit_ends_when_the_host_moves_its_block_out_of_the_visitors_view() {
     let mut node = node();
     let (host, visitor) = (device(1), device(2));
-    let (_, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor], 16);
     visit(&mut node, 2, &host, t);
     node.tick(t + 250);
     drain(&mut node);
@@ -2044,10 +2031,10 @@ fn a_visit_ends_when_the_host_moves_its_bubble_out_of_the_visitors_view() {
     let near = bounds_in_cell(4);
     claim(&mut node, 1, near, t + 300);
     node.tick(t + 550);
-    assert_eq!(drain(&mut node), [claimed(1, near), bubbles(2, vec![bubble(&host, near)], vec![])]);
+    assert_eq!(drain(&mut node), [claimed(1, near), blocks(2, vec![block(&host, near)], vec![])]);
     assert_eq!(node.stats().visits, 1);
 
-    // Three cells is not. The visitor is no longer told of the bubble, and a visit lasts only
+    // Three cells is not. The visitor is no longer told of the block, and a visit lasts only
     // while it is, whichever of the two moved.
     let far = bounds_in_cell(5);
     claim(&mut node, 1, far, t + 600);
@@ -2059,7 +2046,7 @@ fn a_visit_ends_when_the_host_moves_its_bubble_out_of_the_visitors_view() {
         [
             visitor_left(1, &visitor),
             peers(1, vec![], vec![key(&visitor)]),
-            bubbles(2, vec![], vec![key(&host)]),
+            blocks(2, vec![], vec![key(&host)]),
             visit_ended(2, &host),
             peers(2, vec![], vec![key(&host)]),
         ]
@@ -2073,16 +2060,16 @@ fn a_visit_ends_when_the_host_moves_its_bubble_out_of_the_visitors_view() {
 }
 
 #[test]
-fn a_bubble_moved_out_of_view_is_gone_for_the_peers_it_left_behind_and_their_visits_end() {
+fn a_block_moved_out_of_view_is_gone_for_the_peers_it_left_behind_and_their_visits_end() {
     let mut node = node();
     let (host, visitor, viewer) = (device(1), device(2), device(3));
-    let (b, t) = bubble_in_view(&mut node, &host, &[&visitor, &viewer], 16);
+    let (b, t) = block_in_view(&mut node, &host, &[&visitor, &viewer], 16);
     visit(&mut node, 2, &host, t);
     node.tick(t + 250);
     drain(&mut node);
 
     // The two stand in cells (2, 0) and (2, 1). Ten cells along is far out of their view, and of
-    // the view of anybody who could see where the bubble was.
+    // the view of anybody who could see where the block was.
     let far = bounds_in_cell(10);
     claim(&mut node, 1, far, t + 300);
     assert_eq!(drain(&mut node), [claimed(1, far)]);
@@ -2092,26 +2079,26 @@ fn a_bubble_moved_out_of_view_is_gone_for_the_peers_it_left_behind_and_their_vis
         [
             visitor_left(1, &visitor),
             peers(1, vec![], vec![key(&visitor)]),
-            bubbles(2, vec![], vec![key(&host)]),
+            blocks(2, vec![], vec![key(&host)]),
             visit_ended(2, &host),
             peers(2, vec![], vec![key(&host)]),
-            bubbles(3, vec![], vec![key(&host)]),
+            blocks(3, vec![], vec![key(&host)]),
         ]
     );
     assert_eq!(node.stats().visits, 0);
 
-    // The ground it left is free, and nobody there is told of a bubble that is not there.
+    // The ground it left is free, and nobody there is told of a block that is not there.
     claim(&mut node, 2, b, t + 600);
     assert_eq!(drain(&mut node), [claimed(2, b)]);
     node.tick(t + 850);
     assert_eq!(
-        drain_bubbles(&mut node),
-        [bubbles(1, vec![bubble(&visitor, b)], vec![]), bubbles(3, vec![bubble(&visitor, b)], vec![])]
+        drain_blocks(&mut node),
+        [blocks(1, vec![block(&visitor, b)], vec![]), blocks(3, vec![block(&visitor, b)], vec![])]
     );
 }
 
 #[test]
-fn a_visitor_whose_bubbles_all_move_away_at_one_flush_hears_one_bubbles_message_and_then_each_visit_ended() {
+fn a_visitor_whose_blocks_all_move_away_at_one_flush_hears_one_blocks_message_and_then_each_visit_ended() {
     let mut node = node();
     let (first, second, visitor) = (device(1), device(2), device(3));
     sign_in(&mut node, &first, 1, T0);
@@ -2140,7 +2127,7 @@ fn a_visitor_whose_bubbles_all_move_away_at_one_flush_hears_one_bubbles_message_
             peers(1, vec![], vec![key(&visitor)]),
             visitor_left(2, &visitor),
             peers(2, vec![], vec![key(&visitor)]),
-            bubbles(3, vec![], hosts.clone()),
+            blocks(3, vec![], hosts.clone()),
             send(3, NodeToClient::VisitEnded { host: hosts[0] }),
             send(3, NodeToClient::VisitEnded { host: hosts[1] }),
             peers(3, vec![], hosts),
@@ -2166,7 +2153,7 @@ fn two_hosts_that_visit_each_other_stay_introduced_until_both_visits_are_over() 
     node.tick(T0 + 250);
     assert_eq!(
         by_conn(drain(&mut node)),
-        [bubbles(1, vec![bubble(&b, of_b)], vec![]), bubbles(2, vec![bubble(&a, of_a)], vec![])]
+        [blocks(1, vec![block(&b, of_b)], vec![]), blocks(2, vec![block(&a, of_a)], vec![])]
     );
 
     visit(&mut node, 1, &b, T0 + 300);
@@ -2201,14 +2188,14 @@ fn two_hosts_that_visit_each_other_stay_introduced_until_both_visits_are_over() 
 fn a_visitor_of_a_host_that_signed_in_again_and_claimed_again_before_the_flush_is_introduced_afresh() {
     let mut node = node();
     let (host, visitor) = (device(1), device(2));
-    let (b, t) = bubble_in_view(&mut node, &host, &[&visitor], 16);
+    let (b, t) = block_in_view(&mut node, &host, &[&visitor], 16);
     visit(&mut node, 2, &host, t);
     node.tick(t + 250);
     drain(&mut node);
 
     // The host's device restarts and claims its ground again, and the visitor asks again, all
     // within one flush interval. The visit ended with the old session; the new one is granted
-    // because the host's bubble stands where the visitor was told of it.
+    // because the host's block stands where the visitor was told of it.
     let nonce = connect(&mut node, 3, t + 300);
     node.received(ConnId(3), auth(&host, node_id(), nonce), t + 300);
     claim(&mut node, 3, b, t + 310);
@@ -2227,7 +2214,7 @@ fn a_visitor_of_a_host_that_signed_in_again_and_claimed_again_before_the_flush_i
     );
 
     // The visitor must close its link to the old session before it opens one to the new. The
-    // bubble is as the visitor was told, so nothing is said of it.
+    // block is as the visitor was told, so nothing is said of it.
     node.tick(t + 550);
     assert_eq!(
         by_conn(drain(&mut node)),
@@ -2249,7 +2236,7 @@ fn a_visitor_is_introduced_to_a_host_that_has_never_said_where_it_is() {
     let b = bounds([10, 10], [10, 10]);
     claim(&mut node, 1, b, T0);
     node.tick(T0 + 250);
-    assert_eq!(drain(&mut node), [claimed(1, b), bubbles(2, vec![bubble(&host, b)], vec![])]);
+    assert_eq!(drain(&mut node), [claimed(1, b), blocks(2, vec![block(&host, b)], vec![])]);
 
     visit(&mut node, 2, &host, T0 + 300);
     assert_eq!(drain(&mut node), [visiting(2, &host), visitor_joined(1, &visitor)]);
@@ -2269,7 +2256,7 @@ fn a_visitor_is_introduced_to_a_host_that_has_never_said_where_it_is() {
 }
 
 #[test]
-fn a_bubble_whose_host_never_said_where_it_is_ends_with_the_hosts_session_too() {
+fn a_block_whose_host_never_said_where_it_is_ends_with_the_hosts_session_too() {
     for ending in 0..3 {
         let mut node = node();
         let (host, visitor) = (device(1), device(2));
@@ -2293,7 +2280,7 @@ fn a_bubble_whose_host_never_said_where_it_is_ends_with_the_hosts_session_too() 
                 announce(&mut node, 2, VISITOR_AT, T0 + 5_000);
                 node.tick(T0 + 9_999);
                 assert_eq!(drain(&mut node), []);
-                assert_eq!((node.stats().bubbles, node.stats().visits), (1, 1));
+                assert_eq!((node.stats().blocks, node.stats().visits), (1, 1));
                 now = T0 + 10_000;
                 node.tick(now);
             }
@@ -2305,11 +2292,11 @@ fn a_bubble_whose_host_never_said_where_it_is_ends_with_the_hosts_session_too() 
             _ => expected.extend([bye(1, ByeReason::Expired), close(1)]),
         }
         assert_eq!(drain(&mut node), expected, "ending {ending}");
-        assert_eq!((node.stats().bubbles, node.stats().visits), (0, 0), "ending {ending}");
+        assert_eq!((node.stats().blocks, node.stats().visits), (0, 0), "ending {ending}");
         node.tick(now + 250);
         assert_eq!(
             drain(&mut node),
-            [bubbles(2, vec![], vec![key(&host)]), peers(2, vec![], vec![key(&host)])],
+            [blocks(2, vec![], vec![key(&host)]), peers(2, vec![], vec![key(&host)])],
             "ending {ending}"
         );
         claim(&mut node, 2, b, now + 300);
@@ -2353,7 +2340,7 @@ fn a_visit_keeps_two_peers_introduced_when_interest_no_longer_selects_them() {
 fn a_node_that_everybody_has_left_holds_nothing() {
     let mut node = node();
     let (host, visitor, walker) = (device(1), device(2), device(3));
-    let (_, t) = bubble_in_view(&mut node, &host, &[&visitor, &walker], 16);
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor, &walker], 16);
     visit(&mut node, 2, &host, t);
     node.tick(t + 250);
     // One walks through a few cells first, so it has stood in more than one.
@@ -2434,29 +2421,29 @@ fn a_peer_that_is_both_gone_and_new_is_gone_in_an_earlier_message() {
 }
 
 #[test]
-fn a_long_list_of_bubbles_is_split_into_messages_that_fit_the_size_limit() {
-    assert_eq!(bubbles_messages(vec![], vec![]), []);
+fn a_long_list_of_blocks_is_split_into_messages_that_fit_the_size_limit() {
+    assert_eq!(blocks_messages(vec![], vec![]), []);
 
-    // The largest a bubble encodes to: every number at the far end of its range.
-    let fake_bubble = |n: u32| Bubble {
+    // The largest a block encodes to: every number at the far end of its range.
+    let fake_block = |n: u32| Block {
         host: fake_key(n),
         owner: IdentityId(Bytes32([0xff; 32])),
-        bounds: BubbleBounds { min: [i32::MIN, i32::MIN], size: [u16::MAX, u16::MAX], height: u16::MAX },
+        bounds: BlockBounds { min: [i32::MIN, i32::MIN], size: [u16::MAX, u16::MAX], height: u16::MAX },
         max_visitors: u16::MAX,
     };
-    let full: Vec<Bubble> = (0..MAX_BUBBLES_ENTRIES as u32).map(fake_bubble).collect();
-    let one = bubbles_messages(full.clone(), vec![]);
-    assert_eq!(one, [NodeToClient::Bubbles { updates: full, gone: vec![] }]);
+    let full: Vec<Block> = (0..MAX_BLOCKS_ENTRIES as u32).map(fake_block).collect();
+    let one = blocks_messages(full.clone(), vec![]);
+    assert_eq!(one, [NodeToClient::Blocks { updates: full, gone: vec![] }]);
     assert!(one[0].encode().len() <= MAX_NODE_MESSAGE_LEN);
 
-    let updates: Vec<Bubble> = (0..1_500).map(fake_bubble).collect();
+    let updates: Vec<Block> = (0..1_500).map(fake_block).collect();
     let gone: Vec<PeerKey> = (5_000..6_000).map(fake_key).collect();
-    let messages = bubbles_messages(updates.clone(), gone.clone());
+    let messages = blocks_messages(updates.clone(), gone.clone());
     assert!(messages.len() > 1);
     let (mut updates_seen, mut gone_seen) = (Vec::new(), Vec::new());
     for message in messages {
         assert!(message.encode().len() <= MAX_NODE_MESSAGE_LEN);
-        let NodeToClient::Bubbles { updates, gone } = message else { unreachable!() };
+        let NodeToClient::Blocks { updates, gone } = message else { unreachable!() };
         assert!(updates_seen.is_empty() || gone.is_empty(), "gone hosts come first");
         updates_seen.extend(updates);
         gone_seen.extend(gone);
@@ -2515,15 +2502,15 @@ struct Client {
     announced: bool,
     /// The peers it has been introduced to, as it understands the `Peers` messages so far.
     view: BTreeMap<PeerKey, Known>,
-    /// The bubble it holds: its last claim that was answered `Claimed`, unless it released it.
-    claim: Option<Bubble>,
+    /// The block it holds: its last claim that was answered `Claimed`, unless it released it.
+    claim: Option<Block>,
     /// The visitor cap in the last claim it sent, which `Claimed` does not repeat.
     asked_max_visitors: u16,
-    /// The bubbles it has been told of, as it understands the `Bubbles` messages so far.
-    bubbles: BTreeMap<PeerKey, Bubble>,
+    /// The blocks it has been told of, as it understands the `Blocks` messages so far.
+    blocks: BTreeMap<PeerKey, Block>,
     /// The hosts it visits: answered `Visiting`, and neither left nor told `VisitEnded` since.
     visiting: BTreeSet<PeerKey>,
-    /// The visitors of its own bubble, from `VisitorJoined` and `VisitorLeft`.
+    /// The visitors of its own block, from `VisitorJoined` and `VisitorLeft`.
     visitors: BTreeSet<PeerKey>,
 }
 
@@ -2535,14 +2522,14 @@ impl Client {
         self.announced = false;
         self.view.clear();
         self.claim = None;
-        self.bubbles.clear();
+        self.blocks.clear();
         self.visiting.clear();
         self.visitors.clear();
     }
 }
 
 /// A node with a crowd of simulated clients that wander, claim ground, visit each other's
-/// bubbles, leave and come back.
+/// blocks, leave and come back.
 struct World {
     node: Node,
     clients: Vec<Client>,
@@ -2578,7 +2565,7 @@ impl World {
                 view: BTreeMap::new(),
                 claim: None,
                 asked_max_visitors: 0,
-                bubbles: BTreeMap::new(),
+                blocks: BTreeMap::new(),
                 visiting: BTreeSet::new(),
                 visitors: BTreeSet::new(),
             })
@@ -2616,14 +2603,14 @@ impl World {
         self.seen.get(what).copied().unwrap_or(0)
     }
 
-    /// Whether a peer standing in `from` is to be told of the bubbles in `cell`.
+    /// Whether a peer standing in `from` is to be told of the blocks in `cell`.
     fn in_view(&self, from: Cell, cell: Cell) -> bool {
-        let reach = i64::from(self.node.config().bubble_view_cells);
+        let reach = i64::from(self.node.config().block_view_cells);
         let apart = |a: i32, b: i32| (i64::from(a) - i64::from(b)).abs();
         apart(from.x, cell.x) <= reach && apart(from.z, cell.z) <= reach
     }
 
-    /// Whether `visitor` visits `host`'s bubble, by the visitor's account.
+    /// Whether `visitor` visits `host`'s block, by the visitor's account.
     fn visits(&self, visitor: PeerKey, host: PeerKey) -> bool {
         self.clients[self.client_with(visitor)].visiting.contains(&host)
     }
@@ -2688,26 +2675,26 @@ impl World {
                         self.tally("partings");
                     }
                 }
-                NodeToClient::Bubbles { updates, gone } => {
-                    assert!(!updates.is_empty() || !gone.is_empty(), "an empty Bubbles message");
-                    assert!(updates.is_sorted_by_key(|bubble| bubble.host) && gone.is_sorted());
-                    assert!(updates.iter().all(|bubble| !gone.contains(&bubble.host)), "a bubble both new and gone");
-                    for bubble in updates {
-                        assert_ne!(bubble.host, me, "told of its own bubble");
-                        let old = self.clients[index].bubbles.insert(bubble.host, bubble);
-                        assert_ne!(old, Some(bubble), "a repeated bubble");
-                        self.tally(if old.is_some() { "bubbles changed" } else { "bubbles told" });
+                NodeToClient::Blocks { updates, gone } => {
+                    assert!(!updates.is_empty() || !gone.is_empty(), "an empty Blocks message");
+                    assert!(updates.is_sorted_by_key(|block| block.host) && gone.is_sorted());
+                    assert!(updates.iter().all(|block| !gone.contains(&block.host)), "a block both new and gone");
+                    for block in updates {
+                        assert_ne!(block.host, me, "told of its own block");
+                        let old = self.clients[index].blocks.insert(block.host, block);
+                        assert_ne!(old, Some(block), "a repeated block");
+                        self.tally(if old.is_some() { "blocks changed" } else { "blocks told" });
                     }
                     for host in gone {
-                        assert!(self.clients[index].bubbles.remove(&host).is_some(), "gone for a bubble never told of");
-                        self.tally("bubbles gone");
+                        assert!(self.clients[index].blocks.remove(&host).is_some(), "gone for a block never told of");
+                        self.tally("blocks gone");
                     }
                 }
                 NodeToClient::Claimed { bounds } => {
                     assert_eq!(self.awaited.take(), Some((conn, message)), "not the answer the protocol gives");
                     let client = &mut self.clients[index];
                     let max_visitors = client.asked_max_visitors;
-                    client.claim = Some(Bubble { host: me, owner: client.device.id(), bounds, max_visitors });
+                    client.claim = Some(Block { host: me, owner: client.device.id(), bounds, max_visitors });
                 }
                 NodeToClient::Visiting { host } => {
                     assert_eq!(self.awaited.take(), Some((conn, message)), "not the answer the protocol gives");
@@ -2722,7 +2709,7 @@ impl World {
                         "VisitEnded for a visit the peer does not hold"
                     );
                     // At a flush the node ends a visit only because the visitor is no longer told
-                    // of the bubble; at any other time only because the claim is over.
+                    // of the block; at any other time only because the claim is over.
                     self.tally(if self.flushing { "visits ended out of view" } else { "visits ended with the claim" });
                 }
                 NodeToClient::VisitorJoined { peer } => {
@@ -2773,7 +2760,7 @@ impl World {
         };
         let side = |rng: &mut Rng| 6 + rng.below(20) as u16;
         let rng = &mut self.rng;
-        let mut bounds = BubbleBounds { min: [corner(rng), corner(rng)], size: [side(rng), side(rng)], height: 8 };
+        let mut bounds = BlockBounds { min: [corner(rng), corner(rng)], size: [side(rng), side(rng)], height: 8 };
         // A host often keeps its box and changes only the cap, or nothing at all.
         if let Some(held) = self.clients[index].claim
             && self.rng.below(4) == 0
@@ -2820,10 +2807,10 @@ impl World {
         key(&self.clients[self.rng.below(self.clients.len() as u64) as usize].device)
     }
 
-    /// The client asks to visit a bubble: mostly one it has been told of, otherwise anybody's,
+    /// The client asks to visit a block: mostly one it has been told of, otherwise anybody's,
     /// its own included.
     fn visit(&mut self, index: usize, conn: u64) {
-        let told: Vec<PeerKey> = self.clients[index].bubbles.keys().copied().collect();
+        let told: Vec<PeerKey> = self.clients[index].blocks.keys().copied().collect();
         let host = match told.len() as u64 {
             choices if choices > 0 && self.rng.below(4) != 0 => told[self.rng.below(choices) as usize],
             _ => self.anybody(),
@@ -2832,21 +2819,21 @@ impl World {
         // What `ClientToNode::Visit` says of this request, given what the clients believe.
         let client = &self.clients[index];
         let standing = self.clients[self.client_with(host)].claim;
-        let told = client.bubbles.contains_key(&host);
-        let in_view = |bubble: &Bubble| client.cell.is_some_and(|cell| self.in_view(cell, bubble.bounds.cell()));
+        let told = client.blocks.contains_key(&host);
+        let in_view = |block: &Block| client.cell.is_some_and(|cell| self.in_view(cell, block.bounds.cell()));
         let visitors = self.clients.iter().filter(|other| other.visiting.contains(&host)).count();
         let (answer, what) = if client.visiting.contains(&host) {
             (NodeToClient::Visiting { host }, "visits asked again")
         } else {
-            let refusal = match standing.filter(|bubble| told && in_view(bubble)) {
+            let refusal = match standing.filter(|block| told && in_view(block)) {
                 None if told && standing.is_some() => {
-                    Some((VisitRefusal::NoBubble, "visits to a bubble moved out of view"))
+                    Some((VisitRefusal::NoBlock, "visits to a block moved out of view"))
                 }
-                None if told => Some((VisitRefusal::NoBubble, "visits to a bubble given up")),
-                None => Some((VisitRefusal::NoBubble, "visits to no bubble told of")),
+                None if told => Some((VisitRefusal::NoBlock, "visits to a block given up")),
+                None => Some((VisitRefusal::NoBlock, "visits to no block told of")),
                 Some(_) if client.visiting.len() >= MAX_VISITS => Some((VisitRefusal::TooMany, "visits too many")),
-                Some(bubble) if visitors >= usize::from(bubble.max_visitors) => {
-                    Some((VisitRefusal::Full, "visits to a full bubble"))
+                Some(block) if visitors >= usize::from(block.max_visitors) => {
+                    Some((VisitRefusal::Full, "visits to a full block"))
                 }
                 Some(_) => None,
             };
@@ -2860,7 +2847,7 @@ impl World {
         self.node.received(ConnId(conn), ClientToNode::Visit { host }, self.now);
     }
 
-    /// The client leaves a bubble: mostly one it visits, otherwise anybody's.
+    /// The client leaves a block: mostly one it visits, otherwise anybody's.
     fn leave(&mut self, index: usize, conn: u64) {
         let visiting: Vec<PeerKey> = self.clients[index].visiting.iter().copied().collect();
         let host = match visiting.len() as u64 {
@@ -2924,23 +2911,23 @@ impl World {
         }
     }
 
-    /// At every moment the clients' accounts of who holds which bubble and who visits whom must
+    /// At every moment the clients' accounts of who holds which block and who visits whom must
     /// agree with each other and with the node's books: a claim and a visit are decided and
     /// answered at once, and a host hears of every visitor that comes or goes at once.
     fn check_books(&self) {
         let stats = self.node.stats();
-        let claims: Vec<Bubble> = self.clients.iter().filter_map(|client| client.claim).collect();
-        assert_eq!(stats.bubbles, claims.len());
+        let claims: Vec<Block> = self.clients.iter().filter_map(|client| client.claim).collect();
+        assert_eq!(stats.blocks, claims.len());
         assert_eq!(stats.visits, self.clients.iter().map(|client| client.visiting.len()).sum::<usize>());
 
         // Every claim is found in its own cell and nowhere else (the cells are those `claim`
         // spreads its boxes over), and under its owner.
         let cells = (-4..4).flat_map(|x| (-4..4).map(move |z| Cell { x, z }));
-        let by_cell: Vec<Bubble> = cells.flat_map(|cell| self.node.claims.in_cell(cell).copied()).collect();
+        let by_cell: Vec<Block> = cells.flat_map(|cell| self.node.claims.in_cell(cell).copied()).collect();
         assert_eq!(by_cell.len(), claims.len());
-        for bubble in &claims {
-            assert_eq!(self.node.claims.host_for(&bubble.owner), Some(bubble.host));
-            assert!(self.node.claims.in_cell(bubble.bounds.cell()).any(|held| held == bubble));
+        for block in &claims {
+            assert_eq!(self.node.claims.host_for(&block.owner), Some(block.host));
+            assert!(self.node.claims.in_cell(block.bounds.cell()).any(|held| held == block));
         }
 
         for client in &self.clients {
@@ -2953,10 +2940,7 @@ impl World {
                 .map(|other| key(&other.device))
                 .collect();
             assert_eq!(client.visitors, visitors);
-            assert!(
-                client.visiting.iter().all(|host| client.bubbles.contains_key(host)),
-                "visits a bubble not told of"
-            );
+            assert!(client.visiting.iter().all(|host| client.blocks.contains_key(host)), "visits a block not told of");
 
             assert_eq!(self.node.claims.get(&me), client.claim.as_ref());
             assert_eq!(self.node.visitors.get(&me).cloned().unwrap_or_default(), visitors);
@@ -2969,7 +2953,7 @@ impl World {
 
     /// Right after a flush, every client must have been introduced to exactly the peers interest
     /// selects and the peers a visit joins it to, the two ends of every introduction must agree,
-    /// and every client must have been told of exactly the bubbles in view of where it stands.
+    /// and every client must have been told of exactly the blocks in view of where it stands.
     fn check_views(&mut self) {
         self.tally("flushes");
         let online = self.clients.iter().filter(|client| client.conn.is_some()).count();
@@ -3007,15 +2991,13 @@ impl World {
                 assert!(client.view.contains_key(peer), "a visitor and its host that are not introduced");
             }
 
-            // The bubbles: every claim but its own, in view of the cell the node takes it to be in.
-            let in_view = |bubble: &Bubble| client.cell.is_some_and(|cell| self.in_view(cell, bubble.bounds.cell()));
+            // The blocks: every claim but its own, in view of the cell the node takes it to be in.
+            let in_view = |block: &Block| client.cell.is_some_and(|cell| self.in_view(cell, block.bounds.cell()));
             let claims = self.clients.iter().filter_map(|other| other.claim);
-            let wanted: BTreeMap<PeerKey, Bubble> = claims
-                .filter(|bubble| bubble.host != me && in_view(bubble))
-                .map(|bubble| (bubble.host, bubble))
-                .collect();
-            assert_eq!(client.bubbles, wanted);
-            assert_eq!((session.cell, &session.bubbles), (client.cell, &client.bubbles));
+            let wanted: BTreeMap<PeerKey, Block> =
+                claims.filter(|block| block.host != me && in_view(block)).map(|block| (block.host, block)).collect();
+            assert_eq!(client.blocks, wanted);
+            assert_eq!((session.cell, &session.blocks), (client.cell, &client.blocks));
         }
         // The node lists each peer under the cell it stands in, and nobody else.
         let mut watchers: BTreeMap<Cell, BTreeSet<PeerKey>> = BTreeMap::new();
@@ -3046,15 +3028,15 @@ fn a_wandering_crowd_always_ends_each_flush_knowing_exactly_what_the_node_decide
         ("claims by a hosting identity", 5),
         ("claims of taken ground", 5),
         ("releases", 20),
-        ("bubbles told", 100),
-        ("bubbles changed", 20),
-        ("bubbles gone", 100),
+        ("blocks told", 100),
+        ("blocks changed", 20),
+        ("blocks gone", 100),
         ("visits", 50),
         ("visits asked again", 5),
-        ("visits to no bubble told of", 20),
-        ("visits to a bubble given up", 1),
-        ("visits to a bubble moved out of view", 1),
-        ("visits to a full bubble", 20),
+        ("visits to no block told of", 20),
+        ("visits to a block given up", 1),
+        ("visits to a block moved out of view", 1),
+        ("visits to a full block", 20),
         ("leaves", 10),
         ("visits ended with the claim", 10),
         ("visits ended out of view", 5),

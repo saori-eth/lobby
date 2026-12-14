@@ -9,7 +9,7 @@
 //!
 //! Every float crosses as its bits, so that printing and reading a number cannot change it.
 
-use mv_mesh::{Bubble, Limits, RawMesh, build_key, handed_size, place};
+use mv_mesh::{Block, Limits, RawMesh, build_key, handed_size, place};
 use mv_proto::Entity;
 
 /// How many small meshes with random damage are among the cases.
@@ -157,8 +157,8 @@ fn main() {
     }
     out += &format!("\"keys\":[\n{}\n],\n", keys.join(",\n"));
 
-    // Verdicts. The passing meshes also go into one bubble, which is merged now and then.
-    let mut bubble = Bubble::new(limits);
+    // Verdicts. The passing meshes also go into one block, which is merged now and then.
+    let mut block = Block::new(limits);
     let (mut verdicts, mut merges) = (Vec::new(), Vec::new());
     for (number, case) in cases(&mut dice).iter().enumerate() {
         let raw = RawMesh { vertices: case.vertices, triangles: case.triangles, bytes: &case.bytes };
@@ -176,18 +176,18 @@ fn main() {
             text(&hex(&case.bytes)),
             list(floats.iter().map(|float| float.to_bits())),
         ));
-        // The same steps `same-as-native.mjs` takes with the bubble it holds: a mesh that passed
+        // The same steps `same-as-native.mjs` takes with the block it holds: a mesh that passed
         // is put under an id that sometimes repeats, every seventh case removes an id, and every
         // fortieth merges.
         let id = (number % 90) as u32;
         if let Ok(placed) = result {
-            bubble.put(id, placed);
+            block.put(id, placed);
         }
         if number % 7 == 0 {
-            bubble.remove((number % 13) as u32);
+            block.remove((number % 13) as u32);
         }
         if number % 40 == 0 {
-            let merged = bubble.merge();
+            let merged = block.merge();
             let chunks = merged.chunks.iter().map(|chunk| {
                 let bytes = chunk.bytes.as_ref().map_or("null".to_owned(), |bytes| text(&hex(bytes)));
                 format!(

@@ -33,6 +33,8 @@ const HINT_TOUCH = 'stick to walk · push it far to run · drag anywhere else to
 export interface Controls {
   /** Metres per second the person is moving, in the world. */
   velocity: THREE.Vector3;
+  /** Turns the view to face this way: `yaw` in radians to the left of -Z, `pitch` in radians up. For a test or the console. */
+  face(yaw: number, pitch: number): void;
   update(delta: number): void;
 }
 
@@ -164,6 +166,10 @@ export function createControls(rig: THREE.Group, camera: THREE.Camera, element: 
 
   return {
     velocity,
+    face(toYaw, toPitch) {
+      yaw = toYaw;
+      pitch = THREE.MathUtils.clamp(toPitch, -MAX_PITCH, MAX_PITCH);
+    },
     update(delta) {
       let speed = 0;
       if (stick && Math.hypot(stick.x, stick.y) > STICK_DEAD_ZONE) {

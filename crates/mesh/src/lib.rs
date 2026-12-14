@@ -8,9 +8,9 @@
 //! * the shape of a mesh in bytes (below);
 //! * every limit, as a named constant, and the two sets of them a check runs with ([`Limits`]);
 //! * the build key, which says when two entities share one build ([`build_key`]);
-//! * the check, which also moves a mesh into its bubble's frame ([`place()`]);
-//! * the merger, which joins the placed meshes of a bubble into a few chunks and keeps the
-//!   bubble's budget ([`Bubble`]).
+//! * the check, which also moves a mesh into its block's frame ([`place()`]);
+//! * the merger, which joins the placed meshes of a block into a few chunks and keeps the
+//!   block's budget ([`Block`]).
 //!
 //! It holds no engine and no `unsafe`, and it uses only arithmetic that every machine rounds the
 //! same way (see [`place()`]), so the native build and the `wasm32` build (`mv-mesh-web`) agree to
@@ -19,28 +19,28 @@
 //! # A mesh in bytes
 //!
 //! A mesh is a count of vertices, a count of triangles and one buffer of
-//! `20 * vertices + 6 * triangles` bytes ([`mesh_len`]). The buffer is four blocks, one after the
+//! `20 * vertices + 6 * triangles` bytes ([`mesh_len`]). The buffer is four sections, one after the
 //! other, with every number little endian:
 //!
-//! | Block | Starts at byte | Each item | Meaning |
+//! | Section | Starts at byte | Each item | Meaning |
 //! |---|---|---|---|
 //! | positions | 0 | 3 `f32`, 12 bytes | x, y, z in metres |
 //! | normals | `12 * vertices` | 4 `i8` | x, y, z as a direction scaled to 127, then the kind of surface: [`KIND_MATTE`] or [`KIND_GLOW`] |
 //! | paints | `16 * vertices` | 4 `u8` | red, green and blue in sRGB, then the shade baked into the vertex |
 //! | indices | `20 * vertices` | 3 `u16`, 6 bytes | the three corners of a triangle, each a vertex counted from 0 |
 //!
-//! So a vertex takes 20 bytes, but the buffer is not interleaved: every block starts at a multiple
+//! So a vertex takes 20 bytes, but the buffer is not interleaved: every section starts at a multiple
 //! of four bytes and holds one type, so the page wraps each in a typed array and hands it to the
 //! GPU without a copy.
 //!
 //! The same shape is used three times: out of a build, in the entity's own frame ([`RawMesh`]);
-//! out of the check, in the bubble's frame ([`Placed`]); and as a chunk of many entities' meshes,
-//! in the bubble's frame ([`Chunk`]).
+//! out of the check, in the block's frame ([`Placed`]); and as a chunk of many entities' meshes,
+//! in the block's frame ([`Chunk`]).
 //!
 //! # Frames
 //!
 //! A module builds in its entity's own frame: metres, +Y up, the origin at the middle of the
-//! bottom of the entity's box. The bubble's frame is the one a manifest's entities stand in
+//! bottom of the entity's box. The block's frame is the one a manifest's entities stand in
 //! (`mv_proto::Entity::position`). [`place()`] takes a vertex from the first to the second: times
 //! the entity's scale, turned by its rotation, plus its position.
 

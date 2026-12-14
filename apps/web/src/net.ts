@@ -16,8 +16,8 @@
 
 import init, { WebClient } from './wasm/mv_client_web';
 
-/** Why a node refused a visit to a bubble (`mv_proto::VisitRefusal`), as crates/client-web spells it. */
-export type VisitRefusal = 'full' | 'too-many' | 'no-bubble';
+/** Why a node refused a visit to a block (`mv_proto::VisitRefusal`), as crates/client-web spells it. */
+export type VisitRefusal = 'full' | 'too-many' | 'no-block';
 
 /**
  * Where a visit stands (`mv_client_core::VisitStatus`), as crates/client-web spells it: asked for and not
@@ -26,11 +26,11 @@ export type VisitRefusal = 'full' | 'too-many' | 'no-bubble';
  */
 export type VisitStatus = 'asking' | 'visiting' | VisitRefusal | 'waiting';
 
-/** Where every visit stands, by the peer that hosts the bubble. */
+/** Where every visit stands, by the peer that hosts the block. */
 export type Visits = ReadonlyMap<string, VisitStatus>;
 
 /**
- * What is in a bubble this client visits, as its host's manifest declares it (`mv_proto::Manifest`, by way
+ * What is in a block this client visits, as its host's manifest declares it (`mv_proto::Manifest`, by way
  * of `Scene` in crates/client-web).
  */
 export interface Scene {
@@ -40,18 +40,18 @@ export interface Scene {
   blobs: string[];
   /** For each blueprint, its blobs as places in `blobs`: first the one that draws it, then the ones its code may read. */
   blueprints: Uint16Array[];
-  /** The things in the bubble, in ascending order of their ids. */
+  /** The things in the block, in ascending order of their ids. */
   entities: SceneEntity[];
 }
 
 type Vec3 = [number, number, number];
 
 /**
- * One thing in a bubble (`mv_proto::Entity`). Its place is in metres in the bubble's own frame, whose origin
- * is the corner of the bubble's box with the lowest x and z, on the ground.
+ * One thing in a block (`mv_proto::Entity`). Its place is in metres in the block's own frame, whose origin
+ * is the corner of the block's box with the lowest x and z, on the ground.
  */
 export interface SceneEntity {
-  /** Its name within the bubble, which it keeps when the host reloads. */
+  /** Its name within the block, which it keeps when the host reloads. */
   id: number;
   /** The blueprint that draws it, as its place in `Scene.blueprints`. */
   blueprint: number;
@@ -88,23 +88,23 @@ export interface NetHandlers {
   peerPose(peer: string, pose: Float32Array, time: number, interval: number): void;
   peerLeft(peer: string): void;
   /**
-   * A node listed a bubble, new or changed. `host` is the peer that hosts it and names it, `owner` the
+   * A node listed a block, new or changed. `host` is the peer that hosts it and names it, `owner` the
    * identity it belongs to, and `bounds` the six numbers described in crates/client-web.
    */
-  bubbleSeen(host: string, owner: string, bounds: Int32Array): void;
-  bubbleGone(host: string): void;
+  blockSeen(host: string, owner: string, bounds: Int32Array): void;
+  blockGone(host: string): void;
   /**
-   * The state machine asks to visit the bubbles the avatar is near by itself, and one of those visits
+   * The state machine asks to visit the blocks the avatar is near by itself, and one of those visits
    * started, was refused, or is over (this client is no longer a visitor, or gave up a refused visit; the
    * state machine may ask again by itself while the avatar stays near). `visits` is where each stands now.
    * This is how apps/bot follows its visits too: the report says when to look, not what to believe.
    */
   visitsChanged(visits: Visits): void;
   /**
-   * What follows is about what is in the bubbles this client visits, each named by its host. The state
+   * What follows is about what is in the blocks this client visits, each named by its host. The state
    * machine fetches a host's scene by itself while the visit lasts and checks every byte.
    *
-   * The host's manifest has arrived: this is what is in its bubble, in place of whatever was known of it.
+   * The host's manifest has arrived: this is what is in its block, in place of whatever was known of it.
    * `ready` says of each entity, in the order of `scene.entities`, whether every blob of its blueprint is
    * held (1) or not (0).
    */
@@ -115,14 +115,14 @@ export interface NetHandlers {
   entitiesReady(host: string, ready: Uint8Array): void;
   /** Every blob of the scene has arrived. */
   sceneComplete(host: string): void;
-  /** The scene the host named is refused, and `why` says why: nothing of that bubble is to be shown, also not what was. */
+  /** The scene the host named is refused, and `why` says why: nothing of that block is to be shown, also not what was. */
   sceneRefused(host: string, why: string): void;
   /**
    * The host has delivered nothing for a while. What is known stands, and the state machine goes on by
    * itself when the host does. It can come for a host no scene is known of yet.
    */
   sceneStalled(host: string): void;
-  /** There is no scene of this host any more: the visit is over, the link closed, or the bubble is empty. */
+  /** There is no scene of this host any more: the visit is over, the link closed, or the block is empty. */
   sceneGone(host: string): void;
 }
 
@@ -284,11 +284,11 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
         case 'peer-left':
           handlers.peerLeft(peer);
           break;
-        case 'bubble-seen':
-          if (output.bounds) handlers.bubbleSeen(peer, output.text, output.bounds);
+        case 'block-seen':
+          if (output.bounds) handlers.blockSeen(peer, output.text, output.bounds);
           break;
-        case 'bubble-gone':
-          handlers.bubbleGone(peer);
+        case 'block-gone':
+          handlers.blockGone(peer);
           break;
         case 'visit-started':
         case 'visit-refused':
@@ -337,7 +337,7 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
   // ---- content ----
 
   /**
-   * The scene of the bubble `host` hosts became known. It is read as it stands now: if it is gone again
+   * The scene of the block `host` hosts became known. It is read as it stands now: if it is gone again
    * already, the output that says so follows, and if it is a newer one, so does a second report of it.
    */
   function sceneKnown(host: string): void {
@@ -411,7 +411,7 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
     try {
       address = await findNode();
       // The node the page is given is taken to be the world's whole list, as apps/bot does with the nodes it
-      // is given. With the list the state machine believes a bubble only from the node that arbitrates its
+      // is given. With the list the state machine believes a block only from the node that arbitrates its
       // cell (see crates/client-web); an id that is not one is refused here.
       client.set_world([address.id], Date.now());
       pump();
