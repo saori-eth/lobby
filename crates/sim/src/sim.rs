@@ -2,21 +2,27 @@
 //! the node and client state machines to simulated links.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use mv_client_core::{
     Client, ClientConfig, ClientEvent, ClientOutput, Hosting, NodeLostReason, NodeSlot, PeerView, VisitStatus,
     VisitView,
 };
+use mv_content::{Content, ContentEvent, ContentOutput, SceneStatus, SceneView, UPLOAD_BURST_MS};
+use mv_interest::POSE_INTERVAL_SLOWEST_MS;
 use mv_node_core::{ConnId, Node, NodeConfig, NodeOutput, NodeStats};
 use mv_proto::mv_identity::{Bytes32, IdentityId};
 use mv_proto::{
-    Bubble, BubbleBounds, ByeReason, CELL_SIZE_M, Cell, ClaimRefusal, ClientToNode, Message, NodeId, NodeToClient,
-    PeerDatagram, PeerKey, PeerReliable, Pose, Transform, Vec3, VisitRefusal, cell_owner, is_initiator,
+    BLOB_CHUNK_LEN, BlobRef, Blueprint, Bubble, BubbleBounds, ByeReason, CELL_SIZE_M, Cell, ClaimRefusal, ClientToNode,
+    Entity, MAX_BLOB_REQUESTS, MAX_MANIFEST_BLUEPRINTS, MAX_PEER_BLOB_LEN, Manifest, Message, NodeId, NodeToClient,
+    PeerBlob, PeerDatagram, PeerKey, PeerReliable, Pose, Transform, Vec3, VisitRefusal, cell_owner, chunk_values,
+    is_initiator,
 };
 
-use crate::config::{Action, ClientId, ClientSpec, Movement, NodeHandle, OfferOnOpenLink, SimConfig};
+use crate::config::{
+    Action, ClientId, ClientSpec, Movement, NodeHandle, OfferOnOpenLink, Rotten, SceneSpec, SimConfig,
+};
 use crate::keys::device_identity;
 use crate::report::{
     Anomalies, ClientTraffic, LinkCounts, NodeReport, PeerCounts, Report, Staleness, TruthReport, WallClock,
@@ -35,7 +41,7 @@ const SPIN_LIMIT: u32 = 64;
 const MAX_EXAMPLES: usize = 12;
 
 /// The kinds of event the profile tells apart, in the order they are listed.
-const PROFILE_NAMES: [&str; 18] = [
+const PROFILE_NAMES: [&str; 19] = [
     "client step (set_pose)",
     "client tick",
     "node tick (interest flush)",
@@ -49,6 +55,7 @@ const PROFILE_NAMES: [&str; 18] = [
     "client rx: other",
     "peer rx: reliable (hello verify)",
     "peer rx: datagram",
+    "peer rx: blob",
     "link opens",
     "connections",
     "sample (truth and staleness)",
@@ -68,11 +75,12 @@ const P_CLIENT_SIGNAL: usize = 9;
 const P_CLIENT_OTHER: usize = 10;
 const P_PEER_RELIABLE: usize = 11;
 const P_PEER_DATAGRAM: usize = 12;
-const P_LINK_UP: usize = 13;
-const P_CONN: usize = 14;
-const P_SAMPLE: usize = 15;
-const P_OTHER: usize = 16;
-const P_QUEUE: usize = 17;
+const P_PEER_BLOB: usize = 13;
+const P_LINK_UP: usize = 14;
+const P_CONN: usize = 15;
+const P_SAMPLE: usize = 16;
+const P_OTHER: usize = 17;
+const P_QUEUE: usize = 18;
 
 /// One thing that happens at one moment.
 enum Ev {
@@ -98,6 +106,10 @@ enum Ev {
     LinkUp { a: u32, a_link: u64, b: u32, b_link: u64 },
     /// Bytes from a peer arrive on a link.
     PeerRx { to: u32, to_link: u64, from: u32, reliable: bool, sent_at: u64, bytes: Vec<u8> },
+    /// Bytes from a peer arrive on a link's `blob` channel.
+    BlobRx { to: u32, to_link: u64, from: u32, from_link: u64, bytes: Vec<u8> },
+    /// The sender of `blob` bytes learns that the peer's transport has them.
+    BlobAcked { to: u32, to_link: u64, from: u32, len: usize },
     /// One end of a link learns that the other end is gone.
     LinkClosed { to: u32, to_link: u64, from: u32 },
     /// A client leaves by chance.
@@ -221,6 +233,34 @@ struct LocalLink {
     blocked: bool,
     /// When the last reliable message sent on this end arrives.
     reliable_last: u64,
+    /// This end's `blob` channel.
+    blob: BlobEnd,
+}
+
+/// One end's `blob` channel of a link: what `mv-rtc` keeps for it, and the simulator's own
+/// account of the requests this end has open.
+#[derive(Default)]
+struct BlobEnd {
+    /// Messages taken from the content machine and not yet handed to the uplink, oldest first.
+    waiting: VecDeque<Vec<u8>>,
+    /// Bytes taken and not yet acknowledged by the peer: those waiting and those on the path.
+    /// This is what the content machine is told its backlog is.
+    queued: usize,
+    /// Bytes handed to the uplink and not yet acknowledged by the peer.
+    on_path: usize,
+    /// When the last message handed over arrives. Later ones never arrive before it.
+    last: u64,
+    /// The requests this end sent that are still open, by id, as the messages on the channel
+    /// alone tell: in at a `GetHashes` or `Get` sent, out at a `Cancel` sent, at a `Hashes` or
+    /// `Missing` received, and at the `Chunk` received with the blob's last index, which is kept
+    /// here for a `Get`.
+    asked: BTreeMap<u32, Option<u32>>,
+    /// For a client that serves rotten blobs ([`ClientSpec::serves_rotten`]): the requests the
+    /// peer has made of this end for such blobs, by id, each until the `Hashes` or the first
+    /// `Chunk` that answers it has been changed on its way out.
+    rotting: BTreeMap<u32, BlobRef>,
+    /// Whether the channel has taken or delivered a message since the world was last sampled.
+    busy: bool,
 }
 
 /// What the simulator keeps about one peer of one client.
@@ -237,11 +277,16 @@ struct PeerState {
     joined_at: Option<u64>,
     /// When the newest pose the client reported on this link was sent.
     pose_sent_at: Option<u64>,
+    /// The interval that pose said its sender sends at, in milliseconds.
+    pose_interval_ms: u32,
+    /// How many `Scene`s the peer has sent since it joined.
+    scenes_heard: u32,
     // Counted since the start and never reset.
     open_attempts: u64,
     joins: u64,
     lefts: u64,
     poses: u64,
+    scenes: u64,
 }
 
 /// What one client did in the measured window.
@@ -287,6 +332,12 @@ pub struct ClientCounters {
     pub visits_started: u64,
     /// `VisitRefused` events.
     pub visits_refused: u64,
+    /// Bytes sent to peers on the `blob` channel.
+    pub blob_tx_bytes: u64,
+    /// Bytes received from peers on the `blob` channel.
+    pub blob_rx_bytes: u64,
+    /// `SceneComplete` events of its content machine: scenes it came to hold whole.
+    pub scenes_completed: u64,
 }
 
 /// What a test may want to know about one client's dealings with one other. The counts run from
@@ -301,6 +352,8 @@ pub struct PairStats {
     pub lefts: u64,
     /// `PeerPose` events from it.
     pub poses: u64,
+    /// `PeerScene` events from it: how often it named the scene of its bubble to this client.
+    pub scenes: u64,
     /// Whether it is joined now.
     pub joined: bool,
     /// Whether the transport holds an open link to it now.
@@ -368,11 +421,113 @@ struct SimClient {
     /// When it last reported `VisitRefused` or `VisitOver` for a host. Its client may wait
     /// before it asks that host again.
     visit_set_back: BTreeMap<u32, u64>,
+    /// The content machine that runs beside `core`, or `None` while the client is offline.
+    content: Option<Content>,
+    /// What it serves in a bubble it hosts.
+    scene: Option<SceneSpec>,
+    /// How often each blob of `scene` has been changed by a reload.
+    scene_versions: Vec<u32>,
+    /// How often it has reloaded.
+    reloads: u32,
+    /// The scene its content machine has in force, by the simulator's own account.
+    serving: Option<Serving>,
+    /// When the scene it serves last changed: it came online, or it reloaded.
+    scene_changed_at: u64,
+    /// See [`ClientSpec::uplink_bytes_per_s`].
+    uplink_bytes_per_s: u64,
+    /// When its uplink has carried every `blob` byte handed to it, in microseconds since the
+    /// start: a message of a few bytes takes less than a millisecond.
+    uplink_free_at_us: u64,
+    /// The peers it has sent `blob` messages since it last told its content machine how much is
+    /// queued for them.
+    blob_written: BTreeSet<u32>,
+    /// The hosts it visits, by its `VisitStarted` and `VisitOver` events alone, whatever fault
+    /// is planted.
+    visits_now: BTreeSet<u32>,
+    /// When its content machine last reported `SceneKnown` for a host, until the scene is
+    /// complete, refused or gone.
+    scene_known_at: BTreeMap<u32, u64>,
+    /// The fault [`ClientSpec::never_hearing_scenes`] plants.
+    never_hears_scenes: bool,
+    /// The fault [`ClientSpec::hearing_first_scene_only`] plants.
+    hears_first_scene_only: bool,
+    /// The fault [`ClientSpec::fetching_after_visits`] plants.
+    fetches_after_visits: bool,
+    /// The fault [`ClientSpec::serving_after_visits`] plants.
+    serves_after_visits: bool,
+    /// The fault [`ClientSpec::with_rotting_blobs`] plants.
+    blobs_rot: bool,
+    /// The fault [`ClientSpec::serving_rotten`] plants.
+    serves_rotten: Option<Rotten>,
     // Sums over the samples in the window.
     samples: u64,
     introduced_sum: u64,
     joined_sum: u64,
     open_links_sum: u64,
+}
+
+/// The scene a host's content machine has in force.
+struct Serving {
+    /// The manifest's name.
+    manifest: BlobRef,
+    /// The blobs the manifest lists.
+    blobs: Vec<BlobRef>,
+    /// The length of the manifest and of every blob it lists together: what a visitor that
+    /// holds nothing must be sent.
+    bytes: u64,
+    /// How many requests a visitor that holds nothing makes for them: one for each, and one
+    /// more for the values of each that is longer than one chunk.
+    requests: u64,
+    /// How many messages answer those requests: a `Chunk` for every chunk, and a `Hashes` for
+    /// each that is longer than one chunk.
+    answers: u64,
+}
+
+/// The bytes of one blob of a generated scene (see [`SceneSpec`]): `len` bytes that depend on
+/// the run's seed, the client, the blob's place in the scene and how often it was changed.
+fn scene_blob(seed: u64, client: u32, place: u32, version: u32, len: u32) -> Vec<u8> {
+    let mut hasher = blake3::Hasher::new_derive_key("mv/sim/scene-blob/v1");
+    hasher.update(&seed.to_le_bytes());
+    hasher.update(&client.to_le_bytes());
+    hasher.update(&place.to_le_bytes());
+    hasher.update(&version.to_le_bytes());
+    let mut bytes = vec![0u8; len as usize];
+    hasher.finalize_xof().fill(&mut bytes);
+    bytes
+}
+
+/// The scene a client serves, as a bubble folder's loader would make it: the manifest, and the
+/// bytes of every blob it lists, in its order. See [`SceneSpec`].
+fn generate_scene(seed: u64, client: u32, spec: &SceneSpec, versions: &[u32]) -> (Manifest, Vec<Vec<u8>>) {
+    let mut manifest = Manifest::default();
+    let mut blobs = Vec::new();
+    let mut listed = BTreeSet::new();
+    for (place, (len, version)) in spec.blob_lens.iter().zip(versions).enumerate() {
+        let bytes = scene_blob(seed, client, place as u32, *version, *len);
+        let name = BlobRef::of(&bytes).expect("a scene's blobs are of lengths a blob may have");
+        // Two equal files are one blob.
+        if !listed.insert(name.hash) {
+            continue;
+        }
+        let index = manifest.blobs.len();
+        manifest.blobs.push(name);
+        blobs.push(bytes);
+        if index < MAX_MANIFEST_BLUEPRINTS {
+            // One thing for each blob, a metre apart in rows, all inside the box a manifest is
+            // checked against.
+            manifest.blueprints.push(Blueprint { render: index as u16, assets: Vec::new() });
+            manifest.entities.push(Entity {
+                id: index as u32 + 1,
+                blueprint: index as u16,
+                position: [1.0 + (index % 58) as f32, 0.0, 1.0 + (index / 58) as f32],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+                size: [1.0, 1.0, 1.0],
+                params: version.to_le_bytes().to_vec(),
+            });
+        }
+    }
+    (manifest, blobs)
 }
 
 /// A notable thing that happened to a client. See [`Sim::events`].
@@ -425,6 +580,18 @@ pub enum What {
     VisitorJoined(ClientId),
     /// `VisitorLeft`: this client is no longer a visitor of its bubble.
     VisitorLeft(ClientId),
+    /// It reloaded its bubble: its content machine has a changed scene in force.
+    Reloaded,
+    /// `SceneKnown` of its content machine: it holds the manifest of this host's bubble.
+    SceneKnown(ClientId),
+    /// `SceneComplete`: it holds every blob of the scene last known for this host.
+    SceneComplete(ClientId),
+    /// `SceneRefused`: it refuses the scene this host named.
+    SceneRefused(ClientId),
+    /// `SceneStalled`: its fetch of this host's scene has got nowhere for too long.
+    SceneStalled(ClientId),
+    /// `SceneGone`: it has no scene of this host any more.
+    SceneGone(ClientId),
 }
 
 /// The state of the ground-truth checks between samples.
@@ -458,6 +625,19 @@ struct Truth {
     visit_ghosts: BTreeMap<(u32, u32), (u64, bool)>,
     /// A host and a visitor that are not joined: since when, and whether already counted.
     visits_unlinked: BTreeMap<(u32, u32), (u64, bool)>,
+    /// A client and a host whose scene it should hold: since when, and whether it is counted as
+    /// not holding it.
+    scenes_due: BTreeMap<(u32, u32), (u64, bool)>,
+    /// For each entry of `scenes_due`: the most visitors the host has listed at any sample
+    /// since the entry's time began to count. Its upload was shared by no more than those.
+    scene_sharers: BTreeMap<(u32, u32), usize>,
+    /// How often a visitor was held to its host's scene at a sample. See
+    /// [`Report::scenes_checked`].
+    scenes_checked: u64,
+    /// A client and a peer whose pose it holds is older than the peer's uplink explains,
+    /// already counted.
+    poses_starved: BTreeSet<(u32, u32)>,
+    scene_fetch: Histogram,
     report: TruthReport,
     staleness: [Histogram; 4],
     join_latency: Histogram,
@@ -668,6 +848,23 @@ impl Sim {
             told_visitors: BTreeSet::new(),
             visit_events_off: false,
             visit_set_back: BTreeMap::new(),
+            content: None,
+            scene_versions: spec.scene.as_ref().map_or_else(Vec::new, |scene| vec![0; scene.blob_lens.len()]),
+            scene: spec.scene,
+            reloads: 0,
+            serving: None,
+            scene_changed_at: 0,
+            uplink_bytes_per_s: u64::from(spec.uplink_bytes_per_s).max(1),
+            uplink_free_at_us: 0,
+            blob_written: BTreeSet::new(),
+            visits_now: BTreeSet::new(),
+            scene_known_at: BTreeMap::new(),
+            never_hears_scenes: spec.never_hears_scenes,
+            hears_first_scene_only: spec.hears_first_scene_only,
+            fetches_after_visits: spec.fetches_after_visits,
+            serves_after_visits: spec.serves_after_visits,
+            blobs_rot: spec.blobs_rot,
+            serves_rotten: spec.serves_rotten,
             samples: 0,
             introduced_sum: 0,
             joined_sum: 0,
@@ -744,6 +941,8 @@ impl Sim {
         self.truth.report = TruthReport::default();
         self.truth.staleness = Default::default();
         self.truth.join_latency = Histogram::default();
+        self.truth.scene_fetch = Histogram::default();
+        self.truth.scenes_checked = 0;
         self.truth.max_receive = 0;
         self.truth.max_send = 0;
         self.truth.max_joined = 0;
@@ -761,11 +960,13 @@ impl Sim {
             &mut truth.visits_due,
             &mut truth.visit_ghosts,
             &mut truth.visits_unlinked,
+            &mut truth.scenes_due,
         ];
         for counted in pairs.into_iter().flat_map(|pairs| pairs.values_mut()).chain(truth.over_cap.values_mut()) {
             counted.1 = false;
         }
         truth.ghosts.clear();
+        truth.poses_starved.clear();
         for client in &mut self.clients {
             client.visit_events_off = false;
             client.counters = ClientCounters::default();
@@ -885,7 +1086,7 @@ impl Sim {
         }
 
         let seconds = |ms: u64| ms as f64 / 1000.0;
-        let mut rates: [Vec<f64>; 8] = Default::default();
+        let mut rates: [Vec<f64>; 10] = Default::default();
         let mut links = LinkCounts { blocked_pairs: self.blocked_seen.len() as u64, ..LinkCounts::default() };
         let (mut introduced, mut joined, mut open_links) = (Vec::new(), Vec::new(), Vec::new());
         for client in &self.clients {
@@ -899,8 +1100,14 @@ impl Sim {
             let online_ms = client.online_ms + client.online_since.map_or(0, |since| now - since);
             if online_ms > 0 {
                 let per_second = |bytes: u64| bytes as f64 / seconds(online_ms);
-                let sent = counters.node_tx_bytes + counters.reliable_tx_bytes + counters.datagram_tx_bytes;
-                let received = counters.node_rx_bytes + counters.reliable_rx_bytes + counters.datagram_rx_bytes;
+                let sent = counters.node_tx_bytes
+                    + counters.reliable_tx_bytes
+                    + counters.datagram_tx_bytes
+                    + counters.blob_tx_bytes;
+                let received = counters.node_rx_bytes
+                    + counters.reliable_rx_bytes
+                    + counters.datagram_rx_bytes
+                    + counters.blob_rx_bytes;
                 let values = [
                     counters.node_tx_bytes,
                     counters.node_rx_bytes,
@@ -908,6 +1115,8 @@ impl Sim {
                     counters.reliable_rx_bytes,
                     counters.datagram_tx_bytes,
                     counters.datagram_rx_bytes,
+                    counters.blob_tx_bytes,
+                    counters.blob_rx_bytes,
                     sent,
                     received,
                 ];
@@ -922,8 +1131,18 @@ impl Sim {
                 open_links.push(mean(client.open_links_sum));
             }
         }
-        let [node_tx, node_rx, reliable_tx, reliable_rx, datagram_tx, datagram_rx, total_tx, total_rx] =
-            rates.map(Summary::of);
+        let [
+            node_tx,
+            node_rx,
+            reliable_tx,
+            reliable_rx,
+            datagram_tx,
+            datagram_rx,
+            blob_tx,
+            blob_rx,
+            total_tx,
+            total_rx,
+        ] = rates.map(Summary::of);
 
         let nodes = self
             .nodes
@@ -987,6 +1206,8 @@ impl Sim {
                 peer_reliable_rx: reliable_rx,
                 peer_datagram_tx: datagram_tx,
                 peer_datagram_rx: datagram_rx,
+                peer_blob_tx: blob_tx,
+                peer_blob_rx: blob_rx,
                 total_tx,
                 total_rx,
             },
@@ -1007,7 +1228,9 @@ impl Sim {
                 far: self.truth.staleness[2].summary(),
                 unflagged: self.truth.staleness[3].summary(),
             },
+            scene_fetch_ms: self.truth.scene_fetch.summary(),
             truth,
+            scenes_checked: self.truth.scenes_checked,
             anomalies: self.anomalies,
             examples,
             wall: WallClock {
@@ -1130,6 +1353,14 @@ impl Sim {
                 self.peer_rx(to, to_link, from, reliable, sent_at, &bytes);
                 if reliable { P_PEER_RELIABLE } else { P_PEER_DATAGRAM }
             }
+            Ev::BlobRx { to, to_link, from, from_link, bytes } => {
+                self.blob_rx(to, to_link, from, from_link, &bytes);
+                P_PEER_BLOB
+            }
+            Ev::BlobAcked { to, to_link, from, len } => {
+                self.blob_acked(to, to_link, from, len);
+                P_PEER_BLOB
+            }
             Ev::LinkClosed { to, to_link, from } => {
                 self.link_closed(to, to_link, from);
                 P_OTHER
@@ -1198,7 +1429,46 @@ impl Sim {
             }
             Action::KillNode(node) => self.kill_node(node.0),
             Action::StartNode(node) => self.start_node(node.0),
+            Action::Reload(client) => {
+                let state = &mut self.clients[client.0 as usize];
+                if state.scene_versions.is_empty() {
+                    return;
+                }
+                let changed = state.reloads as usize % state.scene_versions.len();
+                state.scene_versions[changed] += 1;
+                state.reloads += 1;
+                if state.core.is_some() {
+                    self.put_scene_in_force(client.0);
+                    self.record(client.0, What::Reloaded);
+                    self.pump_client(client.0, None);
+                }
+            }
         }
+    }
+
+    /// Gives a host's content machine the scene it serves as it now stands, as a bubble folder's
+    /// loader would after reading the folder: the manifest, and the blobs the machine does not
+    /// hold from the scene before.
+    fn put_scene_in_force(&mut self, c: u32) {
+        let now = self.now;
+        let unix = self.unix();
+        let seed = self.cfg.seed;
+        let client = &mut self.clients[c as usize];
+        let (Some(spec), Some(content)) = (&client.scene, client.content.as_mut()) else { return };
+        let (manifest, mut blobs) = generate_scene(seed, c, spec, &client.scene_versions);
+        let mut listed = manifest.blobs.iter();
+        blobs.retain(|_| listed.next().is_some_and(|blob| !content.has_blob(blob)));
+        let name = content.set_scene(&manifest, blobs, unix).expect("a generated scene is one a host may serve");
+        let bytes = u64::from(name.len) + manifest.blobs_len();
+        let (mut requests, mut answers) = (0, 0);
+        for blob in [name].iter().chain(&manifest.blobs) {
+            let values = u64::from(blob.chunk_count() > 1);
+            requests += 1 + values;
+            answers += u64::from(blob.chunk_count()) + values;
+        }
+        client.serving = Some(Serving { manifest: name, blobs: manifest.blobs, bytes, requests, answers });
+        client.scene_changed_at = now;
+        self.note(b'o', u64::from(c), 0, &name.hash);
     }
 
     /// Brings an offline client online with a fresh state machine.
@@ -1228,6 +1498,7 @@ impl Sim {
         }
         client.hosting_changed_at = now;
         client.core = Some(core);
+        client.content = Some(Content::new(self.cfg.content));
         client.epoch += 1;
         client.online_since = Some(now.max(self.measure_from));
         client.offline_since = None;
@@ -1246,6 +1517,8 @@ impl Sim {
         }
         self.record(c, What::Online);
         self.note(b'J', u64::from(c), 0, &[]);
+        // A host reads its bubble folder as it starts.
+        self.put_scene_in_force(c);
         for node in nodes {
             self.connect(c, node);
         }
@@ -1305,6 +1578,12 @@ impl Sim {
         let measure_from = self.measure_from;
         let client = &mut self.clients[c as usize];
         client.core = None;
+        client.content = None;
+        client.serving = None;
+        client.uplink_free_at_us = 0;
+        client.blob_written.clear();
+        client.visits_now.clear();
+        client.scene_known_at.clear();
         client.epoch += 1;
         client.wake_at = None;
         client.left_cleanly = cleanly;
@@ -1328,6 +1607,7 @@ impl Sim {
             state.attempts = 0;
             state.joined_at = None;
             state.pose_sent_at = None;
+            state.scenes_heard = 0;
         }
         for (peer, remote) in orphans {
             self.push(now + dead_after, Ev::LinkClosed { to: peer, to_link: remote, from: c });
@@ -1409,15 +1689,185 @@ impl Sim {
     // Driving a client
     // -----------------------------------------------------------------------------------------
 
-    /// Acts on everything the client wants done, then makes sure it is woken at its deadline.
-    /// `pose_sent_at` is when the datagram being delivered was sent, if that is what led here.
+    /// Acts on everything the client and its content machine want done, then makes sure the two
+    /// are woken at the earlier of their deadlines. `pose_sent_at` is when the datagram being
+    /// delivered was sent, if that is what led here.
+    ///
+    /// The content machine is told of each event of the client as the event is acted on, and
+    /// what it wants done is acted on before the client's next output: each machine has its
+    /// outputs drained after every call, as its docs ask.
     fn pump_client(&mut self, c: u32, pose_sent_at: Option<u64>) {
         loop {
             let Some(core) = self.clients[c as usize].core.as_mut() else { return };
-            let Some(output) = core.poll_output() else { break };
-            self.client_output(c, output, pose_sent_at);
+            match core.poll_output() {
+                Some(output) => self.client_output(c, output, pose_sent_at),
+                // What the content machine wants may be a call to the client.
+                None if self.pump_content(c) => {}
+                None => break,
+            }
         }
         self.schedule_client_wake(c);
+    }
+
+    /// Tells the client's content machine of something, then acts on what it wants done.
+    fn tell_content(&mut self, c: u32, tell: impl FnOnce(&mut Content, u64)) {
+        let unix = self.unix();
+        if let Some(content) = self.clients[c as usize].content.as_mut() {
+            tell(content, unix);
+        }
+        self.pump_content(c);
+    }
+
+    /// Acts on everything the client's content machine wants done, and says whether there was
+    /// anything. When its outputs have run out it is told how much the transport holds queued
+    /// for each link it wrote to, as its docs ask, which may make it write more.
+    fn pump_content(&mut self, c: u32) -> bool {
+        let unix = self.unix();
+        let mut any = false;
+        loop {
+            let client = &mut self.clients[c as usize];
+            let Some(content) = client.content.as_mut() else { return any };
+            if let Some(output) = content.poll_output() {
+                any = true;
+                self.content_output(c, output);
+                continue;
+            }
+            let Some(p) = client.blob_written.pop_first() else { return any };
+            let queued =
+                client.links.get(&p).and_then(|state| state.local.as_ref()).map_or(0, |local| local.blob.queued);
+            let peer = self.clients[p as usize].key;
+            if let Some(content) = self.clients[c as usize].content.as_mut() {
+                content.blob_backlog(peer, queued, unix);
+            }
+        }
+    }
+
+    fn content_output(&mut self, c: u32, output: ContentOutput) {
+        let unix = self.unix();
+        match output {
+            ContentOutput::SendScene { peer, manifest } => {
+                let p = self.index_of(&peer);
+                let client = &mut self.clients[c as usize];
+                // By the events the content machine has been told of, as the machine itself
+                // must judge it: see `TruthReport::told_strangers`.
+                let visitor = p.is_some_and(|p| {
+                    client.told_visitors.contains(&p)
+                        && client.links.get(&p).is_some_and(|state| state.joined_at.is_some())
+                });
+                // The client refuses if it no longer holds the peer joined: its `PeerLeft` is
+                // then on its way to the content machine, and the scene falls due again when
+                // the peer next joins.
+                if let Some(core) = client.core.as_mut() {
+                    core.send_scene(peer, manifest, unix);
+                }
+                if !visitor {
+                    self.truth.report.told_strangers += 1;
+                    self.example(format!(
+                        "client {c} named its scene to client {p:?}, which is not a joined visitor of its bubble"
+                    ));
+                }
+            }
+            ContentOutput::SendBlob { peer, bytes } => self.transport_send_blob(c, peer, bytes),
+            ContentOutput::CloseLink { peer } => {
+                self.anomalies.blob_protocol_errors += 1;
+                let p = self.index_of(&peer);
+                self.example(format!("client {c} closed its link to client {p:?}, which broke the blob protocol"));
+                if let Some(core) = self.clients[c as usize].core.as_mut() {
+                    core.close_peer(peer, unix);
+                }
+            }
+            ContentOutput::Event(event) => self.content_event(c, event),
+        }
+    }
+
+    /// Whether the client's cache holds `blob` as it is named: the bytes are there, as many as
+    /// the name says, and they hash to it. With [`ClientSpec::with_rotting_blobs`] planted the
+    /// bytes are read with one bit turned over.
+    fn holds_as_named(&self, c: u32, blob: &BlobRef) -> bool {
+        let client = &self.clients[c as usize];
+        let Some(bytes) = client.content.as_ref().and_then(|content| content.blob(&blob.hash)) else { return false };
+        if bytes.len() != blob.len as usize {
+            return false;
+        }
+        if client.blobs_rot {
+            let mut rotten = bytes.to_vec();
+            if let Some(first) = rotten.first_mut() {
+                *first ^= 1;
+            }
+            return *blake3::hash(&rotten).as_bytes() == blob.hash;
+        }
+        *blake3::hash(bytes).as_bytes() == blob.hash
+    }
+
+    /// Counts a blob a client reported that its cache does not hold as named.
+    fn blob_corrupt(&mut self, c: u32, what: &str, blob: &BlobRef) {
+        self.truth.report.blobs_corrupt += 1;
+        self.example(format!(
+            "client {c} reported {what} {} of {} bytes, and does not hold those bytes",
+            blake3::Hash::from_bytes(blob.hash).to_hex(),
+            blob.len
+        ));
+    }
+
+    /// What the content machine tells the application. A blob it reports is checked against its
+    /// name here, once, as it is reported: see [`TruthReport::blobs_corrupt`].
+    fn content_event(&mut self, c: u32, event: ContentEvent) {
+        let now = self.now;
+        let index = |sim: &Self, host: &PeerKey| sim.index_of(host).map_or(u64::MAX, u64::from);
+        match event {
+            ContentEvent::SceneKnown { host, manifest, scene } => {
+                let h = self.index_of(&host);
+                let held = self.clients[c as usize].content.as_ref().and_then(|content| content.blob(&manifest.hash));
+                let is_the_scene = scene.encode().is_ok_and(|encoded| Some(encoded.as_slice()) == held);
+                if !self.holds_as_named(c, &manifest) || !is_the_scene {
+                    self.blob_corrupt(c, "the manifest", &manifest);
+                }
+                if let Some(h) = h {
+                    self.clients[c as usize].scene_known_at.insert(h, now);
+                }
+                self.note(b'k', u64::from(c), index(self, &host), &manifest.hash);
+                self.record_about(c, h, What::SceneKnown);
+            }
+            // How far a fetch has come is not checked, and there is one of these for every chunk.
+            ContentEvent::SceneProgress { .. } => {}
+            ContentEvent::BlobReady { host, blob } => {
+                if !self.holds_as_named(c, &blob) {
+                    self.blob_corrupt(c, "ready the blob", &blob);
+                }
+                self.note(b'y', u64::from(c), index(self, &host), &blob.hash);
+            }
+            ContentEvent::SceneComplete { host } => {
+                let h = self.index_of(&host);
+                let client = &mut self.clients[c as usize];
+                client.counters.scenes_completed += 1;
+                if let Some(known_at) = h.and_then(|h| client.scene_known_at.remove(&h)) {
+                    self.truth.scene_fetch.add(now - known_at);
+                }
+                self.note(b'C', u64::from(c), index(self, &host), &[]);
+                self.record_about(c, h, What::SceneComplete);
+            }
+            ContentEvent::SceneRefused { host, manifest, .. } => {
+                let h = self.index_of(&host);
+                if let Some(h) = h {
+                    self.clients[c as usize].scene_known_at.remove(&h);
+                }
+                self.note(b'f', u64::from(c), index(self, &host), &manifest.hash);
+                self.record_about(c, h, What::SceneRefused);
+            }
+            ContentEvent::SceneStalled { host } => {
+                self.note(b'w', u64::from(c), index(self, &host), &[]);
+                let h = self.index_of(&host);
+                self.record_about(c, h, What::SceneStalled);
+            }
+            ContentEvent::SceneGone { host } => {
+                let h = self.index_of(&host);
+                if let Some(h) = h {
+                    self.clients[c as usize].scene_known_at.remove(&h);
+                }
+                self.note(b'G', u64::from(c), index(self, &host), &[]);
+                self.record_about(c, h, What::SceneGone);
+            }
+        }
     }
 
     fn schedule_client_wake(&mut self, c: u32) {
@@ -1425,7 +1875,8 @@ impl Sim {
         let now = self.now;
         let client = &mut self.clients[c as usize];
         let Some(core) = &client.core else { return };
-        match core.next_deadline_ms() {
+        let content = client.content.as_ref().and_then(Content::next_deadline_ms);
+        match core.next_deadline_ms().into_iter().chain(content).min() {
             None => client.wake_at = None,
             Some(deadline) => {
                 // A deadline that is not in the future means there is work now.
@@ -1454,7 +1905,16 @@ impl Sim {
         client.spin = if client.spin.0 == now { (now, client.spin.1 + 1) } else { (now, 0) };
         let spinning = client.spin.1 == SPIN_LIMIT + 1;
         let Some(core) = client.core.as_mut() else { return };
-        core.tick(unix);
+        // The wake-up is for whichever of the two machines has a deadline that has come. Each
+        // is ticked at its own deadline and only then.
+        if core.next_deadline_ms().is_some_and(|deadline| deadline <= unix) {
+            core.tick(unix);
+        }
+        if let Some(content) = client.content.as_mut()
+            && content.next_deadline_ms().is_some_and(|deadline| deadline <= unix)
+        {
+            content.tick(unix);
+        }
         if spinning {
             self.anomalies.busy_loops += 1;
             self.example(format!("client {c} asked for a tick at the same instant {SPIN_LIMIT} times over"));
@@ -1528,6 +1988,7 @@ impl Sim {
                 let state = client.links.entry(p).or_default();
                 let again = state.joined_at.replace(now).is_some();
                 state.pose_sent_at = None;
+                state.scenes_heard = 0;
                 state.joins += 1;
                 let waited = match state.introduced_at {
                     Some(since) if std::mem::take(&mut state.first_join_pending) => Some(now - since),
@@ -1542,8 +2003,23 @@ impl Sim {
                 }
                 self.note(b'j', u64::from(c), u64::from(p), &[]);
                 self.record(c, What::Joined(ClientId(p)));
+                self.tell_content(c, |content, unix| content.peer_joined(peer, unix));
             }
-            ClientEvent::PeerPose { peer, .. } => {
+            ClientEvent::PeerScene { peer, manifest } => {
+                let Some(p) = self.index_of(&peer) else { return };
+                let client = &mut self.clients[c as usize];
+                let state = client.links.entry(p).or_default();
+                state.scenes_heard += 1;
+                state.scenes += 1;
+                // The planted faults: the event is lost on its way to the content machine.
+                let lost = client.never_hears_scenes || (client.hears_first_scene_only && state.scenes_heard > 1);
+                let name = manifest.map_or([0; 32], |manifest| manifest.hash);
+                self.note(b'm', u64::from(c), u64::from(p), &name);
+                if !lost {
+                    self.tell_content(c, |content, unix| content.scene_received(peer, manifest, unix));
+                }
+            }
+            ClientEvent::PeerPose { peer, interval_ms, .. } => {
                 let Some(p) = self.index_of(&peer) else { return };
                 let client = &mut self.clients[c as usize];
                 client.counters.poses += 1;
@@ -1554,6 +2030,7 @@ impl Sim {
                 if let Some(sent_at) = pose_sent_at {
                     backwards = state.pose_sent_at.is_some_and(|held| sent_at < held);
                     state.pose_sent_at = Some(sent_at);
+                    state.pose_interval_ms = u32::from(interval_ms);
                 }
                 if backwards {
                     self.truth.report.pose_regressions += 1;
@@ -1581,6 +2058,7 @@ impl Sim {
                 }
                 self.note(b'x', u64::from(c), u64::from(p), &[]);
                 self.record(c, What::Left(ClientId(p)));
+                self.tell_content(c, |content, unix| content.peer_left(peer, unix));
             }
             // What a client is shown of others' bubbles is checked against the truth when the
             // world is sampled, from `Client::bubbles`.
@@ -1615,10 +2093,10 @@ impl Sim {
             // `Client::visits` and `Client::visitors`. Here the events are added up by themselves,
             // as an application that keeps no other account would: each must follow from the ones
             // before it, and the sum is compared with those two lists at every sample.
-            ClientEvent::VisitStarted { host } => {
+            ClientEvent::VisitStarted { host: host_key } => {
                 let client = &mut self.clients[c as usize];
                 client.counters.visits_started += 1;
-                let host = self.key_index.get(&host).copied();
+                let host = self.key_index.get(&host_key).copied();
                 // The planted fault: the event is lost on its way to the account.
                 let heard = host.filter(|_| !client.loses_visit_started);
                 let before = heard.and_then(|h| client.told_visits.insert(h, VisitStatus::Visiting));
@@ -1627,6 +2105,10 @@ impl Sim {
                 }
                 self.note(b'v', u64::from(c), host.map_or(u64::MAX, u64::from), &[]);
                 self.record_about(c, host, What::VisitStarted);
+                if let Some(h) = host {
+                    self.clients[c as usize].visits_now.insert(h);
+                }
+                self.tell_content(c, |content, unix| content.visit_started(host_key, unix));
             }
             ClientEvent::VisitRefused { host, reason } => {
                 let client = &mut self.clients[c as usize];
@@ -1647,9 +2129,9 @@ impl Sim {
                 self.note(b'r', u64::from(c), host.map_or(u64::MAX, u64::from), &[reason as u8]);
                 self.record_about(c, host, |host| What::VisitRefused(host, reason));
             }
-            ClientEvent::VisitOver { host } => {
+            ClientEvent::VisitOver { host: host_key } => {
                 let client = &mut self.clients[c as usize];
-                let host = self.key_index.get(&host).copied();
+                let host = self.key_index.get(&host_key).copied();
                 let before = host.and_then(|h| client.told_visits.remove(&h));
                 if let Some(h) = host {
                     client.visit_set_back.insert(h, now);
@@ -1659,9 +2141,29 @@ impl Sim {
                 }
                 self.note(b'e', u64::from(c), host.map_or(u64::MAX, u64::from), &[]);
                 self.record_about(c, host, What::VisitOver);
+                let Some(h) = host else { return };
+                let client = &mut self.clients[c as usize];
+                client.visits_now.remove(&h);
+                // The planted fault: the content machine is not told, and goes on fetching.
+                if !client.fetches_after_visits {
+                    self.tell_content(c, |content, unix| content.visit_over(host_key, unix));
+                }
+                // The content machine has been told and has had its say: no request of the
+                // visit may be open now.
+                let open = self.clients[c as usize]
+                    .links
+                    .get(&h)
+                    .and_then(|state| state.local.as_ref())
+                    .map_or(0, |local| local.blob.asked.len());
+                if open > 0 {
+                    self.truth.report.stray_requests += 1;
+                    self.example(format!(
+                        "client {c} still has {open} requests open to client {h} now that its visit is over"
+                    ));
+                }
             }
-            ClientEvent::VisitorJoined { peer } => {
-                let peer = self.index_of(&peer);
+            ClientEvent::VisitorJoined { peer: peer_key } => {
+                let peer = self.index_of(&peer_key);
                 if !peer.is_some_and(|p| self.clients[c as usize].told_visitors.insert(p)) {
                     self.unbalanced_visit(format!(
                         "client {c} got VisitorJoined for a peer that was its visitor already"
@@ -1669,14 +2171,19 @@ impl Sim {
                 }
                 self.note(b'V', u64::from(c), peer.map_or(u64::MAX, u64::from), &[]);
                 self.record_about(c, peer, What::VisitorJoined);
+                self.tell_content(c, |content, unix| content.visitor_joined(peer_key, unix));
             }
-            ClientEvent::VisitorLeft { peer } => {
-                let peer = self.index_of(&peer);
+            ClientEvent::VisitorLeft { peer: peer_key } => {
+                let peer = self.index_of(&peer_key);
                 if !peer.is_some_and(|p| self.clients[c as usize].told_visitors.remove(&p)) {
                     self.unbalanced_visit(format!("client {c} got VisitorLeft for a peer that was not its visitor"));
                 }
                 self.note(b'E', u64::from(c), peer.map_or(u64::MAX, u64::from), &[]);
                 self.record_about(c, peer, What::VisitorLeft);
+                // The planted fault: the content machine is not told, and goes on serving.
+                if !self.clients[c as usize].serves_after_visits {
+                    self.tell_content(c, |content, unix| content.visitor_left(peer_key, unix));
+                }
             }
         }
     }
@@ -2121,8 +2628,15 @@ impl Sim {
         }
         state.attempts += 1;
         let state_now = if initiator { LinkState::Offering } else { LinkState::AwaitingOffer };
-        let old =
-            state.local.replace(LocalLink { id, initiator, state: state_now, latency, blocked, reliable_last: 0 });
+        let old = state.local.replace(LocalLink {
+            id,
+            initiator,
+            state: state_now,
+            latency,
+            blocked,
+            reliable_last: 0,
+            blob: BlobEnd::default(),
+        });
         if old.is_some() {
             // The client's rules say it closes a link before it opens the next.
             self.anomalies.opens_over_open_link += 1;
@@ -2255,6 +2769,9 @@ impl Sim {
         }
         let Some(p) = self.index_of(&peer) else { return };
         let client = &mut self.clients[c as usize];
+        // A `ctl` message or a pose takes no time on the uplink, but it leaves only when the
+        // `blob` bytes handed over before it have gone: the path keeps the order it was given.
+        let leaves = now.max(client.uplink_free_at_us.div_ceil(1000));
         let local = client.links.get_mut(&p).and_then(|state| state.local.as_mut());
         let Some((local, remote)) = local.and_then(|local| match local.state {
             LinkState::Open { remote } => Some((local, remote)),
@@ -2266,7 +2783,7 @@ impl Sim {
         let len = bytes.len() as u64;
         let at = if reliable {
             client.counters.reliable_tx_bytes += len;
-            let at = (now + u64::from(local.latency) + self.rng.between(0, u64::from(config.jitter_ms)))
+            let at = (leaves + u64::from(local.latency) + self.rng.between(0, u64::from(config.jitter_ms)))
                 .max(local.reliable_last);
             local.reliable_last = at;
             at
@@ -2277,7 +2794,7 @@ impl Sim {
                 client.counters.datagrams_lost += 1;
                 return;
             }
-            now + u64::from(local.latency) + self.rng.between(0, u64::from(config.jitter_ms))
+            leaves + u64::from(local.latency) + self.rng.between(0, u64::from(config.jitter_ms))
         };
         self.push(at, Ev::PeerRx { to: p, to_link: remote, from: c, reliable, sent_at: now, bytes });
     }
@@ -2311,6 +2828,186 @@ impl Sim {
         }
         self.note(if reliable { b'R' } else { b'D' }, u64::from(to), u64::from(from), bytes);
         self.pump_client(to, if reliable { None } else { Some(sent_at) });
+    }
+
+    /// `ContentOutput::SendBlob`: the transport takes one message for the link's `blob` channel,
+    /// unless the link is not open or its queue is full, as `mv-rtc` does. What the message is
+    /// is read here for the simulator's own account: who was served
+    /// ([`TruthReport::served_strangers`]) and which requests are open
+    /// ([`TruthReport::stray_requests`]).
+    fn transport_send_blob(&mut self, c: u32, peer: PeerKey, bytes: Vec<u8>) {
+        let cap = self.cfg.peer_link.blob_queue_cap;
+        if bytes.len() > PeerBlob::MAX_LEN {
+            self.anomalies.oversize_messages += 1;
+        }
+        let Some(p) = self.index_of(&peer) else { return };
+        let message = PeerBlob::decode(&bytes);
+        // The planted fault: the message leaves changed. The accounts below are of what the
+        // content machine did, which is the message as it gave it.
+        let bytes = message.as_ref().ok().and_then(|message| self.rotten(c, p, message)).unwrap_or(bytes);
+        let client = &mut self.clients[c as usize];
+        let state = client.links.entry(p).or_default();
+        let joined = state.joined_at.is_some();
+        let Some(local) = state.local.as_mut().filter(|local| matches!(local.state, LinkState::Open { .. })) else {
+            self.anomalies.sends_without_link += 1;
+            return;
+        };
+        if local.blob.queued + bytes.len() > cap {
+            self.anomalies.blob_sends_refused += 1;
+            self.example(format!("client {c}'s blob queue for client {p} is full: a message is lost"));
+            return;
+        }
+        let (mut stranger, mut stray) = (false, false);
+        match message {
+            Ok(PeerBlob::GetHashes { id, .. }) => {
+                local.blob.asked.insert(id, None);
+                stray = !client.visits_now.contains(&p);
+            }
+            Ok(PeerBlob::Get { id, blob, .. }) => {
+                local.blob.asked.insert(id, Some(blob.chunk_count().saturating_sub(1)));
+                stray = !client.visits_now.contains(&p);
+            }
+            Ok(PeerBlob::Cancel { id }) => {
+                local.blob.asked.remove(&id);
+            }
+            Ok(PeerBlob::Hashes { .. } | PeerBlob::Chunk { .. }) => {
+                stranger = !(joined && client.told_visitors.contains(&p));
+            }
+            Ok(PeerBlob::Missing { .. }) => {}
+            Err(_) => self.anomalies.decode_errors += 1,
+        }
+        local.blob.queued += bytes.len();
+        local.blob.busy = true;
+        client.counters.blob_tx_bytes += bytes.len() as u64;
+        local.blob.waiting.push_back(bytes);
+        client.blob_written.insert(p);
+        if stranger {
+            self.truth.report.served_strangers += 1;
+            self.example(format!(
+                "client {c} sent client {p}, which is not a joined visitor of its bubble, part of a blob"
+            ));
+        }
+        if stray {
+            self.truth.report.stray_requests += 1;
+            self.example(format!("client {c} asked client {p}, whose bubble it does not visit, for a blob"));
+        }
+        self.blob_flush(c, p);
+    }
+
+    /// The fault [`ClientSpec::serving_rotten`] plants: what client `c` sends client `p` in place
+    /// of `message`, if that is the `Hashes` or the first `Chunk` of a blob it serves rotten.
+    /// The byte that is changed is the last of the blob's first chunk, and the values are those
+    /// of the blob with that byte changed.
+    fn rotten(&mut self, c: u32, p: u32, message: &PeerBlob) -> Option<Vec<u8>> {
+        let client = &mut self.clients[c as usize];
+        client.serves_rotten?;
+        let rotting = &mut client.links.get_mut(&p)?.local.as_mut()?.blob.rotting;
+        let turn = |chunk: &mut [u8]| chunk.last_mut().map(|last| *last ^= 1);
+        match message {
+            PeerBlob::Hashes { id, .. } => {
+                let blob = rotting.remove(id)?;
+                let mut bytes = client.content.as_ref()?.blob(&blob.hash)?.to_vec();
+                turn(bytes.chunks_mut(BLOB_CHUNK_LEN).next()?)?;
+                Some(PeerBlob::Hashes { id: *id, values: chunk_values(&bytes) }.encode())
+            }
+            PeerBlob::Chunk { id, index: 0, data } => {
+                rotting.remove(id)?;
+                let mut data = data.clone();
+                turn(&mut data)?;
+                Some(PeerBlob::Chunk { id: *id, index: 0, data }.encode())
+            }
+            _ => None,
+        }
+    }
+
+    /// Hands the client's uplink as many of the messages waiting on the `blob` channel of its
+    /// link to `p` as the window takes (see [`crate::PeerLinkConfig::blob_window_bytes`]). The
+    /// uplink carries one message after the other, across all the client's links, in the order
+    /// they were handed to it.
+    fn blob_flush(&mut self, c: u32, p: u32) {
+        let now = self.now;
+        let config = self.cfg.peer_link;
+        loop {
+            let client = &mut self.clients[c as usize];
+            let Some(local) = client.links.get_mut(&p).and_then(|state| state.local.as_mut()) else { return };
+            let LinkState::Open { remote } = local.state else { return };
+            let Some(len) = local.blob.waiting.front().map(Vec::len) else { return };
+            if local.blob.on_path > 0 && local.blob.on_path + len > config.blob_window_bytes {
+                return;
+            }
+            let bytes = local.blob.waiting.pop_front().expect("there is a message in front");
+            local.blob.on_path += len;
+            let (from_link, latency) = (local.id, u64::from(local.latency));
+            let on_its_way = (len as u64 * 1_000_000).div_ceil(client.uplink_bytes_per_s);
+            let sent_at_us = client.uplink_free_at_us.max(now * 1000) + on_its_way;
+            client.uplink_free_at_us = sent_at_us;
+            let arrives = sent_at_us.div_ceil(1000) + latency + self.rng.between(0, u64::from(config.jitter_ms));
+            let last = self.clients[c as usize].links.get_mut(&p).and_then(|state| state.local.as_mut());
+            let Some(local) = last else { return };
+            let at = arrives.max(local.blob.last);
+            local.blob.last = at;
+            self.push(at, Ev::BlobRx { to: p, to_link: remote, from: c, from_link, bytes });
+        }
+    }
+
+    /// A `blob` message arrives. The transport acknowledges it to the sender, and the driver
+    /// hands it to the content machine if the sender is joined: what comes before a peer's
+    /// valid `Hello` is ignored, and the client cannot do that for a channel it does not carry.
+    fn blob_rx(&mut self, to: u32, to_link: u64, from: u32, from_link: u64, bytes: &[u8]) {
+        let now = self.now;
+        let from_key = self.clients[from as usize].key;
+        let client = &mut self.clients[to as usize];
+        let held = client.links.get_mut(&from).and_then(|state| state.local.as_mut());
+        // Whatever was on its way to a link that has closed since is dropped.
+        let Some(local) = held.filter(|local| local.id == to_link && matches!(local.state, LinkState::Open { .. }))
+        else {
+            return;
+        };
+        local.blob.busy = true;
+        match PeerBlob::decode(bytes) {
+            Ok(PeerBlob::Hashes { id, .. } | PeerBlob::Missing { id }) => {
+                local.blob.asked.remove(&id);
+            }
+            Ok(PeerBlob::Chunk { id, index, .. }) if local.blob.asked.get(&id) == Some(&Some(index)) => {
+                local.blob.asked.remove(&id);
+            }
+            // The planted fault: a client that serves rotten blobs notes which requests are
+            // for them.
+            Ok(PeerBlob::GetHashes { id, blob } | PeerBlob::Get { id, blob, .. })
+                if client.serves_rotten.is_some_and(|which| which.applies_to(&blob)) =>
+            {
+                local.blob.rotting.insert(id, blob);
+            }
+            _ => {}
+        }
+        let latency = u64::from(local.latency);
+        client.counters.blob_rx_bytes += bytes.len() as u64;
+        let joined = client.core.as_ref().is_some_and(|core| core.is_joined(from_key));
+        self.push(now + latency, Ev::BlobAcked { to: from, to_link: from_link, from: to, len: bytes.len() });
+        self.note(b'L', u64::from(to), u64::from(from), bytes);
+        if joined {
+            self.tell_content(to, |content, unix| content.blob_received(from_key, bytes, unix));
+        }
+        self.pump_client(to, None);
+    }
+
+    /// The peer's transport has `len` more bytes of what this end sent on the `blob` channel.
+    /// The window takes more of what waits, and if the queue has come down to its low mark from
+    /// above, the content machine is told (`LinkEvent::BlobLow` of `mv-rtc`).
+    fn blob_acked(&mut self, to: u32, to_link: u64, from: u32, len: usize) {
+        let low_mark = self.cfg.peer_link.blob_low_mark;
+        let from_key = self.clients[from as usize].key;
+        let held = self.clients[to as usize].links.get_mut(&from).and_then(|state| state.local.as_mut());
+        let Some(local) = held.filter(|local| local.id == to_link) else { return };
+        let before = local.blob.queued;
+        local.blob.on_path = local.blob.on_path.saturating_sub(len);
+        local.blob.queued = before.saturating_sub(len);
+        let queued = local.blob.queued;
+        self.blob_flush(to, from);
+        if before > low_mark && queued <= low_mark {
+            self.tell_content(to, |content, unix| content.blob_backlog(from_key, queued, unix));
+            self.pump_client(to, None);
+        }
     }
 
     /// The other end of a link said goodbye, or the link went dead.
@@ -2503,6 +3200,13 @@ impl Sim {
         self.truth.ghosts = ghosts_next;
 
         // Staleness by distance tier, and how many peers everyone has.
+        let jitter = u64::from(self.cfg.peer_link.jitter_ms);
+        let lossless = self.cfg.peer_link.loss <= 0.0;
+        // What a host's upload rate lets it put on its uplink at once, and one message more:
+        // see `TruthReport::poses_starved`.
+        let upload = u64::from(self.cfg.content.upload_bytes_per_s).max(1);
+        let largest = MAX_PEER_BLOB_LEN as u64;
+        let mut starved = Vec::new();
         for &c in &online {
             let (mut receive, mut send, mut open) = (0u64, 0u64, 0u64);
             for (p, view) in &views[c as usize] {
@@ -2510,19 +3214,39 @@ impl Sim {
                 send += u64::from(view.send);
                 let (client, peer) = (&self.clients[c as usize], &self.clients[*p as usize]);
                 let Some(state) = client.links.get(p) else { continue };
-                let Some(LocalLink { id, state: LinkState::Open { remote }, .. }) = &state.local else { continue };
-                let (id, remote) = (*id, *remote);
+                let Some(local) = &state.local else { continue };
+                let LinkState::Open { remote } = local.state else { continue };
+                let id = local.id;
                 open += 1;
                 // Only a link that is alive at both ends says anything about the pose rate.
                 let alive = peer
                     .links
                     .get(&c)
                     .and_then(|other| other.local.as_ref())
-                    .is_some_and(|other| other.id == remote && other.state == LinkState::Open { remote: id });
-                if !view.joined || !alive {
-                    continue;
-                }
+                    .filter(|other| other.id == remote && other.state == LinkState::Open { remote: id });
+                let Some(other) = alive.filter(|_| view.joined) else { continue };
                 let Some(since) = state.pose_sent_at.or(state.joined_at) else { continue };
+                // While blobs flow on the link, the newest pose held is no older than the
+                // interval its sender gave with it, the path, and what the sender's uplink may
+                // hold in front of a pose. Before the first pose there is no interval to hold
+                // the sender to but the slowest.
+                let flows = |end: &BlobEnd| end.busy || end.queued > 0;
+                if lossless && (flows(&local.blob) || flows(&other.blob)) {
+                    let interval = match state.pose_sent_at {
+                        Some(_) => u64::from(state.pose_interval_ms),
+                        None => u64::from(POSE_INTERVAL_SLOWEST_MS),
+                    };
+                    // A host that sets its upload rate above its uplink is given no more for
+                    // it: the allowance is for one that keeps the rate under what it carries.
+                    let rate = upload.min(peer.uplink_bytes_per_s);
+                    let burst = (rate * UPLOAD_BURST_MS / 1000).max(largest) + largest;
+                    let behind_blobs = (burst * 1000).div_ceil(peer.uplink_bytes_per_s);
+                    let allowed = interval + u64::from(local.latency) + jitter + behind_blobs;
+                    let age = now.saturating_sub(since);
+                    if age > allowed {
+                        starved.push((c, *p, age, allowed));
+                    }
+                }
                 let apart = mv_interest::distance(client.position, peer.position);
                 let tier = match (view.receive, apart) {
                     (false, _) => 3,
@@ -2543,9 +3267,26 @@ impl Sim {
             client.open_links_sum += open;
         }
 
+        let mut starved_next = BTreeSet::new();
+        for (c, p, age, allowed) in starved {
+            if !self.truth.poses_starved.contains(&(c, p)) {
+                self.truth.report.poses_starved += 1;
+                self.example(format!(
+                    "client {c}'s newest pose of client {p} is {age} ms old while blobs flow between them: {allowed} ms is what the path explains"
+                ));
+            }
+            starved_next.insert((c, p));
+        }
+        self.truth.poses_starved = starved_next;
+
         self.sample_bubbles(&online);
         self.sample_visits(&online);
         self.sample_visit_events(&online);
+        self.sample_scenes(&online);
+        for &c in &online {
+            let ends = self.clients[c as usize].links.values_mut().filter_map(|state| state.local.as_mut());
+            ends.for_each(|local| local.blob.busy = false);
+        }
 
         let gap = u64::from(truth.sample_ms);
         let next = now + gap - gap / 4 + self.rng_sample.between(0, gap / 2);
@@ -2645,6 +3386,113 @@ impl Sim {
         }
         for text in off {
             self.unbalanced_visit(text);
+        }
+    }
+
+    /// Whether client `c` holds exactly the scene host `h` serves, whole: its content machine
+    /// shows the host's manifest as complete and its cache holds the manifest and every blob it
+    /// lists. For a host that serves nothing: whether the client shows no scene for it.
+    fn holds_scene_of(&self, c: u32, h: u32) -> bool {
+        let (client, host) = (&self.clients[c as usize], &self.clients[h as usize]);
+        let Some(content) = &client.content else { return false };
+        let view = content.scenes().into_iter().find(|view| view.host == host.key);
+        match (&host.serving, view) {
+            (None, view) => view.is_none(),
+            (Some(_), None) => false,
+            (Some(serving), Some(view)) => {
+                view.manifest == serving.manifest
+                    && view.status == SceneStatus::Complete
+                    && content.has_blob(&serving.manifest)
+                    && serving.blobs.iter().all(|blob| content.has_blob(blob))
+            }
+        }
+    }
+
+    /// How long `host` takes to send the scene it serves to one visitor that holds nothing of
+    /// it, while it serves `sharers` visitors at once (one, if none is given), in milliseconds.
+    /// Nothing, for a host that serves nothing. It is the longer of two times, and a third:
+    ///
+    /// * What the upload takes. It is the slower of the host's uplink and its upload rate, and
+    ///   the host shares it a message at a time: before each message for this visitor, each of
+    ///   the others may be sent one, of up to a chunk. So a scene of many small blobs is sent
+    ///   no sooner to a visitor among others than one of as many whole chunks.
+    /// * What the window takes: one window of the `blob` channel for each round trip of
+    ///   `latency` milliseconds each way.
+    /// * A round trip for every `MAX_BLOB_REQUESTS` requests, since a visitor has no more open
+    ///   at a time. A visitor that is alone takes the time for many small blobs from these.
+    ///
+    /// A fetch can be held up by the upload and by the window in turn, and then takes up to
+    /// the two together: the caller allows twice this time, which covers it.
+    fn fetch_time_ms(&self, host: &SimClient, sharers: usize, latency: u32) -> u64 {
+        let Some(serving) = &host.serving else { return 0 };
+        let upload = u64::from(self.cfg.content.upload_bytes_per_s).max(1).min(host.uplink_bytes_per_s);
+        let others = sharers.max(1) as u64 - 1;
+        let by_upload = (serving.bytes + serving.answers * others * BLOB_CHUNK_LEN as u64) * 1000 / upload;
+        let round_trip = (2 * u64::from(latency) + u64::from(self.cfg.peer_link.jitter_ms)).max(1);
+        let by_window = serving.bytes * round_trip / (self.cfg.peer_link.blob_window_bytes as u64).max(1);
+        by_upload.max(by_window) + serving.requests.div_ceil(MAX_BLOB_REQUESTS as u64) * round_trip
+    }
+
+    /// Checks what every visitor holds of its host's scene against what the host serves. See
+    /// [`TruthReport::scenes_missing`] and [`TruthReport::scenes_stale`].
+    fn sample_scenes(&mut self, online: &[u32]) {
+        let now = self.now;
+        let settle = u64::from(self.cfg.truth.settle_ms);
+        let live = self.live_bubbles(online);
+        let visiting = self.visitors_by_host(online);
+        let (mut due, mut sharing) = (BTreeMap::new(), BTreeMap::new());
+        let (mut missing, mut stale, mut checked) = (Vec::new(), Vec::new(), 0);
+        for &h in live.keys() {
+            let host = &self.clients[h as usize];
+            let Some(visitors) = visiting.get(&h) else { continue };
+            let listed = self.visitors_listed(h);
+            for &c in visitors.intersection(&listed) {
+                let client = &self.clients[c as usize];
+                let joined_since = |me: &SimClient, other: u32| me.links.get(&other).and_then(|state| state.joined_at);
+                let (Some(mine), Some(theirs)) = (joined_since(client, h), joined_since(host, c)) else { continue };
+                let (began, was_counted) = self.truth.scenes_due.get(&(c, h)).copied().unwrap_or((now, false));
+                // The time counts from when the two were last joined and the scene last changed.
+                let since = began.max(mine).max(theirs).max(host.scene_changed_at);
+                // The host's upload was shared by the visitors it listed in that time, and
+                // the samples saw as many of them as this.
+                let before = self.truth.scene_sharers.get(&(c, h)).copied().filter(|_| since == began);
+                let sharers = before.unwrap_or(0).max(listed.len());
+                sharing.insert((c, h), sharers);
+                let bytes = host.serving.as_ref().map_or(0, |serving| serving.bytes);
+                let latency = self.pair_properties_uncached(c, h).0;
+                let allowed = settle + 2 * self.fetch_time_ms(host, sharers, latency);
+                let mut counted = false;
+                if now - since >= allowed {
+                    checked += 1;
+                    counted = !self.holds_scene_of(c, h);
+                    if counted && !was_counted {
+                        let shown = client
+                            .content
+                            .as_ref()
+                            .and_then(|content| content.scenes().into_iter().find(|view| view.host == host.key));
+                        let served = host.serving.as_ref().map(|serving| serving.manifest);
+                        let text = format!(
+                            "client {c} has been a joined visitor of client {h}'s bubble for {} ms and does not hold its scene of {bytes} bytes: it shows {shown:?}",
+                            now - since
+                        );
+                        // Another scene than the host's is a stale one; the host's own, not
+                        // whole yet, or none at all where there is one, is a missing one.
+                        match shown {
+                            Some(view) if Some(view.manifest) != served => stale.push(text),
+                            _ => missing.push(text),
+                        }
+                    }
+                }
+                due.insert((c, h), (since, counted));
+            }
+        }
+        self.truth.scenes_due = due;
+        self.truth.scene_sharers = sharing;
+        self.truth.scenes_checked += checked;
+        self.truth.report.scenes_missing += missing.len() as u64;
+        self.truth.report.scenes_stale += stale.len() as u64;
+        for example in missing.into_iter().chain(stale) {
+            self.example(example);
         }
     }
 
@@ -3061,6 +3909,36 @@ impl ClientRef<'_> {
         self.state().core.as_ref().map(Client::visitors).unwrap_or_default()
     }
 
+    /// The manifest of the scene its content machine has in force for the bubble it hosts.
+    pub fn serving(&self) -> Option<BlobRef> {
+        self.state().content.as_ref()?.scene()
+    }
+
+    /// What its content machine shows of the scenes of the hosts it visits, sorted by host's
+    /// key: `Content::scenes`. Empty while offline.
+    pub fn scenes(&self) -> Vec<SceneView> {
+        self.state().content.as_ref().map(Content::scenes).unwrap_or_default()
+    }
+
+    /// What its content machine shows of the scene of `host`, if it fetches or holds one.
+    pub fn scene_of(&self, host: ClientId) -> Option<SceneView> {
+        let key = self.sim.clients[host.0 as usize].key;
+        self.scenes().into_iter().find(|view| view.host == key)
+    }
+
+    /// Whether it holds exactly the scene `host` serves, whole: its content machine shows the
+    /// host's manifest as complete, and its cache holds the manifest and every blob it lists.
+    /// For a host that serves nothing: whether it shows no scene for it. This is what the truth
+    /// checks hold a visitor to (see [`TruthReport::scenes_missing`]).
+    pub fn holds_scene_of(&self, host: ClientId) -> bool {
+        self.sim.holds_scene_of(self.index, host.0)
+    }
+
+    /// How many bytes of blobs its content machine's cache holds.
+    pub fn cache_len(&self) -> u64 {
+        self.state().content.as_ref().map_or(0, Content::cache_len)
+    }
+
     /// Its device key.
     pub fn key(&self) -> PeerKey {
         self.state().key
@@ -3123,6 +4001,7 @@ impl ClientRef<'_> {
             joins: state.joins,
             lefts: state.lefts,
             poses: state.poses,
+            scenes: state.scenes,
             joined: state.joined_at.is_some(),
             link_open: matches!(state.local, Some(LocalLink { state: LinkState::Open { .. }, .. })),
             pose_age_ms: state.pose_sent_at.map(|sent_at| self.sim.now - sent_at),

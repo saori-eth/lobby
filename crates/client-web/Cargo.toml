@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 mv-client-core.workspace = true
+mv-content = { workspace = true }
 mv-proto.workspace = true
 js-sys = "0.3"
 # Must match the version of the wasm-bindgen command that scripts/build-wasm.sh runs.

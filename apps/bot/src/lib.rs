@@ -1,15 +1,19 @@
 //! A headless client, alone or as a swarm.
 //!
 //! A bot is the real thing with the screen left off: the client state machine of
-//! `mv-client-core`, WebSocket connections to nodes (`mv-ws`), WebRTC links to peers (`mv-rtc`)
-//! and a made-up avatar that stands or walks. All protocol behaviour is in the state machine; this
-//! crate only carries bytes to and from it, tells it the time and moves the avatar.
+//! `mv-client-core` and the content state machine of `mv-content`, WebSocket connections to nodes
+//! (`mv-ws`), WebRTC links to peers (`mv-rtc`) and a made-up avatar that stands or walks. All
+//! protocol behaviour is in the two state machines; this crate only carries bytes to and from
+//! them and between them, tells them the time, moves the avatar, and reads a hosting bot's bubble
+//! folder.
 //!
 //! * [`Bot::spawn`] starts one bot on a task of its own and returns a [`BotHandle`] to watch it,
 //!   move it and stop it.
 //! * [`Swarm::spawn`] starts many in one process and adds their counters up.
 //! * [`bot_identity`] says which identity and device key a bot has: both follow from a seed and
 //!   the bot's index, so runs can be repeated.
+//! * [`folder`] says what a bubble folder is, and reads one into the manifest and blobs a host
+//!   serves, or into a list of what is wrong with it.
 //!
 //! # What one bot does
 //!
@@ -37,6 +41,22 @@
 //!   near a bubble it is not visiting. The bot only counts how that goes, and shows which bubbles
 //!   it visits, asks for or waits to ask for ([`BotHandle::visits`]) and who visits its own
 //!   ([`BotHandle::visitors`]).
+//! * **Content.** What is in bubbles is the business of `mv-content`, a second state machine that
+//!   the bot runs beside the client: it is told of the client's events, and what it asks for is
+//!   carried out (a `Scene` goes through the client, the messages of a link's `blob` channel go
+//!   to and from `mv-rtc`, and a peer that breaks the rules of that channel has its link closed
+//!   through the client). The bot tells it how much a link's `blob` channel has queued after it
+//!   writes to the link and when `mv-rtc` says the queue has run low, which is all the pacing
+//!   there is. As a visitor the bot fetches the scene of every bubble it visits and keeps it in
+//!   memory; nothing is drawn. [`BotHandle::scenes`] shows how far each has got.
+//! * **A bubble folder.** A hosting bot given one ([`BotConfig::bubble_dir`]) serves what the
+//!   folder declares: a scene file and the files it names, as the [`folder`] module describes.
+//!   It looks at the folder once a second and reads it again when one of those files has
+//!   changed. Looking and reading wait for the file system, so they run on a thread for blocking
+//!   work and the bot's own task goes on meanwhile; one look runs at a time. A folder that loads
+//!   becomes the bubble's scene and every visitor is pointed at it.
+//!   One that does not leaves the last good scene in force, and what is wrong with it is written
+//!   to standard error and shown by [`BotHandle::folder_errors`].
 //! * **What a handle shows.** The task writes everything a [`BotHandle`] reads at the end of each
 //!   pass of its loop, in one go: the counters, the lists and the log are handed over as one value
 //!   and written under one hold of the lock, and the task has no other way to write them. So they
@@ -46,11 +66,13 @@
 
 mod bot;
 mod clock;
+pub mod folder;
 mod hosting;
 mod links;
 mod movement;
 mod stats;
 mod swarm;
+mod watch;
 
 pub use bot::{Bot, BotConfig, BotHandle, NodeAddr, Vanish, bot_identity, parse_hex32};
 pub use hosting::{HostPlan, bounds_around};

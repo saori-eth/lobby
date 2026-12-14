@@ -1,27 +1,49 @@
 import * as THREE from 'three';
-import { createAvatars } from './avatars';
-import { createBubbles, type BubbleInfo } from './bubbles';
+import { createAvatars, spareAvatar } from './avatars';
+import { createBubbles, spareBubble, type BubbleInfo } from './bubbles';
+import { createContent, spareContent } from './content';
 import { createControls } from './controls';
 import { hud } from './hud';
 import { connect, type Net, type VisitStatus } from './net';
 import { CELL_SIZE, createWorld } from './world';
 
-const world = createWorld();
+hud('node', 'starting');
+hud('gpu', 'starting');
+const world = await createWorld().catch((error: unknown) => {
+  hud('gpu', `failed to start: ${error}`);
+  throw error;
+});
+hud('gpu', world.backend);
 const controls = createControls(world.rig, world.camera, world.renderer.domElement);
 const avatars = createAvatars(world.scene);
 const bubbles = createBubbles(world.scene);
+const content = createContent(world.scene, bubbles);
 
 let net: Net | null = null;
-hud('node', 'starting');
 connect({
   nodeReady() {},
   nodeLost() {},
   peerJoined: (peer, identity) => avatars.join(peer, identity),
   peerPose: (peer, pose, time, interval) => avatars.pose(peer, pose, time, interval),
   peerLeft: (peer) => avatars.leave(peer),
-  bubbleSeen: (host, owner, bounds) => bubbles.seen(host, owner, bounds),
-  bubbleGone: (host) => bubbles.gone(host),
+  // What is drawn of a bubble's content stands in the bubble's box, so it is placed again whenever the
+  // box may have changed.
+  bubbleSeen(host, owner, bounds) {
+    bubbles.seen(host, owner, bounds);
+    content.placed(host);
+  },
+  bubbleGone(host) {
+    bubbles.gone(host);
+    content.placed(host);
+  },
   visitsChanged: (visits) => bubbles.visits(visits),
+  sceneKnown: (host, scene, ready) => content.known(host, scene, ready),
+  sceneProgress: (host, progress) => content.progress(host, progress),
+  entitiesReady: (host, ready) => content.ready(host, ready),
+  sceneComplete: (host) => content.complete(host),
+  sceneRefused: (host, why) => content.refused(host, why),
+  sceneStalled: (host) => content.stalled(host),
+  sceneGone: (host) => content.gone(host),
 }).then(
   (connected) => {
     net = connected;
@@ -29,6 +51,10 @@ connect({
   },
   (error) => hud('node', `failed to start: ${error}`),
 );
+
+// What an avatar, a bubble's box and a scene's boxes are drawn with is built before the first frame and
+// kept, so that nobody's arrival costs a long frame (see `World.keep`). The node is being found meanwhile.
+await world.keep(spareAvatar(), spareBubble(), spareContent());
 
 // The local pose, in the layout crates/client-web describes: where the rig stands, how it moves,
 // and the head (the camera) in the world. A desktop has no tracked hands, so both stay unset.
@@ -79,13 +105,17 @@ function bubblesLine(): string {
 
 // For poking at the running world from the browser's console. `mv.visits` is every bubble this
 // client visits, asks to visit or waits to ask for, with where the visit stands (`VisitStatus` in
-// ./net), read from the state machine as it is asked for.
+// ./net), read from the state machine as it is asked for. `mv.content.list()` is what is known of the
+// content of each visited bubble (`ContentInfo` in ./content), and `mv.blob(hash)` the bytes of a blob
+// that has arrived.
 if (import.meta.env.DEV) {
   const mv = {
     world,
     avatars,
     bubbles,
+    content,
     controls,
+    blob: (hash: string) => net?.blob(hash),
     get visits() {
       if (net) bubbles.visits(net.visits());
       return bubbles.list().flatMap(({ host, owner, visit }) => (visit ? [{ host, owner, status: visit }] : []));
@@ -99,7 +129,7 @@ timer.connect(document);
 let frames = 0;
 let since = 0;
 
-world.renderer.setAnimationLoop((time) => {
+void world.renderer.setAnimationLoop((time) => {
   timer.update(time);
   const delta = Math.min(timer.getDelta(), 0.1);
   controls.update(delta);
@@ -125,6 +155,7 @@ world.renderer.setAnimationLoop((time) => {
       hud('poses/s', (avatars.takePoseCount() / since).toFixed(0));
       bubbles.visits(net.visits());
       hud('bubbles', bubblesLine());
+      hud('content', content.line());
     }
     frames = 0;
     since = 0;

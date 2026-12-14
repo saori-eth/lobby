@@ -67,6 +67,31 @@ Made while building visits on 2026-12-13, to fill in decision 12. Not yet confir
 31. **A visit is soft state like a claim:** it lasts until the visitor leaves or its session ends, the host gives up or loses its claim, or the visitor is out of view of the bubble. It carries over when the host moves or resizes its bubble, as long as the visitor is still in view of it.
 32. **A client believes a bubble only from the node that arbitrates its cell** (decision 24). What any other node lists there is not shown and not visited, so one bad node cannot redraw the world's bubbles or catch the visits meant for them. A client that was given no node list takes what it is told.
 
+## Content inside a bubble
+
+Decisions 33 to 35 were agreed on 2026-12-13. Decisions 36 to 40 are proposed and not yet confirmed.
+
+33. **Content is code only.** A blueprint is a JavaScript module that writes vertices through the mesh writer, as an avatar is (decision 21). There are no model files and no textures in v1, so there is one way for an agent to make a thing.
+34. **WebGPU is the graphics contract,** and WGSL the shader language content is written against. Where a browser has no WebGPU (inside a WebXR session on most headsets today) the page falls back to WebGL 2 and content's own shaders do not run there; that is accepted until the browsers catch up.
+35. **Decision 18 comes in three steps:** geometry drawn with one shared material and clipped to the bubble's box; then a blueprint's own shader source; then raw draw calls. Geometry can be checked before it is drawn (finite, inside the entity's box, under a vertex cap); a shader cannot, so it waits for a stencil mask of the box, compilation off the frame, and a way to find the bubble that blew the frame budget.
+36. **Two layers.** What the host's bubble folder declares changes only on a reload and is sent as a description named by its hash. What the host's scripts change while running (state, moves, events, things spawned) is a second layer of small deltas, built with scripts.
+37. **Every piece of content is a blob named by the BLAKE3 hash of its bytes,** at most 16 MiB, verified in 16 KiB chunks as it arrives. The name alone is enough to fetch it safely from anybody, which is what will let visitors serve each other.
+38. **A bubble's declared content is one manifest,** itself a blob of at most 128 KiB: the blobs it needs, its blueprints, and its entities, each with an id that survives a reload, a place measured from the box's corner, a declared size and a few bytes of parameters. An entity's size is an upright box standing on its place, and what the entity draws stays inside it. A manifest holds at most 2048 blobs, 256 blueprints and 2048 entities, which is what fits. A reload makes a new manifest; what did not change keeps its hash and is not fetched again.
+39. **The host points each visitor at its manifest** with one small message when the visit and the link both stand, and again on every reload. A visitor refuses a manifest over the protocol's limits or over its own budget before it fetches anything else.
+40. **Bulk bytes travel on a channel of their own and the receiver asks for them,** at most four requests at a time, so a pose or a control message never waits behind a whole transfer and neither side's memory depends on the other's good will. The channels of a link share one connection, so a pose can still wait behind the one bulk message already handed to it: about a quarter of a second on a 1 Mbit/s path, a few tens of milliseconds at 5 Mbit/s. A host serves its visitors only, and shares one upload rate among them, which is the only thing that bounds what all its links send together.
+
+## Running a blueprint's code
+
+Decision 42 was agreed on 2026-12-14. The others were proposed that day and are not yet confirmed. They are step one of decision 35.
+
+41. **A blueprint is one JavaScript module that exports `build(mesh, entity)`.** It runs once, to its end, for each distinct input, writes its vertices through the mesh writer and is then dropped. It is handed its params, the size of its box, its assets and a seeded random, and nothing else: not its place, turn or scale, no network, storage, clock, timers or imports. The same module therefore gives the same mesh on every machine, and entities with the same input share one build.
+42. **A visitor runs blueprint code in the browser's own engine, inside a sandboxed frame.** The frame is hidden, has no origin and no network, and holds a worker that runs the module; the page hands the module's text in, takes arrays out and removes the frame. It cannot reach the identity key or the page. It runs at full speed and is the same place the later per-frame render code will run. Its memory cannot be capped, so the worst a module can do is crash the tab (decision 18): the page notes which host it is building for and skips that host after a crash. The host checks a folder with a small engine of its own (QuickJS, linked natively), which is the stricter of the two. QuickJS compiled to WASM at the visitor was the other candidate: capped memory and one engine on both sides, at a tenth of the speed or less; it was not taken because the browser's engine is needed for the later steps anyway.
+43. **The client believes nothing the module's side says.** A separate check of the finished arrays, one rule in Rust for host and visitor, passes a mesh only if every vertex is finite and inside the entity's box once turned, scaled and placed, and the counts are under the caps. An entity whose build fails or is refused stays a placeholder box.
+44. **A vertex is 20 bytes:** position, normal with the kind of surface, colour with a baked shade. The layout is fixed now because a blueprint's own shader will read it in the next step.
+45. **A bubble's meshes are merged and drawn with one shared material,** and pixels outside the bubble's box are discarded.
+46. **Limits, all provisional until a headset has been measured:** 65,535 vertices a mesh and 131,072 a bubble; 4,096 engine steps and 64 MiB a build at the host; 2 s a build and 8 s a bubble at a visitor, which is far more than the host's budget takes in a browser, so that what passes at the host passes at a visitor; 256 KiB of source a module.
+47. **The host checks before it serves.** `mv-bot validate <folder>` builds a folder as a visitor would, with no browser, and says what is wrong by file, line and entity. A hosting client runs the same check on every load and keeps the last good scene when it fails. The contract an agent writes against is the doc comments of one declarations file, which `validate --api` prints.
+
 ## Working assumptions (proposed, not yet confirmed)
 
 - A shared core in Rust, native for the node and host, compiled to WASM for the browser.
@@ -98,7 +123,7 @@ Found by the simulator and the end-to-end tests. One node behaves correctly; the
 3. **When the node that arbitrates a cell is down, the bubbles in that cell are down**, although their hosts are online. The hosts wait and claim again when it is back. Should the next node in the hash order take the cell over meanwhile?
 4. **A peer sees a cell's bubbles only if it is connected to the node that arbitrates that cell.** Fine while every client connects to every node of a short list.
 5. **Nothing limits how often a peer claims.** Each change of a bubble is sent to everybody in view at the next flush. A host that moves its bubble away and back also makes every client near it leave and ask again, once in five seconds at most (decision 29).
-6. **No content is served yet.** A visitor is admitted and linked to the host (decisions 28 to 31), and nothing is sent on that link but poses.
+6. **Content is fetched and not yet run.** A visitor is admitted and linked to the host (decisions 28 to 31), fetches the host's manifest and blobs (decisions 37 to 40) and draws a placeholder box for each entity. No blueprint's code runs yet.
 7. **Nothing limits how many bubbles a peer is told of.** A cell holds up to 144 of the smallest, so a view of 25 cells holds up to 3600, each 88 bytes on entry and an entry in the node's memory per viewer. Candidate: tell a peer of the nearest few hundred only.
 
 ## Open questions on visiting (2026-12-13)
@@ -111,6 +136,29 @@ Found by the simulator and the end-to-end tests. One node behaves correctly; the
 6. **A host cannot turn a visitor out, and the node cannot tell whether a visitor ever linked.** Any peer within view of a bubble (up to about 190 m) can take a place and keep it for as long as its session lasts, so a handful of idle sessions can fill a bubble for good. Candidate fix: a message by which the host dismisses one visitor through the node, which then refuses that peer for a while; the host's client would use it for a visitor whose link never joins. It keeps decision 28: the host still opens no link just to refuse.
 7. **The cap counts devices, not people.** One identity with many devices takes many places.
 8. **A full bubble among the four nearest keeps its place.** The client asks it again every five seconds and never asks a free bubble a little farther off. It only shows with more than four bubbles within 8 m. Candidate: rank a bubble that has refused behind those in reach that have not.
+
+## Open questions on content (2026-12-14)
+
+1. **Nothing limits the size of a host's folder** beyond the manifest's own limits, which allow 2048 blobs of 16 MiB. A visitor refuses a scene over its own budget (32 MiB in the page), so a host over it is simply not seen.
+2. **A pose waits behind one bulk message** (decision 40), and the first transfer on a link stalls once while the connection finds its speed. A smaller bulk message would shorten the wait and cost more of them.
+3. **A host is not limited in how often it points at a new manifest,** and a visitor follows every one.
+4. **A host that broke the protocol is not remembered.** The link is closed and the next visit starts clean.
+5. **The chunks of an unfinished blob are dropped when the link closes,** so a visitor who steps out and back fetches that blob from its start. Finished blobs are kept.
+6. **A folder edited file by file is served in between,** once for each state the watcher sees. The watcher goes by a file's length and time of change, once a second, so an edit that keeps both is missed. A file is checked for being a plain file and then opened, and something that swaps it for a link in between is not caught; only the host's own machine can do that.
+7. **Neither the manifest nor `scene.json` carries a version,** and the protocol's version number did not change when the bulk channel was added. Fine while nothing is deployed; the next change to either needs one.
+8. **Late answers to a cancelled request are not bounded** by anything but the four requests a link may have open.
+9. **Not seen working yet:** a real phone, headset, Safari or Firefox; the tests of the browser's client compiled to WASM; content among thousands of clients.
+
+## Open questions on blueprint code (2026-12-14)
+
+1. **Text.** With no textures a sign carries its own font, about 36 vertices a letter. A `text` call in the writer would fix that; no reference has one.
+2. **Overdraw.** Vertex caps do not stop thousands of bubble-sized layers. Candidates: a cap on summed triangle area, and hiding the heaviest bubble when frames are slow.
+3. **A visitor's failure never reaches the author.** The host sees only its own check. A device slower than the backstop clock can show boxes for what the host passed.
+4. **The host runs its engine natively,** so a fault in the interpreter is a fault in the host's process when it loads a folder somebody else wrote.
+5. **The host and a visitor run different engines.** The host's is the narrower one, so what it passes should run at a visitor, but nothing proves it for every module. A visitor's budget is a clock, so a slow device can show boxes for what a fast one draws.
+6. **The sandboxed frame has not been run on a headset or a phone,** nor during a VR session. It held in desktop Chromium, Firefox and WebKit.
+7. **A hostile bubble can crash the tab of whoever walks past,** once for each host identity, since visiting is automatic.
+8. **Avatars are still written with their own writer.** The base humanoid comes out the same on the content writer (tried in a prototype), so the two can become one.
 
 ## Open questions on avatars (2026-12-13)
 

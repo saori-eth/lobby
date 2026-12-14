@@ -131,6 +131,16 @@ fn pick(a: &BotStats, b: &BotStats, choose: fn(u64, u64) -> u64) -> BotStats {
         visitors_now: choose(a.visitors_now, b.visitors_now),
         visits_started: choose(a.visits_started, b.visits_started),
         visits_refused: choose(a.visits_refused, b.visits_refused),
+        blob_bytes_sent: choose(a.blob_bytes_sent, b.blob_bytes_sent),
+        blob_bytes_received: choose(a.blob_bytes_received, b.blob_bytes_received),
+        blob_sends_refused: choose(a.blob_sends_refused, b.blob_sends_refused),
+        scene_loads: choose(a.scene_loads, b.scene_loads),
+        scene_load_failures: choose(a.scene_load_failures, b.scene_load_failures),
+        scenes_sent: choose(a.scenes_sent, b.scenes_sent),
+        serving_now: choose(a.serving_now, b.serving_now),
+        scenes_known: choose(a.scenes_known, b.scenes_known),
+        scenes_complete: choose(a.scenes_complete, b.scenes_complete),
+        scenes_refused: choose(a.scenes_refused, b.scenes_refused),
     }
 }
 

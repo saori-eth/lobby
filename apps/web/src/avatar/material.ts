@@ -1,68 +1,44 @@
-// The one shader that paints every avatar surface, from what the mesh writer stored per vertex:
+// The one material that paints every avatar surface, from what the mesh writer stored per vertex:
 // a colour, a kind of surface and a baked shade. It needs no textures and no lights in the scene.
 //
 // Three kinds of surface (writer.ts): matte, lit by a fixed key light from above and in front, a
 // little from the sky, and a rim in the world's cyan; glow, unlit; and spirit, a shadow with a lit
 // edge, which is what the base humanoid is made of.
+//
+// It is a node material written in TSL, so the one description runs under WebGPU and under the WebGL 2
+// the renderer falls back to (world.ts). The renderer moves the vertices with their bones itself for a
+// skinned mesh, and hands this the surface's normal in the world, turned to face the eye on the back of a sheet.
 
-import * as THREE from 'three';
+import { Fn, attribute, cameraPosition, dot, max, normalWorld, oneMinus, positionWorld, pow, select, vec3, vec4 } from 'three/tsl';
+import * as THREE from 'three/webgpu';
+import { display } from '../world';
+import { GLOW, MATTE, SPIRIT } from './writer';
 
-export const avatarMaterial = new THREE.ShaderMaterial({
-  // Ribbons and patches are single sheets, seen from both sides.
-  side: THREE.DoubleSide,
-  fog: true,
-  uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog]),
-  vertexShader: /* glsl */ `
-    #include <common>
-    #include <skinning_pars_vertex>
-    #include <fog_pars_vertex>
-    attribute vec3 dye;
-    attribute vec2 surface;
-    varying vec3 vDye;
-    varying vec2 vSurface;
-    varying vec3 vNormal;
-    varying vec3 vView;
-    void main() {
-      #include <skinbase_vertex>
-      #include <beginnormal_vertex>
-      #include <skinnormal_vertex>
-      #include <defaultnormal_vertex>
-      #include <begin_vertex>
-      #include <skinning_vertex>
-      #include <project_vertex>
-      #include <fog_vertex>
-      vDye = dye;
-      vSurface = surface;
-      vNormal = inverseTransformDirection(transformedNormal, viewMatrix);
-      vView = cameraPosition - (modelMatrix * vec4(transformed, 1.0)).xyz;
-    }
-  `,
-  fragmentShader: /* glsl */ `
-    #include <common>
-    #include <fog_pars_fragment>
-    varying vec3 vDye;
-    varying vec2 vSurface;
-    varying vec3 vNormal;
-    varying vec3 vView;
-    void main() {
-      vec3 normal = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
-      vec3 view = normalize(vView);
-      float key = max(dot(normal, normalize(vec3(0.35, 0.8, -0.45))), 0.0);
-      float sky = normal.y * 0.5 + 0.5;
-      float rim = pow(1.0 - max(dot(normal, view), 0.0), 3.0);
-      vec3 color = vDye * vSurface.y * (0.34 + 0.26 * sky + 0.5 * key);
-      color += vec3(0.0, 0.5, 0.7) * rim * 0.22;
-      if (vSurface.x > 1.5) {
-        // A spirit: nearly black where it faces you, lit in its own colour where it turns away.
-        float edge = pow(1.0 - max(dot(normal, view), 0.0), 3.2);
-        color = vDye * 0.012 + vec3(0.002, 0.004, 0.007) + vDye * edge * vSurface.y * 1.3;
-      } else if (vSurface.x > 0.5) {
-        color = vDye * 1.25;
-      }
-      gl_FragColor = vec4(color, 1.0);
-      #include <tonemapping_fragment>
-      #include <colorspace_fragment>
-      #include <fog_fragment>
-    }
-  `,
-});
+/** Where the key light comes from: above, a little to the right and in front. */
+const KEY_LIGHT = new THREE.Vector3(0.35, 0.8, -0.45).normalize();
+
+export const avatarMaterial = new THREE.NodeMaterial();
+// Ribbons and patches are single sheets, seen from both sides.
+avatarMaterial.side = THREE.DoubleSide;
+// The scene's fog is laid over what this gives (`fog` is on for a node material).
+avatarMaterial.fragmentNode = Fn(() => {
+  const dye = attribute('dye', 'vec3');
+  const surface = attribute('surface', 'vec2');
+  const kind = surface.x;
+  const shade = surface.y;
+  const view = cameraPosition.sub(positionWorld).normalize();
+  // 0 where the surface faces the eye, 1 where it turns away from it.
+  const away = oneMinus(max(dot(normalWorld, view), 0));
+
+  const key = max(dot(normalWorld, vec3(KEY_LIGHT)), 0);
+  const sky = normalWorld.y.mul(0.5).add(0.5);
+  const lit = sky.mul(0.26).add(key.mul(0.5)).add(0.34);
+  const matte = dye.mul(shade).mul(lit).add(vec3(0, 0.5, 0.7).mul(pow(away, 3)).mul(0.22));
+  const glow = dye.mul(1.25);
+  // A spirit: nearly black where it faces you, lit in its own colour where it turns away.
+  const spirit = dye.mul(0.012).add(vec3(0.002, 0.004, 0.007)).add(dye.mul(pow(away, 3.2)).mul(shade).mul(1.3));
+
+  // A vertex's kind is a whole number, and what lies between two vertices is one kind or the other.
+  const color = select(kind.greaterThan((GLOW + SPIRIT) / 2), spirit, select(kind.greaterThan((MATTE + GLOW) / 2), glow, matte));
+  return vec4(display(color), 1);
+})();

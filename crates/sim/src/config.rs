@@ -1,9 +1,10 @@
 //! How a simulated world is set up.
 
 use mv_client_core::ClientConfig;
+use mv_content::ContentConfig;
 use mv_node_core::NodeConfig;
 use mv_proto::mv_identity::Bytes32;
-use mv_proto::{BubbleBounds, NodeId, Vec3};
+use mv_proto::{BlobRef, BubbleBounds, NodeId, Vec3};
 
 /// A simulated client, named by the order it was added in.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -30,6 +31,11 @@ pub struct SimConfig {
     pub node: NodeConfig,
     /// How every client is set up.
     pub client: ClientConfig,
+    /// How every client's content machine is set up (`mv-content`). Its
+    /// `upload_bytes_per_s` is what a host means to send; what its path carries is
+    /// [`ClientSpec::uplink_bytes_per_s`]. A host whose upload rate is above its uplink fills the
+    /// uplink's queue, and its poses wait behind it.
+    pub content: ContentConfig,
     /// The links between clients and nodes.
     pub node_link: NodeLinkConfig,
     /// The links between peers.
@@ -59,6 +65,7 @@ impl Default for SimConfig {
             unix_start_ms: 1_800_000_000_000,
             node: NodeConfig::new(NodeId(Bytes32([0; 32]))),
             client: ClientConfig::default(),
+            content: ContentConfig::default(),
             node_link: NodeLinkConfig::default(),
             peer_link: PeerLinkConfig::default(),
             step_ms: 100,
@@ -129,6 +136,20 @@ pub struct PeerLinkConfig {
     /// channels is several hundred bytes; this makes the byte counts at the node honest.
     /// Default 700. At least 17 is used.
     pub signal_payload_len: usize,
+    /// How many bytes of `blob` messages one end of a link may have on the path at once: handed
+    /// to the sender's uplink and not yet acknowledged by the peer. The rest waits at the sender.
+    /// A message is handed over whole, and one always is when nothing is on the path. Default
+    /// 32 KiB and 64 bytes, the share `mv-rtc` gives the channel: two chunks of a blob, or one
+    /// message of the largest size.
+    pub blob_window_bytes: usize,
+    /// How many bytes of `blob` messages may be queued on one end of a link, counting those on
+    /// the path. A message that would pass it is refused and lost, and counted in
+    /// [`crate::Anomalies::blob_sends_refused`]. Default 256 KiB, as in `mv-rtc`.
+    pub blob_queue_cap: usize,
+    /// The low mark of that queue: when it comes down to this many bytes from above, the
+    /// transport says so and the driver tells the content machine. Default 64 KiB, as in
+    /// `mv-rtc`.
+    pub blob_low_mark: usize,
 }
 
 impl Default for PeerLinkConfig {
@@ -141,6 +162,9 @@ impl Default for PeerLinkConfig {
             dead_after_ms: 25_000,
             offer_on_open_link: OfferOnOpenLink::Close,
             signal_payload_len: 700,
+            blob_window_bytes: 32 * 1024 + 64,
+            blob_queue_cap: 256 * 1024,
+            blob_low_mark: 64 * 1024,
         }
     }
 }
@@ -236,6 +260,70 @@ pub enum Movement {
     },
 }
 
+/// What a hosting client serves in its bubble: a scene the simulator generates.
+///
+/// Each blob's bytes are worked out from the run's seed, the client, the blob's place and how
+/// often that blob has been changed by [`Action::Reload`], so two runs serve the same bytes. The
+/// manifest lists the blobs in this order, with one blueprint and one entity for each of the
+/// first 256. Two blobs that come out equal are listed once, as two equal files in a bubble
+/// folder would be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneSpec {
+    /// The length of each blob in bytes, in the manifest's order. Each is 1 to
+    /// `mv_proto::MAX_BLOB_LEN`, and there are 1 to `mv_proto::MAX_MANIFEST_BLOBS` of them.
+    pub blob_lens: Vec<u32>,
+}
+
+impl SceneSpec {
+    /// A scene of `blobs` blobs that add up to `bytes` bytes: all of one length, but the first,
+    /// which takes what is left over.
+    pub fn of(blobs: u16, bytes: u32) -> Self {
+        assert!(blobs > 0 && bytes >= u32::from(blobs), "a scene has a blob, and every blob has a byte");
+        let each = bytes / u32::from(blobs);
+        let mut blob_lens = vec![each; usize::from(blobs)];
+        blob_lens[0] += bytes % u32::from(blobs);
+        Self { blob_lens }
+    }
+
+    /// A scene of blobs of these lengths.
+    pub fn with_blobs(blob_lens: &[u32]) -> Self {
+        Self { blob_lens: blob_lens.to_vec() }
+    }
+
+    /// What the blobs add up to, in bytes.
+    pub fn bytes(&self) -> u64 {
+        self.blob_lens.iter().map(|len| u64::from(*len)).sum()
+    }
+}
+
+/// Which of the blobs a host serves it serves rotten. See [`ClientSpec::serves_rotten`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rotten {
+    /// Every blob, the manifest among them. The first thing a visitor is sent that differs from
+    /// what it asked for is the manifest's only `Chunk`, or its `Hashes` if the manifest is
+    /// longer than one chunk.
+    EveryBlob,
+    /// Every blob of more than one chunk. While the manifest is no longer than one chunk, as
+    /// that of a generated scene of a few dozen blobs is, a visitor comes to know the scene, and
+    /// the first thing it is sent that differs from what it asked for is a `Hashes`.
+    LongBlobs,
+}
+
+impl Rotten {
+    /// Whether `blob` is one of those served rotten.
+    pub(crate) fn applies_to(self, blob: &BlobRef) -> bool {
+        match self {
+            Self::EveryBlob => true,
+            Self::LongBlobs => blob.chunk_count() > 1,
+        }
+    }
+}
+
+/// What [`ClientSpec::uplink_bytes_per_s`] is unless a scenario sets it: 2 MiB a second, twice
+/// the upload rate a content machine has by default, so that a host left as it is never fills
+/// its own uplink.
+pub const DEFAULT_UPLINK_BYTES_PER_S: u32 = 2 * 1024 * 1024;
+
 /// One client to add to the world.
 #[derive(Clone, Debug)]
 pub struct ClientSpec {
@@ -260,6 +348,42 @@ pub struct ClientSpec {
     /// this client's visits from its events alone never hears `VisitStarted`, as an application
     /// that lost the event would not. The client itself is sound. Default false.
     pub loses_visit_started: bool,
+    /// What it serves in a bubble it hosts. `None`: its bubble is empty, and it tells its
+    /// visitors so. Default `None`.
+    pub scene: Option<SceneSpec>,
+    /// How many bytes a second its path to its peers carries, for all of them together. `blob`
+    /// messages take their turn on it one after the other, each for as long as its length takes
+    /// at this rate. Poses and `ctl` messages are small and take no time on it, but each waits
+    /// until the `blob` bytes handed over before it have gone. A value of 0 is treated as 1.
+    /// Default [`DEFAULT_UPLINK_BYTES_PER_S`].
+    pub uplink_bytes_per_s: u32,
+    /// A fault to plant, to show that the checks catch it: every `Scene` a peer sends this
+    /// client is lost on the way to its content machine, as a driver that dropped the event
+    /// would lose it. It never learns what is in a bubble. Default false.
+    pub never_hears_scenes: bool,
+    /// A fault to plant, to show that the checks catch it: of the `Scene`s a peer sends this
+    /// client on one link, only the first reaches its content machine. It never learns of a
+    /// reload. Default false.
+    pub hears_first_scene_only: bool,
+    /// A fault to plant, to show that the checks catch it: its content machine is never told
+    /// that a visit is over, so it goes on asking a host it no longer visits. Default false.
+    pub fetches_after_visits: bool,
+    /// A fault to plant, to show that the checks catch it: its content machine is never told
+    /// that a visitor left, so it goes on serving a peer that is no longer one. Default false.
+    pub serves_after_visits: bool,
+    /// A fault to plant, to show that the checks catch it: the simulator reads every blob this
+    /// client holds with one bit turned over, as it would read it from a store that had rotted.
+    /// The client itself is sound. Default false.
+    pub blobs_rot: bool,
+    /// A fault to plant, to show that a sound visitor catches it: this client serves other
+    /// bytes than it named, as a host would whose store had rotted since it worked out the
+    /// names, or one that meant harm. The lowest bit of the last byte of the first chunk of
+    /// each of these blobs is turned over on the way from its content machine to the `blob`
+    /// channel. The `Chunk` that carries that byte is changed, and so is the blob's `Hashes`,
+    /// to the values of the changed bytes: the two agree with each other, as they would from
+    /// such a host, and neither agrees with the blob's name. Its content machine is sound.
+    /// Default `None`.
+    pub serves_rotten: Option<Rotten>,
 }
 
 impl ClientSpec {
@@ -275,6 +399,14 @@ impl ClientSpec {
             max_visitors: 16,
             never_visits: false,
             loses_visit_started: false,
+            scene: None,
+            uplink_bytes_per_s: DEFAULT_UPLINK_BYTES_PER_S,
+            never_hears_scenes: false,
+            hears_first_scene_only: false,
+            fetches_after_visits: false,
+            serves_after_visits: false,
+            blobs_rot: false,
+            serves_rotten: None,
         }
     }
 
@@ -326,6 +458,60 @@ impl ClientSpec {
         self.loses_visit_started = true;
         self
     }
+
+    /// Makes it serve this scene in a bubble it hosts.
+    pub fn serving(mut self, scene: SceneSpec) -> Self {
+        self.scene = Some(scene);
+        self
+    }
+
+    /// Sets how many bytes a second its path to its peers carries.
+    pub fn uplink(mut self, bytes_per_s: u32) -> Self {
+        self.uplink_bytes_per_s = bytes_per_s;
+        self
+    }
+
+    /// Plants a fault: no `Scene` reaches its content machine (see
+    /// [`ClientSpec::never_hears_scenes`]).
+    pub fn never_hearing_scenes(mut self) -> Self {
+        self.never_hears_scenes = true;
+        self
+    }
+
+    /// Plants a fault: only the first `Scene` on each link reaches its content machine (see
+    /// [`ClientSpec::hears_first_scene_only`]).
+    pub fn hearing_first_scene_only(mut self) -> Self {
+        self.hears_first_scene_only = true;
+        self
+    }
+
+    /// Plants a fault: its content machine is never told a visit is over (see
+    /// [`ClientSpec::fetches_after_visits`]).
+    pub fn fetching_after_visits(mut self) -> Self {
+        self.fetches_after_visits = true;
+        self
+    }
+
+    /// Plants a fault: its content machine is never told a visitor left (see
+    /// [`ClientSpec::serves_after_visits`]).
+    pub fn serving_after_visits(mut self) -> Self {
+        self.serves_after_visits = true;
+        self
+    }
+
+    /// Plants a fault: the blobs it holds are read with one bit turned over (see
+    /// [`ClientSpec::blobs_rot`]).
+    pub fn with_rotting_blobs(mut self) -> Self {
+        self.blobs_rot = true;
+        self
+    }
+
+    /// Plants a fault: it serves these blobs with one bit turned over (see
+    /// [`ClientSpec::serves_rotten`]).
+    pub fn serving_rotten(mut self, which: Rotten) -> Self {
+        self.serves_rotten = Some(which);
+        self
+    }
 }
 
 /// Something to do to the world at a set time. See [`crate::Sim::schedule`].
@@ -354,4 +540,9 @@ pub enum Action {
     KillNode(NodeHandle),
     /// A fresh node starts in a dead node's place, with the same name and nothing remembered.
     StartNode(NodeHandle),
+    /// A host reloads its bubble: one blob of its scene has changed, the next in turn at each
+    /// reload, and the rest are as they were. So the manifest is a new one, and its visitors
+    /// need one blob they do not hold. A client that serves no scene does nothing. An offline
+    /// client serves the changed scene when it next comes online.
+    Reload(ClientId),
 }

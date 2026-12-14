@@ -63,7 +63,7 @@ export class Avatar {
   /** Add this to the scene. */
   readonly object: THREE.Group;
   private readonly rig: Rig;
-  private readonly geometry: THREE.BufferGeometry;
+  private readonly mesh: THREE.SkinnedMesh;
   private readonly seed: number;
   private readonly last = new THREE.Vector3();
   private readonly velocity = new THREE.Vector3();
@@ -78,10 +78,9 @@ export class Avatar {
     const { geometry, measure } = buildBase(tint);
     this.rig = createRig(measure);
     this.object = this.rig.root;
-    this.geometry = geometry;
     this.seed = seed;
 
-    const mesh = new THREE.SkinnedMesh(geometry, avatarMaterial);
+    const mesh = (this.mesh = new THREE.SkinnedMesh(geometry, avatarMaterial));
     this.object.add(mesh);
     mesh.bind(this.rig.skeleton);
     // The mesh moves with its bones, so its bounds are those of anything the body can reach.
@@ -196,7 +195,10 @@ export class Avatar {
   }
 
   dispose(): void {
-    this.geometry.dispose();
+    // Every avatar shares one material, so the renderer keeps what it made for this mesh (its bones'
+    // buffer among it) until the mesh itself is given up.
+    this.mesh.dispose();
+    this.mesh.geometry.dispose();
     this.rig.skeleton.dispose();
   }
 }

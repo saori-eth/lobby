@@ -6,8 +6,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use mv_client_core::{NodeLostReason, NodeSlot, VisitView};
+use mv_content::{SceneRefusal, SceneView};
 use mv_proto::mv_identity::IdentityId;
-use mv_proto::{Bubble, BubbleBounds, ClaimRefusal, PeerKey, Pose, VisitRefusal};
+use mv_proto::{BlobRef, Bubble, BubbleBounds, ClaimRefusal, PeerKey, Pose, VisitRefusal};
 
 /// One bot's counters. Each is a total since the bot started unless it says "now".
 ///
@@ -30,7 +31,8 @@ pub struct BotStats {
     pub left_node_lost: u64,
     /// Peers that left because their link closed (the peer closed it, or it died).
     pub left_link_closed: u64,
-    /// Peers that left because they sent something that could not be decoded.
+    /// Peers that left because the bot closed their link for an error on it: they sent something that
+    /// could not be decoded or broke the rules of the `blob` channel, or a message to them was lost.
     pub left_link_error: u64,
     /// Peers that left because this bot left.
     pub left_on_leave: u64,
@@ -74,7 +76,9 @@ pub struct BotStats {
     /// Times a node said another connection of this same device took the session over. The bot
     /// does not reconnect to that node.
     pub replaced: u64,
-    /// Frames from nodes and messages from peers that could not be decoded.
+    /// Frames from nodes, and messages from peers on the `ctl` and `pose` channels, that could not be
+    /// decoded. What a peer sends on the `blob` channel is decoded by the content machine, which
+    /// closes the link without saying which rule was broken.
     pub undecodable: u64,
     /// 1 while the bot's bubble is live, else 0.
     pub hosting_now: u64,
@@ -96,11 +100,39 @@ pub struct BotStats {
     /// Visits a node refused. A visit the bot asks for again and is refused again for the same
     /// reason is counted once.
     pub visits_refused: u64,
+    /// Bytes sent to peers on the `blob` channel: what a host serves of its bubble's content, and the
+    /// requests of a visitor.
+    pub blob_bytes_sent: u64,
+    /// Bytes received from peers on the `blob` channel: what a visitor fetches of a bubble's content, and
+    /// the requests a host is sent.
+    pub blob_bytes_received: u64,
+    /// Messages for the `blob` channel that the transport did not take although the peer was joined.
+    /// The bot keeps to the transport's marks, so this stays 0. A message that is lost leaves the
+    /// channel's requests and answers out of step, so the link is closed for each.
+    pub blob_sends_refused: u64,
+    /// Times the bot's bubble folder was read into a scene other than the one in force. That scene is in
+    /// force from then on.
+    pub scene_loads: u64,
+    /// Times the bot's bubble folder was read and could not be used. The scene in force stays.
+    pub scene_load_failures: u64,
+    /// `Scene` messages that name a manifest, sent to visitors of the bot's bubble: one to each visitor
+    /// when it is both a visitor and joined, and one to each of them for every new scene.
+    pub scenes_sent: u64,
+    /// Visitors the bot serves its scene to now: those that are joined, while a scene is in force.
+    pub serving_now: u64,
+    /// Times the manifest of a bubble the bot visits arrived and was valid. A host that changes its
+    /// scene is counted again.
+    pub scenes_known: u64,
+    /// Times the bot came to hold every blob of the scene of a bubble it visits.
+    pub scenes_complete: u64,
+    /// Scenes of bubbles the bot visits that it refused: the manifest was not valid, or more than the bot
+    /// holds for one bubble.
+    pub scenes_refused: u64,
 }
 
 impl BotStats {
     /// Every counter with its name, in the order of the fields.
-    pub fn fields(&self) -> [(&'static str, u64); 38] {
+    pub fn fields(&self) -> [(&'static str, u64); 48] {
         [
             ("nodes ready now", self.nodes_ready_now),
             ("introduced now", self.introduced_now),
@@ -140,6 +172,16 @@ impl BotStats {
             ("visitors now", self.visitors_now),
             ("visits started", self.visits_started),
             ("visits refused", self.visits_refused),
+            ("blob bytes sent", self.blob_bytes_sent),
+            ("blob bytes received", self.blob_bytes_received),
+            ("blob sends refused", self.blob_sends_refused),
+            ("scene loads", self.scene_loads),
+            ("scene load failures", self.scene_load_failures),
+            ("scenes sent", self.scenes_sent),
+            ("serving now", self.serving_now),
+            ("scenes known", self.scenes_known),
+            ("scenes complete", self.scenes_complete),
+            ("scenes refused", self.scenes_refused),
         ]
     }
 
@@ -183,16 +225,29 @@ impl BotStats {
         self.visitors_now += other.visitors_now;
         self.visits_started += other.visits_started;
         self.visits_refused += other.visits_refused;
+        self.blob_bytes_sent += other.blob_bytes_sent;
+        self.blob_bytes_received += other.blob_bytes_received;
+        self.blob_sends_refused += other.blob_sends_refused;
+        self.scene_loads += other.scene_loads;
+        self.scene_load_failures += other.scene_load_failures;
+        self.scenes_sent += other.scenes_sent;
+        self.serving_now += other.serving_now;
+        self.scenes_known += other.scenes_known;
+        self.scenes_complete += other.scenes_complete;
+        self.scenes_refused += other.scenes_refused;
     }
 
     /// All bytes sent, to nodes and peers.
     pub fn bytes_sent(&self) -> u64 {
-        self.node_bytes_sent + self.reliable_bytes_sent + self.datagram_bytes_sent
+        self.node_bytes_sent + self.reliable_bytes_sent + self.datagram_bytes_sent + self.blob_bytes_sent
     }
 
     /// All bytes received, from nodes and peers.
     pub fn bytes_received(&self) -> u64 {
-        self.node_bytes_received + self.reliable_bytes_received + self.datagram_bytes_received
+        self.node_bytes_received
+            + self.reliable_bytes_received
+            + self.datagram_bytes_received
+            + self.blob_bytes_received
     }
 }
 
@@ -205,7 +260,8 @@ pub enum LeftCause {
     NodeLost,
     /// The link closed: the peer closed it, or the transport found it dead.
     LinkClosed,
-    /// The peer sent something that could not be decoded.
+    /// The bot closed the link for an error on it: the peer sent something that could not be decoded
+    /// or broke the rules of the `blob` channel, or a message to it was lost.
     LinkError,
     /// This bot left.
     Leave,
@@ -286,6 +342,47 @@ pub enum BotEvent {
         /// The peer that was a visitor.
         peer: PeerKey,
     },
+    /// The bot's bubble folder was read into a new scene, which is in force from now on: every
+    /// visitor is pointed at it.
+    SceneLoaded {
+        /// The scene's manifest.
+        manifest: BlobRef,
+    },
+    /// The bot's bubble folder was read and could not be used. The scene in force stays, and
+    /// [`BotHandle::folder_errors`](crate::BotHandle::folder_errors) says what is wrong.
+    SceneLoadFailed,
+    /// The manifest of a bubble the bot visits arrived and is valid: the bot knows what is in the
+    /// bubble, and fetches what it does not hold of it.
+    SceneKnown {
+        /// The bubble's host.
+        host: PeerKey,
+        /// The scene's manifest.
+        manifest: BlobRef,
+    },
+    /// The bot holds every blob of the scene of a bubble it visits.
+    SceneComplete {
+        /// The bubble's host.
+        host: PeerKey,
+    },
+    /// The bot refuses the scene of a bubble it visits, whole.
+    SceneRefused {
+        /// The bubble's host.
+        host: PeerKey,
+        /// Why.
+        reason: SceneRefusal,
+    },
+    /// Fetching the scene of a bubble the bot visits has got nowhere for a while. It goes on by
+    /// itself when the host answers again.
+    SceneStalled {
+        /// The bubble's host.
+        host: PeerKey,
+    },
+    /// There is no scene of a bubble any more that the bot knew or refused: the visit is over, the
+    /// link to the host is closed, or the host says its bubble is empty.
+    SceneGone {
+        /// The bubble's host.
+        host: PeerKey,
+    },
 }
 
 /// One entry of a bot's log.
@@ -358,6 +455,9 @@ pub(crate) struct Shown {
     pub(crate) bubbles: Vec<Bubble>,
     pub(crate) visits: Vec<VisitView>,
     pub(crate) visitors: Vec<PeerKey>,
+    pub(crate) scene: Option<BlobRef>,
+    pub(crate) scenes: Vec<SceneView>,
+    pub(crate) folder_errors: Vec<String>,
 }
 
 /// What one pass of a bot's loop changed of what its handle shows. See [`Shared::show`].
@@ -370,6 +470,11 @@ pub(crate) struct Pass {
     pub(crate) lists: Option<(Vec<PeerInfo>, Vec<VisitView>, Vec<PeerKey>)>,
     /// The bubbles of others, if they changed.
     pub(crate) bubbles: Option<Vec<Bubble>>,
+    /// The manifest of the scene in force for the bot's own bubble and the scenes of the bubbles it
+    /// visits, if either may have changed.
+    pub(crate) scenes: Option<(Option<BlobRef>, Vec<SceneView>)>,
+    /// What was wrong with the bot's bubble folder, if it was read in this pass: nothing if it loaded.
+    pub(crate) folder_errors: Option<Vec<String>>,
     /// What happened in this pass, oldest first.
     pub(crate) log: Vec<LogEntry>,
 }
@@ -386,6 +491,12 @@ impl Shown {
         }
         if let Some(bubbles) = pass.bubbles {
             self.bubbles = bubbles;
+        }
+        if let Some((scene, scenes)) = pass.scenes {
+            (self.scene, self.scenes) = (scene, scenes);
+        }
+        if let Some(errors) = pass.folder_errors {
+            self.folder_errors = errors;
         }
         for entry in pass.log {
             self.record(entry);
@@ -456,6 +567,16 @@ mod tests {
             visitors_now: number(),
             visits_started: number(),
             visits_refused: number(),
+            blob_bytes_sent: number(),
+            blob_bytes_received: number(),
+            blob_sends_refused: number(),
+            scene_loads: number(),
+            scene_load_failures: number(),
+            scenes_sent: number(),
+            serving_now: number(),
+            scenes_known: number(),
+            scenes_complete: number(),
+            scenes_refused: number(),
         };
         let values: Vec<u64> = numbered.fields().iter().map(|(_, value)| *value).collect();
         assert_eq!(values, (1..=count).collect::<Vec<_>>());
@@ -476,6 +597,13 @@ mod tests {
         assert_eq!(shown.log.front().unwrap().event, BotEvent::NodeReady { node: NodeSlot(10) });
     }
 
+    /// The scene of `host` as a visitor that holds all of it shows it.
+    fn a_scene_of(host: PeerKey) -> SceneView {
+        let manifest = BlobRef { hash: [3; 32], len: 90 };
+        let progress = mv_content::Progress { blobs: 1, blobs_total: 1, bytes: 300, bytes_total: 300 };
+        SceneView { host, manifest, status: mv_content::SceneStatus::Complete, stalled: false, progress }
+    }
+
     /// A pass in which a bot saw the bubble of `host` and was admitted to it, as its driver would hand it
     /// over.
     fn a_pass_with_a_visit(host: PeerKey) -> Pass {
@@ -488,6 +616,8 @@ mod tests {
             hosting: None,
             lists: Some((Vec::new(), vec![visit], Vec::new())),
             bubbles: Some(vec![bubble]),
+            scenes: Some((None, vec![a_scene_of(host)])),
+            folder_errors: Some(vec!["scene.json: cannot be read".to_owned()]),
             log: vec![LogEntry { at: Instant::now(), event: BotEvent::VisitStarted { host } }],
         }
     }
@@ -503,6 +633,8 @@ mod tests {
         assert_eq!(shown.position, [1.0, 2.0, 3.0]);
         assert_eq!(shown.visits.iter().map(|visit| visit.host).collect::<Vec<_>>(), [host]);
         assert_eq!(shown.bubbles.iter().map(|bubble| bubble.host).collect::<Vec<_>>(), [host]);
+        assert_eq!((shown.scene, &shown.scenes), (None, &vec![a_scene_of(host)]));
+        assert_eq!(shown.folder_errors, ["scene.json: cannot be read"]);
         let log: Vec<BotEvent> = shown.log.iter().map(|entry| entry.event).collect();
         assert_eq!(log, [BotEvent::VisitStarted { host }]);
     }
@@ -519,6 +651,8 @@ mod tests {
             hosting: Some(bounds),
             lists: None,
             bubbles: None,
+            scenes: None,
+            folder_errors: None,
             log: vec![LogEntry { at: Instant::now(), event: BotEvent::BubbleLive { bounds } }],
         });
 
@@ -526,6 +660,7 @@ mod tests {
         assert_eq!((shown.stats.claims_granted, shown.stats.visits_started), (1, 0), "the counters are the pass's");
         assert_eq!(shown.hosting, Some(bounds));
         assert_eq!((shown.visits.len(), shown.bubbles.len()), (1, 1), "neither list was in the pass");
+        assert_eq!((shown.scenes.len(), shown.folder_errors.len()), (1, 1), "nor were the scenes or the folder");
         let log: Vec<BotEvent> = shown.log.iter().map(|entry| entry.event).collect();
         assert_eq!(log, [BotEvent::VisitStarted { host }, BotEvent::BubbleLive { bounds }]);
     }

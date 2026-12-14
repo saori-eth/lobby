@@ -1,21 +1,68 @@
-// The empty world: a renderer, a camera and the Tron-style ground.
+// The empty world: a renderer, a camera, the Tron-style ground and the sky.
+//
+// The renderer is three.js's WebGPU renderer: WebGPU is the graphics contract (decision 34 in
+// docs/decisions.md). Where a browser has no WebGPU the same renderer draws with WebGL 2 instead, so
+// every material of the page is a node material written in TSL, which three.js turns into WGSL for
+// the one and GLSL for the other. `?webgl` in the address asks for WebGL 2 outright.
+//
+// The page's materials write the colours the screen shows, and blend in them: a bubble's walls add
+// their light to what is behind them as the eye sees it. So the renderer is told that its output is
+// already in its working colour space and converts nothing. Its other way, to draw into a half-float
+// target and convert in a second pass over the whole screen, would dim every glow and cost a phone or
+// a headset that pass each frame. A material that works in linear light (the avatars' does) ends with
+// the sRGB transfer itself.
 
-import * as THREE from 'three';
+import { Fn, abs, cameraPosition, fract, fwidth, max, min, mix, oneMinus, positionWorld, positionWorldDirection, pow, sRGBTransferOETF, saturate, smoothstep, vec3, vec4 } from 'three/tsl';
+import * as THREE from 'three/webgpu';
 
 /** How far the ground is drawn, in metres. */
 const GROUND_SIZE = 4000;
+
+/** How far anything is seen, in metres: the fog is whole here and the ground's lines have faded out. */
+const VIEW_DISTANCE = 420;
+
+/**
+ * The dark the world fades to, as the screen shows it (#000205). The renderer converts no colours (see
+ * above), so a colour handed to it is made of the numbers the screen is to show.
+ */
+const DARK = new THREE.Color().setHex(0x000205, THREE.LinearSRGBColorSpace);
+
+/**
+ * Linear light as the numbers the screen shows: the sRGB transfer. A material that works out its colour
+ * in linear light ends with this, since the renderer converts nothing (see above).
+ */
+export function display(color: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
+  return sRGBTransferOETF(color) as THREE.Node<'vec3'>;
+}
 
 /** The side of a cell of the world's grid in metres (`mv_proto::CELL_SIZE_M`). A bubble lies inside one cell. */
 export const CELL_SIZE = 64;
 
 export interface World {
-  renderer: THREE.WebGLRenderer;
+  renderer: THREE.WebGPURenderer;
+  /** What the renderer draws with: WebGPU, or the WebGL 2 it falls back to. */
+  backend: 'webgpu' | 'webgl2';
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   /** The rig the camera rides on: moving it moves the person. */
   rig: THREE.Group;
   /** Call once a frame, after the rig has moved. */
   update(): void;
+  /**
+   * Has the renderer build what it draws things like `spares` with, and keep it for as long as the page
+   * lives. Call it before the first frame, with one spare for each kind of thing that comes and goes.
+   *
+   * The renderer builds the shaders and the pipeline for a material and a kind of object within the frame
+   * that first draws such a thing, and gives them up when the last such thing is disposed of. Avatars,
+   * bubbles and their content come and go, so each arrival into a world that had emptied would cost a long
+   * frame: 20 to 60 ms were measured where a frame is 17, and 160 ms without a GPU. A spare is one more
+   * thing of its kind, made as the others are, that is never put in the scene and never disposed of. What
+   * is built for it here, off the frame, is what the next thing of its kind is drawn with, and it stays.
+   *
+   * Every part of a spare is made visible and exempt from culling: the renderer builds nothing for a thing
+   * it would not draw.
+   */
+  keep(...spares: THREE.Object3D[]): Promise<void>;
 }
 
 /**
@@ -26,15 +73,41 @@ function fieldOfView(): number {
   return window.innerWidth < window.innerHeight ? 88 : 70;
 }
 
-export function createWorld(): World {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+/**
+ * Whether to draw with WebGL 2: when `?webgl` in the address asks for it, and when the browser has no
+ * WebGPU to give. The renderer finds the second out by itself, but says so with a warning on every
+ * load, for something that is expected (decision 34).
+ */
+async function wantsWebGL(): Promise<boolean> {
+  if (new URLSearchParams(location.search).has('webgl')) return true;
+  // The page's types do not know WebGPU; this is all of it that is asked here.
+  const { gpu } = navigator as { gpu?: { requestAdapter(): Promise<object | null> } };
+  return gpu === undefined || (await gpu.requestAdapter()) === null;
+}
+
+/**
+ * Makes the world and waits for its renderer: which backend it draws with is only known once the
+ * browser has answered, and nothing can be drawn before.
+ */
+export async function createWorld(): Promise<World> {
+  const renderer = new THREE.WebGPURenderer({
+    antialias: true,
+    // The page never shows through the canvas.
+    alpha: false,
+    powerPreference: 'high-performance',
+    forceWebGL: await wantsWebGL(),
+  });
+  renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setClearColor(0x000205);
+  renderer.setClearColor(DARK);
   document.body.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0x000205, 60, 420);
+  // Only a material that asks for the scene's fog gets it (the avatars' does). The ground, the sky
+  // and the bubbles fade by themselves.
+  scene.fog = new THREE.Fog(DARK, 60, VIEW_DISTANCE);
+  scene.backgroundNode = sky();
 
   const camera = new THREE.PerspectiveCamera(fieldOfView(), window.innerWidth / window.innerHeight, 0.05, 2000);
   const rig = new THREE.Group();
@@ -43,7 +116,6 @@ export function createWorld(): World {
 
   const ground = createGround();
   scene.add(ground);
-  scene.add(createSky());
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -52,8 +124,14 @@ export function createWorld(): World {
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
 
+  await renderer.init();
+
+  // The spares of `keep`. It is in no scene, so nothing of it is ever drawn.
+  const kept = new THREE.Group();
+
   return {
     renderer,
+    backend: 'isWebGPUBackend' in renderer.backend ? 'webgpu' : 'webgl2',
     scene,
     camera,
     rig,
@@ -62,84 +140,60 @@ export function createWorld(): World {
       // coordinates, so it does not appear to move.
       ground.position.set(rig.position.x, 0, rig.position.z);
     },
+    async keep(...spares) {
+      for (const spare of spares) {
+        spare.traverse((part) => {
+          part.visible = true;
+          part.frustumCulled = false;
+        });
+        kept.add(spare);
+      }
+      // Built for the scene they would be drawn in: its fog is part of a material's shader.
+      await renderer.compileAsync(kept, camera, scene);
+    },
   };
+}
+
+/** How strongly a line of the grid with this spacing covers the pixel, from 0 to 1. `p` is a place on the ground. */
+function grid(p: THREE.Node<'vec2'>, spacing: number, width: number): THREE.Node<'float'> {
+  const q = p.div(spacing);
+  const d = abs(fract(q.sub(0.5)).sub(0.5)).div(fwidth(q));
+  return oneMinus(min(min(d.x, d.y).div(width), 1));
 }
 
 /** A flat plane with three weights of line: every metre, every 8 m, and every cell of the world's grid. */
 function createGround(): THREE.Mesh {
-  const material = new THREE.ShaderMaterial({
-    uniforms: { cell: { value: CELL_SIZE }, fade: { value: 420 } },
-    vertexShader: /* glsl */ `
-      varying vec3 worldPosition;
-      void main() {
-        vec4 world = modelMatrix * vec4(position, 1.0);
-        worldPosition = world.xyz;
-        gl_Position = projectionMatrix * viewMatrix * world;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float cell;
-      uniform float fade;
-      varying vec3 worldPosition;
+  const material = new THREE.NodeMaterial();
+  material.fog = false;
+  material.fragmentNode = Fn(() => {
+    const p = positionWorld.xz;
+    const distance = positionWorld.sub(cameraPosition).length();
+    const near = oneMinus(smoothstep(0, 45, distance));
+    const far = oneMinus(smoothstep(VIEW_DISTANCE * 0.35, VIEW_DISTANCE, distance));
 
-      // How strongly a line of the grid with this spacing covers the pixel, from 0 to 1.
-      float grid(vec2 p, float spacing, float width) {
-        vec2 q = p / spacing;
-        vec2 d = abs(fract(q - 0.5) - 0.5) / fwidth(q);
-        return 1.0 - min(min(d.x, d.y) / width, 1.0);
-      }
+    const fine = grid(p, 1, 1).mul(0.22).mul(near);
+    const medium = grid(p, 8, 1.2).mul(0.55);
+    const cells = grid(p, CELL_SIZE, 2.2);
 
-      void main() {
-        vec2 p = worldPosition.xz;
-        float distance = length(worldPosition - cameraPosition);
-        float near = 1.0 - smoothstep(0.0, 45.0, distance);
-        float far = 1.0 - smoothstep(fade * 0.35, fade, distance);
-
-        float fine = grid(p, 1.0, 1.0) * 0.22 * near;
-        float medium = grid(p, 8.0, 1.2) * 0.55;
-        float cells = grid(p, cell, 2.2);
-
-        vec3 cyan = vec3(0.0, 0.85, 1.0);
-        vec3 orange = vec3(1.0, 0.55, 0.1);
-        vec3 color = cyan * max(fine, medium);
-        color = mix(color, orange, cells);
-        float alpha = max(max(fine, medium), cells) * far;
-        gl_FragColor = vec4(color * far + vec3(0.0, 0.012, 0.02), 1.0);
-        gl_FragColor.rgb *= 0.35 + 0.65 * step(0.0, alpha);
-      }
-    `,
-  });
+    const cyan = vec3(0, 0.85, 1);
+    const orange = vec3(1, 0.55, 0.1);
+    const color = mix(cyan.mul(max(fine, medium)), orange, cells);
+    return vec4(color.mul(far).add(vec3(0, 0.012, 0.02)), 1);
+  })();
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE), material);
   mesh.rotation.x = -Math.PI / 2;
   mesh.frustumCulled = false;
   return mesh;
 }
 
-/** A dark dome with a faint glow at the horizon. */
-function createSky(): THREE.Mesh {
-  const material = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-    vertexShader: /* glsl */ `
-      varying vec3 direction;
-      void main() {
-        direction = normalize(position);
-        vec4 p = projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0);
-        gl_Position = p.xyww;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      varying vec3 direction;
-      void main() {
-        float h = clamp(direction.y, 0.0, 1.0);
-        float glow = pow(1.0 - h, 10.0);
-        gl_FragColor = vec4(vec3(0.0, 0.16, 0.24) * glow + vec3(0.0, 0.008, 0.02), 1.0);
-      }
-    `,
-  });
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), material);
-  mesh.frustumCulled = false;
-  mesh.renderOrder = -1;
-  return mesh;
+/**
+ * A dark dome with a faint glow at the horizon, as the colour of each direction one can look in. The
+ * renderer draws a scene's background node behind everything, at no depth.
+ */
+function sky(): THREE.Node<'vec4'> {
+  return Fn(() => {
+    const height = saturate(positionWorldDirection.y);
+    const glow = pow(oneMinus(height), 10);
+    return vec4(vec3(0, 0.16, 0.24).mul(glow).add(vec3(0, 0.008, 0.02)), 1);
+  })();
 }

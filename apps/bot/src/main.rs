@@ -1,6 +1,7 @@
 //! The bot's command line: a swarm of headless clients walking around a square.
 
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mv_bot::{BotConfig, BotStats, HostPlan, Movement, NodeAddr, Summary, Swarm};
@@ -11,7 +12,7 @@ mv-bot: headless metaverse clients
 USAGE:
     mv-bot --node <id>@<url> [--node ...] [--count <n>] [--seed <n>] [--area <metres>] [--center <x,z>]
            [--speed <m/s>] [--seconds <n>] [--stats <seconds>] [--expect-joined <n>]
-           [--host <n>] [--bubble-seconds <n>] [--max-visitors <n>]
+           [--host <n>] [--bubble-seconds <n>] [--max-visitors <n>] [--bubble-dir <path>]
            [--rtc-bind <addr:port>] [--rtc-advertise <addr>]
 
 OPTIONS:
@@ -33,6 +34,10 @@ OPTIONS:
                              where it has walked to; 0 keeps it for good [default: 0]
     --max-visitors <n>       The most visitors a hosting bot says it will serve; the node admits no
                              more to its bubble [default: 16]
+    --bubble-dir <path>      The bubble folder every hosting bot serves in its bubble: a scene.json
+                             and the files it names. It is read again whenever one of them changes,
+                             and a folder that cannot be used leaves the last good one in force.
+                             Without it the bubbles are empty
     --rtc-bind <addr:port>   Where each bot binds the UDP socket for its peer links; port 0 gives each
                              bot a port of its own [default: 127.0.0.1:0]
     --rtc-advertise <addr>   The address peers are told to send to, if it is not the bound one
@@ -52,6 +57,7 @@ struct Args {
     host: u32,
     bubble_seconds: u64,
     max_visitors: u16,
+    bubble_dir: Option<PathBuf>,
     rtc_bind: SocketAddr,
     rtc_advertise: Option<IpAddr>,
 }
@@ -71,6 +77,7 @@ fn parse_args(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
         host: 0,
         bubble_seconds: 0,
         max_visitors: HostPlan::default().max_visitors,
+        bubble_dir: None,
         rtc_bind: "127.0.0.1:0".parse().unwrap(),
         rtc_advertise: None,
     };
@@ -90,6 +97,7 @@ fn parse_args(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--host" => args.host = value()?.parse().map_err(|e| format!("--host: {e}"))?,
             "--bubble-seconds" => args.bubble_seconds = value()?.parse().map_err(|e| format!("{flag}: {e}"))?,
             "--max-visitors" => args.max_visitors = value()?.parse().map_err(|e| format!("{flag}: {e}"))?,
+            "--bubble-dir" => args.bubble_dir = Some(PathBuf::from(value()?)),
             "--rtc-bind" => args.rtc_bind = value()?.parse().map_err(|e| format!("--rtc-bind: {e}"))?,
             "--rtc-advertise" => args.rtc_advertise = Some(value()?.parse().map_err(|e| format!("{flag}: {e}"))?),
             "-h" | "--help" => return Err(String::new()),
@@ -144,6 +152,7 @@ fn bot_configs(args: &Args) -> Vec<BotConfig> {
         if index < args.host {
             let keep_for = (args.bubble_seconds > 0).then(|| Duration::from_secs(args.bubble_seconds));
             config.hosting = Some(HostPlan { keep_for, max_visitors: args.max_visitors, ..HostPlan::default() });
+            config.bubble_dir = args.bubble_dir.clone();
         }
         config.rtc_bind = args.rtc_bind;
         config.rtc_advertise = args.rtc_advertise;
@@ -241,7 +250,8 @@ fn print_line(
     println!(
         "{:>5.0}s | nodes ready {}/{} | introduced {} joined {} (per bot {}..{}) | poses/s out {:.0} in {:.0} | \
          B/s per bot out: node {:.0} reliable {:.0} datagram {:.0} | links opened {} failed {} | reconnects {} | \
-         bubbles hosted {} seen {} refused {} | visits now {} waiting {} started {} refused {} | visitors {}{cpu}",
+         bubbles hosted {} seen {} refused {} | visits now {} waiting {} started {} refused {} | visitors {} | \
+         content: scenes sent {} serving {} B/s per bot out {:.0} in {:.0} | scenes known {} complete {} refused {}{cpu}",
         elapsed.as_secs_f64(),
         total.nodes_ready_now,
         summary.bots * nodes,
@@ -265,6 +275,13 @@ fn print_line(
         total.visits_started,
         total.visits_refused,
         total.visitors_now,
+        total.scenes_sent,
+        total.serving_now,
+        per_bot(total.blob_bytes_sent, before.blob_bytes_sent),
+        per_bot(total.blob_bytes_received, before.blob_bytes_received),
+        total.scenes_known,
+        total.scenes_complete,
+        total.scenes_refused,
     );
 }
 
@@ -360,6 +377,19 @@ mod tests {
             assert!(error.starts_with("--max-visitors: "), "{bad:?} gave {error:?}");
         }
         assert_eq!(parse(&["--max-visitors"]).unwrap_err(), "--max-visitors needs a value");
+    }
+
+    #[test]
+    fn the_bubble_folder_is_given_to_every_hosting_bot_and_to_no_other() {
+        let args = parse(&["--count", "3", "--host", "2", "--bubble-dir", "dev/bubbles/sample"]).unwrap();
+        let folders: Vec<Option<PathBuf>> = bot_configs(&args).into_iter().map(|config| config.bubble_dir).collect();
+        let sample = Some(PathBuf::from("dev/bubbles/sample"));
+        assert_eq!(folders, [sample.clone(), sample, None]);
+
+        // Without it nobody serves a folder, and a folder with nobody to host it is served by nobody.
+        assert!(bot_configs(&parse(&["--host", "2"]).unwrap()).iter().all(|config| config.bubble_dir.is_none()));
+        assert!(bot_configs(&parse(&["--bubble-dir", "x"]).unwrap()).iter().all(|config| config.bubble_dir.is_none()));
+        assert_eq!(parse(&["--bubble-dir"]).unwrap_err(), "--bubble-dir needs a value");
     }
 
     #[test]

@@ -1,7 +1,7 @@
-// The page's side of the network: the I/O that the client state machine (mv-client-core, compiled
-// to WASM in ./wasm) cannot do itself. This file holds the WebSocket to the node and one
-// RTCPeerConnection per peer, feeds what arrives into the state machine and carries out what it
-// asks for. It decides nothing about the protocol.
+// The page's side of the network: the I/O that the client state machines (mv-client-core and
+// mv-content, compiled to WASM in ./wasm) cannot do themselves. This file holds the WebSocket to
+// the node and one RTCPeerConnection per peer, feeds what arrives into the state machines and
+// carries out what they ask for. It decides nothing about the protocol.
 //
 // The link rules it keeps are the ones mv-client-core sets for a link transport, the same ones
 // apps/bot/src/links.rs keeps for the Rust transport:
@@ -9,6 +9,10 @@
 //   * a link that takes the offer stays ready for a second offer (the other side may have given
 //     its attempt up and started again);
 //   * a signal that does not fit the current link is ignored.
+//
+// A link has three channels, as mv-rtc makes them: `ctl` and `pose`, and `blob` for the bytes of
+// content. Of `blob` this file only moves bytes and reports how many are still queued; whether to
+// send more is decided in the state machine (see *Content* in crates/client-web).
 
 import init, { WebClient } from './wasm/mv_client_web';
 
@@ -24,6 +28,53 @@ export type VisitStatus = 'asking' | 'visiting' | VisitRefusal | 'waiting';
 
 /** Where every visit stands, by the peer that hosts the bubble. */
 export type Visits = ReadonlyMap<string, VisitStatus>;
+
+/**
+ * What is in a bubble this client visits, as its host's manifest declares it (`mv_proto::Manifest`, by way
+ * of `Scene` in crates/client-web).
+ */
+export interface Scene {
+  /** The manifest's name in hex. Another manifest is another scene. */
+  manifest: string;
+  /** The name in hex of every blob the scene is made of. `Net.blob` gives the bytes of one that has arrived. */
+  blobs: string[];
+  /** For each blueprint, its blobs as places in `blobs`: first the one that draws it, then the ones its code may read. */
+  blueprints: Uint16Array[];
+  /** The things in the bubble, in ascending order of their ids. */
+  entities: SceneEntity[];
+}
+
+type Vec3 = [number, number, number];
+
+/**
+ * One thing in a bubble (`mv_proto::Entity`). Its place is in metres in the bubble's own frame, whose origin
+ * is the corner of the bubble's box with the lowest x and z, on the ground.
+ */
+export interface SceneEntity {
+  /** Its name within the bubble, which it keeps when the host reloads. */
+  id: number;
+  /** The blueprint that draws it, as its place in `Scene.blueprints`. */
+  blueprint: number;
+  position: Vec3;
+  /** A quaternion `[x, y, z, w]`. */
+  rotation: [number, number, number, number];
+  scale: number;
+  /** The sides of the box it is drawn in. */
+  size: Vec3;
+  /** That box as its lowest and its highest corner: it stands on `position` and does not turn with `rotation`. */
+  low: Vec3;
+  high: Vec3;
+  /** Bytes for the blueprint's code. */
+  params: Uint8Array;
+}
+
+/** How much of a scene has arrived (`mv_content::Progress`): whole blobs and checked bytes, and how many in all. */
+export interface SceneProgress {
+  blobs: number;
+  blobsTotal: number;
+  bytes: number;
+  bytesTotal: number;
+}
 
 /** What the page hears about. */
 export interface NetHandlers {
@@ -49,6 +100,30 @@ export interface NetHandlers {
    * This is how apps/bot follows its visits too: the report says when to look, not what to believe.
    */
   visitsChanged(visits: Visits): void;
+  /**
+   * What follows is about what is in the bubbles this client visits, each named by its host. The state
+   * machine fetches a host's scene by itself while the visit lasts and checks every byte.
+   *
+   * The host's manifest has arrived: this is what is in its bubble, in place of whatever was known of it.
+   * `ready` says of each entity, in the order of `scene.entities`, whether every blob of its blueprint is
+   * held (1) or not (0).
+   */
+  sceneKnown(host: string, scene: Scene, ready: Uint8Array): void;
+  /** More of the scene has arrived. */
+  sceneProgress(host: string, progress: SceneProgress): void;
+  /** A blob of the scene has arrived whole, so `ready` may differ from what was last given. */
+  entitiesReady(host: string, ready: Uint8Array): void;
+  /** Every blob of the scene has arrived. */
+  sceneComplete(host: string): void;
+  /** The scene the host named is refused, and `why` says why: nothing of that bubble is to be shown, also not what was. */
+  sceneRefused(host: string, why: string): void;
+  /**
+   * The host has delivered nothing for a while. What is known stands, and the state machine goes on by
+   * itself when the host does. It can come for a host no scene is known of yet.
+   */
+  sceneStalled(host: string): void;
+  /** There is no scene of this host any more: the visit is over, the link closed, or the bubble is empty. */
+  sceneGone(host: string): void;
 }
 
 export interface Net {
@@ -63,6 +138,11 @@ export interface Net {
    * saying so, so the panel reads this. It makes a new map each time: a few times a second, not every frame.
    */
   visits(): Visits;
+  /**
+   * The bytes of the blob with this name in hex, if it has arrived whole. A blob of a scene that is known
+   * stays held while the scene stands. The bytes are a copy: ask once and keep them.
+   */
+  blob(hash: string): Uint8Array | undefined;
   /** Counters for the panel. */
   stats(): { node: string; links: number; opening: number };
 }
@@ -83,7 +163,8 @@ interface Link {
   pc: RTCPeerConnection;
   ctl: RTCDataChannel;
   pose: RTCDataChannel;
-  /** Both channels opened and the state machine was told. */
+  blob: RTCDataChannel;
+  /** All three channels opened and the state machine was told. */
   opened: boolean;
   /** An offer has been taken (only on the side that takes the offer). */
   offered: boolean;
@@ -94,6 +175,8 @@ interface Link {
 }
 
 const NODE = 0;
+/** How many numbers an entity of a scene crosses from the state machine as (`ENTITY_FLOATS` in crates/client-web). */
+const ENTITY_FLOATS = 17;
 const RECONNECT_MS = 2000;
 /**
  * How long an offer kept for the state machine's next attempt at a link stays usable: its delay before it
@@ -118,6 +201,10 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
    * Ending the link makes the state machine report the peer left, so that report must not drop the offer.
    */
   const keptOffers = new Map<string, { offer: SignalMessage; at: number }>();
+  /** The peers whose `blob` channel was written to since its queue was last reported to the state machine. */
+  const wrote = new Set<string>();
+  /** The hosts a blob of whose scene arrived since the page was last told which of its entities are ready. */
+  const readied = new Set<string>();
 
   // ---- the state machine ----
 
@@ -136,6 +223,22 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
 
   /** Carries out everything the state machine has queued, then sets the timer for its next tick. */
   function pump(): void {
+    // What is sent on a `blob` channel is followed by a report of the channel's queue, which may let the
+    // state machine send more: so round and round until it has nothing left.
+    do {
+      carryOut();
+    } while (reportQueues());
+    // This runs every frame, and most frames move no deadline: the timer is only set again when one did.
+    const deadline = client.next_deadline();
+    if (deadline !== timerAt) {
+      clearTimeout(timer);
+      timerAt = deadline;
+      if (deadline !== undefined) timer = setTimeout(tick, Math.max(0, deadline - Date.now()));
+    }
+  }
+
+  /** Carries out every output the state machine has queued. */
+  function carryOut(): void {
     let visitsChanged = false;
     for (let output = client.poll(); output; output = client.poll()) {
       const { kind, peer } = output;
@@ -160,6 +263,9 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
           break;
         case 'send-datagram':
           send(links.get(peer)?.pose, output.bytes);
+          break;
+        case 'send-blob':
+          sendBlob(peer, output.bytes);
           break;
         case 'node-ready':
           nodeState = 'signed in';
@@ -189,17 +295,113 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
         case 'visit-over':
           visitsChanged = true;
           break;
+        case 'scene-known':
+          sceneKnown(peer);
+          break;
+        case 'scene-progress': {
+          const numbers = output.progress;
+          if (numbers) {
+            const [blobs, blobsTotal, bytes, bytesTotal] = numbers;
+            handlers.sceneProgress(peer, { blobs, blobsTotal, bytes, bytesTotal });
+          }
+          break;
+        }
+        case 'blob-ready':
+          readied.add(peer);
+          break;
+        case 'scene-complete':
+          handlers.sceneComplete(peer);
+          break;
+        case 'scene-refused':
+          handlers.sceneRefused(peer, output.text);
+          break;
+        case 'scene-stalled':
+          handlers.sceneStalled(peer);
+          break;
+        case 'scene-gone':
+          handlers.sceneGone(peer);
+          break;
       }
       output.free();
     }
     if (visitsChanged) handlers.visitsChanged(readVisits());
-    // This runs every frame, and most frames move no deadline: the timer is only set again when one did.
-    const deadline = client.next_deadline();
-    if (deadline !== timerAt) {
-      clearTimeout(timer);
-      timerAt = deadline;
-      if (deadline !== undefined) timer = setTimeout(tick, Math.max(0, deadline - Date.now()));
+    // Many blobs can arrive in one go (all of a scene that was held already), so the page is told which
+    // entities are ready once for all of them, as things stand now.
+    for (const host of readied) {
+      const ready = client.entities_ready(host);
+      if (ready) handlers.entitiesReady(host, ready);
     }
+    readied.clear();
+  }
+
+  // ---- content ----
+
+  /**
+   * The scene of the bubble `host` hosts became known. It is read as it stands now: if it is gone again
+   * already, the output that says so follows, and if it is a newer one, so does a second report of it.
+   */
+  function sceneKnown(host: string): void {
+    const scene = client.scene(host);
+    if (!scene) return;
+    const floats = scene.entity_floats;
+    const blueprints = scene.entity_blueprints;
+    const vec3 = (at: number): Vec3 => [floats[at], floats[at + 1], floats[at + 2]];
+    const entities = Array.from(scene.entity_ids, (id, index): SceneEntity => {
+      // The layout of an entity as numbers is described in crates/client-web.
+      const at = index * ENTITY_FLOATS;
+      return {
+        id,
+        blueprint: blueprints[index],
+        position: vec3(at),
+        rotation: [floats[at + 3], floats[at + 4], floats[at + 5], floats[at + 6]],
+        scale: floats[at + 7],
+        size: vec3(at + 8),
+        low: vec3(at + 11),
+        high: vec3(at + 14),
+        params: scene.entity_params(index) ?? new Uint8Array(),
+      };
+    });
+    const known: Scene = {
+      manifest: scene.manifest,
+      blobs: scene.blobs,
+      blueprints: Array.from({ length: scene.blueprint_count }, (_, index) => scene.blueprint_blobs(index)!),
+      entities,
+    };
+    const ready = scene.entities_ready;
+    scene.free();
+    handlers.sceneKnown(host, known, ready);
+  }
+
+  /**
+   * Sends one message of the state machine's on the `blob` channel. The state machine sends only what it
+   * counts the channel to have room for, so the channel takes it; if it does not, the message is lost and
+   * the peer would take the gap for a broken protocol, so the link is closed instead.
+   */
+  function sendBlob(peer: string, bytes: Uint8Array): void {
+    const link = links.get(peer);
+    if (!link?.opened) return;
+    try {
+      link.blob.send(bytes as Uint8Array<ArrayBuffer>);
+      wrote.add(peer);
+    } catch {
+      failLink(link);
+    }
+  }
+
+  /**
+   * Tells the state machine how much each `blob` channel that was written to still holds, which is the
+   * first of the two moments it wants to hear it at; the other is when the channel says its queue has run
+   * low (see `openLink`). Returns whether anything was reported, since a report can queue more outputs.
+   */
+  function reportQueues(): boolean {
+    if (wrote.size === 0) return false;
+    const peers = [...wrote];
+    wrote.clear();
+    for (const peer of peers) {
+      const link = links.get(peer);
+      if (link?.opened) client.link_blob_queued(peer, link.blob.bufferedAmount, Date.now());
+    }
+    return true;
   }
 
   // ---- the node ----
@@ -211,7 +413,7 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
       // The node the page is given is taken to be the world's whole list, as apps/bot does with the nodes it
       // is given. With the list the state machine believes a bubble only from the node that arbitrates its
       // cell (see crates/client-web); an id that is not one is refused here.
-      client.set_world([address.id]);
+      client.set_world([address.id], Date.now());
       pump();
     } catch (error) {
       nodeState = `not found (${error instanceof Error ? error.message : error})`;
@@ -246,13 +448,18 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
   function openLink(peer: string, initiator: boolean): void {
     dropLink(peer);
     const pc = new RTCPeerConnection();
-    // Both channels are agreed in advance (the ids are the protocol's), so neither side waits for
-    // the other to announce them.
+    // All three channels are agreed in advance (the labels and ids are mv-rtc's), so neither side waits
+    // for the other to announce them. `ctl` and `blob` are reliable and ordered, which is what a channel
+    // is when nothing else is asked for.
     const ctl = pc.createDataChannel('ctl', { negotiated: true, id: 0 });
     const pose = pc.createDataChannel('pose', { negotiated: true, id: 1, ordered: false, maxRetransmits: 0 });
+    const blob = pc.createDataChannel('blob', { negotiated: true, id: 2 });
     ctl.binaryType = 'arraybuffer';
     pose.binaryType = 'arraybuffer';
-    const link: Link = { peer, initiator, pc, ctl, pose, opened: false, offered: false, remoteSet: false, candidates: [] };
+    blob.binaryType = 'arraybuffer';
+    // The channel says when its queue has run down to the state machine's own mark, and not before.
+    blob.bufferedAmountLowThreshold = WebClient.blob_low_mark();
+    const link: Link = { peer, initiator, pc, ctl, pose, blob, opened: false, offered: false, remoteSet: false, candidates: [] };
     links.set(peer, link);
     const current = () => links.get(peer) === link;
 
@@ -263,23 +470,35 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') failLink(link);
     };
     const channelOpened = () => {
-      if (!current() || link.opened || ctl.readyState !== 'open' || pose.readyState !== 'open') return;
+      if (!current() || link.opened) return;
+      if (ctl.readyState !== 'open' || pose.readyState !== 'open' || blob.readyState !== 'open') return;
       link.opened = true;
       client.link_opened(peer, Date.now());
       pump();
     };
-    for (const channel of [ctl, pose]) {
+    for (const channel of [ctl, pose, blob]) {
       channel.onopen = channelOpened;
       channel.onclose = () => failLink(link);
     }
     ctl.onmessage = (event) => {
       if (!current()) return;
-      client.link_reliable(peer, new Uint8Array(event.data as ArrayBuffer), Date.now());
+      client.link_reliable(peer, messageBytes(event.data), Date.now());
       pump();
     };
     pose.onmessage = (event) => {
       if (!current()) return;
-      client.link_datagram(peer, new Uint8Array(event.data as ArrayBuffer), Date.now());
+      client.link_datagram(peer, messageBytes(event.data), Date.now());
+      pump();
+    };
+    blob.onmessage = (event) => {
+      if (!current()) return;
+      // A binary message is not copied here: the state machine is handed a view of it as it arrived.
+      client.link_blob(peer, messageBytes(event.data), Date.now());
+      pump();
+    };
+    blob.onbufferedamountlow = () => {
+      if (!current() || !link.opened) return;
+      client.link_blob_queued(peer, blob.bufferedAmount, Date.now());
       pump();
     };
 
@@ -406,12 +625,24 @@ export async function connect(handlers: NetHandlers): Promise<Net> {
       pump();
     },
     visits: readVisits,
+    blob: (hash) => client.blob(hash),
     stats() {
       let opening = 0;
       for (const link of links.values()) if (!link.opened) opening += 1;
       return { node: nodeState, links: links.size - opening, opening };
     },
   };
+}
+
+/**
+ * The bytes of a message as a channel of a link delivered it. Every message is to be sent as binary, and
+ * arrives as a buffer. One sent as text is taken for its UTF-8 bytes, as mv-rtc takes it (see *The three
+ * channels* in crates/rtc), and the state machine makes of them what it makes of any bytes. A text must
+ * never reach `new Uint8Array` as it is: that reads it as a number and makes that many bytes, so ten
+ * characters from any peer a node introduces would take a gigabyte of the tab, which a tab cannot give back.
+ */
+function messageBytes(data: unknown): Uint8Array {
+  return data instanceof ArrayBuffer ? new Uint8Array(data) : text.encode(String(data));
 }
 
 /**

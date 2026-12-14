@@ -39,8 +39,16 @@ pub struct Report {
     pub join_latency_ms: Summary,
     /// The age of the newest pose a receiver holds, by true distance.
     pub staleness: Staleness,
+    /// The time from `SceneKnown` to `SceneComplete`, in milliseconds, over every scene a
+    /// visitor came to hold whole: how long it took to fetch the blobs it did not have.
+    pub scene_fetch_ms: Summary,
     /// The run checked against what the simulator knows to be true. Tests assert these are zero.
     pub truth: TruthReport,
+    /// How often a visitor was held to its host's scene in the window: once for each sample at
+    /// which the time [`TruthReport::scenes_missing`] allows it had passed, so that what it
+    /// held was looked at. While this is zero, `scenes_missing` and `scenes_stale` are zero
+    /// whatever the visitors hold: a scenario that relies on the two asserts that it is not.
+    pub scenes_checked: u64,
     /// Things that should not happen in a healthy run but are not wrong answers.
     pub anomalies: Anomalies,
     /// The first few violations, in words, to help find the cause.
@@ -73,6 +81,10 @@ pub struct ClientTraffic {
     pub peer_datagram_tx: Summary,
     /// Received from peers as datagrams (lost ones are not counted).
     pub peer_datagram_rx: Summary,
+    /// Sent to peers on the `blob` channel: requests, and the chunks of blobs.
+    pub peer_blob_tx: Summary,
+    /// Received from peers on the `blob` channel.
+    pub peer_blob_rx: Summary,
     /// Everything sent.
     pub total_tx: Summary,
     /// Everything received.
@@ -247,6 +259,60 @@ pub struct TruthReport {
     /// `Client::visitors` show at a sample. The last is counted once per client for as long as
     /// it lasts.
     pub unbalanced_visit_events: u64,
+    /// A visitor that does not hold its host's scene whole after the time the scene takes to
+    /// fetch, and has no other scene of that host either. The host and the client have agreed
+    /// that it is a visitor, and been joined, and the scene has been the same, for the settling
+    /// time and twice the time the host takes to send the manifest and every blob it lists to
+    /// one of as many visitors as it has listed at any sample in that time.
+    ///
+    /// That time is the longer of what the host's upload takes and what the window of the
+    /// `blob` channel takes, and a round trip for every `mv_proto::MAX_BLOB_REQUESTS` requests
+    /// besides. The upload is the slower of the host's uplink and its content machine's upload
+    /// rate, and it is shared a message at a time: each message for one visitor may wait for a
+    /// whole chunk for each of the others. The window lets through one window's bytes for each
+    /// round trip. How often a visitor was held to this is [`Report::scenes_checked`].
+    ///
+    /// Holding the scene whole is: the client's content machine shows the host's manifest as
+    /// complete, and its cache holds the manifest and every blob under their names (that the
+    /// bytes are the ones named is [`TruthReport::blobs_corrupt`]). Counted once per host and
+    /// client for as long as it lasts.
+    pub scenes_missing: u64,
+    /// A visitor as above that shows another scene for its host than the one the host serves: a
+    /// reload has not reached it, or it shows a scene where the host has none. Counted once per
+    /// host and client for as long as it lasts.
+    pub scenes_stale: u64,
+    /// A blob that a client's content machine reported ready, or a manifest it reported known,
+    /// whose bytes in its cache are not there, do not have the length named, or do not hash to
+    /// the name; or a manifest whose bytes are not the encoding of the scene reported with it.
+    /// Checked once at each report.
+    pub blobs_corrupt: u64,
+    /// A `Hashes` or `Chunk` message a client sent to a peer that was not, by the events its
+    /// own client had reported until then, both joined and a visitor of its bubble.
+    pub served_strangers: u64,
+    /// A `Scene` message a client's content machine sent to a peer that was not, by the events
+    /// its own client had reported until then, both joined and a visitor of its bubble. A host
+    /// names its scene to its visitors and to nobody else (`mv_proto::PeerReliable::Scene`).
+    pub told_strangers: u64,
+    /// A request for a blob on a link to a host whose bubble the requester does not visit, by
+    /// the events its own client has reported: a `GetHashes` or `Get` sent while no visit to
+    /// that host stands, counted for each, or requests still open once the client has reported
+    /// the visit over and its content machine has been told, counted once for that visit. A
+    /// request is open from when it is sent until its last answer or a `Missing` for it has
+    /// arrived, or its `Cancel` has been sent.
+    pub stray_requests: u64,
+    /// A joined peer on a link that carries `blob` bytes whose newest pose a client holds is
+    /// older than the peer's uplink explains. The age allowed is the interval the peer gave with
+    /// that pose (the slowest interval while none is held), the pair's latency and jitter, and
+    /// the time the peer's uplink takes to carry what a host that keeps its upload rate under
+    /// its uplink can have put in front of a pose: one burst of the upload rate
+    /// (`mv_content::UPLOAD_BURST_MS` of it, and never less than one message of the largest
+    /// size) and one message more. A peer whose upload rate is set above its uplink is allowed
+    /// the burst of the uplink's own rate and no more, so that the setting the check is there
+    /// to catch does not widen it. Checked at each sample for every link, alive at both ends,
+    /// that has taken, delivered or held queued a `blob` message either way since the sample
+    /// before, unless datagrams are lost by design ([`crate::PeerLinkConfig::loss`]). Counted
+    /// once per client and peer for as long as it lasts.
+    pub poses_starved: u64,
 }
 
 impl TruthReport {
@@ -269,6 +335,13 @@ impl TruthReport {
             + self.visit_ghosts
             + self.visits_unlinked
             + self.unbalanced_visit_events
+            + self.scenes_missing
+            + self.scenes_stale
+            + self.blobs_corrupt
+            + self.served_strangers
+            + self.told_strangers
+            + self.stray_requests
+            + self.poses_starved
     }
 }
 
@@ -306,6 +379,14 @@ pub struct Anomalies {
     pub node_losses: u64,
     /// Connection attempts that found the node down.
     pub connects_refused: u64,
+    /// Links a content machine closed because the peer broke the rules of the `blob` channel
+    /// (`ContentOutput::CloseLink`).
+    pub blob_protocol_errors: u64,
+    /// `blob` messages the transport refused because its queue for the link was full (see
+    /// [`crate::PeerLinkConfig::blob_queue_cap`]). A refused message is lost, and the peer then
+    /// sees the protocol broken: a content machine that is told of its backlog never has one
+    /// refused.
+    pub blob_sends_refused: u64,
 }
 
 /// How long the run took in real time. Two of these always compare equal, so that reports of
@@ -373,6 +454,8 @@ impl fmt::Display for Report {
         row(f, "from peers, reliable", &self.traffic.peer_reliable_rx)?;
         row(f, "to peers, datagrams", &self.traffic.peer_datagram_tx)?;
         row(f, "from peers, datagrams", &self.traffic.peer_datagram_rx)?;
+        row(f, "to peers, blobs", &self.traffic.peer_blob_tx)?;
+        row(f, "from peers, blobs", &self.traffic.peer_blob_rx)?;
         row(f, "sent in all", &self.traffic.total_tx)?;
         row(f, "received in all", &self.traffic.total_rx)?;
 
@@ -427,6 +510,9 @@ impl fmt::Display for Report {
         row(f, &format!("beyond 80 m ({})", self.staleness.far.count), &self.staleness.far)?;
         row(f, &format!("not flagged receive ({})", self.staleness.unflagged.count), &self.staleness.unflagged)?;
 
+        header(f, "Scene known to scene complete, ms")?;
+        row(f, &format!("{} scenes", self.scene_fetch_ms.count), &self.scene_fetch_ms)?;
+
         let truth = &self.truth;
         writeln!(f, "\nChecked against the truth: {} violations", truth.total())?;
         writeln!(
@@ -454,6 +540,20 @@ impl fmt::Display for Report {
             truth.visits_unlinked
         )?;
         writeln!(f, "  unbalanced visit events {}", truth.unbalanced_visit_events)?;
+        writeln!(
+            f,
+            "  scenes missing {}  scenes stale {}  (visitors held to their host's scene, over all samples: {})",
+            truth.scenes_missing, truth.scenes_stale, self.scenes_checked
+        )?;
+        writeln!(
+            f,
+            "  blobs corrupt {}  served strangers {}  told strangers {}  stray requests {}  poses starved {}",
+            truth.blobs_corrupt,
+            truth.served_strangers,
+            truth.told_strangers,
+            truth.stray_requests,
+            truth.poses_starved
+        )?;
 
         let a = &self.anomalies;
         writeln!(f, "\nAnomalies")?;
@@ -472,6 +572,7 @@ impl fmt::Display for Report {
             "  node connections lost {} (expired {}, protocol errors {}, rejected {})  connects refused {}",
             a.node_losses, a.sessions_expired, a.protocol_errors, a.rejected, a.connects_refused
         )?;
+        writeln!(f, "  blob protocol errors {}  blob sends refused {}", a.blob_protocol_errors, a.blob_sends_refused)?;
 
         for example in &self.examples {
             writeln!(f, "  ! {example}")?;

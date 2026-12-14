@@ -1,0 +1,1688 @@
+//! The content of bubbles as a state machine with no I/O.
+//!
+//! [`Content`] is both ends of the content protocol in `mv-proto`: the host's side, which names
+//! its [`Manifest`] to its visitors ([`PeerReliable::Scene`](mv_proto::PeerReliable::Scene)) and
+//! serves them its blobs, and the visitor's side, which fetches a host's manifest and blobs and
+//! checks every byte ([`PeerBlob`]). One machine does both, because one peer can host a bubble
+//! and visit others at once. It is written "sans-IO" in the shape of `mv-client-core`, beside
+//! which it runs: it owns no socket, clock or random number. The caller feeds it what happened
+//! together with the current time, and drains [`ContentOutput`]s that say what to send.
+//!
+//! # How to drive it
+//!
+//! 1. Call the method for each thing that happens. Every method takes `now_ms`, Unix time in
+//!    milliseconds.
+//! 2. After every call, drain [`Content::poll_output`] until it returns `None` and act on each
+//!    output in order.
+//! 3. Call [`Content::tick`] no later than [`Content::next_deadline_ms`]. Ask for the deadline
+//!    again after every call, because any call can move it.
+//!
+//! # What the driver tells it
+//!
+//! The machine owns no link and no visit. `mv-client-core` does, and the driver passes its events
+//! on as they come, each to one method:
+//!
+//! | `ClientEvent` of `mv-client-core` | Method |
+//! |---|---|
+//! | `PeerJoined`, `PeerLeft` | [`Content::peer_joined`], [`Content::peer_left`] |
+//! | `VisitStarted`, `VisitOver` | [`Content::visit_started`], [`Content::visit_over`] |
+//! | `VisitorJoined`, `VisitorLeft` | [`Content::visitor_joined`], [`Content::visitor_left`] |
+//! | `PeerScene` | [`Content::scene_received`] |
+//!
+//! What arrives on a link's `blob` channel goes to [`Content::blob_received`] as the bytes it
+//! is, and how much of what this machine sent on that channel is still queued goes to
+//! [`Content::blob_backlog`] (see *Back-pressure*). In the other direction the driver hands
+//! [`ContentOutput::SendScene`] to the client's `send_scene`, [`ContentOutput::SendBlob`] to the
+//! transport's `blob` channel, and [`ContentOutput::CloseLink`] to the client's `close_peer`.
+//!
+//! The three pairs are independent and come in any order: a peer can be a visitor before its
+//! link is joined, a scene can arrive before the node says the visit began, and each can end and
+//! begin again while the others stand. The machine acts on what holds together at each moment.
+//! A link that closes and opens again is a new link: everything the machine kept for the old
+//! one is dropped at [`Content::peer_left`], also what it remembered of the peer's scene.
+//!
+//! # Hosting
+//!
+//! [`Content::set_scene`] puts a manifest and its blobs in force, and [`Content::clear_scene`]
+//! takes them out.
+//!
+//! * **Pointing.** The machine sends `Scene` as [`PeerReliable::Scene`](mv_proto::PeerReliable::Scene)
+//!   rules: to a peer each time "joined and a visitor" comes to hold, and to every such peer
+//!   when the scene changes. With no scene in force it names `None`.
+//! * **Serving.** It answers the requests of a link in the order they arrived, one after the
+//!   other, as [`PeerBlob`] rules. A request is served only while its peer is a visitor and
+//!   the blob is the manifest in force or one that manifest lists, at the length given. This is
+//!   asked before every message, so a request ends with [`PeerBlob::Missing`] at once when a
+//!   reload drops its blob or its peer stops being a visitor, wherever in the blob it stands.
+//! * **One upload rate.** [`ContentConfig::upload_bytes_per_s`] is shared by all visitors. It
+//!   is a token bucket that every `Hashes` and `Chunk` message is paid from, by its whole
+//!   length. The peers that can take a message are served in turn, one message each, in the
+//!   order of their keys, so that no visitor takes the rate from the others. When the bucket
+//!   cannot pay for the message whose turn it is, nobody is served until it can: a small
+//!   message does not overtake a large one, which would otherwise wait for ever. `Missing`
+//!   costs nothing and waits for no turn.
+//! * **What breaks the protocol** is what [`PeerBlob`] lists for a server: bytes that do not
+//!   decode, a request whose id is not higher than the last, and one request more than
+//!   [`MAX_BLOB_REQUESTS`] open.
+//!
+//! # Visiting
+//!
+//! The machine remembers the last scene each joined peer named, and acts on it while this
+//! client is a visitor of that peer's bubble. Acting on a scene is a **fetch**:
+//!
+//! 1. It refuses a manifest whose length is 0 or over [`MAX_MANIFEST_LEN`] before it asks for
+//!    anything ([`SceneRefusal::ManifestLen`]).
+//! 2. It fetches the manifest, unless the cache holds it, and decodes it with
+//!    [`Manifest::decode`]. A manifest that does not decode is refused
+//!    ([`SceneRefusal::Manifest`]).
+//! 3. It refuses a manifest whose blobs add up to more than
+//!    [`ContentConfig::scene_budget_bytes`], before it asks for any of them
+//!    ([`SceneRefusal::OverBudget`]).
+//! 4. It reports the scene ([`ContentEvent::SceneKnown`]) and fetches the blobs the cache does
+//!    not hold, in the order the manifest lists them, with at most [`MAX_BLOB_REQUESTS`]
+//!    requests open. For a blob of more than one chunk it sends
+//!    [`PeerBlob::GetHashes`] and [`PeerBlob::Get`] back to back.
+//! 5. It checks every answer with `mv-proto`'s own functions as it arrives. Bytes that failed a
+//!    check, or were not checked, are never kept: the link is closed instead
+//!    ([`ContentOutput::CloseLink`]). A blob enters the cache when its last chunk has passed.
+//!    What is held of an unfinished blob is held for its name and its length together, as the
+//!    reference gave them: a check holds for the length it was made with
+//!    ([`BlobRef`], *What proves the length*), so values and chunks checked for one length are
+//!    never used for a reference that gives the same name another.
+//!
+//! * **A scene that changes mid-fetch.** The machine gives up every open request, fetches the
+//!   new manifest, and goes on with what that manifest lists. Chunks it has checked for a blob
+//!   the new manifest still lists are kept, and the blob is asked for from the chunk after
+//!   them, before the blobs it has nothing of. What the application was told of the old scene
+//!   stands until the new one is known or refused.
+//! * **A visit that ends, or a host that names no scene.** The machine gives up every open
+//!   request and forgets the scene ([`ContentEvent::SceneGone`]). Whole blobs stay in the
+//!   cache; chunks of unfinished blobs are dropped.
+//! * **`Missing`** is an answer, not an error. As [`PeerBlob::Missing`] rules, the machine asks
+//!   again once the host has sent a `Scene` since the request was sent: at once if one has
+//!   come already, and when it comes if not. Until then it opens no new request on that link,
+//!   also not for a visit that ends and begins again meanwhile: the wait belongs to the link,
+//!   not to the fetch. So a host is asked again at most once for each `Scene` it sends, and no
+//!   count is needed to bound the retries. A `GetHashes` that ends with `Missing` takes the
+//!   `Get` behind it along.
+//! * **A host that does not deliver.** When requests are open and no answer has passed its
+//!   check for [`ContentConfig::request_timeout_ms`], the machine gives them all up and asks
+//!   again [`ContentConfig::retry_ms`] later, for as long as the scene stands. The server
+//!   answers one request at a time, so the time is counted for the link, not for each request.
+//!   A fetch that has got nowhere for that time, whether its requests ran out or it waits for
+//!   a `Scene`, is reported once ([`ContentEvent::SceneStalled`]).
+//! * **Late answers.** Answers to a request the machine gave up are dropped unread until an
+//!   answer to a later request arrives, as [`PeerBlob`] rules. The machine keeps one number for
+//!   this, not a list: the lowest id that may still be answered. A request is given up only
+//!   when no older request stays open, so every request that is open was sent after every one
+//!   that was given up, and the number is never above the id of the oldest open request.
+//! * **What breaks the protocol** is what [`PeerBlob`] lists for a requester, and nothing else.
+//!
+//! # Back-pressure
+//!
+//! A transport queues what it is given on the `blob` channel and says how much is queued
+//! (`mv-rtc`: `Links::blob_queued` and `LinkEvent::BlobLow`; a browser: `bufferedAmount` and
+//! `bufferedamountlow`). The machine must not read the transport, so it keeps its own count for
+//! each link: what the driver last reported with [`Content::blob_backlog`], plus every byte of
+//! [`ContentOutput::SendBlob`] it has put out since. It answers a request, and opens one, only
+//! while that count is at most [`ContentConfig::backlog_high_bytes`]. What it does is therefore
+//! decided by its inputs alone, and the same inputs give the same outputs.
+//!
+//! The driver reports the transport's queue for a link at two moments:
+//!
+//! * after it has handed the transport the `SendBlob` outputs for that link that it polled, and
+//! * whenever the transport says the queue has run low.
+//!
+//! The first makes the count exact again, so the machine stops only when the queue really is
+//! above the mark. The second starts it again. `backlog_high_bytes` must therefore be at least
+//! the transport's low mark, or the transport never reports the queue low after the machine
+//! has stopped. With the default the queue of a link never holds more than the mark, one
+//! message of the largest size and a few requests, which is under the cap of `mv-rtc`.
+//!
+//! # The cache
+//!
+//! Whole, checked blobs are kept in memory by name, for both roles: a blob fetched from one
+//! host is not fetched again from another, and what a host serves is read from the same store.
+//! The cache counts the bytes of its blobs against [`ContentConfig::cache_budget_bytes`] and,
+//! when it is over, drops the blobs used longest ago: stored, named by a scene that became
+//! known, or found for a fetch. It never drops a blob of a scene in force: the host's own
+//! scene, and every scene this client was told of ([`ContentEvent::SceneKnown`]) and still
+//! visits. So the cache can be over its budget by what those scenes pin, and by nothing else.
+//!
+//! A name holds one blob. Bytes of two lengths cannot both have the same name, short of a
+//! collision in BLAKE3, so when a blob has passed its checks and the cache holds another length
+//! under its name, the blob just checked takes the entry's place. No input the machine knows of
+//! leads there. The rule is kept so that a wrong entry, should a fault ever let one in, does not
+//! keep the true blob out for as long as a scene in force lists the name.
+//!
+//! # What bounds each store
+//!
+//! | Store | Bound |
+//! |---|---|
+//! | joined peers, visitors, hosts visited | the driver: one entry for each that `mv-client-core` reports |
+//! | requests being served, per link | [`MAX_BLOB_REQUESTS`]; one more closes the link |
+//! | requests open, per link | [`MAX_BLOB_REQUESTS`] |
+//! | the scene remembered, per link | one [`BlobRef`] |
+//! | fetches | one for each host that is visited, joined and has named a scene |
+//! | a fetch's manifest | [`MAX_MANIFEST_LEN`] encoded, with the counts [`Manifest::validate`] allows |
+//! | a fetch's unfinished blobs | [`MAX_BLOB_REQUESTS`] blobs of its scene and one manifest: at most [`ContentConfig::scene_budget_bytes`] and [`MAX_MANIFEST_LEN`] of chunks, and [`MAX_BLOB_CHUNKS`](mv_proto::MAX_BLOB_CHUNKS) values each |
+//! | the cache | [`ContentConfig::cache_budget_bytes`], plus the scenes in force: the host's own, and at most `scene_budget_bytes` and one manifest for each bubble visited |
+//! | chunk values kept with a cached blob | 32 bytes for each [`BLOB_CHUNK_LEN`] of it, not counted against the budget |
+//! | outputs | drained by the driver; one call adds at most one burst of the upload rate, or one event for each blob of a manifest |
+//!
+//! What a peer can make this machine send is bounded too. A host can make a visitor send at
+//! most [`MAX_BLOB_REQUESTS`] requests and as many `Cancel`s for each `Scene` it sends, and
+//! for each time its answers run out. A visitor can make a host send what the upload rate
+//! allows, and one `Missing` for each request.
+//!
+//! # Choices the protocol docs leave open
+//!
+//! * **The order of fetching** is the manifest's own, the host's suggestion.
+//! * **A blob two fetches want** is asked for by each that reaches it while the cache does not
+//!   hold it. The first to finish stores it.
+//! * **Chunks of an unfinished blob** are kept across requests of one fetch and dropped with
+//!   it. They are not kept across a link that closes and opens again, though the protocol would
+//!   allow it.
+//! * **A host that broke the protocol** is not remembered. `mv-client-core` opens the link again
+//!   later, and the machine fetches from it again.
+//! * **A `Scene` naming the manifest already being fetched** changes nothing but to allow asking
+//!   again after `Missing`, and at once after requests that ran out.
+//! * **After `Missing` every request on the link is held back** until the host's next `Scene`,
+//!   not only a request for the blob that was answered. The host sends `Scene` whenever what it
+//!   serves the peer has changed, also each time it comes to know the peer as a visitor, so
+//!   the wait ends when there is something to ask for.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Bound;
+
+use mv_proto::{
+    BLOB_CHUNK_LEN, BlobRef, MAX_BLOB_REQUESTS, MAX_MANIFEST_LEN, MAX_PEER_BLOB_LEN, Manifest, ManifestError, Message,
+    PeerBlob, PeerKey, chunk_len, chunk_values, root_from_values, verify_chunk,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// How much the host's token bucket holds, as the time it takes
+/// [`ContentConfig::upload_bytes_per_s`] to fill it, in milliseconds. A bucket that held less
+/// would lose rate whenever [`Content::tick`] came late, and one that held more would let a
+/// host that had been idle put that much in front of its poses at once. The bucket always holds
+/// at least one message of the largest size ([`MAX_PEER_BLOB_LEN`]), or that message could
+/// never be paid for at a low rate.
+pub const UPLOAD_BURST_MS: u64 = 100;
+
+/// A blob's name.
+type Hash = [u8; 32];
+
+/// The machine's own choices. Everything else is set by the protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContentConfig {
+    /// How many bytes of `Hashes` and `Chunk` messages the host sends in a second, to all its
+    /// visitors together. A host sets it below what its upload carries, so that poses and `ctl`
+    /// messages keep their share. A value of 0 is treated as 1. Default 1 MiB.
+    pub upload_bytes_per_s: u32,
+    /// The machine sends a request or an answer on a link's `blob` channel only while its count
+    /// of what is queued there is at most this many bytes (see the crate docs under
+    /// *Back-pressure*). It must be at least the transport's low mark. Default 64 KiB, the low
+    /// mark of `mv-rtc`.
+    pub backlog_high_bytes: u32,
+    /// The most bytes this client holds for one bubble: a scene whose blobs add up to more
+    /// ([`Manifest::blobs_len`]) is refused. Default 64 MiB.
+    pub scene_budget_bytes: u64,
+    /// How many bytes of blobs the cache keeps beyond the scenes in force (see the crate docs
+    /// under *The cache*). Default 256 MiB.
+    pub cache_budget_bytes: u64,
+    /// How long requests may be open on a link with no answer passing its check before the
+    /// machine gives them up, and how long a fetch may get nowhere before
+    /// [`ContentEvent::SceneStalled`] is reported. A value of 0 is treated as 1. Default 30 000.
+    pub request_timeout_ms: u32,
+    /// How long after giving up requests that delivered nothing the machine asks again. A value
+    /// of 0 is treated as 1. Default 5 000.
+    pub retry_ms: u32,
+}
+
+impl Default for ContentConfig {
+    fn default() -> Self {
+        Self {
+            upload_bytes_per_s: 1024 * 1024,
+            backlog_high_bytes: 64 * 1024,
+            scene_budget_bytes: 64 * 1024 * 1024,
+            cache_budget_bytes: 256 * 1024 * 1024,
+            request_timeout_ms: 30_000,
+            retry_ms: 5_000,
+        }
+    }
+}
+
+/// One thing the caller must do. Outputs come out of [`Content::poll_output`] in the order the
+/// machine produced them, and the caller acts on them in that order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentOutput {
+    /// Send `peer` a [`PeerReliable::Scene`](mv_proto::PeerReliable::Scene) naming `manifest`,
+    /// on the link's `ctl` channel (`Client::send_scene` of `mv-client-core`).
+    SendScene {
+        /// The visitor to send it to. It is joined.
+        peer: PeerKey,
+        /// The manifest of the scene in force, or `None` if there is none.
+        manifest: Option<BlobRef>,
+    },
+    /// Send these bytes to `peer` as one message on the link's `blob` channel. They are an
+    /// encoded [`PeerBlob`] of at most [`MAX_PEER_BLOB_LEN`] bytes.
+    SendBlob {
+        /// The peer whose link to send on. It is joined.
+        peer: PeerKey,
+        /// The message.
+        bytes: Vec<u8>,
+    },
+    /// Close the link to `peer`: it broke the rules of the `blob` channel (`Client::close_peer`
+    /// of `mv-client-core`). The machine has already dropped everything it kept for the link,
+    /// and ignores what still arrives from the peer until it is joined again.
+    CloseLink {
+        /// The peer that broke the protocol.
+        peer: PeerKey,
+    },
+    /// Something the application should know.
+    Event(ContentEvent),
+}
+
+/// Something the application should know. Every event is about the bubble of one host this
+/// client visits.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentEvent {
+    /// The host's manifest has arrived and is valid: this is what is in its bubble. It replaces
+    /// whatever was reported for this host before.
+    ///
+    /// For each blob the manifest lists, one [`ContentEvent::BlobReady`] follows when the cache
+    /// holds it: at once for those it holds already, in the manifest's order.
+    SceneKnown {
+        /// The bubble's host.
+        host: PeerKey,
+        /// The manifest's name.
+        manifest: BlobRef,
+        /// The manifest.
+        scene: Manifest,
+    },
+    /// How much of the scene last reported for this host the client holds. Reported after
+    /// `SceneKnown` and after every chunk that passes its check.
+    SceneProgress {
+        /// The bubble's host.
+        host: PeerKey,
+        /// What is held.
+        progress: Progress,
+    },
+    /// A blob the host's scene lists is whole and checked: [`Content::blob`] gives its bytes
+    /// for as long as the scene stands.
+    BlobReady {
+        /// The bubble's host.
+        host: PeerKey,
+        /// The blob.
+        blob: BlobRef,
+    },
+    /// Every blob the host's scene lists has been reported ready.
+    SceneComplete {
+        /// The bubble's host.
+        host: PeerKey,
+    },
+    /// The scene the host named is refused whole (see
+    /// [`PeerReliable::Scene`](mv_proto::PeerReliable::Scene)): there is nothing to show of
+    /// this bubble, also not what was reported for it before. Nothing more is fetched until the
+    /// host names another manifest.
+    SceneRefused {
+        /// The bubble's host.
+        host: PeerKey,
+        /// The manifest the host named.
+        manifest: BlobRef,
+        /// Why it is refused.
+        reason: SceneRefusal,
+    },
+    /// The fetch of the host's scene has got nowhere for
+    /// [`ContentConfig::request_timeout_ms`]: the host answers `Missing` and has sent no
+    /// `Scene` since, or its answers do not come. What was reported stands, and the machine
+    /// goes on by itself when the host does. Reported once until something arrives again.
+    SceneStalled {
+        /// The bubble's host.
+        host: PeerKey,
+    },
+    /// There is no scene of this host any more: the visit is over, the link is closed, or the
+    /// host says its bubble is empty. Emitted only after `SceneKnown` or `SceneRefused` for the
+    /// same host, and once for each run of them.
+    SceneGone {
+        /// The bubble's host.
+        host: PeerKey,
+    },
+}
+
+/// How much of a scene a visitor holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// How many of the manifest's blobs are whole.
+    pub blobs: u32,
+    /// How many blobs the manifest lists.
+    pub blobs_total: u32,
+    /// How many bytes of the manifest's blobs are held and checked, counting the chunks of
+    /// blobs that are not whole yet.
+    pub bytes: u64,
+    /// [`Manifest::blobs_len`].
+    pub bytes_total: u64,
+}
+
+/// Why a visitor refuses a scene. The order is the order of the checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneRefusal {
+    /// The manifest's length is 0 or more than [`MAX_MANIFEST_LEN`]. Nothing was fetched.
+    ManifestLen {
+        /// The length the host gave.
+        len: u32,
+    },
+    /// The bytes of that name are not a valid manifest: [`Manifest::decode`] refused them.
+    Manifest(ManifestError),
+    /// The manifest's blobs add up to more than [`ContentConfig::scene_budget_bytes`]. None of
+    /// them was fetched.
+    OverBudget {
+        /// What they add up to.
+        len: u64,
+        /// The budget.
+        budget: u64,
+    },
+}
+
+impl core::fmt::Display for SceneRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::ManifestLen { len } => write!(f, "a manifest cannot be {len} bytes long"),
+            Self::Manifest(error) => write!(f, "{error}"),
+            Self::OverBudget { len, budget } => {
+                write!(f, "the scene's blobs are {len} bytes, over the budget of {budget}")
+            }
+        }
+    }
+}
+
+impl core::error::Error for SceneRefusal {}
+
+/// Why [`Content::set_scene`] did not put a scene in force.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetSceneError {
+    /// [`Manifest::encode`] refuses the manifest: a visitor would refuse it too.
+    Manifest(ManifestError),
+    /// One of the blobs given is not a blob the manifest lists, by name and length. It is named
+    /// by its place among the blobs given, counted from 0.
+    NotListed {
+        /// The blob.
+        blob: usize,
+    },
+    /// A blob the manifest lists was not given and is not held from an earlier scene. It is
+    /// named by its place in [`Manifest::blobs`].
+    NotHeld {
+        /// The blob.
+        blob: usize,
+    },
+}
+
+impl core::fmt::Display for SetSceneError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Manifest(error) => write!(f, "{error}"),
+            Self::NotListed { blob } => write!(f, "blob {blob} of those given is not listed by the manifest"),
+            Self::NotHeld { blob } => write!(f, "blob {blob} of the manifest was not given and is not held"),
+        }
+    }
+}
+
+impl core::error::Error for SetSceneError {}
+
+/// A read-only view of the scene of one host this client visits. See [`Content::scenes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SceneView {
+    /// The bubble's host.
+    pub host: PeerKey,
+    /// The manifest the host last named.
+    pub manifest: BlobRef,
+    /// Where the fetch of it stands.
+    pub status: SceneStatus,
+    /// Whether [`ContentEvent::SceneStalled`] was reported and nothing has arrived since.
+    pub stalled: bool,
+    /// How much of the scene is held. All zero unless `status` is [`SceneStatus::Blobs`] or
+    /// [`SceneStatus::Complete`].
+    pub progress: Progress,
+}
+
+/// Where the fetch of a scene stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneStatus {
+    /// The manifest is being fetched.
+    Manifest,
+    /// The manifest is known and some of its blobs are not held yet.
+    Blobs,
+    /// The manifest and all its blobs are held.
+    Complete,
+    /// The scene is refused.
+    Refused(SceneRefusal),
+}
+
+/// The content protocol as a state machine, for a host and a visitor alike. See the crate docs
+/// for how to drive it.
+pub struct Content {
+    /// [`ContentConfig`] in the form the state machine uses.
+    settings: Settings,
+    /// Every joined peer.
+    links: BTreeMap<PeerKey, Link>,
+    /// The visitors of the bubble this client hosts.
+    visitors: BTreeSet<PeerKey>,
+    /// The hosts of the bubbles this client visits.
+    visiting: BTreeSet<PeerKey>,
+    /// The scene in force for the bubble this client hosts.
+    own: Option<OwnScene>,
+    /// What the client is doing about the scene of each host that is visited, joined and has
+    /// named one.
+    fetches: BTreeMap<PeerKey, Fetch>,
+    /// Whole blobs, by name.
+    cache: Cache,
+    /// The host's upload rate.
+    bucket: Bucket,
+    /// The peer that was last sent a paid message. The next goes to the peer after it.
+    turn: Option<PeerKey>,
+    /// Outputs not yet taken by [`Content::poll_output`].
+    outputs: VecDeque<ContentOutput>,
+}
+
+/// [`ContentConfig`] in the form the state machine uses, with zeros raised to one.
+#[derive(Clone, Copy)]
+struct Settings {
+    upload_bytes_per_s: u64,
+    backlog_high: usize,
+    scene_budget: u64,
+    request_timeout_ms: u64,
+    retry_ms: u64,
+}
+
+/// Which part of a blob a request is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Part {
+    /// The values of its chunks: [`PeerBlob::GetHashes`].
+    Values,
+    /// Its chunks, of which `next` is the first not sent or received yet: [`PeerBlob::Get`].
+    Chunks { next: u32 },
+}
+
+/// One joined peer. All of it belongs to the current link and is dropped with it.
+struct Link {
+    /// The last scene the peer named, if it has named one.
+    scene: Option<Option<BlobRef>>,
+    /// How many `Scene` messages the peer has sent on this link.
+    scenes_seen: u64,
+    /// The peer answered `Missing` and has sent no `Scene` since the request was sent: no
+    /// request is opened on the link until it does. See [`PeerBlob::Missing`]. It is kept with
+    /// the link and not with the fetch, so that a visit that ends and begins again asks no
+    /// sooner.
+    await_scene: bool,
+    /// How many bytes are queued on the link's `blob` channel, as far as the machine knows: the
+    /// driver's last report and what was put out since.
+    backlog: usize,
+    /// The id the next request sent to the peer carries. `None` when the ids have run out.
+    next_id: Option<u32>,
+    /// The lowest id an answer may still carry. Answers come in the order of the ids, so every
+    /// answer raises it to its own id, and one that ends a request to the id after. It is never
+    /// above the id of the oldest request in `asked`: a request leaves `asked` only from the
+    /// front or with all the others, so every id that was sent and is not open is lower than
+    /// every id that is.
+    answered_below: u64,
+    /// The requests sent to the peer and still open, oldest first.
+    asked: VecDeque<Asked>,
+    /// The id of the last request the peer sent.
+    last_request: Option<u32>,
+    /// The requests of the peer that are still open, oldest first.
+    serving: VecDeque<Serving>,
+}
+
+/// A request this machine sent.
+#[derive(Clone, Copy)]
+struct Asked {
+    id: u32,
+    blob: BlobRef,
+    what: What,
+    part: Part,
+    /// [`Link::scenes_seen`] when the request was sent.
+    scenes_seen: u64,
+}
+
+/// What a fetch wants a blob as.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum What {
+    /// The manifest the host named.
+    Manifest,
+    /// The blob at this place in the known manifest.
+    Blob(u16),
+}
+
+/// A request a peer sent.
+#[derive(Clone, Copy)]
+struct Serving {
+    id: u32,
+    blob: BlobRef,
+    part: Part,
+}
+
+/// The scene in force for the bubble this client hosts.
+struct OwnScene {
+    /// The manifest's name.
+    name: BlobRef,
+    /// Every blob that is served: the manifest and what it lists, each with its length.
+    served: BTreeMap<Hash, u32>,
+}
+
+/// What the client is doing about the scene one host named.
+struct Fetch {
+    /// The manifest the host last named.
+    target: BlobRef,
+    /// Where the fetch of `target` stands.
+    stage: Stage,
+    /// The scene the application was last told of, while it stands. It is the scene of `target`
+    /// unless the manifest of `target` is still being fetched.
+    known: Option<Known>,
+    /// The chunks and values held of blobs that are not whole yet, each under the reference it
+    /// was asked for by. The length is part of the key because every check is made for a
+    /// length: what passed for one reference proves nothing for another of the same name. See
+    /// *What bounds each store* in the crate docs.
+    partials: BTreeMap<BlobRef, Partial>,
+    /// When to ask again after requests that delivered nothing.
+    retry_at_ms: Option<u64>,
+    /// When the fetch last got something that passed its check, or began to wait for it.
+    quiet_since_ms: u64,
+    /// [`ContentEvent::SceneStalled`] was reported and nothing has arrived since.
+    stalled: bool,
+    /// The application was told of a scene or a refusal, so it is owed a
+    /// [`ContentEvent::SceneGone`].
+    told: bool,
+}
+
+/// Where the fetch of a manifest and its blobs stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// The manifest is not held yet.
+    Manifest,
+    /// The manifest is known: [`Fetch::known`] is its scene.
+    Blobs,
+    /// The scene is refused.
+    Refused(SceneRefusal),
+}
+
+/// A scene the application was told of.
+struct Known {
+    /// The manifest's name.
+    name: BlobRef,
+    /// The manifest.
+    manifest: Manifest,
+    /// For each blob the manifest lists, whether the application was told it is ready.
+    done: Vec<bool>,
+    /// The blobs to ask for, as places in the manifest's list: those that are not done and have
+    /// no request open, in the order they are asked for.
+    queue: VecDeque<u16>,
+    /// How many blobs are done.
+    blobs_done: u32,
+    /// How many bytes the blobs that are done have.
+    bytes_done: u64,
+}
+
+impl Known {
+    /// Every name the scene pins in the cache: the manifest and what it lists.
+    fn names(&self) -> impl Iterator<Item = Hash> + '_ {
+        scene_names(self.name, &self.manifest)
+    }
+
+    fn complete(&self) -> bool {
+        self.blobs_done as usize == self.done.len()
+    }
+}
+
+/// Every name a scene pins in the cache: the manifest and what it lists.
+fn scene_names(name: BlobRef, manifest: &Manifest) -> impl Iterator<Item = Hash> + '_ {
+    std::iter::once(name.hash).chain(manifest.blobs.iter().map(|blob| blob.hash))
+}
+
+/// What is held of a blob that is not whole yet. Every byte of it has passed its check, for the
+/// length of the reference it is kept under.
+struct Partial {
+    /// The values of the blob's chunks, once a list of them has merged to the blob's name. A
+    /// blob of one chunk needs none.
+    values: Option<Vec<Hash>>,
+    /// The blob's first chunks, as many as have arrived.
+    data: Vec<u8>,
+}
+
+impl Partial {
+    /// The index of the first chunk that is not held.
+    fn next(&self) -> u32 {
+        (self.data.len() / BLOB_CHUNK_LEN) as u32
+    }
+}
+
+impl Fetch {
+    fn new(target: BlobRef, now_ms: u64) -> Self {
+        Self {
+            target,
+            stage: Stage::Manifest,
+            known: None,
+            partials: BTreeMap::new(),
+            retry_at_ms: None,
+            quiet_since_ms: now_ms,
+            stalled: false,
+            told: false,
+        }
+    }
+
+    /// Whether there is still something to fetch.
+    fn working(&self) -> bool {
+        match self.stage {
+            Stage::Manifest => true,
+            Stage::Blobs => self.known.as_ref().is_some_and(|known| !known.complete()),
+            Stage::Refused(_) => false,
+        }
+    }
+
+    /// Something arrived and passed its check, or the host sent a `Scene`.
+    fn heard(&mut self, now_ms: u64) {
+        self.quiet_since_ms = now_ms;
+        self.stalled = false;
+    }
+
+    /// Puts the blobs of requests that ended without their blob back at the front of the
+    /// queue, in the order of the requests.
+    fn requeue(&mut self, requests: impl DoubleEndedIterator<Item = What>) {
+        let (Stage::Blobs, Some(known)) = (self.stage, &mut self.known) else { return };
+        for what in requests.rev() {
+            if let What::Blob(index) = what
+                && !known.queue.contains(&index)
+            {
+                known.queue.push_front(index);
+            }
+        }
+    }
+
+    /// How much of the known scene is held, while its blobs are being fetched.
+    fn progress(&self) -> Progress {
+        let (Stage::Blobs, Some(known)) = (self.stage, &self.known) else { return Progress::default() };
+        let partial: u64 = self.partials.values().map(|partial| partial.data.len() as u64).sum();
+        Progress {
+            blobs: known.blobs_done,
+            blobs_total: known.done.len() as u32,
+            bytes: known.bytes_done + partial,
+            bytes_total: known.manifest.blobs_len(),
+        }
+    }
+}
+
+/// A whole blob in the cache.
+struct Held {
+    data: Vec<u8>,
+    /// The values of its chunks, as [`chunk_values`] gives them: what a `GetHashes` is answered
+    /// with.
+    values: Vec<Hash>,
+    /// When it was last used, on the cache's own clock.
+    used: u64,
+}
+
+/// Whole blobs by name, with a byte budget. See *The cache* in the crate docs.
+struct Cache {
+    budget: u64,
+    /// The bytes of every blob held.
+    bytes: u64,
+    blobs: BTreeMap<Hash, Held>,
+    /// The blobs held, by when each was last used.
+    by_use: BTreeMap<u64, Hash>,
+    /// Counts uses, to order them.
+    clock: u64,
+    /// How many scenes in force name each blob, held or not. A name that is here is never
+    /// dropped.
+    pins: BTreeMap<Hash, u32>,
+}
+
+impl Cache {
+    /// The blob with this name and this length, if it is held.
+    fn get(&self, blob: &BlobRef) -> Option<&Held> {
+        self.blobs.get(&blob.hash).filter(|held| held.data.len() == blob.len as usize)
+    }
+
+    /// Counts a use of the blob with this name.
+    fn touch(&mut self, hash: &Hash) {
+        if let Some(held) = self.blobs.get_mut(hash) {
+            self.by_use.remove(&held.used);
+            self.clock += 1;
+            held.used = self.clock;
+            self.by_use.insert(held.used, *hash);
+        }
+    }
+
+    /// Takes a whole, checked blob in. Nothing is dropped to make room: see [`Cache::evict`].
+    ///
+    /// A blob that is held already is counted as used. An entry of another length under the
+    /// same name is replaced: see *The cache* in the crate docs.
+    fn store(&mut self, hash: Hash, data: Vec<u8>, values: Vec<Hash>) {
+        match self.blobs.get(&hash) {
+            Some(held) if held.data.len() == data.len() => return self.touch(&hash),
+            Some(_) => self.remove(&hash),
+            None => {}
+        }
+        self.clock += 1;
+        self.bytes += data.len() as u64;
+        self.by_use.insert(self.clock, hash);
+        self.blobs.insert(hash, Held { data, values, used: self.clock });
+    }
+
+    /// Drops the blob with this name, if it is held.
+    fn remove(&mut self, hash: &Hash) {
+        if let Some(held) = self.blobs.remove(hash) {
+            self.by_use.remove(&held.used);
+            self.bytes -= held.data.len() as u64;
+        }
+    }
+
+    fn pin(&mut self, names: impl Iterator<Item = Hash>) {
+        for name in names {
+            *self.pins.entry(name).or_insert(0) += 1;
+        }
+    }
+
+    fn unpin(&mut self, names: impl Iterator<Item = Hash>) {
+        for name in names {
+            if let Some(count) = self.pins.get_mut(&name) {
+                *count -= 1;
+                if *count == 0 {
+                    self.pins.remove(&name);
+                }
+            }
+        }
+    }
+
+    /// Drops the blobs used longest ago that no scene in force names, until the cache is within
+    /// its budget or only such blobs are left.
+    fn evict(&mut self) {
+        let mut over = self.bytes.saturating_sub(self.budget);
+        if over == 0 {
+            return;
+        }
+        let mut dropped = Vec::new();
+        for hash in self.by_use.values() {
+            if over == 0 {
+                break;
+            }
+            if !self.pins.contains_key(hash) {
+                over = over.saturating_sub(self.blobs[hash].data.len() as u64);
+                dropped.push(*hash);
+            }
+        }
+        for hash in dropped {
+            self.remove(&hash);
+        }
+    }
+}
+
+/// The host's upload rate as a token bucket. Credit is counted in thousandths of a byte, which
+/// is what one byte a second earns in a millisecond, so that no rate loses anything to rounding
+/// however often the bucket is filled.
+struct Bucket {
+    credit: u64,
+    /// When the credit was last brought up to date.
+    at_ms: u64,
+}
+
+impl Bucket {
+    /// The most credit the bucket holds at this rate. See [`UPLOAD_BURST_MS`].
+    fn capacity(rate: u64) -> u64 {
+        (rate * UPLOAD_BURST_MS).max(MAX_PEER_BLOB_LEN as u64 * 1000)
+    }
+
+    /// Adds what the rate has earned since the bucket was last filled.
+    fn fill(&mut self, rate: u64, now_ms: u64) {
+        if now_ms > self.at_ms {
+            let earned = rate.saturating_mul(now_ms - self.at_ms);
+            self.credit = self.credit.saturating_add(earned).min(Self::capacity(rate));
+            self.at_ms = now_ms;
+        }
+    }
+
+    /// Pays for a message of `len` bytes, if the credit is there.
+    fn pay(&mut self, len: usize) -> bool {
+        let cost = len as u64 * 1000;
+        if self.credit < cost {
+            return false;
+        }
+        self.credit -= cost;
+        true
+    }
+
+    /// When the bucket can pay for a message of `len` bytes.
+    fn ready_at_ms(&self, rate: u64, len: usize) -> u64 {
+        let short = (len as u64 * 1000).saturating_sub(self.credit);
+        self.at_ms.saturating_add(short.div_ceil(rate))
+    }
+}
+
+/// How many bytes postcard writes a `u32` in.
+fn varint_len(value: u32) -> usize {
+    match value {
+        0..=0x7f => 1,
+        0x80..=0x3fff => 2,
+        0x4000..=0x1f_ffff => 3,
+        0x20_0000..=0xfff_ffff => 4,
+        _ => 5,
+    }
+}
+
+/// The encoded length of a [`PeerBlob::Hashes`] of `count` values.
+fn hashes_len(id: u32, count: usize) -> usize {
+    1 + varint_len(id) + varint_len(count as u32) + 32 * count
+}
+
+/// The encoded length of a [`PeerBlob::Chunk`] of `data` bytes.
+fn chunk_message_len(id: u32, index: u32, data: usize) -> usize {
+    1 + varint_len(id) + varint_len(index) + varint_len(data as u32) + data
+}
+
+/// Puts one `blob` message for `peer` out and counts it against the link's backlog.
+fn send(outputs: &mut VecDeque<ContentOutput>, peer: PeerKey, link: &mut Link, message: &PeerBlob) {
+    let bytes = message.encode();
+    link.backlog = link.backlog.saturating_add(bytes.len());
+    outputs.push_back(ContentOutput::SendBlob { peer, bytes });
+}
+
+/// An answer to a request, as it arrived.
+enum Answer {
+    Values(Vec<Hash>),
+    Chunk { index: u32, data: Vec<u8> },
+    Missing,
+}
+
+impl Content {
+    /// A machine that hosts nothing, visits nothing and holds nothing. The bucket of the
+    /// upload rate starts full.
+    pub fn new(config: ContentConfig) -> Self {
+        let settings = Settings {
+            upload_bytes_per_s: u64::from(config.upload_bytes_per_s).max(1),
+            backlog_high: config.backlog_high_bytes as usize,
+            scene_budget: config.scene_budget_bytes,
+            request_timeout_ms: u64::from(config.request_timeout_ms).max(1),
+            retry_ms: u64::from(config.retry_ms).max(1),
+        };
+        Self {
+            settings,
+            links: BTreeMap::new(),
+            visitors: BTreeSet::new(),
+            visiting: BTreeSet::new(),
+            own: None,
+            fetches: BTreeMap::new(),
+            cache: Cache {
+                budget: config.cache_budget_bytes,
+                bytes: 0,
+                blobs: BTreeMap::new(),
+                by_use: BTreeMap::new(),
+                clock: 0,
+                pins: BTreeMap::new(),
+            },
+            bucket: Bucket { credit: Bucket::capacity(settings.upload_bytes_per_s), at_ms: 0 },
+            turn: None,
+            outputs: VecDeque::new(),
+        }
+    }
+
+    // --- what the driver reports ---
+
+    /// The link to `peer` is open and its `Hello` has arrived (`ClientEvent::PeerJoined`).
+    ///
+    /// If the peer is a visitor of this client's bubble it is sent the scene in force. A peer
+    /// that was joined already is taken to have left first: this is a new link.
+    pub fn peer_joined(&mut self, peer: PeerKey, now_ms: u64) {
+        self.forget_link(peer);
+        self.links.insert(
+            peer,
+            Link {
+                scene: None,
+                scenes_seen: 0,
+                await_scene: false,
+                backlog: 0,
+                next_id: Some(0),
+                answered_below: 0,
+                asked: VecDeque::new(),
+                last_request: None,
+                serving: VecDeque::new(),
+            },
+        );
+        if self.visitors.contains(&peer) {
+            self.announce(peer);
+        }
+        self.serve(now_ms);
+    }
+
+    /// The link to `peer` is gone (`ClientEvent::PeerLeft`). Everything kept for it is dropped:
+    /// its requests in both directions, the scene it named, and the fetch of that scene
+    /// ([`ContentEvent::SceneGone`]). Whole blobs stay in the cache.
+    pub fn peer_left(&mut self, peer: PeerKey, now_ms: u64) {
+        self.forget_link(peer);
+        self.serve(now_ms);
+    }
+
+    /// This client is now a visitor of the bubble `host` hosts (`ClientEvent::VisitStarted`).
+    /// If the host is joined and has named a scene, the machine begins to fetch it.
+    pub fn visit_started(&mut self, host: PeerKey, now_ms: u64) {
+        if self.visiting.insert(host) {
+            self.follow(host, false, now_ms);
+        }
+    }
+
+    /// This client is no longer a visitor of the bubble `host` hosts (`ClientEvent::VisitOver`).
+    /// The machine gives up its requests to the host and forgets the scene
+    /// ([`ContentEvent::SceneGone`]), but not what the host named: a new visit on the same link
+    /// begins with it. Nor does it forget that the host answered `Missing` and has sent no
+    /// `Scene` since: a new visit asks for nothing until one comes. A host this client was not
+    /// a visitor of is ignored.
+    pub fn visit_over(&mut self, host: PeerKey, now_ms: u64) {
+        if self.visiting.remove(&host) {
+            self.follow(host, false, now_ms);
+        }
+    }
+
+    /// `peer` is now a visitor of the bubble this client hosts (`ClientEvent::VisitorJoined`).
+    /// If it is joined it is sent the scene in force.
+    pub fn visitor_joined(&mut self, peer: PeerKey, now_ms: u64) {
+        if self.visitors.insert(peer) && self.links.contains_key(&peer) {
+            self.announce(peer);
+            self.serve(now_ms);
+        }
+    }
+
+    /// `peer` is no longer a visitor of the bubble this client hosts
+    /// (`ClientEvent::VisitorLeft`). Each request it has open ends with [`PeerBlob::Missing`].
+    pub fn visitor_left(&mut self, peer: PeerKey, now_ms: u64) {
+        if self.visitors.remove(&peer) {
+            self.serve(now_ms);
+        }
+    }
+
+    /// A joined peer sent [`PeerReliable::Scene`](mv_proto::PeerReliable::Scene)
+    /// (`ClientEvent::PeerScene`). It is remembered for as long as the link lasts, and acted
+    /// on while this client is a visitor of that peer's bubble. From a peer that is not joined
+    /// it is dropped.
+    pub fn scene_received(&mut self, peer: PeerKey, manifest: Option<BlobRef>, now_ms: u64) {
+        let Some(link) = self.links.get_mut(&peer) else { return };
+        link.scene = Some(manifest);
+        link.scenes_seen += 1;
+        link.await_scene = false;
+        self.follow(peer, true, now_ms);
+    }
+
+    /// One message arrived from `peer` on the link's `blob` channel. From a peer that is not
+    /// joined it is ignored, as [`PeerBlob`] rules.
+    ///
+    /// The bytes are decoded here with [`PeerBlob::decode`], which holds every limit of the
+    /// channel. Bytes that do not decode, and every message [`PeerBlob`] lists under *What
+    /// breaks the protocol*, close the link ([`ContentOutput::CloseLink`]).
+    pub fn blob_received(&mut self, peer: PeerKey, bytes: &[u8], now_ms: u64) {
+        if !self.links.contains_key(&peer) {
+            return;
+        }
+        match PeerBlob::decode(bytes) {
+            Ok(PeerBlob::GetHashes { id, blob }) => self.request_arrived(peer, id, blob, Part::Values, now_ms),
+            Ok(PeerBlob::Get { id, blob, first }) => {
+                self.request_arrived(peer, id, blob, Part::Chunks { next: first }, now_ms)
+            }
+            Ok(PeerBlob::Cancel { id }) => {
+                // A request that has ended already is not there to find: see `PeerBlob`.
+                if let Some(link) = self.links.get_mut(&peer) {
+                    link.serving.retain(|request| request.id != id);
+                }
+                self.serve(now_ms);
+            }
+            Ok(PeerBlob::Hashes { id, values }) => self.answer_arrived(peer, id, Answer::Values(values), now_ms),
+            Ok(PeerBlob::Chunk { id, index, data }) => {
+                self.answer_arrived(peer, id, Answer::Chunk { index, data }, now_ms)
+            }
+            Ok(PeerBlob::Missing { id }) => self.answer_arrived(peer, id, Answer::Missing, now_ms),
+            Err(_) => self.close(peer),
+        }
+    }
+
+    /// The transport holds `queued` bytes of what this machine sent `peer` on the `blob`
+    /// channel and has not passed on yet. See the crate docs under *Back-pressure* for when the
+    /// driver reports it. The report replaces the machine's own count for the link, and the
+    /// machine sends what the room allows.
+    pub fn blob_backlog(&mut self, peer: PeerKey, queued: usize, now_ms: u64) {
+        let Some(link) = self.links.get_mut(&peer) else { return };
+        link.backlog = queued;
+        self.ask(peer, now_ms);
+        self.serve(now_ms);
+    }
+
+    // --- hosting ---
+
+    /// Puts a scene in force for the bubble this client hosts, in place of the one before:
+    /// `manifest` and the bytes of the blobs it lists, in any order. A blob the machine holds
+    /// from the scene in force need not be given again ([`Content::has_blob`]). Returns the
+    /// manifest's name.
+    ///
+    /// On success every joined visitor is sent the new `Scene`, and requests for blobs the new
+    /// scene does not list end with [`PeerBlob::Missing`]. A manifest that is the one in force
+    /// already changes nothing and sends nothing. On an error nothing has changed.
+    ///
+    /// Each blob given is hashed here, once, which gives both its name and the values a
+    /// `GetHashes` is answered with.
+    pub fn set_scene(
+        &mut self,
+        manifest: &Manifest,
+        blobs: Vec<Vec<u8>>,
+        now_ms: u64,
+    ) -> Result<BlobRef, SetSceneError> {
+        let encoded = manifest.encode().map_err(SetSceneError::Manifest)?;
+        let mut served: BTreeMap<Hash, u32> = manifest.blobs.iter().map(|blob| (blob.hash, blob.len)).collect();
+        let mut given = BTreeMap::new();
+        for (index, data) in blobs.into_iter().enumerate() {
+            let values = chunk_values(&data);
+            let listed = u32::try_from(data.len())
+                .ok()
+                .and_then(|len| Some((root_from_values(&values, len)?, len)))
+                .filter(|(hash, len)| served.get(hash) == Some(len));
+            let Some((hash, _)) = listed else { return Err(SetSceneError::NotListed { blob: index }) };
+            given.insert(hash, (data, values));
+        }
+        for (index, blob) in manifest.blobs.iter().enumerate() {
+            if !given.contains_key(&blob.hash) && self.cache.get(blob).is_none() {
+                return Err(SetSceneError::NotHeld { blob: index });
+            }
+        }
+
+        let values = chunk_values(&encoded);
+        let len = encoded.len() as u32;
+        let hash = root_from_values(&values, len).expect("an encoded manifest is never empty");
+        let name = BlobRef { hash, len };
+        if self.own.as_ref().is_some_and(|own| own.name == name) {
+            return Ok(name);
+        }
+        served.insert(hash, len);
+        given.insert(hash, (encoded, values));
+
+        // The new scene is pinned before the old one is let go, so what both list stays.
+        self.cache.pin(served.keys().copied());
+        for (hash, (data, values)) in given {
+            self.cache.store(hash, data, values);
+        }
+        if let Some(old) = self.own.replace(OwnScene { name, served }) {
+            self.cache.unpin(old.served.keys().copied());
+        }
+        self.cache.evict();
+        self.announce_all();
+        self.serve(now_ms);
+        Ok(name)
+    }
+
+    /// Takes the scene in force out: the bubble has no content. Every joined visitor is sent a
+    /// `Scene` naming nothing, and every request ends with [`PeerBlob::Missing`].
+    pub fn clear_scene(&mut self, now_ms: u64) {
+        let Some(old) = self.own.take() else { return };
+        self.cache.unpin(old.served.keys().copied());
+        self.cache.evict();
+        self.announce_all();
+        self.serve(now_ms);
+    }
+
+    /// The manifest of the scene in force for the bubble this client hosts.
+    pub fn scene(&self) -> Option<BlobRef> {
+        self.own.as_ref().map(|own| own.name)
+    }
+
+    // --- visiting ---
+
+    /// The scene of every host that this client visits, that is joined and that has named one,
+    /// sorted by host.
+    pub fn scenes(&self) -> Vec<SceneView> {
+        self.fetches
+            .iter()
+            .map(|(host, fetch)| {
+                let status = match fetch.stage {
+                    Stage::Manifest => SceneStatus::Manifest,
+                    Stage::Blobs if fetch.working() => SceneStatus::Blobs,
+                    Stage::Blobs => SceneStatus::Complete,
+                    Stage::Refused(reason) => SceneStatus::Refused(reason),
+                };
+                SceneView {
+                    host: *host,
+                    manifest: fetch.target,
+                    status,
+                    stalled: fetch.stalled,
+                    progress: fetch.progress(),
+                }
+            })
+            .collect()
+    }
+
+    // --- the cache ---
+
+    /// The bytes of the blob with this name, if the cache holds it whole. Reading a blob does
+    /// not count as a use of it: a blob of a scene in force is never dropped, and any other may
+    /// be gone at the next call.
+    pub fn blob(&self, hash: &[u8; 32]) -> Option<&[u8]> {
+        self.cache.blobs.get(hash).map(|held| held.data.as_slice())
+    }
+
+    /// Whether the cache holds this blob whole, at this length.
+    pub fn has_blob(&self, blob: &BlobRef) -> bool {
+        self.cache.get(blob).is_some()
+    }
+
+    /// How many bytes of blobs the cache holds.
+    pub fn cache_len(&self) -> u64 {
+        self.cache.bytes
+    }
+
+    // --- time and outputs ---
+
+    /// Runs everything due at `now_ms`. Safe to call early or late.
+    ///
+    /// Gives up requests that delivered nothing for [`ContentConfig::request_timeout_ms`],
+    /// reports fetches that got nowhere for that long, asks again where
+    /// [`ContentConfig::retry_ms`] has passed, and sends what the upload rate has earned.
+    pub fn tick(&mut self, now_ms: u64) {
+        let hosts: Vec<PeerKey> = self.fetches.keys().copied().collect();
+        for host in hosts {
+            let asked = self.links.get(&host).is_some_and(|link| !link.asked.is_empty());
+            let Some(fetch) = self.fetches.get_mut(&host) else { continue };
+            if fetch.working()
+                && (asked || !fetch.stalled)
+                && now_ms >= fetch.quiet_since_ms.saturating_add(self.settings.request_timeout_ms)
+            {
+                fetch.quiet_since_ms = now_ms;
+                if !fetch.stalled {
+                    fetch.stalled = true;
+                    self.outputs.push_back(ContentOutput::Event(ContentEvent::SceneStalled { host }));
+                }
+                if asked {
+                    fetch.retry_at_ms = Some(now_ms.saturating_add(self.settings.retry_ms));
+                    self.give_up(host);
+                }
+            }
+            if let Some(fetch) = self.fetches.get_mut(&host)
+                && fetch.retry_at_ms.is_some_and(|at_ms| now_ms >= at_ms)
+            {
+                fetch.retry_at_ms = None;
+                self.ask(host, now_ms);
+            }
+        }
+        self.serve(now_ms);
+    }
+
+    /// The next time `tick` has work to do, if any.
+    ///
+    /// The earliest of: for each fetch, when its requests have delivered nothing for too long
+    /// or it is due to be reported stalled, and when it asks again; and when the upload rate
+    /// has earned the message whose turn is next. A time that is not in the future means `tick`
+    /// has work now.
+    pub fn next_deadline_ms(&self) -> Option<u64> {
+        let fetches = self.fetches.iter().flat_map(|(host, fetch)| {
+            let asked = self.links.get(host).is_some_and(|link| !link.asked.is_empty());
+            let quiet = (fetch.working() && (asked || !fetch.stalled))
+                .then(|| fetch.quiet_since_ms.saturating_add(self.settings.request_timeout_ms));
+            [quiet, fetch.retry_at_ms].into_iter().flatten()
+        });
+        let upload = self.next_turn().map(|(_, cost)| self.bucket.ready_at_ms(self.settings.upload_bytes_per_s, cost));
+        fetches.chain(upload).min()
+    }
+
+    /// Takes the next output, oldest first.
+    pub fn poll_output(&mut self) -> Option<ContentOutput> {
+        self.outputs.pop_front()
+    }
+
+    // --- internals: links ---
+
+    /// Drops a link and everything kept for it. The fetch of the peer's scene ends without a
+    /// `Cancel`: there is no link to send one on.
+    fn forget_link(&mut self, peer: PeerKey) {
+        if self.links.remove(&peer).is_some() {
+            self.end_fetch(peer);
+        }
+    }
+
+    /// The peer broke the protocol: the link is dropped and the driver told to close it.
+    fn close(&mut self, peer: PeerKey) {
+        self.outputs.push_back(ContentOutput::CloseLink { peer });
+        self.forget_link(peer);
+    }
+
+    // --- internals: hosting ---
+
+    /// Sends a joined visitor the scene in force.
+    fn announce(&mut self, peer: PeerKey) {
+        let manifest = self.own.as_ref().map(|own| own.name);
+        self.outputs.push_back(ContentOutput::SendScene { peer, manifest });
+    }
+
+    /// Sends every joined visitor the scene in force.
+    fn announce_all(&mut self) {
+        let peers: Vec<PeerKey> = self.visitors.iter().filter(|peer| self.links.contains_key(peer)).copied().collect();
+        for peer in peers {
+            self.announce(peer);
+        }
+    }
+
+    /// A peer opened a request. See [`PeerBlob`] for the two ways this breaks the protocol.
+    fn request_arrived(&mut self, peer: PeerKey, id: u32, blob: BlobRef, part: Part, now_ms: u64) {
+        let Some(link) = self.links.get_mut(&peer) else { return };
+        if link.last_request.is_some_and(|last| id <= last) || link.serving.len() >= MAX_BLOB_REQUESTS {
+            return self.close(peer);
+        }
+        link.last_request = Some(id);
+        link.serving.push_back(Serving { id, blob, part });
+        self.serve(now_ms);
+    }
+
+    /// What the next message for the oldest request of `peer` costs the bucket: its encoded
+    /// length, or 0 if the request is not served and ends with `Missing`.
+    fn head_cost(&self, peer: &PeerKey, request: &Serving) -> usize {
+        let Some(held) = self.served(peer, &request.blob) else { return 0 };
+        match request.part {
+            Part::Values => hashes_len(request.id, held.values.len()),
+            Part::Chunks { next } => {
+                chunk_message_len(request.id, next, chunk_len(next, request.blob.len).unwrap_or(0))
+            }
+        }
+    }
+
+    /// The blob, if `peer` is served it: the peer is a visitor and the blob is the manifest in
+    /// force or one it lists, at this length.
+    fn served(&self, peer: &PeerKey, blob: &BlobRef) -> Option<&Held> {
+        let own = self.own.as_ref()?;
+        (self.visitors.contains(peer) && own.served.get(&blob.hash) == Some(&blob.len))
+            .then(|| self.cache.get(blob))
+            .flatten()
+    }
+
+    /// The peer to send the next answer to, and what the answer costs the bucket. A peer can
+    /// be sent one while it has a request open and room in its backlog. A `Missing` goes first,
+    /// whoever it is for; otherwise it is the turn of the first such peer after the one that
+    /// was sent a paid message last, in the order of the keys.
+    fn next_turn(&self) -> Option<(PeerKey, usize)> {
+        let cost = |(peer, link): (&PeerKey, &Link)| {
+            let request = link.serving.front().filter(|_| link.backlog <= self.settings.backlog_high)?;
+            Some((*peer, self.head_cost(peer, request)))
+        };
+        if let Some(free) = self.links.iter().filter_map(cost).find(|(_, cost)| *cost == 0) {
+            return Some(free);
+        }
+        match self.turn {
+            Some(turn) => {
+                let after = self.links.range((Bound::Excluded(turn), Bound::Unbounded));
+                after.chain(self.links.range(..=turn)).find_map(cost)
+            }
+            None => self.links.iter().find_map(cost),
+        }
+    }
+
+    /// Sends what the bucket and the backlogs allow, one message to each peer in turn.
+    fn serve(&mut self, now_ms: u64) {
+        self.bucket.fill(self.settings.upload_bytes_per_s, now_ms);
+        while let Some((peer, cost)) = self.next_turn() {
+            if !self.bucket.pay(cost) {
+                break;
+            }
+            if cost > 0 {
+                self.turn = Some(peer);
+            }
+            self.send_next(peer);
+        }
+    }
+
+    /// Sends the next message for the oldest request of `peer`: its values, its next chunk, or
+    /// `Missing` if it is not served.
+    fn send_next(&mut self, peer: PeerKey) {
+        let Some(request) = self.links.get(&peer).and_then(|link| link.serving.front().copied()) else { return };
+        let (message, ended) = match (self.served(&peer, &request.blob), request.part) {
+            (None, _) => (PeerBlob::Missing { id: request.id }, true),
+            (Some(held), Part::Values) => (PeerBlob::Hashes { id: request.id, values: held.values.clone() }, true),
+            (Some(held), Part::Chunks { next }) => {
+                let start = next as usize * BLOB_CHUNK_LEN;
+                let end = (start + BLOB_CHUNK_LEN).min(held.data.len());
+                let data = held.data[start..end].to_vec();
+                (PeerBlob::Chunk { id: request.id, index: next, data }, end == held.data.len())
+            }
+        };
+        let Some(link) = self.links.get_mut(&peer) else { return };
+        if ended {
+            link.serving.pop_front();
+        } else if let Some(Serving { part: Part::Chunks { next }, .. }) = link.serving.front_mut() {
+            *next += 1;
+        }
+        send(&mut self.outputs, peer, link, &message);
+    }
+
+    // --- internals: visiting ---
+
+    /// Brings the fetch for `host` in line with what holds now: this client visits the host or
+    /// not, and the scene the host last named. `heard` says a `Scene` has just arrived.
+    fn follow(&mut self, host: PeerKey, heard: bool, now_ms: u64) {
+        let named = self.links.get(&host).and_then(|link| link.scene).flatten();
+        let wanted = named.filter(|_| self.visiting.contains(&host));
+        let Some(target) = wanted else {
+            self.give_up(host);
+            return self.end_fetch(host);
+        };
+        match self.fetches.get_mut(&host) {
+            Some(fetch) if fetch.target == target => {
+                if heard {
+                    fetch.retry_at_ms = None;
+                    fetch.heard(now_ms);
+                    self.ask(host, now_ms);
+                }
+            }
+            Some(fetch) => {
+                // What was asked of the old scene is given up whole. The chunks that arrived
+                // are kept until the new manifest says which of their blobs it still lists.
+                fetch.target = target;
+                fetch.stage = Stage::Manifest;
+                // Of a manifest that was never whole nothing is of use now, nor of a blob that
+                // was asked for and nothing came of.
+                let known = fetch.known.as_ref();
+                fetch.partials.retain(|blob, partial| {
+                    (partial.values.is_some() || !partial.data.is_empty())
+                        && known.is_some_and(|known| known.manifest.blobs.contains(blob))
+                });
+                fetch.retry_at_ms = None;
+                fetch.heard(now_ms);
+                self.give_up(host);
+                self.seek_manifest(host, now_ms);
+            }
+            None => {
+                self.fetches.insert(host, Fetch::new(target, now_ms));
+                self.seek_manifest(host, now_ms);
+            }
+        }
+    }
+
+    /// Gives up every request open to `host` and tells it so. Their blobs go back to the front
+    /// of the fetch's queue.
+    fn give_up(&mut self, host: PeerKey) {
+        let Some(link) = self.links.get_mut(&host) else { return };
+        let asked = std::mem::take(&mut link.asked);
+        for request in &asked {
+            send(&mut self.outputs, host, link, &PeerBlob::Cancel { id: request.id });
+        }
+        if let Some(fetch) = self.fetches.get_mut(&host) {
+            fetch.requeue(asked.iter().map(|request| request.what));
+        }
+    }
+
+    /// Ends the fetch for `host`: the scene is no longer pinned, and the application is told it
+    /// is gone if it was told of it. The requests are the caller's to give up.
+    fn end_fetch(&mut self, host: PeerKey) {
+        let Some(fetch) = self.fetches.remove(&host) else { return };
+        if let Some(known) = &fetch.known {
+            self.cache.unpin(known.names());
+            self.cache.evict();
+        }
+        if fetch.told {
+            self.outputs.push_back(ContentOutput::Event(ContentEvent::SceneGone { host }));
+        }
+    }
+
+    /// Begins on the manifest the host named: refuses it by its length, takes it from the cache,
+    /// or asks for it.
+    fn seek_manifest(&mut self, host: PeerKey, now_ms: u64) {
+        let Some(fetch) = self.fetches.get(&host) else { return };
+        let target = fetch.target;
+        if !target.len_allowed() || target.len as usize > MAX_MANIFEST_LEN {
+            return self.refuse(host, SceneRefusal::ManifestLen { len: target.len });
+        }
+        if let Some(held) = self.cache.get(&target) {
+            let decoded = Manifest::decode(&held.data);
+            self.cache.touch(&target.hash);
+            return self.manifest_arrived(host, decoded, now_ms);
+        }
+        self.ask(host, now_ms);
+    }
+
+    /// Refuses the scene the host named.
+    fn refuse(&mut self, host: PeerKey, reason: SceneRefusal) {
+        let Some(fetch) = self.fetches.get_mut(&host) else { return };
+        fetch.stage = Stage::Refused(reason);
+        fetch.partials.clear();
+        fetch.told = true;
+        if let Some(known) = fetch.known.take() {
+            self.cache.unpin(known.names());
+        }
+        self.cache.evict();
+        let event = ContentEvent::SceneRefused { host, manifest: fetch.target, reason };
+        self.outputs.push_back(ContentOutput::Event(event));
+    }
+
+    /// The bytes of the manifest the host named are held, and this is what they decode to.
+    fn manifest_arrived(&mut self, host: PeerKey, decoded: Result<Manifest, ManifestError>, now_ms: u64) {
+        let manifest = match decoded {
+            Ok(manifest) => manifest,
+            Err(error) => return self.refuse(host, SceneRefusal::Manifest(error)),
+        };
+        let len = manifest.blobs_len();
+        if len > self.settings.scene_budget {
+            return self.refuse(host, SceneRefusal::OverBudget { len, budget: self.settings.scene_budget });
+        }
+        let Some(fetch) = self.fetches.get_mut(&host) else { return };
+        let name = fetch.target;
+
+        // The new scene is pinned before the old one is let go, so what both list stays.
+        self.cache.pin(scene_names(name, &manifest));
+        if let Some(old) = fetch.known.take() {
+            self.cache.unpin(old.names());
+        }
+        // Chunks of a blob the new manifest does not list are of no use any more.
+        fetch.partials.retain(|blob, _| manifest.blobs.contains(blob));
+
+        let mut known =
+            Known { name, manifest, done: Vec::new(), queue: VecDeque::new(), blobs_done: 0, bytes_done: 0 };
+        let mut ready = Vec::new();
+        let mut untouched = Vec::new();
+        for (index, blob) in known.manifest.blobs.iter().enumerate() {
+            let held = self.cache.get(blob).is_some();
+            known.done.push(held);
+            if held {
+                // The cache may have come to hold it from another host while chunks of it were
+                // kept here. They are of no use any more, and would be counted on top of it.
+                fetch.partials.remove(blob);
+                self.cache.touch(&blob.hash);
+                known.blobs_done += 1;
+                known.bytes_done += u64::from(blob.len);
+                ready.push(*blob);
+            } else if fetch.partials.contains_key(blob) {
+                // A blob there are chunks of is asked for before those there is nothing of, so
+                // that the blobs with chunks are always the ones with requests open.
+                known.queue.push_back(index as u16);
+            } else {
+                untouched.push(index as u16);
+            }
+        }
+        known.queue.extend(untouched);
+
+        let scene = known.manifest.clone();
+        let complete = known.complete();
+        fetch.known = Some(known);
+        fetch.stage = Stage::Blobs;
+        fetch.told = true;
+        let progress = fetch.progress();
+        let events = [ContentEvent::SceneKnown { host, manifest: name, scene }]
+            .into_iter()
+            .chain(ready.into_iter().map(|blob| ContentEvent::BlobReady { host, blob }))
+            .chain([ContentEvent::SceneProgress { host, progress }])
+            .chain(complete.then_some(ContentEvent::SceneComplete { host }));
+        self.outputs.extend(events.map(ContentOutput::Event));
+        self.cache.evict();
+        self.ask(host, now_ms);
+    }
+
+    /// Opens the requests the fetch for `host` is due and has room for: for the manifest, or
+    /// for the next blobs in its queue. A blob the cache has come to hold meanwhile needs none.
+    fn ask(&mut self, host: PeerKey, now_ms: u64) {
+        loop {
+            let (Some(fetch), Some(link)) = (self.fetches.get_mut(&host), self.links.get_mut(&host)) else { return };
+            if link.await_scene || fetch.retry_at_ms.is_some() || link.backlog > self.settings.backlog_high {
+                return;
+            }
+            let (what, blob) = match (fetch.stage, &fetch.known) {
+                (Stage::Manifest, _) if link.asked.is_empty() => (What::Manifest, fetch.target),
+                (Stage::Blobs, Some(known)) => match known.queue.front() {
+                    Some(index) => (What::Blob(*index), known.manifest.blobs[usize::from(*index)]),
+                    None => return,
+                },
+                _ => return,
+            };
+            if what != What::Manifest && self.cache.get(&blob).is_some() {
+                self.cache.touch(&blob.hash);
+                fetch.partials.remove(&blob);
+                if let Some(known) = &mut fetch.known {
+                    known.queue.pop_front();
+                }
+                self.blob_ready(host, what, blob);
+                continue;
+            }
+
+            let (first, values_held) = match fetch.partials.get(&blob) {
+                Some(partial) => (partial.next(), partial.values.is_some()),
+                None => (0, false),
+            };
+            let values_needed = blob.chunk_count() > 1 && !values_held;
+            // A `GetHashes` and its `Get` go together or not at all: see `PeerBlob::Get`.
+            let requests = 1 + usize::from(values_needed);
+            let Some(first_id) = link.next_id else { return };
+            let Some(last_id) = first_id.checked_add(requests as u32 - 1) else { return };
+            if link.asked.len() + requests > MAX_BLOB_REQUESTS {
+                return;
+            }
+
+            if link.asked.is_empty() {
+                // The time requests may take to deliver counts from when there are some.
+                fetch.quiet_since_ms = now_ms;
+            }
+            fetch.partials.entry(blob).or_insert(Partial { values: None, data: Vec::new() });
+            if let Some(known) = &mut fetch.known
+                && what != What::Manifest
+            {
+                known.queue.pop_front();
+            }
+            link.next_id = last_id.checked_add(1);
+            let scenes_seen = link.scenes_seen;
+            if values_needed {
+                link.asked.push_back(Asked { id: first_id, blob, what, part: Part::Values, scenes_seen });
+                send(&mut self.outputs, host, link, &PeerBlob::GetHashes { id: first_id, blob });
+            }
+            link.asked.push_back(Asked { id: last_id, blob, what, part: Part::Chunks { next: first }, scenes_seen });
+            send(&mut self.outputs, host, link, &PeerBlob::Get { id: last_id, blob, first });
+        }
+    }
+
+    /// An answer arrived from `peer`. See [`PeerBlob`] for which answers break the protocol.
+    fn answer_arrived(&mut self, peer: PeerKey, id: u32, answer: Answer, now_ms: u64) {
+        let Some(link) = self.links.get_mut(&peer) else { return };
+        let Some(asked) = link.asked.front().copied().filter(|asked| asked.id == id) else {
+            // Not the answer that is due. It is dropped if it answers a request that was given
+            // up and nothing sent later has been answered yet, and breaks the protocol if not.
+            let sent = link.next_id.is_none_or(|next| id < next);
+            let open = link.asked.iter().any(|asked| asked.id == id);
+            if sent && !open && u64::from(id) >= link.answered_below {
+                link.answered_below = u64::from(id);
+                return;
+            }
+            return self.close(peer);
+        };
+        let Some(fetch) = self.fetches.get_mut(&peer) else { return };
+        let blob = asked.blob;
+        match (answer, asked.part) {
+            (Answer::Missing, _) => {
+                link.asked.pop_front();
+                link.answered_below = u64::from(id) + 1;
+                if asked.part == Part::Values
+                    && let Some(at) = link.asked.iter().position(|other| other.blob == blob)
+                    && let Some(get) = link.asked.remove(at)
+                {
+                    // The chunks of the `Get` behind it could not be checked.
+                    send(&mut self.outputs, peer, link, &PeerBlob::Cancel { id: get.id });
+                }
+                fetch.requeue([asked.what].into_iter());
+                if link.scenes_seen <= asked.scenes_seen {
+                    link.await_scene = true;
+                }
+                self.ask(peer, now_ms);
+            }
+            (Answer::Values(values), Part::Values) => {
+                if root_from_values(&values, blob.len) != Some(blob.hash) {
+                    return self.close(peer);
+                }
+                link.asked.pop_front();
+                link.answered_below = u64::from(id) + 1;
+                if let Some(partial) = fetch.partials.get_mut(&blob) {
+                    partial.values = Some(values);
+                }
+                fetch.heard(now_ms);
+                self.ask(peer, now_ms);
+            }
+            (Answer::Chunk { index, data }, Part::Chunks { next }) => {
+                let Some(partial) = fetch.partials.get_mut(&blob) else { return self.close(peer) };
+                let value = match &partial.values {
+                    _ if blob.chunk_count() == 1 => Some(blob.hash),
+                    Some(values) => values.get(index as usize).copied(),
+                    None => None,
+                };
+                if index != next || !value.is_some_and(|value| verify_chunk(index, &data, &value, blob.len)) {
+                    return self.close(peer);
+                }
+                if partial.data.is_empty() {
+                    // The chunk checked out against the blob's name, so the length the name carries
+                    // is the length these bytes will reach: room for all of it is taken once, and
+                    // the buffer never grows by doubling to twice the blob on the way.
+                    partial.data.reserve_exact(blob.len as usize);
+                }
+                partial.data.extend_from_slice(&data);
+                fetch.heard(now_ms);
+                if index + 1 < blob.chunk_count() {
+                    link.answered_below = u64::from(id);
+                    if let Some(open) = link.asked.front_mut() {
+                        open.part = Part::Chunks { next: index + 1 };
+                    }
+                    if asked.what != What::Manifest {
+                        let progress = fetch.progress();
+                        self.outputs
+                            .push_back(ContentOutput::Event(ContentEvent::SceneProgress { host: peer, progress }));
+                    }
+                    return;
+                }
+                link.asked.pop_front();
+                link.answered_below = u64::from(id) + 1;
+                let Some(partial) = fetch.partials.remove(&blob) else { return };
+                let values = partial.values.unwrap_or_else(|| vec![blob.hash]);
+                match asked.what {
+                    What::Manifest => {
+                        let decoded = Manifest::decode(&partial.data);
+                        self.cache.store(blob.hash, partial.data, values);
+                        self.manifest_arrived(peer, decoded, now_ms);
+                    }
+                    What::Blob(_) => {
+                        self.cache.store(blob.hash, partial.data, values);
+                        self.cache.evict();
+                        self.blob_ready(peer, asked.what, blob);
+                        self.ask(peer, now_ms);
+                    }
+                }
+            }
+            (Answer::Values(_), Part::Chunks { .. }) | (Answer::Chunk { .. }, Part::Values) => self.close(peer),
+        }
+    }
+
+    /// A blob of the known scene of `host` is in the cache: the application is told.
+    fn blob_ready(&mut self, host: PeerKey, what: What, blob: BlobRef) {
+        let Some(fetch) = self.fetches.get_mut(&host) else { return };
+        let (What::Blob(index), Some(known)) = (what, &mut fetch.known) else { return };
+        let Some(done) = known.done.get_mut(usize::from(index)).filter(|done| !**done) else { return };
+        *done = true;
+        known.blobs_done += 1;
+        known.bytes_done += u64::from(blob.len);
+        let complete = known.complete();
+        let progress = fetch.progress();
+        let events = [ContentEvent::BlobReady { host, blob }, ContentEvent::SceneProgress { host, progress }]
+            .into_iter()
+            .chain(complete.then_some(ContentEvent::SceneComplete { host }));
+        self.outputs.extend(events.map(ContentOutput::Event));
+    }
+}

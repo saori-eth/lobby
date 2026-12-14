@@ -134,6 +134,37 @@
 //! list set that happens only when a host holds a claim at more than one node, against the rule
 //! on [`ClientToNode::Claim`].
 //!
+//! # Content
+//!
+//! What is in a bubble (see [`PeerReliable::Scene`] and [`mv_proto::PeerBlob`]) is the business
+//! of a second state machine that the caller runs beside this one. This client fetches, checks,
+//! serves and remembers none of it. It does four things for the machine that does, and the
+//! caller carries them from one to the other:
+//!
+//! * **`Scene` passes through unread.** [`Client::send_scene`] sends one to a joined peer, and
+//!   one that a joined peer sends comes out as [`ClientEvent::PeerScene`]. The client does not
+//!   ask whether the sender hosts a bubble or whether the receiver visits it, checks nothing
+//!   about the manifest named, and keeps no scene: the rules on [`PeerReliable::Scene`] are the
+//!   content machine's to follow.
+//! * **The `blob` channel does not pass through at all.** The caller carries its messages
+//!   between the transport and the content machine. What arrives on it before the peer's valid
+//!   `Hello` is ignored like everything else from that peer (see [`mv_proto::PeerBlob`]), so
+//!   the caller asks [`Client::is_joined`] and drops what comes from a peer that is not.
+//! * **It says who is who.** A host serves a peer while the peer is joined and a visitor of its
+//!   bubble, and a visitor acts on a scene while its sender is joined and the client is a
+//!   visitor of its bubble. One of each pair comes over the link and the other from a node, in
+//!   either order, and either can end and begin again while the other stands. The events tell
+//!   each change as it happens: [`ClientEvent::PeerJoined`] and [`ClientEvent::PeerLeft`],
+//!   [`ClientEvent::VisitorJoined`] and [`ClientEvent::VisitorLeft`],
+//!   [`ClientEvent::VisitStarted`] and [`ClientEvent::VisitOver`]. [`Client::is_joined`],
+//!   [`Client::is_visitor`] and [`Client::is_visiting`] say how the other half stands at that
+//!   moment, so the caller need keep no record of its own. One call to the client changes each
+//!   of the three at most once for one peer, so what they say after the call agrees with the
+//!   events the call produced.
+//! * **It closes a link for it.** [`Client::close_peer`] is for a peer the content machine
+//!   caught breaking the rules of the `blob` channel. The link is closed and tried again later,
+//!   as it is for a peer that sent something undecodable.
+//!
 //! # What the link transport must do
 //!
 //! The transport is whatever opens links (WebRTC in production). The client tells it
@@ -167,6 +198,11 @@
 //!   signal the peer sent before it was forgotten could be replayed by a node after it is
 //!   introduced again. The payload is still one the peer signed itself, so this gains nothing
 //!   unless the replayer also holds the secret keys of that old link.
+//! * **A [`PeerReliable::Scene`] counts from a joined peer only.** The protocol has a peer ignore
+//!   what comes before a valid `Hello`. The client also drops a `Scene` that comes after the
+//!   peer's `Hello` and before the transport has said the link is open, instead of holding it
+//!   for the join. A peer that keeps the rule on `Scene` sends none that early: it waits for
+//!   this client's `Hello`, which goes out when the link opens.
 //! * **A peer in both lists of one [`NodeToClient::Peers`]** ends up gone, and so does a bubble in
 //!   both lists of one [`NodeToClient::Bubbles`].
 //! * **A bubble a node should not have listed** (its bounds fail [`BubbleBounds::check`], its host
@@ -185,7 +221,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use mv_interest::{POSE_INTERVAL_SLOWEST_MS, pose_interval_ms};
 use mv_proto::mv_identity::{DeviceIdentity, IdentityId};
 use mv_proto::{
-    Bubble, BubbleBounds, ByeReason, ClaimRefusal, ClientToNode, DOMAIN_NODE_AUTH, DOMAIN_SIGNAL,
+    BlobRef, Bubble, BubbleBounds, ByeReason, ClaimRefusal, ClientToNode, DOMAIN_NODE_AUTH, DOMAIN_SIGNAL,
     MAX_SIGNAL_PAYLOAD_LEN, MAX_VISITS, NodeId, NodeToClient, PROTOCOL_VERSION, PeerDatagram, PeerKey, PeerReliable,
     PeerUpdate, Pose, RejectReason, SessionParams, Signal, Vec3, VisitRefusal, auth_message, cell_owner, is_initiator,
     sequence_newer, signal_message,
@@ -337,6 +373,18 @@ pub enum ClientEvent {
         time_ms: u64,
         /// The interval the peer is sending its poses at ([`PeerDatagram::Pose::interval_ms`]).
         interval_ms: u16,
+    },
+    /// A joined peer sent [`PeerReliable::Scene`]: what it says is in its bubble. The client
+    /// passes it on unread and keeps nothing of it (see the crate docs under *Content*). It is
+    /// reported for any joined peer, whether or not the client is a visitor of a bubble that
+    /// peer hosts, and as often as the peer sends it. Emitted only between `PeerJoined` and
+    /// `PeerLeft` for the same peer.
+    PeerScene {
+        /// The peer.
+        peer: PeerKey,
+        /// The manifest of its bubble's content as the peer named it, or `None` if it says the
+        /// bubble has none. Nothing about it is checked.
+        manifest: Option<BlobRef>,
     },
     /// A joined peer is gone (link closed, or no longer introduced). Emitted only after
     /// `PeerJoined`, exactly once per join.
@@ -934,6 +982,13 @@ impl Client {
     /// Applies the checks on [`PeerReliable::Hello`]: the certificate must verify at `now_ms` and
     /// name the key the link was opened to. If either fails the link is closed and retried later.
     /// A second `Hello` on a link is ignored, so the proven identity cannot change mid-link.
+    ///
+    /// A [`PeerReliable::Scene`] from a joined peer is passed up unread as
+    /// [`ClientEvent::PeerScene`]. From a peer that is not joined it is dropped, as `Hello` rules
+    /// for everything that comes before it. That also drops one that arrives after the peer's
+    /// `Hello` and before the transport has said the link is open, and nothing is lost by it: a
+    /// peer sends `Scene` only once it has this client's `Hello`, which the client sends when
+    /// the link opens.
     pub fn link_reliable(&mut self, peer: PeerKey, message: PeerReliable, now_ms: u64) {
         match message {
             PeerReliable::Hello { cert } => {
@@ -950,6 +1005,11 @@ impl Client {
                 *proven = Some(identity);
                 if *opened {
                     entry.join(peer, identity, self.pose.as_ref(), self.pose_at_ms, now_ms, &mut self.outputs);
+                }
+            }
+            PeerReliable::Scene { manifest } => {
+                if self.is_joined(peer) {
+                    self.outputs.push_back(ClientOutput::Event(ClientEvent::PeerScene { peer, manifest }));
                 }
             }
         }
@@ -981,6 +1041,22 @@ impl Client {
     pub fn link_protocol_error(&mut self, peer: PeerKey, now_ms: u64) {
         let Some(entry) = self.peers.get_mut(&peer) else { return };
         entry.fail(peer, true, &self.timing, now_ms, &mut self.outputs);
+    }
+
+    /// The application closes the link to `peer` because the peer broke a protocol the client
+    /// does not follow itself: the content machine caught it breaking the rules of the `blob`
+    /// channel (see [`mv_proto::PeerBlob`] under *What breaks the protocol*).
+    ///
+    /// It is [`Client::link_protocol_error`] under the name the application calls it by, and
+    /// does exactly what that does: the transport is told to close the link, the peer is
+    /// reported left if it was joined, and the link is opened again after
+    /// [`ClientConfig::link_retry_ms`] if the peer is still introduced, or at once when the
+    /// peer makes the offer and signals (see *Retrying links* in the crate docs). A peer
+    /// that is not introduced, or whose link is already waiting to be retried, is left as it
+    /// is. Nothing keeps the peer away for longer than that: only a node decides who is
+    /// introduced.
+    pub fn close_peer(&mut self, peer: PeerKey, now_ms: u64) {
+        self.link_protocol_error(peer, now_ms);
     }
 
     /// The transport says the link to `peer` is closed, or could not be opened. It is retried
@@ -1118,6 +1194,45 @@ impl Client {
     pub fn visitors(&self) -> Vec<PeerKey> {
         let all: BTreeSet<PeerKey> = self.nodes.values().flat_map(|node| &node.visitors).copied().collect();
         all.into_iter().collect()
+    }
+
+    /// Whether `peer` is a visitor of the bubble this client hosts: [`ClientEvent::VisitorJoined`]
+    /// was reported for it and [`ClientEvent::VisitorLeft`] has not been since. The same as
+    /// finding it in [`Client::visitors`], without building the list.
+    pub fn is_visitor(&self, peer: PeerKey) -> bool {
+        self.nodes.values().any(|node| node.visitors.contains(&peer))
+    }
+
+    /// Whether the client is a visitor of the bubble `host` hosts: [`ClientEvent::VisitStarted`]
+    /// was reported for it and [`ClientEvent::VisitOver`] has not been since. The same as
+    /// finding it in [`Client::visits`] as [`VisitStatus::Visiting`], without building the list.
+    pub fn is_visiting(&self, host: PeerKey) -> bool {
+        self.visits.get(&host).is_some_and(|visit| matches!(visit.state, VisitState::In(_)))
+    }
+
+    /// Whether `peer` is joined: its link is open and its valid [`PeerReliable::Hello`] has
+    /// arrived, so [`ClientEvent::PeerJoined`] was reported for it and [`ClientEvent::PeerLeft`]
+    /// has not been since. The same as [`PeerView::joined`] in [`Client::peers`], without
+    /// building the list.
+    pub fn is_joined(&self, peer: PeerKey) -> bool {
+        self.peers.get(&peer).is_some_and(|entry| matches!(entry.link, Link::Joined(_)))
+    }
+
+    /// Sends `peer` a [`PeerReliable::Scene`] naming `manifest`, if the peer is joined. Returns
+    /// whether it was sent: to a peer that is not joined nothing is, because until the peer's
+    /// `Hello` has arrived nothing proves who is at the other end of the link.
+    ///
+    /// The client sends what it is given. When a host sends a `Scene` and to whom is ruled on
+    /// [`PeerReliable::Scene`], and those rules are the caller's to keep: the client does not
+    /// check that it hosts a bubble or that the peer is a visitor of it (see the crate docs
+    /// under *Content*).
+    pub fn send_scene(&mut self, peer: PeerKey, manifest: Option<BlobRef>, _now_ms: u64) -> bool {
+        let joined = self.is_joined(peer);
+        if joined {
+            let message = PeerReliable::Scene { manifest };
+            self.outputs.push_back(ClientOutput::SendReliable { peer, message });
+        }
+        joined
     }
 
     /// Tell every node Bye and close every link. Outputs the messages; the caller then

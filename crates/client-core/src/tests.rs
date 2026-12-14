@@ -3803,6 +3803,761 @@ fn a_worlds_list_that_grows_brings_back_what_a_node_listed_in_the_cells_it_now_a
 }
 
 // ---------------------------------------------------------------------------------------------
+// Content
+// ---------------------------------------------------------------------------------------------
+
+/// The name of a manifest, as a host gives it in a `Scene`. `n` tells one from another.
+fn manifest(n: u8) -> Option<BlobRef> {
+    Some(BlobRef { hash: [n; 32], len: 1000 + u32::from(n) })
+}
+
+fn scene(manifest: Option<BlobRef>) -> PeerReliable {
+    PeerReliable::Scene { manifest }
+}
+
+fn scene_sent(peer: &DeviceIdentity, manifest: Option<BlobRef>) -> ClientOutput {
+    ClientOutput::SendReliable { peer: peer.key.public(), message: scene(manifest) }
+}
+
+fn peer_scene(peer: &DeviceIdentity, manifest: Option<BlobRef>) -> ClientOutput {
+    event(ClientEvent::PeerScene { peer: peer.key.public(), manifest })
+}
+
+fn peer_joined(peer: &DeviceIdentity) -> ClientOutput {
+    event(ClientEvent::PeerJoined { peer: peer.key.public(), identity: peer.id() })
+}
+
+fn peer_left(peer: &DeviceIdentity) -> ClientOutput {
+    event(ClientEvent::PeerLeft { peer: peer.key.public() })
+}
+
+fn visitor_joined(peer: &DeviceIdentity) -> ClientOutput {
+    event(ClientEvent::VisitorJoined { peer: peer.key.public() })
+}
+
+fn visitor_left(peer: &DeviceIdentity) -> ClientOutput {
+    event(ClientEvent::VisitorLeft { peer: peer.key.public() })
+}
+
+fn tell_of_visitor(client: &mut Client, slot: NodeSlot, peer: &DeviceIdentity, now: u64) {
+    client.node_received(slot, NodeToClient::VisitorJoined { peer: peer.key.public() }, now);
+}
+
+fn tell_visitor_left(client: &mut Client, slot: NodeSlot, peer: &DeviceIdentity, now: u64) {
+    client.node_received(slot, NodeToClient::VisitorLeft { peer: peer.key.public() }, now);
+}
+
+/// A client that knows the world and hosts a live bubble, held by the node on slot 0, with no
+/// outputs pending. It has no pose, so it announces nothing and sends no poses.
+fn hosting_client() -> Client {
+    let mut client = host_client();
+    let mine = bounds_owned_by(N0, 0);
+    client.claim(mine, 16, T);
+    grant(&mut client, N0, mine);
+    assert_eq!(drain(&mut client), [claim_sent(N0, mine), live(mine)]);
+    client
+}
+
+#[test]
+fn a_scene_from_a_joined_peer_is_passed_up_unread_each_time_it_comes() {
+    let (mut client, peer) = client_with_joined_peer(false);
+    let key = peer.key.public();
+
+    // The peer hosts nothing the client visits, and three of these no visitor would take: a
+    // manifest longer than any may be, one of no bytes, and one the size of the largest blob.
+    // None of that is the client's to judge. The same scene twice is passed up twice.
+    let too_long = Some(BlobRef { hash: [8; 32], len: u32::MAX });
+    let no_bytes = Some(BlobRef { hash: [9; 32], len: 0 });
+    let largest = Some(BlobRef { hash: [7; 32], len: mv_proto::MAX_BLOB_LEN });
+    for (step, manifest) in
+        [manifest(1), None, manifest(1), manifest(1), too_long, no_bytes, largest].into_iter().enumerate()
+    {
+        // Through the wire encoding, as it arrives.
+        let arrived = PeerReliable::decode(&scene(manifest).encode()).unwrap();
+        client.link_reliable(key, arrived, T + step as u64);
+        assert_eq!(drain(&mut client), [peer_scene(&peer, manifest)]);
+    }
+
+    // Nothing is kept of it and nothing is due because of it: the peer is as it was.
+    assert_eq!(client.next_deadline_ms(), None);
+    let view = PeerView { peer: key, identity: Some(peer.id()), joined: true, receive: true, send: false, pose: None };
+    assert_eq!(client.peers(), [view]);
+    assert_eq!((client.visits(), client.visitors()), (vec![], vec![]));
+}
+
+#[test]
+fn a_scene_from_a_peer_that_is_not_joined_is_dropped() {
+    let mut client = client(1);
+    let peer = device(2);
+    let key = peer.key.public();
+    let open_link = ClientOutput::OpenLink { peer: key, initiator: is_initiator(&client.key(), &key) };
+    let own_hello = ClientOutput::SendReliable { peer: key, message: hello(&device(1)) };
+    sign_in(&mut client, N0, T);
+    drain(&mut client);
+
+    // From a peer that is not introduced.
+    client.link_reliable(key, scene(manifest(1)), T);
+    assert_eq!(drain(&mut client), []);
+
+    // From one whose link is opening and that has said nothing yet.
+    introduce(&mut client, N0, &peer, true, true, T);
+    client.link_reliable(key, scene(manifest(2)), T + 1);
+    assert_eq!(drain(&mut client), vec![open_link.clone()]);
+
+    // Its `Hello` has arrived, but the transport has not said the link is open, so the client
+    // has not sent its own `Hello`: no peer that keeps the rule on `Scene` sends one yet.
+    client.link_reliable(key, hello(&peer), T + 2);
+    client.link_reliable(key, scene(manifest(3)), T + 3);
+    assert_eq!(drain(&mut client), []);
+    assert!(!client.is_joined(key));
+    // The join does not bring any of them back: the client kept none.
+    client.link_opened(key, T + 4);
+    assert_eq!(drain(&mut client), [own_hello.clone(), peer_joined(&peer)]);
+    client.link_reliable(key, scene(manifest(4)), T + 5);
+    assert_eq!(drain(&mut client), [peer_scene(&peer, manifest(4))]);
+
+    // From a link that has closed: whatever still arrives from it does not count.
+    client.link_closed(key, T + 6);
+    client.link_reliable(key, scene(manifest(5)), T + 7);
+    assert_eq!(drain(&mut client), [peer_left(&peer)]);
+
+    // The other way round: the link is open, and the peer sends a scene before its `Hello`.
+    client.tick(T + 2_006);
+    client.link_opened(key, T + 2_007);
+    client.link_reliable(key, scene(manifest(6)), T + 2_008);
+    assert_eq!(drain(&mut client), [open_link, own_hello]);
+    client.link_reliable(key, hello(&peer), T + 2_009);
+    assert_eq!(drain(&mut client), [peer_joined(&peer)]);
+
+    // From a peer no node lists any more.
+    gone(&mut client, N0, &peer, T + 2_010);
+    client.link_reliable(key, scene(manifest(7)), T + 2_011);
+    assert_eq!(drain(&mut client), [ClientOutput::CloseLink { peer: key }, peer_left(&peer)]);
+}
+
+#[test]
+fn a_scene_is_sent_to_a_joined_peer_and_to_nobody_else() {
+    let mut client = client(1);
+    let (joined, opening, greeted, failed, stranger) = (device(2), device(3), device(4), device(5), device(6));
+    sign_in(&mut client, N0, T);
+    for peer in [&joined, &opening, &greeted, &failed] {
+        introduce(&mut client, N0, peer, false, false, T);
+    }
+    join(&mut client, &joined, T);
+    // One link is open with no `Hello` from the peer yet, one has the peer's `Hello` and is not
+    // open yet, and one has failed and waits to be opened again.
+    client.link_opened(opening.key.public(), T);
+    client.link_reliable(greeted.key.public(), hello(&greeted), T);
+    client.link_closed(failed.key.public(), T);
+    drain(&mut client);
+    let deadline = client.next_deadline_ms();
+
+    // The joined peer is not a visitor, and the client hosts nothing: when a scene is due is
+    // the caller's to know.
+    for manifest in [manifest(1), None, manifest(1)] {
+        assert!(client.send_scene(joined.key.public(), manifest, T + 1));
+        let outputs = drain(&mut client);
+        assert_eq!(outputs, [scene_sent(&joined, manifest)]);
+        let ClientOutput::SendReliable { message, .. } = &outputs[0] else { panic!("a reliable message") };
+        assert!(message.encode().len() <= PeerReliable::MAX_LEN);
+        assert_eq!(PeerReliable::decode(&message.encode()).as_ref(), Ok(message));
+    }
+
+    for other in [&opening, &greeted, &failed, &stranger] {
+        assert!(!client.send_scene(other.key.public(), manifest(1), T + 1));
+        assert!(!client.send_scene(other.key.public(), None, T + 1));
+    }
+    assert!(!client.send_scene(client.key(), manifest(1), T + 1), "nor to itself");
+    assert_eq!(drain(&mut client), []);
+    assert_eq!(client.next_deadline_ms(), deadline, "sending a scene makes nothing due");
+}
+
+#[test]
+fn a_scene_one_client_sends_reaches_the_other_as_an_event() {
+    let mut pair = Pair::introduced();
+    pair.connect(T + 100);
+    let (alice_key, bob_key) = (pair.alice.key(), pair.bob.key());
+    let is_scene = |output: &ClientOutput| matches!(output, ClientOutput::Event(ClientEvent::PeerScene { .. }));
+
+    for manifest in [manifest(7), None] {
+        assert!(pair.alice.send_scene(bob_key, manifest, T + 200));
+        pair.pump(T + 200);
+        let scenes: Vec<&ClientOutput> = pair.bob_saw.iter().filter(|output| is_scene(output)).collect();
+        assert_eq!(scenes.last(), Some(&&event(ClientEvent::PeerScene { peer: alice_key, manifest })));
+    }
+    assert_eq!(pair.bob_saw.iter().filter(|output| is_scene(output)).count(), 2);
+    assert!(!pair.alice_saw.iter().any(is_scene), "nothing comes back");
+}
+
+#[test]
+fn a_host_knows_at_each_event_whether_a_peer_is_both_joined_and_its_visitor() {
+    let peer = device(2);
+    let key = peer.key.public();
+    let both = |host: &Client| (host.is_joined(key), host.is_visitor(key));
+
+    // The node tells a host of a visitor at once and introduces the two when it next sends
+    // `Peers`: the visit comes first, and the scene is due when the link joins.
+    let mut host = hosting_client();
+    assert_eq!(both(&host), (false, false));
+    tell_of_visitor(&mut host, N0, &peer, T);
+    assert_eq!(drain(&mut host), [visitor_joined(&peer)]);
+    assert_eq!(both(&host), (false, true));
+    assert!(!host.send_scene(key, manifest(1), T), "there is no link to send it on yet");
+    introduce(&mut host, N0, &peer, false, false, T + 250);
+    assert_eq!(both(&host), (false, true), "a link that is opening is not joined");
+    join(&mut host, &peer, T + 300);
+    assert_eq!(drain(&mut host).last(), Some(&peer_joined(&peer)));
+    assert_eq!(both(&host), (true, true));
+    assert!(host.send_scene(key, manifest(1), T + 300));
+    assert_eq!(drain(&mut host), [scene_sent(&peer, manifest(1))]);
+
+    // The link is lost and opens again while the visit stands: left, then joined again, and
+    // the peer is a visitor all the while. The scene is due again at the join.
+    host.link_closed(key, T + 1_000);
+    assert_eq!(drain(&mut host), [peer_left(&peer)]);
+    assert_eq!(both(&host), (false, true));
+    host.tick(T + 3_000);
+    join(&mut host, &peer, T + 3_100);
+    assert_eq!(drain(&mut host).last(), Some(&peer_joined(&peer)));
+    assert_eq!(both(&host), (true, true));
+
+    // The visitor leaves and is one again while the link stands, as it does until the node next
+    // sends `Peers`. The scene is due again when it is a visitor again.
+    tell_visitor_left(&mut host, N0, &peer, T + 4_000);
+    assert_eq!(drain(&mut host), [visitor_left(&peer)]);
+    assert_eq!(both(&host), (true, false));
+    tell_of_visitor(&mut host, N0, &peer, T + 4_100);
+    assert_eq!(drain(&mut host), [visitor_joined(&peer)]);
+    assert_eq!(both(&host), (true, true));
+
+    // The visit ends for good and the node no longer introduces the two.
+    tell_visitor_left(&mut host, N0, &peer, T + 5_000);
+    gone(&mut host, N0, &peer, T + 5_250);
+    assert_eq!(drain(&mut host), [visitor_left(&peer), ClientOutput::CloseLink { peer: key }, peer_left(&peer)]);
+    assert_eq!(both(&host), (false, false));
+
+    // The two were linked before the visit, because one was selected for the other: the link
+    // comes first, and the scene is due when the node tells of the visitor.
+    let mut host = hosting_client();
+    introduce(&mut host, N0, &peer, true, true, T);
+    join(&mut host, &peer, T);
+    assert_eq!(drain(&mut host).last(), Some(&peer_joined(&peer)));
+    assert_eq!(both(&host), (true, false));
+    tell_of_visitor(&mut host, N0, &peer, T + 1);
+    assert_eq!(drain(&mut host), [visitor_joined(&peer)]);
+    assert_eq!(both(&host), (true, true));
+
+    // Giving the bubble up ends every visit, and the links stay.
+    host.release(T + 2);
+    assert_eq!(drain(&mut host), [release_sent(N0), visitor_left(&peer)]);
+    assert_eq!(both(&host), (true, false));
+}
+
+#[test]
+fn a_host_that_loses_its_node_is_told_each_visitor_left_and_of_each_again_when_it_is_back() {
+    // Two visitors. The second node lists one of them as well, so its link outlives the first.
+    let (kept, dropped) = (device(2), device(3));
+    let (kept_key, dropped_key) = (kept.key.public(), dropped.key.public());
+    let mine = bounds_owned_by(N0, 0);
+    let mut host = hosting_client();
+    sign_in(&mut host, N1, T);
+    for peer in [&kept, &dropped] {
+        tell_of_visitor(&mut host, N0, peer, T);
+        introduce(&mut host, N0, peer, false, false, T);
+        join(&mut host, peer, T);
+    }
+    introduce(&mut host, N1, &kept, true, true, T);
+    drain(&mut host);
+    assert!(host.is_joined(kept_key) && host.is_visitor(kept_key));
+    assert!(host.is_joined(dropped_key) && host.is_visitor(dropped_key));
+
+    host.node_disconnected(N0, T + 1_000);
+    assert_same(
+        &drain(&mut host),
+        &[
+            event(ClientEvent::NodeLost { node: N0, reason: NodeLostReason::Disconnected }),
+            ClientOutput::CloseLink { peer: dropped_key },
+            peer_left(&dropped),
+            visitor_left(&kept),
+            visitor_left(&dropped),
+            event(ClientEvent::BubbleSuspended),
+        ],
+    );
+    assert_eq!((host.is_joined(kept_key), host.is_visitor(kept_key)), (true, false));
+    assert_eq!((host.is_joined(dropped_key), host.is_visitor(dropped_key)), (false, false));
+    assert_eq!(host.visitors(), []);
+
+    // The node is back and the claim is won again. A visitor the node admitted to the claim
+    // that was lost is not one: nothing is said of anybody until the node tells of them again.
+    sign_in(&mut host, N0, T + 2_000);
+    grant(&mut host, N0, mine);
+    assert_eq!(drain(&mut host)[2..], [claim_sent(N0, mine), live(mine)]);
+    assert!(!host.is_visitor(kept_key) && !host.is_visitor(dropped_key));
+
+    // The one whose link stood is a visitor again: both hold at this event.
+    tell_of_visitor(&mut host, N0, &kept, T + 2_100);
+    assert_eq!(drain(&mut host), [visitor_joined(&kept)]);
+    assert_eq!((host.is_joined(kept_key), host.is_visitor(kept_key)), (true, true));
+
+    // The other is a visitor again, and then linked again: both hold at the join.
+    tell_of_visitor(&mut host, N0, &dropped, T + 2_100);
+    assert_eq!(drain(&mut host), [visitor_joined(&dropped)]);
+    assert_eq!((host.is_joined(dropped_key), host.is_visitor(dropped_key)), (false, true));
+    introduce(&mut host, N0, &dropped, false, false, T + 2_250);
+    join(&mut host, &dropped, T + 2_300);
+    assert_eq!(drain(&mut host).last(), Some(&peer_joined(&dropped)));
+    assert_eq!((host.is_joined(dropped_key), host.is_visitor(dropped_key)), (true, true));
+}
+
+#[test]
+fn a_visitor_knows_at_each_event_whether_a_host_is_both_joined_and_visited() {
+    let host = device(2);
+    let key = host.key.public();
+    let both = |client: &Client| (client.is_joined(key), client.is_visiting(key));
+
+    // The node admits a visitor at once and introduces the two when it next sends `Peers`: the
+    // visit comes first.
+    let mut client = client_near_a_bubble(&host);
+    assert_eq!(both(&client), (false, false));
+    assert_eq!(walk(&mut client, 15.0, T), [visit_sent(N0, &host)]);
+    assert_eq!(both(&client), (false, false), "a visit that is asked for has not started");
+    admit(&mut client, N0, &host, T);
+    assert_eq!(about_visits(&mut client), [visit_started(&host)]);
+    assert_eq!(both(&client), (false, true));
+    introduce(&mut client, N0, &host, false, false, T + 250);
+    join(&mut client, &host, T + 300);
+    assert!(drain(&mut client).contains(&peer_joined(&host)));
+    assert_eq!(both(&client), (true, true));
+    client.link_reliable(key, scene(manifest(1)), T + 310);
+    assert_eq!(drain(&mut client), [peer_scene(&host, manifest(1))]);
+
+    // The link is lost and opens again while the visit stands.
+    client.link_closed(key, T + 1_000);
+    assert_eq!(drain(&mut client), [peer_left(&host)]);
+    assert_eq!(both(&client), (false, true));
+    client.tick(T + 3_000);
+    join(&mut client, &host, T + 3_100);
+    assert!(drain(&mut client).contains(&peer_joined(&host)));
+    assert_eq!(both(&client), (true, true));
+
+    // The node ends the visit while the link stands. A scene the host sends then is passed up
+    // like any other: whether to act on it is for whoever follows the rules on `Scene`.
+    end_visit(&mut client, N0, &host, T + 4_000);
+    assert_eq!(about_visits(&mut client), [visit_over(&host)]);
+    assert_eq!(both(&client), (true, false));
+    client.link_reliable(key, scene(None), T + 4_010);
+    assert_eq!(drain(&mut client), [peer_scene(&host, None)]);
+
+    // Admitted again when the host may be asked again, on the link that stood all the while.
+    client.tick(T + 9_000);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    assert_eq!(both(&client), (true, false));
+    admit(&mut client, N0, &host, T + 9_100);
+    assert_eq!(about_visits(&mut client), [visit_started(&host)]);
+    assert_eq!(both(&client), (true, true));
+
+    // Walking away ends the visit, and the link with it once the node says so.
+    assert_eq!(walk(&mut client, 0.0, T + 10_000), [leave_sent(N0, &host), visit_over(&host)]);
+    assert_eq!(both(&client), (true, false));
+    gone(&mut client, N0, &host, T + 10_250);
+    assert_eq!(drain(&mut client), [ClientOutput::CloseLink { peer: key }, peer_left(&host)]);
+    assert_eq!(both(&client), (false, false));
+
+    // The two were linked before the visit: the link comes first, and a scene may too.
+    let mut client = client_near_a_bubble(&host);
+    introduce(&mut client, N0, &host, true, true, T);
+    join(&mut client, &host, T);
+    client.link_reliable(key, scene(manifest(2)), T + 1);
+    let outputs = drain(&mut client);
+    assert!(outputs.contains(&peer_joined(&host)));
+    assert_eq!(outputs.last(), Some(&peer_scene(&host, manifest(2))));
+    assert_eq!(both(&client), (true, false));
+    assert_eq!(walk(&mut client, 15.0, T + 100), [visit_sent(N0, &host)]);
+    admit(&mut client, N0, &host, T + 200);
+    assert_eq!(about_visits(&mut client), [visit_started(&host)]);
+    assert_eq!(both(&client), (true, true));
+}
+
+#[test]
+fn a_visitor_that_loses_its_node_is_told_its_visit_is_over_and_of_it_again_when_it_is_back() {
+    let host = device(2);
+    let key = host.key.public();
+    let there = bubble(&host, box_ahead());
+    let mut client = client_on_a_visit(&host);
+    introduce(&mut client, N0, &host, false, false, T);
+    join(&mut client, &host, T);
+    drain(&mut client);
+    assert_eq!((client.is_joined(key), client.is_visiting(key)), (true, true));
+
+    // Only that node listed the host and its bubble, so the link and the bubble go with it.
+    client.node_disconnected(N0, T + 1_000);
+    assert_eq!(
+        drain(&mut client),
+        [
+            event(ClientEvent::NodeLost { node: N0, reason: NodeLostReason::Disconnected }),
+            ClientOutput::CloseLink { peer: key },
+            peer_left(&host),
+            bubble_gone(&host),
+            visit_over(&host),
+        ]
+    );
+    assert_eq!((client.is_joined(key), client.is_visiting(key)), (false, false));
+
+    // Back at the node and told of the bubble again, it asks, is admitted and is linked again.
+    sign_in(&mut client, N0, T + 6_000);
+    list_bubbles_at(&mut client, N0, vec![there], vec![], T + 6_000);
+    assert_eq!(about_visits(&mut client), [visit_sent(N0, &host)]);
+    admit(&mut client, N0, &host, T + 6_100);
+    assert_eq!(about_visits(&mut client), [visit_started(&host)]);
+    assert_eq!((client.is_joined(key), client.is_visiting(key)), (false, true));
+    introduce(&mut client, N0, &host, false, false, T + 6_250);
+    join(&mut client, &host, T + 6_300);
+    assert!(drain(&mut client).contains(&peer_joined(&host)));
+    assert_eq!((client.is_joined(key), client.is_visiting(key)), (true, true));
+}
+
+#[test]
+fn a_link_the_application_closes_is_closed_reported_left_and_opened_again_after_the_retry_delay() {
+    let (mut client, peer) = client_with_joined_peer(true);
+    let key = peer.key.public();
+    client.close_peer(key, T + 100);
+    assert_eq!(drain(&mut client), [ClientOutput::CloseLink { peer: key }, peer_left(&peer)]);
+    assert!(!client.is_joined(key));
+    let view = &client.peers()[0];
+    assert_eq!((view.joined, view.identity, view.pose), (false, None, None));
+
+    // Closing it again does nothing, and nothing that still arrives from the link counts.
+    client.close_peer(key, T + 101);
+    client.link_reliable(key, scene(manifest(1)), T + 101);
+    client.link_reliable(key, hello(&peer), T + 101);
+    assert!(!client.send_scene(key, manifest(1), T + 101));
+    assert_eq!(drain(&mut client), []);
+
+    // The peer is still introduced, so its link is opened again like any that failed.
+    assert_eq!(client.next_deadline_ms(), Some(T + 2_100));
+    client.tick(T + 2_099);
+    assert_eq!(drain(&mut client), []);
+    client.tick(T + 2_100);
+    assert_eq!(
+        drain(&mut client),
+        [ClientOutput::OpenLink { peer: key, initiator: is_initiator(&client.key(), &key) }]
+    );
+    join(&mut client, &peer, T + 2_200);
+    assert_eq!(drain(&mut client).last(), Some(&peer_joined(&peer)));
+    assert!(client.is_joined(key));
+
+    // A link that is still opening is closed too, with no join to undo.
+    client.link_closed(key, T + 3_000);
+    client.tick(T + 5_000);
+    drain(&mut client);
+    client.close_peer(key, T + 5_100);
+    assert_eq!(drain(&mut client), [ClientOutput::CloseLink { peer: key }]);
+    assert_eq!(client.next_deadline_ms(), Some(T + 7_100));
+
+    // A peer that is not introduced has no link to close.
+    client.close_peer(device(9).key.public(), T + 5_200);
+    assert_eq!(drain(&mut client), []);
+}
+
+#[test]
+fn a_peer_the_application_closed_is_linked_again_at_once_if_it_makes_the_offer() {
+    let mut client = client(1);
+    let me = client.key();
+    let (initiator, responder) = smaller_and_larger(&me);
+    sign_in(&mut client, N0, T);
+    for peer in [&initiator, &responder] {
+        introduce(&mut client, N0, peer, true, true, T);
+        join(&mut client, peer, T);
+    }
+    drain(&mut client);
+    client.close_peer(initiator.key.public(), T + 10);
+    client.close_peer(responder.key.public(), T + 10);
+    drain(&mut client);
+
+    // The retry rules are those of any failed link. The peer that makes the offer is taken up
+    // on it at once: the retry delay keeps nobody out.
+    deliver_signal(&mut client, N0, &initiator, signed(&initiator, &me, 1, b"offer"), T + 20);
+    assert_eq!(
+        drain(&mut client),
+        [
+            ClientOutput::OpenLink { peer: initiator.key.public(), initiator: false },
+            ClientOutput::Signal { peer: initiator.key.public(), payload: b"offer".to_vec() },
+        ]
+    );
+    // Where this client makes the offer, the peer waits out the delay.
+    deliver_signal(&mut client, N0, &responder, signed(&responder, &me, 1, b"answer"), T + 20);
+    assert_eq!(drain(&mut client), []);
+    client.tick(T + 2_010);
+    assert_eq!(drain(&mut client), [ClientOutput::OpenLink { peer: responder.key.public(), initiator: true }]);
+}
+
+#[test]
+fn closing_a_link_for_the_application_does_exactly_what_undecodable_bytes_from_the_peer_do() {
+    let peer = device(2);
+    let key = peer.key.public();
+    // Every state a link can be in, by name.
+    let states = ["not introduced", "opening", "open, no hello", "hello, not open", "joined", "waiting to retry"];
+    let build = |state: &str| {
+        let mut client = client(1);
+        sign_in(&mut client, N0, T);
+        client.set_pose(pose_at(0.0), T);
+        if state != "not introduced" {
+            introduce(&mut client, N0, &peer, true, true, T);
+        }
+        match state {
+            "open, no hello" => client.link_opened(key, T),
+            "hello, not open" => client.link_reliable(key, hello(&peer), T),
+            "joined" => join(&mut client, &peer, T),
+            "waiting to retry" => client.link_closed(key, T),
+            _ => {}
+        }
+        drain(&mut client);
+        client
+    };
+
+    let mut left = 0;
+    for state in states {
+        let (mut closed, mut errored) = (build(state), build(state));
+        closed.close_peer(key, T + 100);
+        errored.link_protocol_error(key, T + 100);
+        let mut logs = [drain(&mut closed), drain(&mut errored)];
+        // And the same follows from the same: the wait, the retry, the next join.
+        for (client, log) in [&mut closed, &mut errored].into_iter().zip(&mut logs) {
+            for now in [T + 2_099, T + 2_100, T + 2_101] {
+                client.tick(now);
+                log.extend(drain(client));
+            }
+            join(client, &peer, T + 2_200);
+            log.extend(drain(client));
+            client.tick(T + 30_000);
+            log.extend(drain(client));
+        }
+        assert_eq!(logs[0], logs[1], "{state}");
+        assert_eq!(closed.peers(), errored.peers(), "{state}");
+        assert_eq!(closed.next_deadline_ms(), errored.next_deadline_ms(), "{state}");
+        left += logs[0].iter().filter(|output| **output == peer_left(&peer)).count();
+    }
+    assert_eq!(left, 1, "only the joined peer was there to leave");
+}
+
+/// A source of numbers for the test below that gives the same ones each run (xorshift).
+struct Dice(u64);
+
+impl Dice {
+    /// A number below `sides`.
+    fn roll(&mut self, sides: u64) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % sides) as usize
+    }
+
+    /// True once in `sides` rolls.
+    fn one_in(&mut self, sides: u64) -> bool {
+        self.roll(sides) == 0
+    }
+}
+
+/// What the events say stands now, as a second state machine beside the client would add them
+/// up: who is joined, who is a visitor of the client's bubble, and whose bubble the client is a
+/// visitor of.
+#[derive(Default)]
+struct Told {
+    joined: BTreeSet<PeerKey>,
+    visitors: BTreeSet<PeerKey>,
+    visiting: BTreeSet<PeerKey>,
+    /// The hosts a visit to which was reported started or refused, and not over since.
+    reported: BTreeSet<PeerKey>,
+    /// How many changes and scenes were told of, so that the test can show it saw some.
+    counts: [usize; 4],
+}
+
+impl Told {
+    /// Takes in the outputs of one step of the test, and checks what the docs of the events
+    /// promise: each end follows its beginning, nothing begins twice, a scene and a pose come
+    /// from a joined peer only, and one step changes one thing at most once.
+    fn take(&mut self, outputs: &[ClientOutput]) {
+        let mut changed = Vec::new();
+        for output in outputs {
+            let ClientOutput::Event(event) = output else { continue };
+            match event {
+                ClientEvent::PeerJoined { peer, .. } => {
+                    assert!(self.joined.insert(*peer), "joined twice");
+                    changed.push((0, *peer));
+                }
+                ClientEvent::PeerLeft { peer } => {
+                    assert!(self.joined.remove(peer), "left without having joined");
+                    changed.push((0, *peer));
+                }
+                ClientEvent::PeerScene { peer, .. } => {
+                    assert!(self.joined.contains(peer), "a scene from a peer that is not joined");
+                    self.counts[3] += 1;
+                }
+                ClientEvent::PeerPose { peer, .. } => {
+                    assert!(self.joined.contains(peer), "a pose from a peer that is not joined");
+                }
+                ClientEvent::VisitorJoined { peer } => {
+                    assert!(self.visitors.insert(*peer), "a visitor twice");
+                    changed.push((1, *peer));
+                }
+                ClientEvent::VisitorLeft { peer } => {
+                    assert!(self.visitors.remove(peer), "a visitor left that never came");
+                    changed.push((1, *peer));
+                }
+                ClientEvent::VisitStarted { host } => {
+                    assert!(self.visiting.insert(*host), "a visit started twice");
+                    self.reported.insert(*host);
+                    changed.push((2, *host));
+                }
+                ClientEvent::VisitRefused { host, .. } => {
+                    assert!(!self.visiting.contains(host), "a visit refused while it lasts");
+                    self.reported.insert(*host);
+                }
+                ClientEvent::VisitOver { host } => {
+                    assert!(self.reported.remove(host), "a visit over that was neither started nor refused");
+                    if self.visiting.remove(host) {
+                        changed.push((2, *host));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (kind, _) in &changed {
+            self.counts[*kind] += 1;
+        }
+        let changes = changed.len();
+        changed.sort();
+        changed.dedup();
+        assert_eq!(changed.len(), changes, "one call changed the same thing twice: {outputs:?}");
+    }
+}
+
+#[test]
+fn whatever_happens_the_events_add_up_to_what_the_point_queries_say() {
+    let others: Vec<DeviceIdentity> = (2..7).map(device).collect();
+    let keys: Vec<PeerKey> = others.iter().map(|other| other.key.public()).collect();
+    // A row of small boxes along x, one for each of the others to host, all within reach of an
+    // avatar somewhere between them.
+    let boxes: Vec<BubbleBounds> = (0..5).map(|n| bounds([4 + 6 * n, 4], [2, 2])).collect();
+    let mine = [bounds_owned_by(N0, 0), bounds_owned_by(N1, 0)];
+    let worlds = [world(), vec![], vec![challenge(N0).0]];
+    let mut counts = [0usize; 4];
+
+    for seed in 1..=20u64 {
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut client = client(1);
+        let mut told = Told::default();
+        // What the client asked of each node and the node has not answered, oldest first.
+        let mut visits_asked: BTreeMap<NodeSlot, VecDeque<PeerKey>> = BTreeMap::new();
+        let mut claims_asked: BTreeMap<NodeSlot, VecDeque<BubbleBounds>> = BTreeMap::new();
+        let mut now = T;
+
+        for step in 0..4_000 {
+            now += dice.roll(1_500) as u64;
+            let slot = [N0, N1][dice.roll(2)];
+            let nth = dice.roll(others.len() as u64);
+            let (other, key) = (&others[nth], keys[nth]);
+            match dice.roll(27) {
+                // A node that is not connected is connected, and one that is, now and then again.
+                0 | 1 if client.node_id(slot).is_none() || dice.one_in(20) => sign_in(&mut client, slot, now),
+                1 if dice.one_in(12) => client.node_disconnected(slot, now),
+                1 if dice.one_in(12) => client.node_received(slot, NodeToClient::Bye(ByeReason::Expired), now),
+                2 | 3 => introduce(&mut client, slot, other, dice.one_in(2), dice.one_in(2), now),
+                4 => gone(&mut client, slot, other, now),
+                5 | 6 => client.link_opened(key, now),
+                // Now and then the certificate in a `Hello` is somebody else's.
+                7 | 8 if dice.one_in(10) => client.link_reliable(key, hello(&others[(nth + 1) % others.len()]), now),
+                7 | 8 => client.link_reliable(key, hello(other), now),
+                9 => client.link_reliable(key, scene(manifest(step as u8)), now),
+                10 => client.link_datagram(key, datagram(step as u16, 1.0), now),
+                11 if dice.one_in(2) => client.link_closed(key, now),
+                12 if dice.one_in(2) => client.close_peer(key, now),
+                13 if dice.one_in(2) => client.link_protocol_error(key, now),
+                14 | 15 => list_bubbles_at(&mut client, slot, vec![bubble(other, boxes[nth])], vec![], now),
+                16 if dice.one_in(2) => list_bubbles_at(&mut client, slot, vec![], vec![key], now),
+                17 | 18 => client.set_pose(standing_on(dice.roll(40) as f32, 5.0), now),
+                // The node answers the oldest visit asked of it. Once in a while it answers one
+                // that was never asked for, which ends its connection.
+                19 | 20 => match visits_asked.entry(slot).or_default().pop_front() {
+                    Some(host) if dice.one_in(4) => {
+                        let reason = VisitRefusal::Full;
+                        client.node_received(slot, NodeToClient::VisitRefused { host, reason }, now);
+                    }
+                    Some(host) => client.node_received(slot, NodeToClient::Visiting { host }, now),
+                    None if dice.one_in(30) => admit(&mut client, slot, other, now),
+                    None => {}
+                },
+                21 if dice.one_in(2) => end_visit(&mut client, slot, other, now),
+                22 if dice.one_in(3) => tell_visitor_left(&mut client, slot, other, now),
+                22 => tell_of_visitor(&mut client, slot, other, now),
+                23 if dice.one_in(4) => client.release(now),
+                23 => client.claim(mine[dice.roll(2)], 2 + dice.roll(5) as u16, now),
+                24 => match claims_asked.entry(slot).or_default().pop_front() {
+                    Some(bounds) if dice.one_in(4) => {
+                        let reason = ClaimRefusal::Taken;
+                        client.node_received(slot, NodeToClient::ClaimRefused { bounds, reason }, now);
+                    }
+                    Some(bounds) => client.node_received(slot, NodeToClient::Claimed { bounds }, now),
+                    None => {}
+                },
+                25 if dice.one_in(40) => {
+                    client.leave(now);
+                    visits_asked.clear();
+                    claims_asked.clear();
+                }
+                25 if dice.one_in(8) => client.set_world(worlds[dice.roll(3)].clone()),
+                25 => assert_eq!(client.send_scene(key, manifest(step as u8), now), told.joined.contains(&key)),
+                _ => client.tick(now),
+            }
+
+            let outputs = drain(&mut client);
+            for output in &outputs {
+                match output {
+                    ClientOutput::SendNode { node, message: ClientToNode::Visit { host } } => {
+                        visits_asked.entry(*node).or_default().push_back(*host);
+                    }
+                    ClientOutput::SendNode { node, message: ClientToNode::Claim { bounds, .. } } => {
+                        claims_asked.entry(*node).or_default().push_back(*bounds);
+                    }
+                    ClientOutput::Event(ClientEvent::NodeLost { node, .. }) => {
+                        visits_asked.remove(node);
+                        claims_asked.remove(node);
+                    }
+                    _ => {}
+                }
+            }
+            told.take(&outputs);
+
+            // After every step, the queries say what the events so far add up to, and so do
+            // the lists.
+            for key in &keys {
+                let said = (client.is_joined(*key), client.is_visitor(*key), client.is_visiting(*key));
+                let added_up = (told.joined.contains(key), told.visitors.contains(key), told.visiting.contains(key));
+                assert_eq!(said, added_up, "seed {seed}, step {step}: {outputs:?}");
+            }
+            let joined: Vec<PeerKey> = client.peers().iter().filter(|view| view.joined).map(|view| view.peer).collect();
+            let visiting: Vec<PeerKey> = client
+                .visits()
+                .iter()
+                .filter(|visit| visit.status == VisitStatus::Visiting)
+                .map(|visit| visit.host)
+                .collect();
+            assert_eq!(joined, told.joined.iter().copied().collect::<Vec<_>>());
+            assert_eq!(client.visitors(), told.visitors.iter().copied().collect::<Vec<_>>());
+            assert_eq!(visiting, told.visiting.iter().copied().collect::<Vec<_>>());
+        }
+        for (total, count) in counts.iter_mut().zip(told.counts) {
+            *total += count;
+        }
+    }
+
+    // The runs did go through what they are about: links, visitors and visits came and went,
+    // and scenes were passed up.
+    let [links, visitors, visits, scenes] = counts;
+    assert!(links >= 100 && visitors >= 100 && visits >= 100 && scenes >= 100, "{counts:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
 // Leaving
 // ---------------------------------------------------------------------------------------------
 

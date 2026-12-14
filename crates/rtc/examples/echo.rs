@@ -11,11 +11,18 @@
 //! - `answer` (the default) waits for the peer's offer; `offer` makes the offer itself.
 //! - The bind address defaults to `127.0.0.1:0`.
 //!
-//! A line that says just `close` is not signalling: it tells this process to close the link.
+//! Two kinds of line are not signalling. `close` tells this process to close the link. `flood <bytes>` tells it
+//! to send that many bytes on the `blob` channel, as fast as the link takes them: messages of 16 KiB, each
+//! starting with its number as four big-endian bytes, every later byte being the low byte of that number plus
+//! the byte's place in the message.
+//!
+//! `blob` messages, echoes and flood alike, are sent the way a transfer should be: as long as
+//! [`Links::send_blob`] takes them, and again at each [`LinkEvent::BlobLow`].
 //!
 //! Progress is reported on standard error. The process ends when the link closes: with success if it had opened,
 //! with failure if it never did.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -24,6 +31,52 @@ use mv_rtc::{LinkEvent, Links, PeerKey, RtcConfig};
 
 /// The one peer of this process. The name means nothing: there is only one link.
 const PEER: PeerKey = [1; 32];
+
+/// The length of a flood message: that of a chunk of a blob, which is what `blob` mostly carries.
+const FLOOD_MESSAGE_LEN: usize = 16 * 1024;
+
+/// The `blob` messages this process still has to send: echoes first, then what is left of a flood.
+#[derive(Default)]
+struct Outbox {
+    /// Messages to echo, oldest first. It holds what the peer has sent and the link has not yet taken back.
+    echoes: VecDeque<Vec<u8>>,
+    /// How many bytes of the flood are still to be sent.
+    flood_left: usize,
+    /// The number of the next flood message.
+    flood_number: u32,
+    /// How many times the link had no room for the next message.
+    refused: u64,
+}
+
+impl Outbox {
+    /// Sends as much as the link takes. What it does not take waits for the next `BlobLow`.
+    fn pump(&mut self, links: &mut Links) {
+        while let Some(echo) = self.echoes.front() {
+            if !links.send_blob(PEER, echo) {
+                self.refused += 1;
+                return;
+            }
+            self.echoes.pop_front();
+        }
+        while self.flood_left > 0 {
+            let len = self.flood_left.clamp(4, FLOOD_MESSAGE_LEN);
+            let mut message = self.flood_number.to_be_bytes().to_vec();
+            message.extend((4..len).map(|place| (self.flood_number as usize + place) as u8));
+            if !links.send_blob(PEER, &message) {
+                self.refused += 1;
+                return;
+            }
+            self.flood_left = self.flood_left.saturating_sub(len);
+            self.flood_number += 1;
+            if self.flood_left == 0 {
+                eprintln!(
+                    "echo: flood queued in {} messages, refused {} times on the way",
+                    self.flood_number, self.refused
+                );
+            }
+        }
+    }
+}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -68,11 +121,19 @@ async fn main() -> ExitCode {
 
     let mut input_open = true;
     let mut opened = false;
+    let mut outbox = Outbox::default();
     loop {
         tokio::select! {
             line = input.recv(), if input_open => match line {
                 Some(line) if line.trim().is_empty() => {}
                 Some(line) if line.trim() == "close" => links.close(PEER),
+                Some(line) if line.trim().starts_with("flood ") => match line.trim()["flood ".len()..].parse() {
+                    Ok(bytes) => {
+                        outbox.flood_left = bytes;
+                        outbox.pump(&mut links);
+                    }
+                    Err(error) => eprintln!("echo: bad flood size: {error}"),
+                },
                 Some(line) => links.signal(PEER, line.trim().as_bytes()),
                 // No more signalling will come. The link, if it is up, does not need any.
                 None => input_open = false,
@@ -99,6 +160,12 @@ async fn main() -> ExitCode {
                     let echoed = links.send_datagram(peer, &bytes);
                     eprintln!("echo: datagram {} bytes, echoed: {echoed}", bytes.len());
                 }
+                LinkEvent::Blob { bytes, .. } => {
+                    eprintln!("echo: blob {} bytes", bytes.len());
+                    outbox.echoes.push_back(bytes);
+                    outbox.pump(&mut links);
+                }
+                LinkEvent::BlobLow { .. } => outbox.pump(&mut links),
                 LinkEvent::Closed { .. } => {
                     eprintln!("echo: closed");
                     return if opened { ExitCode::SUCCESS } else { ExitCode::FAILURE };

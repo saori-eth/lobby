@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::{Future, poll_fn};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::Poll;
@@ -13,13 +14,14 @@ use std::time::Duration;
 use mv_client_core::{
     Client, ClientConfig, ClientEvent, ClientOutput, NodeLostReason, NodeSlot, VisitStatus, VisitView,
 };
+use mv_content::{Content, ContentConfig, ContentEvent, ContentOutput, SceneView};
 use mv_proto::mv_identity::{Bytes32, DeviceIdentity, DevicePublicKey, IdentityId, RootKey};
 use mv_proto::{
-    Bubble, BubbleBounds, ByeReason, MAX_NODE_MESSAGE_LEN, Message, NodeId, NodeToClient, PeerDatagram, PeerKey,
-    PeerReliable,
+    BlobRef, Bubble, BubbleBounds, ByeReason, MAX_NODE_MESSAGE_LEN, MAX_PEER_BLOB_LEN, Message, NodeId, NodeToClient,
+    PeerDatagram, PeerKey, PeerReliable,
 };
-use mv_rtc::{LinkEvent, Links, RtcConfig};
-use tokio::sync::mpsc;
+use mv_rtc::{BLOB_LOW_MARK, BLOB_QUEUE_CAP, LinkEvent, Links, MAX_BLOB_MESSAGE_LEN, RtcConfig};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -28,6 +30,33 @@ use crate::hosting::{HostPlan, bounds_around};
 use crate::links::{PeerLinks, Signalled};
 use crate::movement::{Movement, Mover, Rng};
 use crate::stats::{BotEvent, BotStats, LeftCause, LogEntry, Pass, PeerInfo, Shared};
+use crate::watch::{Reading, Watcher};
+
+/// The mark the content machine is given for a link's `blob` channel
+/// ([`ContentConfig::backlog_high_bytes`]): it writes to a link only while its count of what the
+/// transport has queued there is at most this many bytes. It is the transport's low mark, so
+/// that the machine stops where `mv-rtc` says the link has run low, and is always told when to
+/// go on.
+const BLOB_BACKLOG_HIGH: usize = BLOB_LOW_MARK;
+
+// `mv-content` and `mv-rtc` do not know each other, so what the one expects of the other is held
+// together here, where both are used.
+const _: () = {
+    assert!(MAX_PEER_BLOB_LEN <= MAX_BLOB_MESSAGE_LEN, "the transport takes the machine's largest message");
+    assert!(BLOB_BACKLOG_HIGH <= u32::MAX as usize, "the mark fits the machine's configuration");
+    assert!(
+        BLOB_BACKLOG_HIGH >= BLOB_LOW_MARK,
+        "a mark under the low mark stops the machine where the transport never reports the queue low"
+    );
+    // The machine writes while its count is at most the mark, so a queue holds at most the mark,
+    // one message of the largest size and a few small ones. Counted as two of the largest, that
+    // must fit under the cap: a write the transport refuses for want of room costs the peer its
+    // link (see `Driver::act_for_content`).
+    assert!(
+        BLOB_BACKLOG_HIGH + 2 * MAX_BLOB_MESSAGE_LEN <= BLOB_QUEUE_CAP,
+        "a mark this near the transport's cap has the machine write past the cap"
+    );
+};
 
 /// A node a bot connects to: the name its operator publishes and where it listens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +97,11 @@ pub struct BotConfig {
     pub movement: Movement,
     /// How the bot hosts a bubble, if it does.
     pub hosting: Option<HostPlan>,
+    /// The bubble folder a hosting bot serves in its bubble (see the [`folder`](crate::folder)
+    /// module). The bot reads it when it starts and again whenever it changes. Without one, and for
+    /// as long as the folder has never loaded, the bubble has no content. A bot that does not host
+    /// does not read it.
+    pub bubble_dir: Option<PathBuf>,
     /// Where to bind the UDP socket peer links use. Port 0 lets the system choose.
     pub rtc_bind: SocketAddr,
     /// The address peers are told to send to, if the one `mv-rtc` would guess is wrong.
@@ -99,6 +133,7 @@ impl BotConfig {
             index,
             movement: Movement::Stand { at: [0.0, 0.0] },
             hosting: None,
+            bubble_dir: None,
             rtc_bind: "127.0.0.1:0".parse().expect("a valid address"),
             rtc_advertise: None,
             client: ClientConfig::default(),
@@ -138,6 +173,7 @@ pub enum Vanish {
 /// What a handle asks its bot to do.
 enum Command {
     Move(Movement),
+    Blob([u8; 32], oneshot::Sender<Option<Vec<u8>>>),
     Stop,
     Vanish(Vanish),
 }
@@ -232,6 +268,36 @@ impl BotHandle {
         self.shared.read().visitors.clone()
     }
 
+    /// The manifest of the scene in force for the bot's own bubble: what its bubble folder last
+    /// loaded as. `None` if it serves no folder, or the folder has never loaded.
+    pub fn scene(&self) -> Option<BlobRef> {
+        self.shared.read().scene
+    }
+
+    /// The scene of every bubble the bot visits whose host is joined and has named one, sorted by
+    /// host: which manifest the host named, and how much of it the bot holds.
+    pub fn scenes(&self) -> Vec<SceneView> {
+        self.shared.read().scenes.clone()
+    }
+
+    /// What was wrong with the bot's bubble folder when it was last read, one line for each error.
+    /// Empty if it loaded, and if the bot serves no folder. While this is not empty the scene in
+    /// force is the one the folder last loaded as.
+    pub fn folder_errors(&self) -> Vec<String> {
+        self.shared.read().folder_errors.clone()
+    }
+
+    /// The bytes of a blob the bot holds whole and checked, by its name: one of its own scene, or
+    /// one it fetched from a bubble it visited. `None` if it does not hold it, or has stopped.
+    ///
+    /// The bot's task answers this between two passes of its loop, so the answer tells at least of
+    /// everything the handle showed before the call.
+    pub async fn blob(&self, hash: [u8; 32]) -> Option<Vec<u8>> {
+        let (reply, answer) = oneshot::channel();
+        self.commands.send(Command::Blob(hash, reply)).ok()?;
+        answer.await.ok()?
+    }
+
     /// Changes how the bot moves. See [`Movement`].
     pub fn set_movement(&self, movement: Movement) {
         let _ = self.commands.send(Command::Move(movement));
@@ -313,8 +379,12 @@ impl Bot {
         // The nodes the bot is given are taken to be the world's whole list.
         let mut client = Client::new(config.client, identity);
         client.set_world(config.nodes.iter().map(|node| node.id).collect());
+        let content = ContentConfig { backlog_high_bytes: BLOB_BACKLOG_HIGH as u32, ..ContentConfig::default() };
+        let folder = config.bubble_dir.clone().filter(|_| config.hosting.is_some());
         let driver = Driver {
             client,
+            content: Content::new(content),
+            folder: folder.map(|dir| Watcher::new(dir, Instant::now())),
             host: config.hosting.map(|plan| Host { plan, state: HostState::Packed { until: Instant::now() } }),
             clock,
             links: PeerLinks::new(links, keep_offers_for),
@@ -330,6 +400,8 @@ impl Bot {
             to_log: Vec::new(),
             lists_changed: true,
             bubbles_changed: false,
+            scenes_changed: false,
+            folder_errors: None,
             shared: shared.clone(),
             config,
         };
@@ -403,6 +475,8 @@ struct Round {
     node_lost: bool,
     /// A peer whose link was closed in this round because it offered again.
     started_over: Option<PeerKey>,
+    /// The peers whose links the bot closed in this round for an error on the `blob` channel.
+    link_errors: Vec<PeerKey>,
 }
 
 /// A hosting bot's plan and where it has got to with it.
@@ -426,6 +500,11 @@ enum HostState {
 struct Driver {
     config: BotConfig,
     client: Client,
+    /// What is in bubbles: the scene the bot serves in its own, and what it fetches of those it
+    /// visits. It runs beside the client, and [`Driver::act`] carries between the two.
+    content: Content,
+    /// The bubble folder the bot serves, if it hosts and was given one.
+    folder: Option<Watcher>,
     /// What the bot is doing about its bubble, if it hosts.
     host: Option<Host>,
     clock: Clock,
@@ -453,6 +532,11 @@ struct Driver {
     lists_changed: bool,
     /// Whether the bubbles the handle lists are out of date.
     bubbles_changed: bool,
+    /// Whether the scenes the handle lists may be out of date.
+    scenes_changed: bool,
+    /// What was wrong with the bubble folder when it was read, if it was read since the handle was
+    /// last shown anything.
+    folder_errors: Option<Vec<String>>,
     shared: Arc<Shared>,
 }
 
@@ -470,7 +554,11 @@ impl Driver {
             self.connect_where_due();
             self.advance(now);
             self.host(now);
+            if let Some(folder) = &mut self.folder {
+                folder.look_if_due(Instant::now());
+            }
             self.client.tick(now);
+            self.content.tick(now);
             self.act(Acting::Time);
             self.publish();
 
@@ -481,24 +569,39 @@ impl Driver {
                         self.mover.set(movement);
                         // The next pass of the loop moves it, so a jump is announced at once.
                     }
+                    Some(Command::Blob(hash, reply)) => {
+                        // The handle that asked may be gone by now.
+                        let _ = reply.send(self.content.blob(&hash).map(<[u8]>::to_vec));
+                    }
                     // A handle that was dropped leaves no way to stop the bot later, so it stops now.
                     Some(Command::Stop) | None => return self.leave().await,
                     Some(Command::Vanish(how)) => return self.vanish(how),
                 },
                 event = self.links.next_event() => self.on_link_event(event),
                 input = next_node_input(&mut self.nodes) => self.on_node_input(input),
+                // A look that read nothing still ends here, so that the next one is waited for.
+                read = folder_looked(&mut self.folder) => {
+                    if let Some(read) = read {
+                        self.folder_read(read);
+                    }
+                }
                 () = tokio::time::sleep_until(wake) => {}
             }
         }
     }
 
-    /// When the loop must run again if nothing else happens: the client's next deadline, the
-    /// next step, or the next attempt to connect to a node.
+    /// When the loop must run again if nothing else happens: the next deadline of the client or of
+    /// the content machine, the next step, the next attempt to connect to a node, what the hosting
+    /// plan makes due next, or the next look at the bubble folder.
     fn next_wake(&self) -> Instant {
         let now = Instant::now();
         let mut wake = self.next_step;
-        if let Some(deadline_ms) = self.client.next_deadline_ms() {
+        for deadline_ms in [self.client.next_deadline_ms(), self.content.next_deadline_ms()].into_iter().flatten() {
             wake = wake.min(now + Duration::from_millis(deadline_ms.saturating_sub(self.clock.now_ms())));
+        }
+        // While a look at the folder runs, its end wakes the loop.
+        if let Some(look) = self.folder.as_ref().and_then(Watcher::next_look) {
+            wake = wake.min(look);
         }
         for node in &self.nodes {
             if let Conn::Waiting { until } = node.conn {
@@ -533,6 +636,43 @@ impl Driver {
             }
             HostState::Packed { .. } | HostState::Asking | HostState::Live { .. } => {}
         }
+    }
+
+    /// Puts what a reading of the bubble folder gave in force as the bubble's scene: the content
+    /// machine points every visitor at it. The folder is looked at, and read when it has changed,
+    /// off this task (see [`Watcher`]), so that the bot goes on while the file system is busy.
+    ///
+    /// A folder that cannot be used changes nothing: the scene it last loaded as stays in force,
+    /// and what is wrong with it is written to standard error and shown to the handle.
+    fn folder_read(&mut self, read: Reading) {
+        let Some(folder) = &self.folder else { return };
+        let now_ms = self.clock.now_ms();
+        let before = self.content.scene();
+        let put = read.map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>()).and_then(|scene| {
+            // The loader gives only what the machine takes, so this error is not expected.
+            self.content.set_scene(&scene.manifest, scene.blobs, now_ms).map_err(|error| vec![error.to_string()])
+        });
+        let event = match put {
+            Ok(manifest) => {
+                self.folder_errors = Some(Vec::new());
+                if before == Some(manifest) {
+                    return;
+                }
+                self.stats.scene_loads += 1;
+                // Whom the bot serves is counted with the lists.
+                (self.scenes_changed, self.lists_changed) = (true, true);
+                BotEvent::SceneLoaded { manifest }
+            }
+            Err(errors) => {
+                self.stats.scene_load_failures += 1;
+                for error in &errors {
+                    eprintln!("mv-bot: bot {}: bubble folder {}: {error}", self.config.index, folder.dir().display());
+                }
+                self.folder_errors = Some(errors);
+                BotEvent::SceneLoadFailed
+            }
+        };
+        self.to_log.push(LogEntry { at: std::time::Instant::now(), event });
     }
 
     /// Moves the avatar to where it has walked by now and hands the client its pose.
@@ -645,6 +785,18 @@ impl Driver {
                 }
                 self.act(Acting::LinkMessage);
             }
+            LinkEvent::Blob { peer, bytes } => {
+                self.stats.blob_bytes_received += bytes.len() as u64;
+                // Until a peer's valid `Hello` has arrived, everything it sends is ignored.
+                if self.client.is_joined(peer_key(peer)) {
+                    self.content.blob_received(peer_key(peer), &bytes, now);
+                }
+                self.act(Acting::LinkMessage);
+            }
+            LinkEvent::BlobLow { peer } => {
+                self.content.blob_backlog(peer_key(peer), self.links.blob_queued(peer), now);
+                self.act(Acting::LinkMessage);
+            }
             LinkEvent::Closed { peer } => self.link_closed(peer_key(peer), now),
         }
     }
@@ -658,9 +810,102 @@ impl Driver {
         self.act(Acting::LinkClosed);
     }
 
-    /// Does everything the client asks for, in order.
+    /// Does everything the client and the content machine ask for, each in the order it asks.
+    ///
+    /// The two feed each other: the client's events are the content machine's inputs, and the
+    /// content machine has the client send a `Scene` or close a link. So this goes from one to the
+    /// other until neither asks for anything more. Every call that can make either of them ask for
+    /// something is followed by this, so nothing waits in one of them for the other's next turn.
     fn act(&mut self, acting: Acting) {
-        let mut round = Round { acting, node_lost: false, started_over: None };
+        let mut round = Round { acting, node_lost: false, started_over: None, link_errors: Vec::new() };
+        loop {
+            self.act_for_client(&mut round);
+            if !self.act_for_content(&mut round) {
+                break;
+            }
+        }
+        self.stats.second_offers = self.links.bridged().second_offers;
+    }
+
+    /// Does everything the content machine asks for, in order. Returns whether it asked for
+    /// anything.
+    ///
+    /// After the messages for the `blob` channel are handed to the transport, the machine is told
+    /// how much each link written to has queued: that is one of the two moments `mv-content` asks
+    /// to be told (the other is [`LinkEvent::BlobLow`]), and what keeps its own count of the queue
+    /// right.
+    fn act_for_content(&mut self, round: &mut Round) -> bool {
+        let now = self.clock.now_ms();
+        let mut asked = false;
+        let mut written_to = Vec::new();
+        while let Some(output) = self.content.poll_output() {
+            asked = true;
+            match output {
+                ContentOutput::SendScene { peer, manifest } => {
+                    // False if the peer left since the machine asked: it is sent the scene when it joins again.
+                    if self.client.send_scene(peer, manifest, now) && manifest.is_some() {
+                        self.stats.scenes_sent += 1;
+                    }
+                }
+                // A message for a peer that left since the machine put it out belonged to a link
+                // that is gone, as did one for a link closed earlier in this round.
+                ContentOutput::SendBlob { peer, .. }
+                    if !self.client.is_joined(peer) || round.link_errors.contains(&peer) => {}
+                ContentOutput::SendBlob { peer, bytes } => {
+                    if self.links.send_blob(peer.0.0, &bytes) {
+                        self.stats.blob_bytes_sent += bytes.len() as u64;
+                        if !written_to.contains(&peer) {
+                            written_to.push(peer);
+                        }
+                    } else {
+                        // The machine keeps under the transport's cap, so this is not for want of
+                        // room: the link is closing. Either way the message is lost, and the
+                        // requests and answers of the channel cannot go on without it.
+                        self.stats.blob_sends_refused += 1;
+                        round.link_errors.push(peer);
+                        self.client.close_peer(peer, now);
+                    }
+                }
+                ContentOutput::CloseLink { peer } => {
+                    round.link_errors.push(peer);
+                    self.client.close_peer(peer, now);
+                }
+                ContentOutput::Event(event) => self.on_content_event(event),
+            }
+        }
+        for peer in written_to {
+            self.content.blob_backlog(peer, self.links.blob_queued(peer.0.0), now);
+        }
+        asked
+    }
+
+    /// Counts an event of the content machine's and notes it for the log.
+    fn on_content_event(&mut self, event: ContentEvent) {
+        self.scenes_changed = true;
+        let logged = match event {
+            ContentEvent::SceneKnown { host, manifest, .. } => {
+                self.stats.scenes_known += 1;
+                BotEvent::SceneKnown { host, manifest }
+            }
+            ContentEvent::SceneComplete { host } => {
+                self.stats.scenes_complete += 1;
+                BotEvent::SceneComplete { host }
+            }
+            ContentEvent::SceneRefused { host, reason, .. } => {
+                self.stats.scenes_refused += 1;
+                BotEvent::SceneRefused { host, reason }
+            }
+            ContentEvent::SceneStalled { host } => BotEvent::SceneStalled { host },
+            ContentEvent::SceneGone { host } => BotEvent::SceneGone { host },
+            // These come with every chunk. The handle shows where each scene stands.
+            ContentEvent::SceneProgress { .. } | ContentEvent::BlobReady { .. } => return,
+        };
+        self.to_log.push(LogEntry { at: std::time::Instant::now(), event: logged });
+    }
+
+    /// Does everything the client asks for, in order.
+    fn act_for_client(&mut self, round: &mut Round) {
+        let acting = round.acting;
         while let Some(output) = self.client.poll_output() {
             match output {
                 ClientOutput::SendNode { node, message } => {
@@ -727,15 +972,39 @@ impl Driver {
                         self.stats.poses_dropped += 1;
                     }
                 }
-                ClientOutput::Event(event) => self.on_event(event, &mut round),
+                ClientOutput::Event(event) => self.on_event(event, round),
             }
         }
-        self.stats.second_offers = self.links.bridged().second_offers;
+    }
+
+    /// Passes on to the content machine what it is to be told of: who is joined, whom the bot
+    /// visits, who visits the bot, and every scene a peer names.
+    fn tell_content(&mut self, event: &ClientEvent) {
+        let now = self.clock.now_ms();
+        match *event {
+            ClientEvent::PeerJoined { peer, .. } => self.content.peer_joined(peer, now),
+            ClientEvent::PeerLeft { peer } => self.content.peer_left(peer, now),
+            ClientEvent::PeerScene { peer, manifest } => self.content.scene_received(peer, manifest, now),
+            ClientEvent::VisitStarted { host } => self.content.visit_started(host, now),
+            ClientEvent::VisitOver { host } => self.content.visit_over(host, now),
+            ClientEvent::VisitorJoined { peer } => self.content.visitor_joined(peer, now),
+            ClientEvent::VisitorLeft { peer } => self.content.visitor_left(peer, now),
+            ClientEvent::NodeReady { .. }
+            | ClientEvent::NodeLost { .. }
+            | ClientEvent::PeerPose { .. }
+            | ClientEvent::BubbleSeen { .. }
+            | ClientEvent::BubbleGone { .. }
+            | ClientEvent::BubbleLive { .. }
+            | ClientEvent::BubbleRefused { .. }
+            | ClientEvent::BubbleSuspended
+            | ClientEvent::VisitRefused { .. } => {}
+        }
     }
 
     /// Counts an event of the client's and notes it for the log. The handle is shown it by
     /// [`Driver::publish`], together with everything that changed with it.
     fn on_event(&mut self, event: ClientEvent, round: &mut Round) {
+        self.tell_content(&event);
         let logged = match event {
             ClientEvent::NodeReady { node } => {
                 self.stats.node_sign_ins += 1;
@@ -768,12 +1037,15 @@ impl Driver {
                 *self.poses_from.entry(peer).or_default() += 1;
                 return;
             }
+            // The content machine has it, and reports what comes of it.
+            ClientEvent::PeerScene { .. } => return,
             ClientEvent::PeerLeft { peer } => {
                 self.stats.left += 1;
                 self.joined.remove(&peer);
                 self.poses_from.remove(&peer);
                 let cause = match round.acting {
                     _ if round.started_over == Some(peer) => LeftCause::LinkClosed,
+                    _ if round.link_errors.contains(&peer) => LeftCause::LinkError,
                     Acting::NodeMessage if round.node_lost => LeftCause::NodeLost,
                     Acting::NodeMessage => LeftCause::NodeGone,
                     Acting::NodeClosed => LeftCause::NodeLost,
@@ -881,6 +1153,8 @@ impl Driver {
                 }
             }
             self.stats.visitors_now = visitors.len() as u64;
+            let served = visitors.iter().filter(|peer| self.joined.contains(peer)).count() as u64;
+            self.stats.serving_now = if self.content.scene().is_some() { served } else { 0 };
         }
         let bubbles = self.bubbles_changed.then(|| self.client.bubbles());
         if let Some(bubbles) = &bubbles {
@@ -888,8 +1162,12 @@ impl Driver {
             self.stats.bubbles_seen_now = bubbles.len() as u64;
         }
 
-        let log = std::mem::take(&mut self.to_log);
-        self.shared.show(Pass { stats: self.stats, position: self.position, hosting, lists, bubbles, log });
+        let scenes = self.scenes_changed.then(|| (self.content.scene(), self.content.scenes()));
+        self.scenes_changed = false;
+
+        let (folder_errors, log) = (self.folder_errors.take(), std::mem::take(&mut self.to_log));
+        let (stats, position) = (self.stats, self.position);
+        self.shared.show(Pass { stats, position, hosting, lists, bubbles, scenes, folder_errors, log });
     }
 
     /// Leaves in an orderly way: Bye to every node, every link closed, and both flushed.
@@ -946,6 +1224,16 @@ impl Driver {
                 }
             }
         }
+    }
+}
+
+/// Waits for the look at the bubble folder that runs to be over, and returns what it read, if it
+/// read the folder. A bot with no folder waits for ever, as does one whose folder is not being
+/// looked at. Cancel-safe, as [`Watcher::looked`] is.
+async fn folder_looked(folder: &mut Option<Watcher>) -> Option<Reading> {
+    match folder {
+        Some(folder) => folder.looked().await,
+        None => std::future::pending().await,
     }
 }
 

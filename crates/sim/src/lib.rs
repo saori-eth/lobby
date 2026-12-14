@@ -43,6 +43,23 @@
 //!   latency, jitter that can reorder them, and loss. A share of pairs can never connect.
 //!   Closing a link says goodbye to the other end once; a peer that vanishes is noticed only
 //!   after [`PeerLinkConfig::dead_after_ms`].
+//! * **Content.** Every client has an `mv-content` machine beside its `mv-client-core` client,
+//!   made anew each time it comes online, and the simulator is the driver between the two as
+//!   `mv-content` says one is: joins, visits, visitors and `Scene` messages go from the client's
+//!   events to the machine, the machine's `Scene` messages and closed links go back, and its
+//!   outputs are drained after every call. A client given a [`SceneSpec`] serves a scene made
+//!   from the seed to the visitors of its bubble, and [`Action::Reload`] changes one blob of it.
+//! * **The `blob` channel** of a link between peers is reliable and ordered, and unlike the
+//!   others it carries bytes at a rate. A client has one uplink of
+//!   [`ClientSpec::uplink_bytes_per_s`] that carries its `blob` messages one after the other,
+//!   whichever link they are for. A link takes at most [`PeerLinkConfig::blob_window_bytes`]
+//!   onto the path at a time, each message is acknowledged one latency after it arrives, and
+//!   the rest waits in a queue of [`PeerLinkConfig::blob_queue_cap`] whose length the content
+//!   machine is told after it writes and when it falls to
+//!   [`PeerLinkConfig::blob_low_mark`]. Reliable messages and datagrams take no time on the
+//!   uplink, being small, but leave only when the `blob` bytes handed to it before them have
+//!   gone: a client that fills its uplink with blobs delays its own poses, as on a real
+//!   connection.
 //! * **Clients** move on a fixed step ([`Movement`]) and can join, leave cleanly, vanish or
 //!   restart, at set times ([`Action`]) or at random ([`Churn`]). A client that loses a node
 //!   tries again with a growing delay.
@@ -54,12 +71,29 @@
 //! # What is measured
 //!
 //! [`Sim::report`] gives a [`Report`]: bytes per second by kind of traffic, peers and links per
-//! client, how long joins take, how stale held poses are at each distance, and the count of
-//! everything that disagrees with the true positions. It prints as a plain-text table.
+//! client, how long joins take, how stale held poses are at each distance, how long scenes take
+//! to fetch, and the count of everything that disagrees with the true positions, the true
+//! bubbles and the scenes their hosts truly serve ([`TruthReport`]). It prints as a plain-text
+//! table.
 //!
 //! A check that never fires proves little, so a scenario can plant a fault and assert that it is
 //! counted: [`ClientSpec::never_visiting`] makes a client that asks for no visit, and
-//! [`ClientSpec::losing_visit_started`] one whose events no longer add up to what it shows.
+//! [`ClientSpec::losing_visit_started`] one whose events no longer add up to what it shows. For
+//! content, [`ClientSpec::never_hearing_scenes`] and [`ClientSpec::hearing_first_scene_only`]
+//! make visitors that miss a scene or a reload, [`ClientSpec::with_rotting_blobs`] a device
+//! whose blobs differ from their names, [`ClientSpec::fetching_after_visits`] and
+//! [`ClientSpec::serving_after_visits`] a visitor and a host that go on after a visit has
+//! ended, and an upload rate above a host's uplink ([`SimConfig::content`],
+//! [`ClientSpec::uplink`]) one that starves its own poses.
+//!
+//! One planted fault is there to be caught by the machines and not by the checks:
+//! [`ClientSpec::serving_rotten`] makes a host that serves other bytes than it named. A sound
+//! visitor closes the link and keeps none of them, and one that kept them would be counted
+//! ([`TruthReport::blobs_corrupt`]).
+//!
+//! A check that was never applied proves as little: what a visitor holds of a scene is looked
+//! at only when the scene has stood for the time it takes to fetch, and
+//! [`Report::scenes_checked`] says how often that was.
 
 mod config;
 mod keys;
@@ -69,8 +103,8 @@ mod sim;
 mod stats;
 
 pub use config::{
-    Action, Churn, ClientId, ClientSpec, Movement, NodeHandle, NodeLinkConfig, OfferOnOpenLink, PeerLinkConfig,
-    ReconnectConfig, SimConfig, TruthConfig,
+    Action, Churn, ClientId, ClientSpec, DEFAULT_UPLINK_BYTES_PER_S, Movement, NodeHandle, NodeLinkConfig,
+    OfferOnOpenLink, PeerLinkConfig, ReconnectConfig, Rotten, SceneSpec, SimConfig, TruthConfig,
 };
 pub use keys::device_identity;
 pub use report::{

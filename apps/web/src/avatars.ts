@@ -63,6 +63,11 @@ class Person {
   }
 }
 
+/** An avatar for `World.keep` (see ./world): nobody's, never shown and never disposed of. */
+export function spareAvatar(): THREE.Object3D {
+  return new Avatar(0, 0).object;
+}
+
 export interface Avatars {
   join(peer: string, identity: string): void;
   /** `time` and `interval` are the sender's: its clock at that pose and how often it sends, in milliseconds. */

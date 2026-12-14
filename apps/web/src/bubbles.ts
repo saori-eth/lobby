@@ -14,9 +14,11 @@
 // A refusal for another reason says nothing about the bubble itself, and a visit that is asked
 // for or waits to be is not yet anything to show, so those change nothing here.
 
-import * as THREE from 'three';
+import { Fn, abs, cameraPosition, exp, fract, fwidth, max, min, mix, oneMinus, positionLocal, positionWorld, pow, saturate, smoothstep, step, userData, vec3, vec4 } from 'three/tsl';
+import * as THREE from 'three/webgpu';
 import type { Visits, VisitStatus } from './net';
 import { identityTint } from './tint';
+import { display } from './world';
 
 export interface BubbleInfo {
   /** The peer that hosts it, in hex. A bubble is named by its host. */
@@ -77,154 +79,157 @@ function walls(): THREE.BufferGeometry {
   return geometry;
 }
 
-const VERTEX = /* glsl */ `
-  varying vec3 worldPosition;
-  varying vec3 local;
-  void main() {
-    local = position;
-    vec4 world = modelMatrix * vec4(position, 1.0);
-    worldPosition = world.xyz;
-    gl_Position = projectionMatrix * viewMatrix * world;
-  }
-`;
+/**
+ * What the materials read of the box they are drawing. Every box is drawn with the same three
+ * materials, so that the renderer builds their shaders once and not again for each bubble that comes
+ * into view; what differs between boxes is this, which each of a box's objects carries as its `userData`.
+ */
+interface Look {
+  /** The owner's colour. */
+  tint: THREE.Color;
+  /** The box's size in metres. */
+  size: THREE.Vector3;
+  /** How far the box has gone towards the look of a visited one, and of a closed one, from 0 to 1. */
+  visiting: number;
+  closed: number;
+}
 
-// What the walls, the floor and the edges share: the colour of a box for its state, and the
-// pattern of the breaks in a closed one.
-const SHARED = /* glsl */ `
-  uniform vec3 tint;
-  uniform float visiting;
-  uniform float closed;
+type Float = THREE.Node<'float'>;
 
-  // A closed box keeps only a trace of its owner's colour.
-  vec3 stateColor() {
-    return mix(tint, mix(vec3(0.34, 0.37, 0.42), tint, 0.12), closed);
-  }
+/** One value of the box being drawn, by its name in `Look`. three.js does not say what type such a node has, so it is said here. */
+const look = <T extends string>(name: keyof Look, type: T) => userData(name, type) as unknown as THREE.Node<T>;
+const tint = look('tint', 'color');
+const size = look('size', 'vec3');
+const visiting = look('visiting', 'float');
+const closed = look('closed', 'float');
 
-  // 1 in the breaks of a broken line and 0 on its strokes, which are a metre long and a metre
-  // apart; \`along\` counts metres along the line. Too far away to tell strokes from breaks, it is
-  // one half everywhere instead of a shimmer.
-  float breaks(float along, float distance) {
-    return mix(step(0.5, fract(along * 0.5)), 0.5, smoothstep(70.0, 160.0, distance));
-  }
-`;
+// What the walls, the floor and the edges share: how far the pixel is from the eye, the colour of
+// a box for its state, and the pattern of the breaks in a closed one.
 
-// Light added to what is behind it: strongest at the ground, fading upwards, with a faint line
-// every metre so the walls read as surfaces and their size can be judged.
-const FRAGMENT = /* glsl */ `
-  uniform vec3 size;
-  uniform float isFloor;
-  varying vec3 worldPosition;
-  varying vec3 local;
-  ${SHARED}
+const distance = positionWorld.sub(cameraPosition).length();
 
-  // How strongly a line at each whole number of \`value\` covers the pixel. Lines that would be
-  // less than a few pixels apart fade out, since they could only shimmer. Along a wall one of x
-  // and z does not change at all; the change is kept above nothing so that dividing by it still
-  // gives a number (without that, walls came out with dark bars).
-  float lines(float value) {
-    float pixel = max(fwidth(value), 1e-5);
-    float d = abs(fract(value - 0.5) - 0.5) / pixel;
-    return (1.0 - min(d, 1.0)) * (1.0 - smoothstep(0.12, 0.4, pixel));
-  }
+/** A closed box keeps only a trace of its owner's colour. */
+const stateColor = mix(tint, mix(vec3(0.34, 0.37, 0.42), tint, 0.12), closed);
 
-  // How strongly a band \`width\` metres wide covers the pixel, \`offset\` metres from its middle.
-  float band(float offset, float width) {
-    float pixel = max(fwidth(offset), 1e-5);
-    return 1.0 - smoothstep(width * 0.5 - pixel, width * 0.5 + pixel, abs(offset));
-  }
+/**
+ * 1 in the breaks of a broken line and 0 on its strokes, which are a metre long and a metre apart;
+ * `along` counts metres along the line. Too far away to tell strokes from breaks, it is one half
+ * everywhere instead of a shimmer.
+ */
+function breaks(along: Float): Float {
+  return mix(step(0.5, fract(along.mul(0.5))), 0.5, smoothstep(70, 160, distance));
+}
 
-  void main() {
-    float distance = length(worldPosition - cameraPosition);
-    float far = 1.0 - smoothstep(150.0, 420.0, distance);
-    float near = 1.0 - smoothstep(10.0, 70.0, distance);
-    float open = 1.0 - closed;
+/**
+ * How strongly a line at each whole number of `value` covers the pixel. Lines that would be less
+ * than a few pixels apart fade out, since they could only shimmer. Along a wall one of x and z does
+ * not change at all; the change is kept above nothing so that dividing by it still gives a number
+ * (without that, walls came out with dark bars).
+ */
+function lines(value: Float): Float {
+  const pixel = max(fwidth(value), 1e-5);
+  const d = abs(fract(value.sub(0.5)).sub(0.5)).div(pixel);
+  return oneMinus(min(d, 1)).mul(oneMinus(smoothstep(0.12, 0.4, pixel)));
+}
+
+/** How strongly a band `width` metres wide covers the pixel, `offset` metres from its middle. */
+function band(offset: Float, width: number): Float {
+  const pixel = max(fwidth(offset), 1e-5);
+  return oneMinus(smoothstep(pixel.negate().add(width * 0.5), pixel.add(width * 0.5), abs(offset)));
+}
+
+/**
+ * The walls of a box, or its floor: light added to what is behind it, strongest at the ground and
+ * fading upwards, with a faint line every metre so the surfaces read as surfaces and their size can
+ * be judged.
+ */
+function surface(isFloor: boolean): THREE.NodeMaterial {
+  const material = new THREE.NodeMaterial();
+  material.transparent = true;
+  material.blending = THREE.AdditiveBlending;
+  material.depthWrite = false;
+  material.side = THREE.DoubleSide;
+  // Light that is only added looks the same whichever side is drawn first, so both go in one pass.
+  material.forceSinglePass = true;
+  material.fog = false;
+  material.fragmentNode = Fn(() => {
+    const far = oneMinus(smoothstep(150, 420, distance));
+    const near = oneMinus(smoothstep(10, 70, distance));
+    const open = oneMinus(closed);
+    const brighter = visiting.mul(0.5).add(1);
 
     // In metres: how far in from the box's sides along x and along z, and how far up.
-    vec2 inset = (0.5 - abs(local.xz)) * size.xz;
-    float up = clamp(local.y, 0.0, 1.0) * size.y;
+    const inset = abs(positionLocal.xz).negate().add(0.5).mul(size.xz);
+    const height = saturate(positionLocal.y);
+    const up = height.mul(size.y);
+
+    let light: Float;
     // How far this point of a wall is from the nearest edge of that wall, and this point of the
     // floor from the nearest wall.
-    float wallRim = min(min(up, size.y - up), max(inset.x, inset.y));
-    float floorRim = min(inset.x, inset.y);
-    float rim = mix(wallRim, floorRim, isFloor);
+    let rim: Float;
+    if (isFloor) {
+      rim = min(inset.x, inset.y);
+      light = brighter
+        .mul(0.07)
+        .mul(mix(1, 0.3, closed))
+        .add(max(lines(positionWorld.x), lines(positionWorld.z)).mul(0.1).mul(near).mul(open));
+    } else {
+      rim = min(min(up, size.y.sub(up)), max(inset.x, inset.y));
+      // A wall right in front of the eye covers the whole view, so there it is thinner: what is
+      // inside the box, and beyond it, must stay easy to see.
+      const thin = mix(0.3, 1, smoothstep(3, 30, distance));
+      const fade = mix(0.32, 0.05, pow(height, 0.45));
+      // The rail of a closed box.
+      const rail = band(up.sub(1.05), 0.05).mul(oneMinus(breaks(positionWorld.x.add(positionWorld.z))));
+      light = fade
+        .mul(thin)
+        .mul(brighter)
+        .mul(mix(1, 0.7, closed))
+        .add(lines(positionWorld.y).mul(0.1).mul(near).mul(open))
+        .add(rail.mul(0.55).mul(closed));
+    }
     // A visitor's box is framed: a narrow bright band along every edge, and a glow beside it.
-    float frame = (band(rim, 0.14) * 0.5 + exp(-rim / 0.7) * 0.13) * visiting;
+    const frame = band(rim, 0.14).mul(0.5).add(exp(rim.div(-0.7)).mul(0.13)).mul(visiting);
 
-    // A wall right in front of the eye covers the whole view, so there it is thinner: what is
-    // inside the box, and beyond it, must stay easy to see.
-    float thin = mix(0.3, 1.0, smoothstep(3.0, 30.0, distance));
-    float fade = mix(0.32, 0.05, pow(clamp(local.y, 0.0, 1.0), 0.45));
-    float wall = fade * thin * (1.0 + 0.5 * visiting) * mix(1.0, 0.7, closed)
-      + lines(worldPosition.y) * 0.10 * near * open;
-    // The rail of a closed box.
-    float rail = band(up - 1.05, 0.05) * (1.0 - breaks(worldPosition.x + worldPosition.z, distance));
-    wall += rail * 0.55 * closed;
+    return vec4(stateColor.mul(light.add(frame)).mul(far), 1);
+  })();
+  return material;
+}
 
-    float ground = 0.07 * (1.0 + 0.5 * visiting) * mix(1.0, 0.3, closed)
-      + max(lines(worldPosition.x), lines(worldPosition.z)) * 0.10 * near * open;
-
-    float light = mix(wall, ground, isFloor) + frame;
-    gl_FragColor = vec4(stateColor() * light * far, 1.0);
-  }
-`;
+const WALLS_MATERIAL = surface(false);
+const FLOOR_MATERIAL = surface(true);
+// The floor lies two centimetres above the ground (see `place`), which is too little for the
+// depth buffer to tell the two apart everywhere, so the floor is also drawn as if nearer.
+FLOOR_MATERIAL.polygonOffset = true;
+FLOOR_MATERIAL.polygonOffsetFactor = -2;
+FLOOR_MATERIAL.polygonOffsetUnits = -8;
 
 // The twelve edges of the box, a pixel wide: whole in the owner's colour, brighter for a
 // visitor, grey and broken when the bubble is closed. They fade with distance as the scene's fog
 // fades everything else.
-const EDGE_FRAGMENT = /* glsl */ `
-  varying vec3 worldPosition;
-  ${SHARED}
-
-  void main() {
-    float distance = length(worldPosition - cameraPosition);
-    float fog = smoothstep(60.0, 420.0, distance);
-    vec3 color = mix(stateColor() * 0.85, mix(tint, vec3(1.0), 0.65), visiting);
-    // Every edge runs along one axis, so the sum of the coordinates counts metres along it.
-    color *= 1.0 - closed * breaks(worldPosition.x + worldPosition.y + worldPosition.z, distance);
-    gl_FragColor = vec4(mix(color, vec3(0.0, 0.0006, 0.0015), fog), 1.0);
-    #include <colorspace_fragment>
-  }
-`;
+const EDGES_MATERIAL = new THREE.NodeMaterial();
+EDGES_MATERIAL.fog = false;
+EDGES_MATERIAL.fragmentNode = Fn(() => {
+  const fog = smoothstep(60, 420, distance);
+  const whole = mix(stateColor.mul(0.85), mix(tint, vec3(1), 0.65), visiting);
+  // Every edge runs along one axis, so the sum of the coordinates counts metres along it.
+  const along = positionWorld.x.add(positionWorld.y).add(positionWorld.z);
+  const color = whole.mul(oneMinus(closed.mul(breaks(along))));
+  return vec4(display(mix(color, vec3(0, 0.0006, 0.0015), fog)), 1);
+})();
 
 class Box {
   readonly object = new THREE.Group();
-  private readonly materials: THREE.ShaderMaterial[];
   private readonly floor: THREE.Mesh;
-  private readonly size = new THREE.Vector3();
-  // How far the box has gone towards each look, from 0 to 1. Every material shares them.
-  private readonly visiting = { value: 0 };
-  private readonly closed = { value: 0 };
+  private readonly look: Look;
   info: BubbleInfo;
 
   constructor(info: BubbleInfo) {
     this.info = info;
-    const uniforms = {
-      tint: { value: new THREE.Color(identityTint(info.owner)) },
-      size: { value: this.size },
-      visiting: this.visiting,
-      closed: this.closed,
-    };
-    const surface = (isFloor: boolean) =>
-      new THREE.ShaderMaterial({
-        uniforms: { ...uniforms, isFloor: { value: isFloor ? 1 : 0 } },
-        vertexShader: VERTEX,
-        fragmentShader: FRAGMENT,
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-    const sides = surface(false);
-    const floor = surface(true);
-    // The floor lies two centimetres above the ground (see `place`), which is too little for the
-    // depth buffer to tell the two apart everywhere, so the floor is also drawn as if nearer.
-    floor.polygonOffset = true;
-    floor.polygonOffsetFactor = -2;
-    floor.polygonOffsetUnits = -8;
-    const edges = new THREE.ShaderMaterial({ uniforms, vertexShader: VERTEX, fragmentShader: EDGE_FRAGMENT });
-    this.materials = [sides, floor, edges];
-    this.floor = new THREE.Mesh(FLOOR, floor);
-    this.object.add(new THREE.Mesh(WALLS, sides), this.floor, new THREE.LineSegments(EDGES, edges));
+    this.look = { tint: new THREE.Color(identityTint(info.owner)), size: new THREE.Vector3(), visiting: 0, closed: 0 };
+    this.floor = new THREE.Mesh(FLOOR, FLOOR_MATERIAL);
+    this.object.add(new THREE.Mesh(WALLS, WALLS_MATERIAL), this.floor, new THREE.LineSegments(EDGES, EDGES_MATERIAL));
+    for (const part of this.object.children) part.userData = this.look;
     this.object.name = `bubble ${info.host}`;
     this.place(info);
     // A box that is new to the eye is drawn as it stands; only a change after that is eased.
@@ -233,9 +238,9 @@ class Box {
 
   place(info: BubbleInfo): void {
     this.info = info;
-    this.size.set(info.size.x, info.size.y, info.size.z);
+    this.look.size.set(info.size.x, info.size.y, info.size.z);
     this.object.position.set(info.min.x + info.size.x / 2, 0, info.min.z + info.size.z / 2);
-    this.object.scale.copy(this.size);
+    this.object.scale.copy(this.look.size);
     // Two centimetres above the ground, whatever the box's height scales that by, so the floor and
     // the ground do not fight over the same pixels.
     this.floor.position.y = 0.02 / info.size.y;
@@ -243,14 +248,21 @@ class Box {
 
   update(delta: number): void {
     const { visit } = this.info;
-    const step = 1 - Math.exp(-delta * EASE_PER_SECOND);
-    this.visiting.value += (Number(visit === 'visiting') - this.visiting.value) * step;
-    this.closed.value += (Number(visit === 'full') - this.closed.value) * step;
+    const eased = 1 - Math.exp(-delta * EASE_PER_SECOND);
+    this.look.visiting += (Number(visit === 'visiting') - this.look.visiting) * eased;
+    this.look.closed += (Number(visit === 'full') - this.look.closed) * eased;
   }
 
+  /** Gives up what the renderer made for this box. Its geometry and materials are every box's and stay. */
   dispose(): void {
-    for (const material of this.materials) material.dispose();
+    for (const part of this.object.children) part.dispose();
   }
+}
+
+/** A box for `World.keep` (see ./world): of a bubble that is nowhere, never shown and never disposed of. */
+export function spareBubble(): THREE.Object3D {
+  const nowhere = { host: '', owner: '', min: { x: 0, z: 0 }, size: { x: 1, y: 1, z: 1 }, maxVisitors: 0, visit: undefined };
+  return new Box(nowhere).object;
 }
 
 export function createBubbles(scene: THREE.Scene): Bubbles {

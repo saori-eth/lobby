@@ -170,6 +170,18 @@ impl PeerLinks {
         self.held.contains_key(&peer) && self.links.send_datagram(peer, bytes)
     }
 
+    /// Queues one message on the `blob` channel of a link the client holds. False if it was not taken:
+    /// the link is not open, or there is no room. See [`Links::send_blob`].
+    pub(crate) fn send_blob(&mut self, peer: PeerKey, bytes: &[u8]) -> bool {
+        self.held.contains_key(&peer) && self.links.send_blob(peer, bytes)
+    }
+
+    /// How many bytes are queued on the `blob` channel of a link the client holds: taken and not yet
+    /// acknowledged by the peer. Zero if the client holds no link to `peer`.
+    pub(crate) fn blob_queued(&self, peer: PeerKey) -> usize {
+        if self.held.contains_key(&peer) { self.links.blob_queued(peer) } else { 0 }
+    }
+
     /// Drives all links and returns the next event the client should hear. Cancel-safe.
     ///
     /// Every event is for a link the client holds, and `Closed` means it holds it no longer.
@@ -181,7 +193,9 @@ impl PeerLinks {
                 LinkEvent::Signal { peer, .. }
                 | LinkEvent::Opened { peer }
                 | LinkEvent::Reliable { peer, .. }
-                | LinkEvent::Datagram { peer, .. } => (*peer, false),
+                | LinkEvent::Datagram { peer, .. }
+                | LinkEvent::Blob { peer, .. }
+                | LinkEvent::BlobLow { peer } => (*peer, false),
             };
             if let Some(owed) = self.given_up.get_mut(&peer) {
                 // Events come out in the order they were made, so this one is from a link given

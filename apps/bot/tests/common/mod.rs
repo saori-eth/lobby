@@ -13,6 +13,7 @@
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mv_bot::{Bot, BotConfig, BotEvent, BotHandle, HostPlan, LeftCause, LogEntry, Movement, NodeAddr, bot_identity};
@@ -204,4 +205,63 @@ pub fn joined_after(bot: &BotHandle, peer: PeerKey, since: Instant) -> Option<Du
 /// Milliseconds, for printing.
 pub fn ms(duration: Duration) -> String {
     format!("{:.0} ms", duration.as_secs_f64() * 1000.0)
+}
+
+/// A bubble folder of a test's own, empty at first and removed when the test is over. It lies under the
+/// build's folder for test files, so nothing is left elsewhere on the machine.
+pub struct Folder(PathBuf);
+
+impl Folder {
+    /// A new, empty folder. `name` is the test's own: two tests that run at once must not share one.
+    pub fn new(name: &str) -> Folder {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bubble-{name}"));
+        // A run that was killed may have left one behind.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder for the test can be made");
+        Folder(dir)
+    }
+
+    /// Where the folder is.
+    pub fn path(&self) -> PathBuf {
+        self.0.clone()
+    }
+
+    /// Writes a file of the folder, making the folders on the way to it.
+    ///
+    /// The file is written under another name and then renamed, so a bot that reads the folder at that
+    /// moment sees the old file or the new one and never half of it. A test can then say exactly how
+    /// often a folder failed to load.
+    pub fn write(&self, file: &str, bytes: &[u8]) {
+        let path = self.0.join(file);
+        std::fs::create_dir_all(path.parent().expect("a file lies in a folder")).expect("its folder can be made");
+        let unfinished = path.with_extension("unfinished");
+        std::fs::write(&unfinished, bytes).expect("the file can be written");
+        std::fs::rename(unfinished, path).expect("the file can be given its name");
+    }
+
+    /// Removes a file of the folder.
+    pub fn remove(&self, file: &str) {
+        std::fs::remove_file(self.0.join(file)).expect("the file can be removed");
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `len` bytes that follow from `seed` and never repeat, so that no two chunks of them are alike and a
+/// chunk put in the wrong place cannot pass for the right one.
+pub fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut bytes = Vec::with_capacity(len + 8);
+    while bytes.len() < len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        bytes.extend_from_slice(&state.to_le_bytes());
+    }
+    bytes.truncate(len);
+    bytes
 }

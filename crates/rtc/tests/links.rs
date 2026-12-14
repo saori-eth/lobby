@@ -6,11 +6,18 @@ use std::net::SocketAddr;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use mv_rtc::{LinkEvent, Links, MAX_DATAGRAM_LEN, MAX_RELIABLE_LEN, PeerKey, RtcConfig};
+use mv_rtc::{
+    BLOB_LOW_MARK, BLOB_QUEUE_CAP, LinkEvent, Links, MAX_BLOB_MESSAGE_LEN, MAX_DATAGRAM_LEN, MAX_RELIABLE_LEN, PeerKey,
+    RtcConfig,
+};
 
 /// Longer than anything here should ever take, so a test that hangs fails instead of running forever, and a slow
 /// machine does not fail a test that is merely slow.
 const PATIENCE: Duration = Duration::from_secs(60);
+
+/// The length of the usual `blob` message: a chunk of a blob as `mv-proto` sends it, 16 KiB with 11 bytes before
+/// them. Two of them are within [`MAX_BLOB_MESSAGE_LEN`].
+const CHUNK_MESSAGE_LEN: usize = 16 * 1024 + 11;
 
 /// The key of instance number `index`.
 fn key(index: usize) -> PeerKey {
@@ -110,6 +117,11 @@ impl World {
     async fn connect(&mut self, a: usize, b: usize) {
         self.nodes[a].open(key(b), true);
         self.nodes[b].open(key(a), false);
+        self.connect_opened(a, b).await;
+    }
+
+    /// Waits until instances `a` and `b`, which have opened a link to each other, both report it open.
+    async fn connect_opened(&mut self, a: usize, b: usize) {
         let (mut a_open, mut b_open) = (false, false);
         while !(a_open && b_open) {
             match self.next().await {
@@ -232,7 +244,7 @@ async fn a_burst_far_larger_than_the_send_buffer_arrives_whole_and_in_order() {
     let mut world = World::new(2).await;
     world.connect(0, 1).await;
 
-    // About 2.4 MB at once, against a send buffer of 128 KiB.
+    // About 2.4 MB at once, against room for 96 KiB of them in str0m's send buffer.
     let messages: Vec<Vec<u8>> = (0..400).map(|number| message(number, 6 * 1024)).collect();
     reliable_bytes_arrive_in_order(&mut world, 0, 1, &messages).await;
 }
@@ -719,6 +731,361 @@ async fn an_instance_bound_to_every_interface_advertises_a_usable_address() {
         connect_timeout: PATIENCE,
     };
     assert!(Links::bind(mismatch).await.is_err());
+}
+
+/// Collects `count` blob messages at `to`, checking that they come from `from` and that nothing closes meanwhile.
+async fn blob_messages_arrive(world: &mut World, from: usize, to: usize, count: usize) -> Vec<Vec<u8>> {
+    let mut arrived = Vec::new();
+    while arrived.len() < count {
+        match world.next().await {
+            (index, LinkEvent::Blob { peer, bytes }) if index == to => {
+                assert_eq!(peer, key(from));
+                arrived.push(bytes);
+            }
+            (index, event @ LinkEvent::Closed { .. }) => panic!("instance {index} reported {event:?}"),
+            _ => {}
+        }
+    }
+    arrived
+}
+
+#[tokio::test]
+async fn blob_messages_up_to_the_largest_arrive_whole_and_in_order_both_ways() {
+    let mut world = World::new(2).await;
+    world.connect(0, 1).await;
+
+    let messages: Vec<Vec<u8>> = vec![
+        message(1, 1),
+        b"a request".to_vec(),
+        message(2, CHUNK_MESSAGE_LEN),
+        message(3, MAX_BLOB_MESSAGE_LEN),
+        message(4, MAX_BLOB_MESSAGE_LEN - 1),
+        b"the end".to_vec(),
+    ];
+    for (from, to) in [(0, 1), (1, 0)] {
+        for bytes in &messages {
+            assert!(world.nodes[from].send_blob(key(to), bytes), "an open link takes a blob message");
+        }
+        assert!(blob_messages_arrive(&mut world, from, to, messages.len()).await == messages);
+    }
+}
+
+#[tokio::test]
+async fn empty_and_oversized_blob_messages_are_refused_and_the_link_stays_up() {
+    let mut world = World::new(2).await;
+    assert!(!world.nodes[0].send_blob(key(1), b"no link"));
+    assert_eq!(world.nodes[0].blob_queued(key(1)), 0);
+    world.nodes[0].open(key(1), true);
+    assert!(!world.nodes[0].send_blob(key(1), b"too early"));
+    world.nodes[1].open(key(0), false);
+    world.connect_opened(0, 1).await;
+
+    assert!(!world.nodes[0].send_blob(key(1), &vec![0; MAX_BLOB_MESSAGE_LEN + 1]));
+    assert!(!world.nodes[0].send_blob(key(1), b""));
+    assert_eq!(world.nodes[0].blob_queued(key(1)), 0, "a refused message is not queued");
+
+    assert!(world.nodes[0].send_blob(key(1), b"still here"));
+    assert_eq!(blob_messages_arrive(&mut world, 0, 1, 1).await, [b"still here".to_vec()]);
+    assert!(world.closed.is_empty());
+}
+
+#[tokio::test]
+async fn the_blob_queue_grows_to_its_cap_refuses_more_and_reports_when_it_has_run_low() {
+    let mut world = World::new(2).await;
+    world.connect(0, 1).await;
+    assert_eq!(world.nodes[0].blob_queued(key(1)), 0);
+
+    // Nothing is driven while these are queued, so nothing is acknowledged: every byte taken stays counted.
+    let len = CHUNK_MESSAGE_LEN;
+    let mut sent = Vec::new();
+    while world.nodes[0].send_blob(key(1), &message(sent.len() as u32, len)) {
+        sent.push(message(sent.len() as u32, len));
+        assert_eq!(world.nodes[0].blob_queued(key(1)), sent.len() * len, "the queue grows by each message taken");
+    }
+    assert_eq!(sent.len(), BLOB_QUEUE_CAP / len, "messages are taken until the next would pass the cap");
+
+    // Full: the next is refused, as often as it is offered, and that costs nothing.
+    for _ in 0..3 {
+        assert!(!world.nodes[0].send_blob(key(1), &message(0, len)));
+    }
+    assert_eq!(world.nodes[0].blob_queued(key(1)), sent.len() * len);
+    // Only a message that still fits is taken.
+    let room = BLOB_QUEUE_CAP - sent.len() * len;
+    if room > 0 {
+        sent.push(message(sent.len() as u32, room));
+        assert!(world.nodes[0].send_blob(key(1), sent.last().unwrap()));
+        assert_eq!(world.nodes[0].blob_queued(key(1)), BLOB_QUEUE_CAP);
+    }
+    assert!(!world.nodes[0].send_blob(key(1), b"x"), "at the cap not even one byte is taken");
+
+    // The other channels are not held up by a full blob queue.
+    assert!(world.nodes[0].send_reliable(key(1), b"ctl has its own room"));
+    assert!(world.nodes[0].send_datagram(key(1), b"so has pose"));
+
+    // Driven, the queue drains. `BlobLow` comes once, when the queue is at the low mark or under it and not
+    // before, and the sender has room again at that moment.
+    let mut arrived = Vec::new();
+    let mut low = 0;
+    while arrived.len() < sent.len() {
+        match world.next().await {
+            (1, LinkEvent::Blob { bytes, .. }) => arrived.push(bytes),
+            (0, LinkEvent::BlobLow { peer }) => {
+                assert_eq!(peer, key(1));
+                low += 1;
+                let queued = world.nodes[0].blob_queued(key(1));
+                assert!(queued <= BLOB_LOW_MARK, "reported low with {queued} bytes queued");
+                assert!(queued + len > BLOB_LOW_MARK, "reported low late, with only {queued} bytes queued");
+            }
+            (index, event @ (LinkEvent::BlobLow { .. } | LinkEvent::Closed { .. })) => {
+                panic!("instance {index} reported {event:?}")
+            }
+            _ => {}
+        }
+    }
+    assert!(arrived == sent, "every queued message arrived once and in order");
+    assert_eq!(low, 1, "the queue came down once, so `BlobLow` was reported once");
+
+    // The last acknowledgement empties the queue, and nothing is reported for that.
+    blob_queue_empties_quietly(&mut world, 0, 1).await;
+
+    // A queue that never rose above the low mark reports nothing when it empties either.
+    assert!(world.nodes[0].send_blob(key(1), &message(7, len)));
+    assert_eq!(world.nodes[0].blob_queued(key(1)), len);
+    assert!(blob_messages_arrive(&mut world, 0, 1, 1).await == [message(7, len)]);
+    blob_queue_empties_quietly(&mut world, 0, 1).await;
+    assert!(world.closed.is_empty());
+}
+
+/// Drives the world until the blob queue of `from`'s link to `to` is empty and for a moment longer. An
+/// acknowledgement is no event, so this cannot wait for one; and no `BlobLow` or `Closed` may come meanwhile.
+async fn blob_queue_empties_quietly(world: &mut World, from: usize, to: usize) {
+    let started = Instant::now();
+    let mut empty_since = None;
+    while empty_since.is_none_or(|since: Instant| since.elapsed() < Duration::from_millis(200)) {
+        assert!(started.elapsed() < PATIENCE, "{} bytes stay queued", world.nodes[from].blob_queued(key(to)));
+        if let Ok((index, event @ (LinkEvent::BlobLow { .. } | LinkEvent::Closed { .. }))) =
+            tokio::time::timeout(Duration::from_millis(20), world.next_unbounded()).await
+        {
+            panic!("instance {index} reported {event:?}");
+        }
+        if world.nodes[from].blob_queued(key(to)) > 0 {
+            empty_since = None;
+        } else if empty_since.is_none() {
+            empty_since = Some(Instant::now());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_ctl_message_queued_behind_a_full_blob_queue_is_sent_ahead_of_almost_all_of_it() {
+    let mut world = World::new(2).await;
+    world.connect(0, 1).await;
+
+    let len = CHUNK_MESSAGE_LEN;
+    let mut queued = 0;
+    while world.nodes[0].send_blob(key(1), &message(queued, len)) {
+        queued += 1;
+    }
+    assert!(world.nodes[0].send_reliable(key(1), b"urgent"));
+
+    // Only the blob messages that were already inside str0m when the ctl message was queued can be ahead of
+    // it: two chunks fill the blob channel's share there.
+    let mut blobs_before = 0;
+    loop {
+        match world.next().await {
+            (1, LinkEvent::Blob { .. }) => blobs_before += 1,
+            (1, LinkEvent::Reliable { bytes, .. }) => {
+                assert_eq!(bytes, b"urgent");
+                break;
+            }
+            (index, event @ LinkEvent::Closed { .. }) => panic!("instance {index} reported {event:?}"),
+            _ => {}
+        }
+    }
+    assert!(blobs_before <= 2, "{blobs_before} of {queued} blob messages arrived before the ctl message");
+    blob_messages_arrive(&mut world, 0, 1, queued as usize - blobs_before).await;
+}
+
+#[tokio::test]
+async fn closing_a_link_discards_its_blob_queue() {
+    let mut world = World::new(2).await;
+    world.connect(0, 1).await;
+    while world.nodes[0].send_blob(key(1), &message(0, MAX_BLOB_MESSAGE_LEN)) {}
+    assert!(world.nodes[0].blob_queued(key(1)) > BLOB_LOW_MARK);
+
+    world.nodes[0].close(key(1));
+    assert_eq!(world.nodes[0].blob_queued(key(1)), 0);
+    assert!(!world.nodes[0].send_blob(key(1), b"gone"));
+    while world.closed_count(0, 1) == 0 || world.closed_count(1, 0) == 0 {
+        if let (index, event @ LinkEvent::BlobLow { .. }) = world.next().await {
+            panic!("instance {index} reported {event:?} for a closed link");
+        }
+    }
+
+    // A new link to the same peer starts with an empty queue.
+    world.connect(0, 1).await;
+    assert_eq!(world.nodes[0].blob_queued(key(1)), 0);
+    assert!(world.nodes[0].send_blob(key(1), b"new link"));
+    assert_eq!(blob_messages_arrive(&mut world, 0, 1, 1).await, [b"new link".to_vec()]);
+}
+
+/// What [`ctl_and_pose_beside_a_transfer`] saw.
+struct Beside {
+    /// How long the transfer took, from the first byte queued to the last byte arrived.
+    transfer: Duration,
+    /// The round trip of every ping on `ctl`, in the order they were sent.
+    round_trips: Vec<Duration>,
+    /// How many datagrams were offered, how many of those were sent, and how many arrived.
+    poses: [usize; 3],
+    /// How often `send_blob` had no room, how often `BlobLow` was reported, and the most bytes seen queued.
+    refused: usize,
+    low: usize,
+    most_queued: usize,
+}
+
+impl Beside {
+    /// The round trip that `percent` of the pings were at or under.
+    fn round_trip(&self, percent: usize) -> Duration {
+        let mut sorted = self.round_trips.clone();
+        sorted.sort();
+        sorted[(sorted.len() * percent / 100).min(sorted.len() - 1)]
+    }
+
+    fn report(&self, name: &str, blob_bytes: usize) -> String {
+        format!(
+            "{name}: {blob_bytes} blob bytes in {:.0?} ({:.1} MiB/s); ctl round trip of {} pings: median {:.2?}, \
+             90% {:.2?}, worst {:.2?}; pose: {} offered, {} sent, {} arrived; blob queue: refused {} times, low {} \
+             times, at most {} bytes",
+            self.transfer,
+            blob_bytes as f64 / (1024.0 * 1024.0) / self.transfer.as_secs_f64().max(1e-9),
+            self.round_trips.len(),
+            self.round_trip(50),
+            self.round_trip(90),
+            self.round_trip(100),
+            self.poses[0],
+            self.poses[1],
+            self.poses[2],
+            self.refused,
+            self.low,
+            self.most_queued,
+        )
+    }
+}
+
+/// Moves `blob_bytes` on `blob` from instance 0 to instance 1 the way a transfer should: as long as `send_blob`
+/// takes them, and again at each `BlobLow`. Beside it, every 2 ms, instance 0 sends a ping on `ctl`, which
+/// instance 1 sends straight back, and a datagram on `pose`. Pings and datagrams are sent for as long as the
+/// transfer runs, and at least `pings` times.
+async fn ctl_and_pose_beside_a_transfer(world: &mut World, blob_bytes: usize, pings: usize) -> Beside {
+    let started = Instant::now();
+    let mut seen =
+        Beside { transfer: Duration::ZERO, round_trips: Vec::new(), poses: [0; 3], refused: 0, low: 0, most_queued: 0 };
+    let mut pinged: Vec<Instant> = Vec::new();
+    let (mut blob_queued, mut blob_arrived, mut blob_number, mut blob_expected) = (0, 0, 0u32, 0u32);
+    let mut every = tokio::time::interval(Duration::from_millis(2));
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    let mut refill = true;
+    while blob_arrived < blob_bytes || seen.round_trips.len() < pinged.len().max(pings) {
+        assert!(started.elapsed() < PATIENCE, "{blob_arrived} of {blob_bytes} blob bytes arrived");
+        if refill {
+            refill = false;
+            while blob_queued < blob_bytes {
+                let len = (blob_bytes - blob_queued).min(CHUNK_MESSAGE_LEN);
+                if !world.nodes[0].send_blob(key(1), &message(blob_number, len)) {
+                    seen.refused += 1;
+                    break;
+                }
+                blob_queued += len;
+                blob_number += 1;
+            }
+            seen.most_queued = seen.most_queued.max(world.nodes[0].blob_queued(key(1)));
+        }
+        tokio::select! {
+            _ = every.tick(), if blob_arrived < blob_bytes || pinged.len() < pings => {
+                assert!(world.nodes[0].send_reliable(key(1), &(pinged.len() as u32).to_be_bytes()));
+                pinged.push(Instant::now());
+                seen.poses[0] += 1;
+                seen.poses[1] += usize::from(world.nodes[0].send_datagram(key(1), &message(7, 200)));
+            }
+            event = world.next_unbounded() => match event {
+                (1, LinkEvent::Reliable { peer, bytes }) => assert!(world.nodes[1].send_reliable(peer, &bytes)),
+                (0, LinkEvent::Reliable { bytes, .. }) => {
+                    let number = u32::from_be_bytes(bytes[..].try_into().unwrap()) as usize;
+                    assert_eq!(number, seen.round_trips.len(), "pings come back in order");
+                    seen.round_trips.push(pinged[number].elapsed());
+                }
+                (1, LinkEvent::Datagram { .. }) => seen.poses[2] += 1,
+                (1, LinkEvent::Blob { bytes, .. }) => {
+                    assert!(bytes == message(blob_expected, bytes.len()), "blob message {blob_expected} arrived whole");
+                    blob_expected += 1;
+                    blob_arrived += bytes.len();
+                    seen.transfer = started.elapsed();
+                }
+                (0, LinkEvent::BlobLow { .. }) => {
+                    seen.low += 1;
+                    refill = true;
+                }
+                (index, event) => panic!("instance {index} reported {event:?}"),
+            },
+        }
+    }
+    // The last datagram left after the last ping. Give it a moment to arrive, as it is not waited for.
+    let _ = tokio::time::timeout(Duration::from_millis(50), async {
+        loop {
+            match world.next_unbounded().await {
+                (1, LinkEvent::Datagram { .. }) => seen.poses[2] += 1,
+                (index, event) => panic!("instance {index} reported {event:?}"),
+            }
+        }
+    })
+    .await;
+    seen
+}
+
+#[tokio::test]
+async fn a_blob_transfer_of_8_mib_leaves_ctl_and_pose_working_beside_it() {
+    const BLOB_BYTES: usize = 8 * 1024 * 1024;
+    let mut world = World::new(2).await;
+    world.connect(0, 1).await;
+
+    let alone = ctl_and_pose_beside_a_transfer(&mut world, 0, 200).await;
+    let beside = ctl_and_pose_beside_a_transfer(&mut world, BLOB_BYTES, 0).await;
+    // Shown with `cargo test -- --nocapture`, and quoted in the crate documentation. Over loopback the path costs
+    // nothing, so these numbers are the cost of the work itself; what a slow path adds is measured in `link.rs`
+    // on a simulated one.
+    println!("{}", alone.report("without a transfer", 0));
+    println!("{}", beside.report("beside a transfer", BLOB_BYTES));
+
+    // The transfer was held back by the queue and went on at each `BlobLow`, never holding more than the cap.
+    assert!(beside.refused > 0 && beside.low > 0);
+    assert!(beside.most_queued <= BLOB_QUEUE_CAP);
+    // The queue empties once the peer has acknowledged the last bytes, which it may do a moment after it has
+    // them. An acknowledgement is no event, so this drives the world in short steps instead of waiting for one.
+    let waiting = Instant::now();
+    while world.nodes[0].blob_queued(key(1)) > 0 {
+        assert!(waiting.elapsed() < PATIENCE, "{} bytes stay queued", world.nodes[0].blob_queued(key(1)));
+        if let Ok((index, event @ LinkEvent::Closed { .. })) =
+            tokio::time::timeout(Duration::from_millis(20), world.next_unbounded()).await
+        {
+            panic!("instance {index} reported {event:?}");
+        }
+    }
+
+    // Loose bounds, so that a busy machine does not fail the test: the numbers to look at are the printed ones.
+    assert!(
+        beside.round_trip(50) < alone.round_trip(50) + Duration::from_millis(50),
+        "a ctl round trip took {:?} beside the transfer and {:?} without it",
+        beside.round_trip(50),
+        alone.round_trip(50)
+    );
+    assert!(
+        beside.poses[2] * 10 >= beside.poses[0] * 9,
+        "only {} of {} poses arrived",
+        beside.poses[2],
+        beside.poses[0]
+    );
+    assert!(world.closed.is_empty());
 }
 
 /// Waits for the next signalling payload `links` wants sent, without relaying it.

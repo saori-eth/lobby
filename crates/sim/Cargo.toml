@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 blake3.workspace = true
 mv-client-core.workspace = true
+mv-content = { workspace = true }
 mv-identity.workspace = true
 mv-interest.workspace = true
 mv-node-core.workspace = true

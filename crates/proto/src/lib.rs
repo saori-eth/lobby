@@ -19,6 +19,10 @@
 //! * A **visitor** of a bubble is a peer the node has admitted to it ([`ClientToNode::Visit`]). The
 //!   node introduces each visitor to the host, so the two hold a link for as long as the visit
 //!   lasts, wherever the host's own avatar is.
+//! * A bubble's **content** is what its host declares is in it. It is described by one
+//!   [`Manifest`], which the host names to each visitor on their link ([`PeerReliable::Scene`]).
+//!   The manifest and everything it lists are **blobs**: runs of bytes named by their hash
+//!   ([`BlobRef`]), which a visitor asks the host for and checks as they arrive ([`PeerBlob`]).
 //!
 //! # Connections and channels
 //!
@@ -27,6 +31,11 @@
 //! | peer and node | [`ClientToNode`], [`NodeToClient`] | reliable, ordered, one message per frame |
 //! | peer and peer, `ctl` channel | [`PeerReliable`] | reliable, ordered, one message per frame |
 //! | peer and peer, `pose` channel | [`PeerDatagram`] | unreliable, unordered, one message per datagram |
+//! | peer and peer, `blob` channel | [`PeerBlob`] | reliable, ordered, one message per frame |
+//!
+//! Bulk bytes have a channel of their own so that a lost packet of a blob never holds up what
+//! follows it on `ctl`. The channels of a link keep no order between them: what is sent first
+//! on one can arrive after what is sent later on another.
 //!
 //! # Encoding
 //!
@@ -43,6 +52,12 @@ use mv_identity::{Bytes32, DeviceCert, DevicePublicKey, DeviceSignature, Identit
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub use mv_identity;
+
+pub mod blob;
+pub mod manifest;
+
+pub use blob::*;
+pub use manifest::*;
 
 /// The protocol version a peer offers in [`ClientToNode::Auth`]. A node rejects versions it does
 /// not speak with [`RejectReason::UnsupportedVersion`].
@@ -74,6 +89,9 @@ pub const BUBBLE_MARGIN_M: i32 = 2;
 pub const BUBBLE_GAP_M: i32 = 4;
 /// The tallest a bubble may be, in metres.
 pub const BUBBLE_MAX_HEIGHT_M: u16 = 64;
+/// The longest a bubble may be along x or along z, in metres: a cell less the margin at both of
+/// its edges. See [`BubbleBounds`].
+pub const BUBBLE_MAX_SIDE_M: u16 = (CELL_SIZE_M - 2 * BUBBLE_MARGIN_M) as u16;
 /// The most bubbles a peer may visit at once through one node. See [`ClientToNode::Visit`].
 pub const MAX_VISITS: usize = 8;
 
@@ -511,7 +529,8 @@ pub fn cell_owner(cell: Cell, nodes: &[NodeId]) -> Option<NodeId> {
 /// A bubble lies inside one [`Cell`], at least [`BUBBLE_MARGIN_M`] from each of its edges. Two
 /// bubbles in different cells are therefore always [clear of](BubbleBounds::clear_of) each other,
 /// so the one node that arbitrates a cell can decide every claim in it without asking anybody.
-/// The largest bubble is a cell less its margins on a side.
+/// The largest bubble is a cell less its margins on a side ([`BUBBLE_MAX_SIDE_M`]) and
+/// [`BUBBLE_MAX_HEIGHT_M`] tall.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct BubbleBounds {
     /// The corner with the lowest x and z, as `[x, z]`.
@@ -711,6 +730,63 @@ pub enum PeerReliable {
     Hello {
         /// The sender's device certificate.
         cert: DeviceCert,
+    },
+    /// What is in the sender's bubble: the manifest of its content, or nothing.
+    ///
+    /// # When a host sends it
+    ///
+    /// A host sends `Scene` to a peer each time these two come to hold together: it has received
+    /// the peer's valid [`PeerReliable::Hello`] on the link, and the node has told it that the
+    /// peer is a visitor of its bubble ([`NodeToClient::VisitorJoined`], and no
+    /// [`NodeToClient::VisitorLeft`] since). So it sends it again when a visitor's link was lost
+    /// and is open again, and when a peer left and is a visitor again. It also sends it to every
+    /// such peer whenever its content changes, which is when it reloads its bubble. It sends it
+    /// to nobody else, and nothing when a visit ends.
+    ///
+    /// A host with no content sends `None`, so that a visitor knows there is nothing to wait
+    /// for. A host makes its manifest with [`Manifest::encode`], which refuses what a visitor
+    /// would refuse.
+    ///
+    /// # The latest stands
+    ///
+    /// Each `Scene` replaces the one the same peer sent before it. A peer that is sent several
+    /// in a row need act on the last only.
+    ///
+    /// # What the receiver does
+    ///
+    /// A peer remembers the last `Scene` each peer sent it, for as long as the link to that peer
+    /// stays open. It remembers it whether or not it is a visitor of that peer's bubble at that
+    /// moment: `Scene` comes over the link and [`NodeToClient::Visiting`] from the node, and
+    /// either may come first. A `Scene` from a peer that hosts nothing the receiver visits is
+    /// remembered like any other, and is not an error.
+    ///
+    /// A peer acts on what it remembers only while it is a visitor of the bubble the sender
+    /// hosts: it fetches the manifest and then what the manifest lists, on the link to that host
+    /// (see [`PeerBlob`]), in the order of its own choice. When the visit ends it cancels the
+    /// requests it has open for that bubble. What it has fetched and checked it may keep: a blob
+    /// is the same blob wherever it came from. A `Scene` also lets it ask again for what the
+    /// host answered [`PeerBlob::Missing`] for (see there): a host that did not know the peer as
+    /// a visitor when it asked sends `Scene` once it does.
+    ///
+    /// # What a visitor refuses
+    ///
+    /// A visitor refuses a scene, in this order:
+    ///
+    /// 1. before it fetches anything, if the manifest's `len` is 0 or more than
+    ///    [`MAX_MANIFEST_LEN`];
+    /// 2. once it holds the manifest's bytes, if [`Manifest::decode`] refuses them;
+    /// 3. before it fetches any blob the manifest lists, if those add up
+    ///    ([`Manifest::blobs_len`]) to more than the visitor will hold for one bubble, which is
+    ///    its own choice.
+    ///
+    /// A scene that is refused is refused whole: the visitor shows nothing of it and fetches
+    /// nothing more for it. That does not break the protocol. The link and the visit stay as
+    /// they are and the next `Scene` is taken like any other, so a host that published a bad
+    /// manifest puts it right by reloading.
+    Scene {
+        /// The manifest of the bubble's content, as a blob: its bytes are what
+        /// [`Manifest::encode`] gives. `None` if the bubble has no content.
+        manifest: Option<BlobRef>,
     },
 }
 
@@ -917,6 +993,10 @@ mod tests {
 
         let hello = PeerReliable::Hello { cert: device.cert.clone() };
         assert_eq!(PeerReliable::decode(&hello.encode()), Ok(hello));
+        for manifest in [None, Some(BlobRef { hash: [7; 32], len: MAX_MANIFEST_LEN as u32 })] {
+            let scene = PeerReliable::Scene { manifest };
+            assert_eq!(PeerReliable::decode(&scene.encode()), Ok(scene));
+        }
 
         let datagram = PeerDatagram::Pose { sequence: 65535, time_ms: u64::MAX, interval_ms: 65535, pose: pose() };
         assert_eq!(PeerDatagram::decode(&datagram.encode()), Ok(datagram));
@@ -973,6 +1053,31 @@ mod tests {
         assert_eq!(BubbleBounds { min: [10, 10], size: [5, 5], height: 0 }.check(), Err(BoundsError::Empty));
         assert_eq!(BubbleBounds { min: [10, 10], size: [5, 5], height: 65 }.check(), Err(BoundsError::TooTall));
         assert_eq!(bounds([i32::MAX, i32::MIN], [u16::MAX, u16::MAX]).check(), Err(BoundsError::OutsideCell));
+    }
+
+    #[test]
+    fn the_largest_bubble_is_a_cell_less_its_margins_and_one_metre_more_does_not_fit() {
+        assert_eq!(BUBBLE_MAX_SIDE_M, 60);
+        let largest = BubbleBounds {
+            min: [BUBBLE_MARGIN_M, BUBBLE_MARGIN_M],
+            size: [BUBBLE_MAX_SIDE_M, BUBBLE_MAX_SIDE_M],
+            height: BUBBLE_MAX_HEIGHT_M,
+        };
+        assert_eq!(largest.check(), Ok(Cell { x: 0, z: 0 }));
+        for min in [[0, 2], [1, 2], [2, 2], [3, 2], [2, 1], [2, 3]] {
+            let wider = BubbleBounds { min, size: [BUBBLE_MAX_SIDE_M + 1, BUBBLE_MAX_SIDE_M], height: 1 };
+            assert_eq!(wider.check(), Err(BoundsError::OutsideCell), "{min:?}");
+            let deeper = BubbleBounds { min, size: [BUBBLE_MAX_SIDE_M, BUBBLE_MAX_SIDE_M + 1], height: 1 };
+            assert_eq!(deeper.check(), Err(BoundsError::OutsideCell), "{min:?}");
+        }
+    }
+
+    #[test]
+    fn a_scene_is_a_few_bytes_and_a_reliable_message_with_a_variant_nobody_knows_does_not_decode() {
+        let scene = PeerReliable::Scene { manifest: Some(BlobRef { hash: [0xff; 32], len: u32::MAX }) };
+        assert_eq!(scene.encode().len(), 1 + 1 + 32 + 5);
+        assert_eq!(PeerReliable::Scene { manifest: None }.encode(), [1, 0]);
+        assert_eq!(PeerReliable::decode(&[2, 0]), Err(DecodeError::Malformed));
     }
 
     #[test]

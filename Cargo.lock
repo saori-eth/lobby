@@ -865,6 +865,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "mv-client-core",
+ "mv-content",
  "mv-interest",
  "mv-node",
  "mv-node-core",
@@ -891,8 +892,16 @@ version = "0.0.0"
 dependencies = [
  "js-sys",
  "mv-client-core",
+ "mv-content",
  "mv-proto",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "mv-content"
+version = "0.0.0"
+dependencies = [
+ "mv-proto",
 ]
 
 [[package]]
@@ -959,6 +968,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "mv-client-core",
+ "mv-content",
  "mv-identity",
  "mv-interest",
  "mv-node-core",
