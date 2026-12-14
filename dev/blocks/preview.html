@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scene preview</title>
+<style>
+  body { margin: 0; background: #090b10; color: white; font: 14px system-ui; }
+  canvas { display: block; touch-action: none; cursor: grab; }
+  nav { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); display: flex;
+    align-items: center; flex-wrap: wrap; justify-content: center; gap: 6px; width: max-content;
+    max-width: 94%; background: #090b10d9; padding: 6px; border-radius: 12px; }
+  a, button { font: inherit; color: inherit; cursor: pointer; border: 0; background: transparent;
+    padding: 7px 10px; border-radius: 7px; text-decoration: none; }
+  a.active, a:hover, button:hover { background: #ffffff2a; }
+  output { position: fixed; top: 16px; left: 16px; text-shadow: 0 1px 4px black; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "../../apps/web/node_modules/three/build/three.core.js",
+  "three/webgpu": "../../apps/web/node_modules/three/build/three.webgpu.js",
+  "three/tsl": "../../apps/web/node_modules/three/build/three.tsl.js",
+  "three/addons/": "../../apps/web/node_modules/three/examples/jsm/"
+} }
+</script>
+<nav>
+  <a href="?rainforest">Rainforest</a><a href="?penthouse">Penthouse</a>
+  <a href="?rave">Rave</a><a href="?mulholland">Mulholland</a>
+  <button id="view">Next view</button><button id="sound">Sound off</button>
+</nav>
+<output>Loading…</output>
+<script type="module">
+  import * as T from 'three/webgpu';
+  const link = [...document.links].find(a => a.search === location.search) ?? document.links[0];
+  link.className = 'active';
+  const renderer = new T.WebGPURenderer({ antialias: true });
+  await renderer.init();
+  const canvas = renderer.domElement;
+  document.body.append(canvas);
+  const camera = new T.PerspectiveCamera(60, 1, 0.04, 2000);
+  camera.rotation.order = 'YXZ';
+  function resize() {
+    renderer.setPixelRatio(Math.min(1.5, devicePixelRatio));
+    renderer.setSize(innerWidth, innerHeight);
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+  }
+  window.onresize = resize;
+  resize();
+  const output = document.querySelector('output');
+  const model = await import('./' + link.search.slice(1) + '/program.js');
+  const views = Object.values(model.views);
+  let view = 0;
+  function show([eye, target, fov]) {
+    camera.position.set(...eye);
+    camera.lookAt(...target);
+    camera.fov = fov;
+    camera.updateProjectionMatrix();
+  }
+  show(views[0]);
+  const interior = await model.create({ renderer, camera, report: text => output.value = text });
+  document.querySelector('#view').onclick = () => show(views[++view % views.length]);
+  let playing = false;
+  document.querySelector('#sound').onclick = e => {
+    playing = !playing;
+    if (playing) interior.enter();
+    else interior.leave();
+    e.target.textContent = playing ? 'Sound on' : 'Sound off';
+  };
+  output.value = 'Drag to look · WASD to walk · H to hide controls';
+  const keys = new Set();
+  window.onkeydown = e => {
+    keys.add(e.code);
+    if (e.code === 'KeyH' && !e.repeat) {
+      for (const item of document.querySelectorAll('nav, output')) item.style.display = item.style.display ? '' : 'none';
+    }
+  };
+  window.onkeyup = e => keys.delete(e.code);
+  window.onblur = () => keys.clear();
+  canvas.onpointerdown = e => canvas.setPointerCapture(e.pointerId);
+  canvas.onpointermove = e => {
+    if (!canvas.hasPointerCapture(e.pointerId)) return;
+    camera.rotation.y -= e.movementX * 0.004;
+    camera.rotation.x = T.MathUtils.clamp(camera.rotation.x - e.movementY * 0.004, -1.54, 1.54);
+  };
+  let last = performance.now();
+  const { halfX, halfZ } = model.extent;
+  renderer.setAnimationLoop(() => {
+    const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    const move = new T.Vector3(keys.has('KeyD') - keys.has('KeyA'), 0, keys.has('KeyS') - keys.has('KeyW'));
+    move.applyAxisAngle(new T.Vector3(0, 1, 0), camera.rotation.y);
+    camera.position.addScaledVector(move.normalize(), dt * 3);
+    camera.position.x = T.MathUtils.clamp(camera.position.x, -halfX, halfX);
+    camera.position.z = T.MathUtils.clamp(camera.position.z, -halfZ, halfZ);
+    interior.update(now / 1000, dt);
+    interior.render();
+  });
+</script>
+</html>
