@@ -9,15 +9,15 @@
 //      feet where the animation put them;
 //   4. a hand that is tracked is reached for, in place of the animation's arm.
 // Steps 2 to 4 are what the network pose says (head and hands); step 1 fills in everything it
-// does not. A desktop sends no hands, so its arms are all animation; a headset overrides them.
+// does not. A desktop sends a wrist while waving. A headset can override both hands.
 
 import * as THREE from 'three';
 import { animations, type Animation, type Motion } from './animations';
 import { buildBase } from './base';
 import { reach, setWorldQuaternion } from './ik';
-import { avatarMaterial } from './material';
+import { avatarMaterial, contactMaterial } from './material';
 import { Pose } from './pose';
-import { SIDES, createRig, foot, hand, lowerArm, lowerLeg, upperArm, upperLeg, type Rig, type Side } from './skeleton';
+import { JOINT, SIDES, createRig, foot, hand, lowerArm, lowerLeg, upperArm, upperLeg, type Rig, type Side } from './skeleton';
 
 /** Where a tracked thing is, in the world. */
 export interface Tracked {
@@ -63,6 +63,7 @@ export class Avatar {
   /** Add this to the scene. */
   readonly object: THREE.Group;
   private readonly rig: Rig;
+  private readonly contact: THREE.Mesh;
   private readonly mesh: THREE.SkinnedMesh;
   private readonly seed: number;
   private readonly last = new THREE.Vector3();
@@ -81,7 +82,10 @@ export class Avatar {
     this.seed = seed;
 
     const mesh = (this.mesh = new THREE.SkinnedMesh(geometry, avatarMaterial));
-    this.object.add(mesh);
+    this.contact = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.4).rotateX(-Math.PI / 2), contactMaterial);
+    this.contact.position.y = 0.009;
+    this.contact.userData.tint = new THREE.Color(tint);
+    this.object.add(mesh, this.contact);
     mesh.bind(this.rig.skeleton);
     // The mesh moves with its bones, so its bounds are those of anything the body can reach.
     mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.7);
@@ -123,7 +127,10 @@ export class Avatar {
     rightwards.set(cos, 0, -sin);
 
     // How fast it is going is measured from where it is drawn, so the legs match what is seen.
-    if (delta > 0) this.velocity.lerp(step.subVectors(input.position, this.last).divideScalar(delta), 1 - Math.exp(-12 * delta));
+    step.subVectors(input.position, this.last);
+    // Repositioning a visitor should not send the limbs through a sprint.
+    if (step.lengthSq() > 4) this.velocity.set(0, 0, 0);
+    else if (delta > 0) this.velocity.lerp(step.divideScalar(delta), 1 - Math.exp(-16 * delta));
     this.last.copy(input.position);
     const speed = Math.hypot(this.velocity.x, this.velocity.z);
     const forward = this.velocity.dot(forwards);
@@ -162,6 +169,22 @@ export class Avatar {
     whole.add('spine', -lean(step.dot(forwards)), 0, -lean(step.dot(rightwards)));
     whole.apply(rig);
 
+    // Keep the lower boot on the floor through the stride. The y row of each
+    // foot matrix gives the height of either end of the sole without allocating
+    // vectors. A run still has a short airborne phase between contacts.
+    let clearance = Infinity;
+    for (const side of SIDES) {
+      const boot = bones[foot(side)];
+      boot.updateWorldMatrix(true, false);
+      const e = boot.matrixWorld.elements;
+      const heel = e[9] * 0.085;
+      const toe = e[9] * -0.184;
+      clearance = Math.min(clearance, e[13] - e[5] * measure.joints[JOINT[foot(side)]].y + Math.min(heel, toe));
+    }
+    const gap = clearance - input.position.y;
+    const flight = running * THREE.MathUtils.clamp(gap, 0, 0.115);
+    bones.hips.position.y -= THREE.MathUtils.clamp(gap - flight, -0.07, 0.115);
+
     // A head lower than standing height is a crouch: drop the hips, and fold the legs to keep
     // each foot where the animation had it.
     const drop = THREE.MathUtils.clamp(step.y - measure.eye, -0.85, 0.03);
@@ -197,6 +220,8 @@ export class Avatar {
   dispose(): void {
     // Every avatar shares one material, so the renderer keeps what it made for this mesh (its bones'
     // buffer among it) until the mesh itself is given up.
+    this.contact.dispose();
+    this.contact.geometry.dispose();
     this.mesh.dispose();
     this.mesh.geometry.dispose();
     this.rig.skeleton.dispose();

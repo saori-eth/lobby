@@ -19,7 +19,7 @@ export type Joint = Binding | ((p: THREE.Vector3) => Binding);
 export const MATTE = 0;
 /** Unlit and bright: screens, lights, trim that should read in the dark. */
 export const GLOW = 1;
-/** A shadow with a lit edge: dark where it faces the viewer and its own colour where it turns away. The base humanoid is this. */
+/** A shadow with a lit edge: dark where it faces the viewer and its own colour where it turns away. Used on curved visors. */
 export const SPIRIT = 2;
 
 /**

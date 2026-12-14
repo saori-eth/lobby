@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-    <title>metaverse</title>
+    <title>Metaverse</title>
     <style>
       html, body {
         margin: 0; height: 100%; background: #000; overflow: hidden;
@@ -12,26 +12,55 @@
         -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
       }
       canvas { display: block; touch-action: none; }
-      #hud {
-        position: fixed; top: calc(12px + env(safe-area-inset-top)); left: calc(12px + env(safe-area-inset-left));
-        margin: 0; padding: 10px 12px;
-        font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #7fe9ff;
-        background: rgba(0, 12, 18, 0.72); border: 1px solid rgba(0, 220, 255, 0.35);
-        white-space: pre; pointer-events: none; text-shadow: 0 0 6px rgba(0, 220, 255, 0.5);
+      body { color: #f3f7ff; font: 13px/1.4 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+      .glass {
+        background: rgba(8, 13, 36, 0.76); border: 1px solid #acccff38;
+        border-radius: 15px; box-shadow: inset 0 1px #ffffff0a, 0 5px 24px #02062129;
+        backdrop-filter: blur(14px);
       }
-      #hint {
-        position: fixed; bottom: calc(14px + env(safe-area-inset-bottom)); left: 0; right: 0; text-align: center;
-        font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: rgba(127, 233, 255, 0.7);
-        pointer-events: none; transition: opacity 0.3s;
-      }
-      /* A phone: the panel must leave the view, and the left thumb's half of it, mostly free. */
+      header { position: fixed; top: calc(18px + env(safe-area-inset-top));
+        left: calc(20px + env(safe-area-inset-left)); right: calc(20px + env(safe-area-inset-right));
+        display: flex; align-items: flex-start; justify-content: space-between; pointer-events: none; }
+      .location, .tools, .peers { display: flex; align-items: center; }
+      .location { gap: 11px; padding: 9px 16px 9px 12px; }
+      .location svg { width: 28px; height: 28px; color: #79f7f0; }
+      .location strong { display: block; font-size: 14px; letter-spacing: 0.01em; }
+      #coords { font-size: 11px; color: #b8c4e1; }
+      .tools { padding: 4px; gap: 3px; pointer-events: auto; }
+      .peers { gap: 7px; padding: 0 14px 0 10px; border-right: 1px solid #c4daff33; font-weight: 550; }
+      #status { width: 7px; height: 7px; border-radius: 50%; background: #ffbd70; }
+      #status.online { background: #66f2cb; box-shadow: 0 0 9px #38dbbb99; }
+      button { display: grid; place-items: center; padding: 0; background: none; border: none; border-radius: 11px;
+        width: 38px; height: 38px; color: #e6eeff; cursor: pointer; }
+      button:hover { background: #ffffff20; }
+      button.active, button[aria-pressed="true"], button[aria-expanded="true"] { color: #85f8ef; background: #66e8ff17; }
+      svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linejoin: round; stroke-linecap: round; }
+      #hud { position: fixed; top: calc(82px + env(safe-area-inset-top)); right: calc(20px + env(safe-area-inset-right));
+        padding: 14px 16px; margin: 0; font: 12px/1.55 ui-monospace, monospace; color: #c4e6ff;
+        white-space: pre-wrap; overflow-wrap: anywhere; max-width: min(560px, 100vw - 76px);
+        max-height: calc(100dvh - 190px); overflow: auto; }
+      #hint, #notice { position: fixed; left: 50%; transform: translateX(-50%); pointer-events: none; }
+      #hint { bottom: calc(20px + env(safe-area-inset-bottom)); padding: 10px 15px; color: #d4ddf3;
+        display: flex; width: max-content; max-width: 92vw; align-items: center; flex-wrap: wrap;
+        gap: 8px 17px; justify-content: center; font-size: 12px; box-sizing: border-box; transition: opacity .3s; }
+      kbd { display: inline-block; padding: 2px 6px; margin-right: 4px; background: #e3edff12; border: 1px solid #d1dfff30;
+        border-bottom-width: 2px; border-radius: 5px; font: 600 11px/1.35 system-ui; color: white; }
+      #notice { top: calc(88px + env(safe-area-inset-top)); padding: 8px 14px; text-align: center; }
+      #notice:empty, body.inside #view, body.inside .outside { display: none; }
       @media (max-width: 700px), (max-height: 500px) {
-        #hud {
-          top: calc(6px + env(safe-area-inset-top)); left: calc(6px + env(safe-area-inset-left));
-          padding: 5px 7px; font-size: 9px; line-height: 1.35; opacity: 0.85;
-          max-width: calc(100vw - 30px); white-space: pre-wrap; overflow-wrap: anywhere;
-        }
-        #hint { font-size: 10px; padding: 0 12px; }
+        header { top: calc(10px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); }
+        .location { padding: 6px 10px; gap: 7px; }
+        .location strong { font-size: 12px; }
+        .location svg { width: 20px; height: 20px; }
+        .tools { gap: 0; }
+        button { width: 34px; }
+        .peers { padding: 0 7px; font-size: 12px; }
+        #hint { font-size: 11px; bottom: calc(9px + env(safe-area-inset-bottom)); }
+        #hud { font-size: 10px; }
+      }
+      @media (max-width: 380px) {
+        .location svg { display: none; }
+        .peers { font-size: 11px; }
       }
       /* The touch stick: it stays in the lower left corner, and src/controls.ts moves the knob. Its
          sizes are twice the radii named there. It shows where the main pointer is a finger, and
@@ -39,13 +68,13 @@
       #stick {
         position: fixed; left: calc(32px + env(safe-area-inset-left)); bottom: calc(44px + env(safe-area-inset-bottom));
         width: 120px; height: 120px; border-radius: 50%; box-sizing: border-box; display: none;
-        background: rgba(0, 20, 28, 0.35); border: 1px solid rgba(0, 220, 255, 0.35);
+        background: rgba(10, 13, 38, 0.5); border: 1px solid #cffafe94;
         opacity: 0.6; pointer-events: none; transition: opacity 0.15s;
       }
       #stick.held { opacity: 1; }
       #stick-knob {
         position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px;
-        border-radius: 50%; background: rgba(127, 233, 255, 0.55); box-shadow: 0 0 12px rgba(0, 220, 255, 0.5);
+        border-radius: 50%; background: #baf6ffb3; box-shadow: 0 0 12px rgba(0, 220, 255, 0.5);
         will-change: transform;
       }
       body.touch #stick { display: block; }
@@ -53,8 +82,34 @@
     </style>
   </head>
   <body>
-    <pre id="hud">starting…</pre>
-    <div id="hint">click to look around · WASD to walk · shift to run · esc to release</div>
+    <header>
+      <div class="location glass">
+        <svg viewBox="0 0 28 28" aria-hidden="true"><path fill="#76e1ff29" d="M2 9 14 2l12 7-12 7z"/><path d="M2 14l12 7 12-7M2 19l12 7 12-7"/></svg>
+        <div><strong id="cell">Cell 0, 0</strong><div id="coords">X 0.0 · Z 0.0</div></div>
+      </div>
+      <div class="tools glass">
+        <div class="peers"><span id="status"></span><span id="population">Connecting</span></div>
+        <button class="outside" id="wave" aria-label="Wave" title="Wave (E)">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8.5 12 5 6.4a1.4 1.4 0 0 1 2.4-1.5L11 10 8.2 4.2a1.4 1.4 0 1 1 2.5-1.3l3.1 6-1.6-4.2a1.35 1.35 0 0 1 2.5-1l2 4.6-.6-2a1.3 1.3 0 0 1 2.5-.7l1.8 5c2.7 8.8-6.3 14.2-12.3 9L3 14.1c-1.6-2.1.5-3.8 2.3-2.4l3.4 2.5"/>
+            <path d="M2 5a4 4 0 0 1 2-3M21 18a6 6 0 0 1-3 3"/>
+          </svg>
+        </button>
+        <button id="view" aria-label="Third person" aria-pressed="true" title="Switch to first person (V)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5h4l2-3h6l2 3h4a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></svg>
+        </button>
+        <button id="stats" aria-label="Diagnostics" title="Diagnostics (I)" aria-controls="hud" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
+        </button>
+      </div>
+    </header>
+    <div class="glass" id="notice" role="status"></div>
+    <pre class="glass" id="hud" hidden>Starting…</pre>
+    <div id="hint" class="glass">
+      <span>Click to look</span><span><kbd>WASD</kbd> Walk</span><span><kbd>Shift</kbd> Run</span>
+      <span><kbd>C</kbd> Crouch</span><span class="outside"><kbd>E</kbd> Wave</span><span class="outside"><kbd>V</kbd> Camera</span>
+      <span class="outside"><kbd>Q</kbd> Look back</span><span><kbd>Esc</kbd> Release</span>
+    </div>
     <div id="stick"><div id="stick-knob"></div></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

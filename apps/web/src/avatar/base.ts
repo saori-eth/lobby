@@ -1,95 +1,13 @@
-// The base humanoid: the one body everybody has until they bring their own.
-//
-// It is deliberately nobody: a plain adult form with no face, clothes or hair, drawn as a shadow
-// with a lit edge in the person's colour (the SPIRIT surface in material.ts). There is no
-// wardrobe and there are no options. A person who wants to look like something has their agent
-// write an avatar, with the same mesh writer and on the same skeleton as this one; this file is
-// also the example of how.
-//
-// The way of building it is swing's (ref/swing/src/world/sidewalk/clothes.js): each part is a
-// tube lofted through a table of cross-sections, and each vertex follows the one or two joints
-// its position puts it between, so the surface bends smoothly at an elbow or a knee.
+// The default explorer. All the gear is part of a single skinned mesh. A remote
+// peer and the local follow camera build the same suit from the same identity.
 
 import * as THREE from 'three';
 import { JOINT, SIDES, type Measure, type Side, foot, hand, lowerArm, lowerLeg, measure, upperArm, upperLeg } from './skeleton';
-import { MeshWriter, SPIRIT, type Binding, type Row } from './writer';
+import { MeshWriter, GLOW, SPIRIT, type Binding, type Joint } from './writer';
 
 const smooth = (x: number) => ((x = Math.min(1, Math.max(0, x))), x * x * (3 - 2 * x));
 /** A vertex part of the way from joint `a` to joint `b`. */
 const blend = (a: number, b: number, t: number): Binding => [a, b, smooth(t)];
-
-// Cross-sections, from the bottom up: height, half-width, half-depth, and how far forward (−) or
-// back (+) the section's centre is. The last number is how brightly that part's edge is lit: the
-// figure is brightest at the head and fades towards the ground it stands on.
-
-const TORSO: Row[] = [
-  [0.835, 0.06, 0.04, 0.002, 0, 0.8],
-  [0.86, 0.125, 0.07, 0.002, 0, 0.8],
-  [0.9, 0.158, 0.092, 0.004, 0, 0.85],
-  [0.98, 0.164, 0.104, 0.006, 0, 0.9],
-  [1.06, 0.142, 0.092, 0.002, 0, 0.9],
-  [1.14, 0.146, 0.094, -0.002, 0, 0.95],
-  [1.25, 0.166, 0.106, -0.006],
-  [1.34, 0.178, 0.104, -0.004],
-  [1.405, 0.18, 0.09, 0],
-  [1.44, 0.135, 0.076, 0.004],
-  [1.46, 0.062, 0.06, 0.006],
-  [1.5, 0.05, 0.052, 0.004],
-  [1.54, 0.048, 0.05, 0],
-];
-
-const HEAD: Row[] = [
-  [1.488, 0.03, 0.036, -0.014, 0, 1.1],
-  [1.512, 0.058, 0.066, -0.014, 0, 1.1],
-  [1.556, 0.075, 0.088, -0.01, 0, 1.15],
-  [1.615, 0.083, 0.098, -0.002, 0, 1.2],
-  [1.675, 0.079, 0.093, 0.004, 0, 1.2],
-  [1.712, 0.058, 0.07, 0.006, 0, 1.2],
-  [1.731, 0.022, 0.028, 0.006, 0, 1.2],
-];
-
-// An arm, as it hangs from the shoulder: heights are below the shoulder joint. The hand is flat,
-// so its sections are much deeper than they are wide.
-const ARM: Row[] = [
-  [-0.705, 0.005, 0.016],
-  [-0.68, 0.012, 0.036],
-  [-0.62, 0.015, 0.044],
-  [-0.565, 0.015, 0.04],
-  [-0.53, 0.022, 0.03],
-  [-0.5, 0.027, 0.03],
-  [-0.4, 0.036, 0.038],
-  [-0.33, 0.041, 0.043],
-  [-0.275, 0.038, 0.04],
-  [-0.24, 0.039, 0.042],
-  [-0.13, 0.046, 0.049],
-  [-0.04, 0.05, 0.054],
-  [0.02, 0.046, 0.05],
-  [0.05, 0.02, 0.022],
-];
-
-// A leg, as it hangs from the hip: heights are below the hip joint.
-const LEG: Row[] = [
-  [-0.83, 0.03, 0.034, 0.004, 0, 0.5],
-  [-0.79, 0.033, 0.037, 0.004, 0, 0.5],
-  [-0.68, 0.04, 0.045, 0.008, 0, 0.58],
-  [-0.55, 0.053, 0.058, 0.012, 0, 0.66],
-  [-0.44, 0.05, 0.052, 0.002, 0, 0.72],
-  [-0.4, 0.052, 0.055, -0.002, 0, 0.74],
-  [-0.28, 0.064, 0.068, -0.002, 0, 0.8],
-  [-0.14, 0.074, 0.08, 0, 0, 0.85],
-  [-0.03, 0.076, 0.086, 0.002, 0, 0.85],
-  [0.02, 0.06, 0.07, 0.002, 0, 0.85],
-  [0.045, 0.025, 0.03, 0, 0, 0.85],
-];
-
-// A foot, from the sole up: heights are above the ground.
-const FOOT: Row[] = [
-  [0, 0.036, 0.1, -0.042, 0, 0.42],
-  [0.022, 0.043, 0.11, -0.044, 0, 0.42],
-  [0.055, 0.04, 0.09, -0.03, 0, 0.46],
-  [0.085, 0.034, 0.05, 0, 0, 0.5],
-  [0.11, 0.032, 0.036, 0.004, 0, 0.5],
-];
 
 /** Which joints a point of the torso follows, from how high it is. */
 function torso(p: THREE.Vector3): Binding {
@@ -122,19 +40,152 @@ function leg(side: Side, m: Measure) {
   };
 }
 
-/** Writes the base humanoid in `tint`, a colour as 0xRRGGBB. */
+const INK = 0x161b32;
+const SEAM = 0x0d1122;
+const FABRIC = 0x30374d;
+const SHELL = 0xe6efff;
+const LAMP = 0xa8ffff;
+
+/** A bevelled component. The four sections roll the edge into its end faces. */
+function panel(w: MeshWriter, joint: Joint, color: number, x: number, y: number, z: number,
+  width: number, height: number, depth: number, kind = 0) {
+  const a = width / 2, b = height / 2, c = depth / 2;
+  const edge = Math.min(a, b, c) * 0.43;
+  w.loft(color, joint, 12, [
+    [y - b, a - edge, c - edge, z, x, 0.6],
+    [y - b + edge, a, c, z, x, 0.86],
+    [y + b - edge, a, c, z, x],
+    [y + b, a - edge, c - edge, z, x],
+  ], { round: 4.5, kind });
+}
+
+function helmet(w: MeshWriter, tint: number, variant: number) {
+  const head = JOINT.head;
+  w.loft(SHELL, head, 24, [
+    [1.467, 0.095, 0.111, 0, 0, 0.4],
+    [1.487, 0.138, 0.145, -0.004, 0, 0.75],
+    [1.546, 0.166, 0.167, 0],
+    [1.655, 0.172, 0.171, 0.002],
+    [1.713, 0.16, 0.164, 0.006],
+    [1.753, 0.136, 0.142, 0.008],
+    [1.778, 0.09, 0.1, 0.008],
+    [1.786, 0.037, 0.041, 0.008],
+  ], { round: 2.35 });
+  // Continuous gasket and a dark, curved faceplate with two recessed running lights.
+  panel(w, head, SEAM, 0, 1.615, -0.086, 0.339, 0.211, 0.217);
+  w.loft(0x477ecb, head, 24, [
+    [1.52, 0.107, 0.073, -0.108],
+    [1.545, 0.151, 0.102, -0.103],
+    [1.605, 0.166, 0.116, -0.098],
+    [1.667, 0.164, 0.107, -0.102],
+    [1.697, 0.136, 0.089, -0.106],
+    [1.707, 0.092, 0.062, -0.108],
+  ], { round: 3, kind: SPIRIT });
+  for (const side of SIDES) {
+    w.oval(LAMP, head, side * 0.055, 1.606, -0.213, 0.014, 0.033, 0.008, 10, 6, { kind: GLOW });
+    // Round ear seals and the high-visibility caps on them.
+    const hub = new THREE.Matrix4().makeRotationZ(-side * Math.PI / 2).setPosition(side * 0.16, 1.603, 0.008);
+    w.within(hub, () => {
+      w.loft(INK, head, 16, [[-0.016, 0.074], [0.016, 0.079], [0.032, 0.068]]);
+      w.loft(tint, head, 16, [[0.031, 0.059], [0.039, 0.059], [0.044, 0.051]]);
+      w.loft(SHELL, head, 12, [[0.043, 0.032], [0.049, 0.029]]);
+    });
+    panel(w, head, INK, side * 0.102, 1.603, 0.14, 0.038, 0.094, 0.038);
+  }
+  panel(w, head, INK, 0, 1.595, 0.166, 0.158, 0.046, 0.032);
+  panel(w, head, tint, 0, 1.595, 0.184, 0.126, 0.014, 0.006, GLOW);
+  if (variant === 1) {
+    panel(w, head, INK, 0.178, 1.73, 0.035, 0.014, 0.204, 0.016);
+    w.oval(tint, head, 0.178, 1.838, 0.035, 0.019, 0.024, 0.019, 8, 4, { kind: GLOW });
+  } else if (variant === 2) {
+    panel(w, head, tint, 0, 1.719, -0.151, 0.312, 0.028, 0.196);
+  }
+}
+
+function jacket(w: MeshWriter, tint: number) {
+  w.loft(INK, JOINT.hips, 16, [[0.832, 0.11, 0.082], [0.878, 0.179, 0.11], [1, 0.162, 0.104]], { round: 3 });
+  w.loft(tint, torso, 20, [
+    [0.933, 0.17, 0.115, 0, 0, 0.37],
+    [0.978, 0.195, 0.133, 0, 0, 0.78],
+    [1.01, 0.184, 0.121, 0, 0, 0.59],
+    [1.048, 0.194, 0.132],
+    [1.132, 0.177, 0.117, 0, 0, 0.78],
+    [1.211, 0.192, 0.13],
+    [1.32, 0.211, 0.14],
+    [1.395, 0.218, 0.125],
+    [1.438, 0.154, 0.102, 0, 0, 0.72],
+    [1.455, 0.077, 0.077, 0, 0, 0.5],
+  ], { round: 3 });
+  w.loft(INK, JOINT.chest, 18, [[1.393, 0.135, 0.118], [1.436, 0.16, 0.151], [1.487, 0.138, 0.136]]);
+  w.loft(tint, JOINT.chest, 18, [[1.443, 0.161, 0.151], [1.454, 0.157, 0.15]], { kind: GLOW });
+  w.ribbon(SEAM, torso, [[0, 0.95, -0.131], [0, 1.05, -0.136], [0, 1.13, -0.123],
+    [0, 1.32, -0.146], [0, 1.44, -0.131]], [0.009, 0, 0]);
+  for (const side of SIDES) {
+    const x = side * 0.113;
+    w.ribbon(INK, torso, [[x * 1.27, 1.16, -0.113], [x, 1.29, -0.142], [x, 1.38, -0.135],
+      [x, 1.45, -0.077], [x, 1.45, 0.067], [x, 1.35, 0.137]], [0.025, 0, 0]);
+    panel(w, torso, FABRIC, x, 1.266, -0.14, 0.056, 0.066, 0.02);
+    panel(w, torso, LAMP, x, 1.278, -0.152, 0.039, 0.012, 0.004, GLOW);
+    panel(w, torso, INK, side * 0.115, 1.039, -0.112, 0.101, 0.079, 0.043);
+  }
+  // A hard-shell oxygen pack with a luminous spine and a recessed lower vent.
+  panel(w, JOINT.chest, SEAM, 0, 1.243, 0.157, 0.307, 0.383, 0.165);
+  panel(w, JOINT.chest, SHELL, 0, 1.25, 0.19, 0.276, 0.342, 0.149);
+  panel(w, JOINT.chest, INK, 0, 1.286, 0.26, 0.166, 0.204, 0.031);
+  panel(w, JOINT.chest, tint, 0, 1.292, 0.276, 0.104, 0.147, 0.014, GLOW);
+  for (let i = 0; i < 3; i++) panel(w, JOINT.chest, INK, 0, 1.136 + i * 0.015, 0.263, 0.13, 0.008, 0.009);
+}
+
+function sleeve(w: MeshWriter, m: Measure, side: Side, tint: number) {
+  const bind = arm(side, m);
+  w.loft(tint, bind, 12, [
+    [-0.49, 0.051], [-0.446, 0.068], [-0.328, 0.078], [-0.288, 0.066, 0.067, 0, 0, 0.5],
+    [-0.256, 0.077], [-0.236, 0.07, 0.076, 0, 0, 0.71], [-0.095, 0.089],
+    [-0.028, 0.094], [0.032, 0.08], [0.065, 0.043],
+  ]);
+  w.loft(SHELL, bind, 12, [[-0.205, 0.077], [-0.198, 0.081], [-0.143, 0.088], [-0.135, 0.084]]);
+  w.loft(INK, bind, 12, [[-0.527, 0.047], [-0.509, 0.058], [-0.457, 0.063], [-0.445, 0.069]]);
+  w.loft(LAMP, bind, 12, [[-0.486, 0.063], [-0.474, 0.064]], { kind: GLOW });
+  const glove = JOINT[hand(side)];
+  w.loft(FABRIC, glove, 10, [[-0.686, 0.018, 0.039], [-0.642, 0.035, 0.055], [-0.582, 0.041, 0.059], [-0.519, 0.041, 0.043]], { round: 3 });
+  w.oval(INK, glove, -side * 0.023, -0.597, -0.055, 0.026, 0.05, 0.023);
+}
+
+function trousers(w: MeshWriter, m: Measure, side: Side, tint: number) {
+  const bind = leg(side, m);
+  w.loft(FABRIC, bind, 12, [
+    [-0.77, 0.056], [-0.708, 0.07], [-0.63, 0.082], [-0.53, 0.075],
+    [-0.462, 0.07, 0.08, 0, 0, 0.5], [-0.42, 0.078, 0.092], [-0.38, 0.081, 0.086],
+    [-0.35, 0.078, 0.081, 0, 0, 0.63], [-0.245, 0.09, 0.096], [-0.14, 0.095, 0.106],
+    [-0.037, 0.097, 0.103], [0.028, 0.079, 0.082],
+  ], { round: 2.6 });
+  panel(w, bind, INK, side * 0.089, -0.205, 0, 0.055, 0.168, 0.138);
+  panel(w, bind, tint, side * 0.118, -0.165, 0, 0.008, 0.024, 0.094);
+  panel(w, bind, SEAM, 0, -0.401, -0.077, 0.128, 0.145, 0.051);
+  w.loft(INK, bind, 12, [[-0.756, 0.052], [-0.716, 0.059], [-0.702, 0.079], [-0.672, 0.08]]);
+}
+
+function boot(w: MeshWriter, side: Side, tint: number) {
+  const bind = JOINT[foot(side)];
+  w.loft(INK, bind, 14, [[0, 0.076, 0.141, -0.051], [0.038, 0.078, 0.143, -0.051]], { round: 3.6 });
+  w.loft(SHELL, bind, 14, [
+    [0.036, 0.078, 0.14, -0.051], [0.067, 0.079, 0.14, -0.05], [0.09, 0.075, 0.126, -0.041],
+    [0.122, 0.069, 0.086, 0], [0.172, 0.079, 0.082], [0.193, 0.081, 0.084],
+  ], { round: 3 });
+  panel(w, bind, tint, 0, 0.098, 0.08, 0.104, 0.042, 0.026, GLOW);
+  panel(w, bind, INK, 0, 0.13, -0.086, 0.105, 0.04, 0.043);
+}
+
 export function buildBase(tint: number): { geometry: THREE.BufferGeometry; measure: Measure } {
   const m = measure();
   const w = new MeshWriter();
-  const spirit = { kind: SPIRIT };
-  w.loft(tint, torso, 16, TORSO, { ...spirit, round: 3.2 });
-  w.loft(tint, JOINT.head, 14, HEAD, spirit);
+  jacket(w, tint);
+  helmet(w, tint, tint % 3);
   for (const side of SIDES) {
-    // The arm is written hanging down and then laid out sideways, as it is in the T-pose.
     const sideways = new THREE.Matrix4().makeRotationZ((side * Math.PI) / 2).setPosition(m.joints[JOINT[upperArm(side)]]);
-    w.within(sideways, () => w.loft(tint, arm(side, m), 10, ARM, spirit));
-    w.within(new THREE.Matrix4().setPosition(m.joints[JOINT[upperLeg(side)]]), () => w.loft(tint, leg(side, m), 12, LEG, spirit));
-    w.within(new THREE.Matrix4().setPosition(m.joints[JOINT[foot(side)]].x, 0, 0), () => w.loft(tint, JOINT[foot(side)], 10, FOOT, spirit));
+    w.within(sideways, () => sleeve(w, m, side, tint));
+    w.within(new THREE.Matrix4().setPosition(m.joints[JOINT[upperLeg(side)]]), () => trousers(w, m, side, tint));
+    w.within(new THREE.Matrix4().setPosition(m.joints[JOINT[foot(side)]].x, 0, 0), () => boot(w, side, tint));
   }
   return { geometry: w.finish(), measure: m };
 }

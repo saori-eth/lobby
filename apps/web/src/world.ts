@@ -1,4 +1,4 @@
-// The empty world: a renderer, a camera, the Tron-style ground and the sky.
+// The outside world: a renderer, a camera, the Tron-style ground and the sky.
 //
 // The renderer is three.js's WebGPU renderer: WebGPU is the graphics contract (decision 34 in
 // docs/decisions.md). Where a browser has no WebGPU the same renderer draws with WebGL 2 instead, so
@@ -12,8 +12,9 @@
 // a headset that pass each frame. A material that works in linear light (the avatars' does) ends with
 // the sRGB transfer itself.
 
-import { Fn, abs, cameraPosition, fract, fwidth, max, min, mix, oneMinus, positionWorld, positionWorldDirection, pow, sRGBTransferOETF, saturate, smoothstep, vec3, vec4 } from 'three/tsl';
+import { Fn, abs, cameraPosition, fract, fwidth, max, min, mix, oneMinus, positionWorld, positionWorldDirection, equirectUV, exp, float, sRGBTransferOETF, smoothstep, texture, vec2, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
+import { makeSky } from './sky';
 
 /** How far the ground is drawn, in metres. */
 const GROUND_SIZE = 4000;
@@ -106,15 +107,16 @@ export async function createWorld(): Promise<World> {
   const scene = new THREE.Scene();
   // Only a material that asks for the scene's fog gets it (the avatars' does). The ground, the sky
   // and the blocks fade by themselves.
-  scene.fog = new THREE.Fog(DARK, 60, VIEW_DISTANCE);
-  scene.backgroundNode = sky();
+  scene.fog = new THREE.Fog(new THREE.Color(0.21, 0.26, 0.46), 42, VIEW_DISTANCE);
+  const sky = makeSky();
+  scene.backgroundNode = texture(sky, skyUV(positionWorldDirection));
 
   const camera = new THREE.PerspectiveCamera(fieldOfView(), window.innerWidth / window.innerHeight, 0.05, 2000);
   const rig = new THREE.Group();
   rig.add(camera);
   scene.add(rig);
 
-  const ground = createGround();
+  const ground = createGround(sky);
   scene.add(ground);
 
   window.addEventListener('resize', () => {
@@ -154,46 +156,65 @@ export async function createWorld(): Promise<World> {
   };
 }
 
-/** How strongly a line of the grid with this spacing covers the pixel, from 0 to 1. `p` is a place on the ground. */
-function grid(p: THREE.Node<'vec2'>, spacing: number, width: number): THREE.Node<'float'> {
-  const q = p.div(spacing);
-  const d = abs(fract(q.sub(0.5)).sub(0.5)).div(fwidth(q));
-  return oneMinus(min(min(d.x, d.y).div(width), 1));
+function skyUV(direction: THREE.Node<'vec3'>) {
+  const uv = equirectUV(direction);
+  return vec2(uv.x, uv.y.mul(2).sub(1));
 }
 
-/** A flat plane with three weights of line: every metre, every 8 m, and every cell of the world's grid. */
-function createGround(): THREE.Mesh {
+/** Metres to the next line on each axis. */
+function inset(p: THREE.Node<'vec2'>, spacing: number) {
+  return abs(fract(p.div(spacing).add(0.5)).sub(0.5)).mul(spacing);
+}
+
+/** Resolve thin marks independently on each axis. At glancing angles fade before aliasing. */
+function line(d: THREE.Node<'vec2'>, pixel: THREE.Node<'vec2'>, radius: number, spacing: number) {
+  const cover = oneMinus(smoothstep(pixel.negate().add(radius), pixel.add(radius), abs(d)));
+  const weight = cover.mul(oneMinus(smoothstep(0.15 * spacing, 0.45 * spacing, pixel)));
+  return max(weight.x, weight.y);
+}
+
+/** Dark tiles, eight-metre survey lines, and the wider streets between 64 m cells. */
+function createGround(sky: THREE.Texture): THREE.Mesh {
   const material = new THREE.NodeMaterial();
   material.fog = false;
   material.fragmentNode = Fn(() => {
     const p = positionWorld.xz;
-    const distance = positionWorld.sub(cameraPosition).length();
-    const near = oneMinus(smoothstep(0, 45, distance));
-    const far = oneMinus(smoothstep(VIEW_DISTANCE * 0.35, VIEW_DISTANCE, distance));
+    const ray = positionWorld.sub(cameraPosition);
+    const distance = ray.length();
+    const pixel = max(fwidth(p), vec2(0.0001));
+    const tile = inset(p, 1);
+    const eight = inset(p, 8);
+    const cell = inset(p, CELL_SIZE);
+    const street = min(cell.x, cell.y);
+    const fine = line(tile, pixel, 0.004, 1);
+    const major = line(eight, pixel, 0.014, 8);
+    const near = oneMinus(smoothstep(8, 48, distance));
+    const lane = oneMinus(smoothstep(1.43, 1.52, street));
+    const reflected = ray.normalize().mul(vec3(1, -1, 1));
+    const light = texture(sky, skyUV(reflected)).level(float(4)).rgb;
 
-    const fine = grid(p, 1, 1).mul(0.22).mul(near);
-    const medium = grid(p, 8, 1.2).mul(0.55);
-    const cells = grid(p, CELL_SIZE, 2.2);
+    const base = mix(vec3(0.044, 0.065, 0.13), vec3(0.045, 0.08, 0.16), lane);
+    const enamel = base.add(light.mul(mix(0.13, 0.39, smoothstep(0, 30, distance))));
+    const cross = max(tile.x, tile.y);
+    const pins = oneMinus(smoothstep(0.018, 0.042, cross)).mul(near);
+    const grid = fine.mul(near).mul(0.15).add(major.mul(0.35)).add(pins.mul(0.49));
 
-    const cyan = vec3(0, 0.85, 1);
-    const orange = vec3(1, 0.55, 0.1);
-    const color = mix(cyan.mul(max(fine, medium)), orange, cells);
-    return vec4(color.mul(far).add(vec3(0, 0.012, 0.02)), 1);
+    // Twin rails border each street. Set short white inlays into their inner shoulders.
+    const rails = line(cell.sub(1.5), pixel, 0.017, CELL_SIZE);
+    const seam = line(cell.sub(1.38), pixel, 0.007, CELL_SIZE);
+    const tick = oneMinus(smoothstep(0.11, 0.15, min(tile.x, tile.y)));
+    const dash = line(cell.sub(1.27), pixel, 0.038, CELL_SIZE).mul(tick).mul(near)
+      .mul(smoothstep(1.17, 1.24, street));
+    const spill = exp(abs(street.sub(1.5)).mul(-5)).mul(0.25);
+    const edge = rails.add(seam.mul(0.26)).add(spill).mul(smoothstep(1.35, 1.5, street.add(0.14)));
+    const center = line(cell, pixel, 0.012, CELL_SIZE).mul(0.28);
+    const color = enamel.add(vec3(0.2, 0.65, 1).mul(grid))
+      .add(vec3(0.28, 0.92, 1).mul(edge)).add(vec3(0.89, 0.82, 1).mul(dash))
+      .add(vec3(0.42, 0.53, 1).mul(center));
+    return vec4(mix(color, vec3(0.21, 0.26, 0.46), smoothstep(18, 190, distance)), 1);
   })();
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE), material);
   mesh.rotation.x = -Math.PI / 2;
   mesh.frustumCulled = false;
   return mesh;
-}
-
-/**
- * A dark dome with a faint glow at the horizon, as the colour of each direction one can look in. The
- * renderer draws a scene's background node behind everything, at no depth.
- */
-function sky(): THREE.Node<'vec4'> {
-  return Fn(() => {
-    const height = saturate(positionWorldDirection.y);
-    const glow = pow(oneMinus(height), 10);
-    return vec4(vec3(0, 0.16, 0.24).mul(glow).add(vec3(0, 0.008, 0.02)), 1);
-  })();
 }

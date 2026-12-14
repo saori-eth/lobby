@@ -10,7 +10,8 @@ import { EYE_HEIGHT } from './avatar/skeleton';
 
 /** The camera is at the avatar's eyes, so the avatar others see stands as tall as this view. */
 export const HEAD_HEIGHT = EYE_HEIGHT;
-const WALK_SPEED = 1.4;
+const WALK_SPEED = 2.2;
+const CROUCH_SPEED = 1.15;
 const RUN_SPEED = 6;
 const LOOK_SPEED = 0.0022;
 /** Radians per CSS pixel of a finger's travel: a thumb sweeps far fewer pixels than a mouse. */
@@ -59,6 +60,7 @@ export function createControls(rig: THREE.Group, camera: THREE.Camera, element: 
   let yaw = 0;
   let pitch = 0;
   const velocity = new THREE.Vector3();
+  const desired = new THREE.Vector3();
   camera.position.set(0, HEAD_HEIGHT, 0);
 
   const look = (dx: number, dy: number, speed: number) => {
@@ -155,6 +157,7 @@ export function createControls(rig: THREE.Group, camera: THREE.Camera, element: 
   // Nothing tells the page of a key or a finger lifted while it was not looking.
   const letGo = () => {
     keys.clear();
+    velocity.set(0, 0, 0);
     stick = null;
     pan = null;
     drawStick();
@@ -174,17 +177,25 @@ export function createControls(rig: THREE.Group, camera: THREE.Camera, element: 
       let speed = 0;
       if (stick && Math.hypot(stick.x, stick.y) > STICK_DEAD_ZONE) {
         // Screen down is backwards, which is +Z for a rig that faces -Z.
-        velocity.set(stick.x, 0, stick.y);
-        speed = velocity.length() / STICK_TRAVEL >= STICK_RUN ? RUN_SPEED : WALK_SPEED;
+        desired.set(stick.x, 0, stick.y);
+        const travel = (desired.length() - STICK_DEAD_ZONE) / (STICK_TRAVEL - STICK_DEAD_ZONE);
+        speed = WALK_SPEED * travel + (RUN_SPEED - WALK_SPEED) * THREE.MathUtils.smoothstep(travel, 0.7, STICK_RUN);
       } else {
         const forward =
           Number(keys.has('KeyW') || keys.has('ArrowUp')) - Number(keys.has('KeyS') || keys.has('ArrowDown'));
         const right =
           Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft'));
-        velocity.set(right, 0, -forward);
+        desired.set(right, 0, -forward);
         speed = keys.has('ShiftLeft') || keys.has('ShiftRight') ? RUN_SPEED : WALK_SPEED;
       }
-      if (velocity.lengthSq() > 0) velocity.normalize().multiplyScalar(speed).applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
+      // The eye is part of the transmitted pose. Lowering it also bends the
+      // knees of the avatar drawn by other clients, with no extra message.
+      const crouching = keys.has('KeyC');
+      camera.position.y = THREE.MathUtils.damp(camera.position.y, HEAD_HEIGHT - (crouching ? 0.48 : 0), 15, delta);
+      if (crouching) speed = Math.min(speed, CROUCH_SPEED);
+      desired.normalize().multiplyScalar(speed).applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
+      velocity.lerp(desired, 1 - Math.exp(-(desired.lengthSq() ? 14 : 24) * delta));
+      if (velocity.lengthSq() < 1e-5) velocity.set(0, 0, 0);
       rig.position.addScaledVector(velocity, delta);
       rig.rotation.y = yaw;
       camera.rotation.set(pitch, 0, 0);

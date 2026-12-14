@@ -31,7 +31,7 @@ export type Animation = (pose: Pose, motion: Motion) => void;
 
 const TAU = Math.PI * 2;
 /** How far an arm turns from the T-pose to hang at the side. */
-const ARM_DOWN = 1.38;
+const ARM_DOWN = 1.41;
 
 const idle: Animation = (pose, { time, seed }) => {
   const breath = Math.sin(time * 1.7 + seed);
@@ -42,7 +42,7 @@ const idle: Animation = (pose, { time, seed }) => {
   for (const side of SIDES) {
     pose.set(upperArm(side), 0.03 * sway, 0, -side * (ARM_DOWN - 0.025 * breath));
     pose.set(lowerArm(side), 0, side * 0.14);
-    pose.set(upperLeg(side), 0, 0, side * 0.035).set(lowerLeg(side), 0).set(foot(side), 0, -side * 0.08);
+    pose.set(upperLeg(side), 0, 0, side * 0.062).set(lowerLeg(side), 0).set(foot(side), 0, -side * 0.08);
   }
 };
 
@@ -51,9 +51,11 @@ function gait(stride: number, knee: number, arms: number, elbow: number, lean: n
   return (pose, { phase, speed, forward, strafe }) => {
     const turn = TAU * phase;
     // Stepping sideways takes shorter steps, and leans into the direction of travel.
-    const along = speed > 0.01 ? Math.max(0.4, Math.abs(forward) / speed) : 1;
+    const along = speed > 0.01 ? Math.abs(forward) / speed : 1;
+    // Phase runs backwards on a backstep. Reverse the lateral swing with it.
     const aside = speed > 0.01 ? strafe / speed : 0;
-    pose.set('hips', 0, 0.09 * Math.sin(turn) * along).moveHips(0, -bob * (1 - Math.cos(2 * turn)), 0);
+    const lateral = forward < -0.35 * speed ? -aside : aside;
+    pose.set('hips', 0, 0.09 * Math.sin(turn) * along).moveHips(0.027 * Math.cos(turn), -bob * (1 - Math.cos(2 * turn)), 0);
     pose.set('spine', -lean, -0.15 * Math.sin(turn) * along, -0.07 * aside).set('chest', 0, -0.05 * Math.sin(turn));
     pose.set('neck', 0).set('head', 0);
     for (const side of SIDES) {
@@ -62,11 +64,11 @@ function gait(stride: number, knee: number, arms: number, elbow: number, lean: n
       const swing = Math.sin(at);
       // The knee folds while the leg comes forward and is straight while it carries weight.
       const fold = Math.max(0, Math.cos(at));
-      pose.set(upperLeg(side), stride * along * swing + 0.5 * knee * fold, 0, side * (0.02 + 0.12 * Math.abs(aside) * fold));
+      pose.set(upperLeg(side), stride * along * swing + 0.5 * knee * fold, 0, side * (0.07 + 0.12 * Math.abs(aside)) + 0.29 * lateral * swing);
       pose.set(lowerLeg(side), -(0.08 + knee * fold));
-      pose.set(foot(side), 0.25 * knee * fold - 0.2 * stride * swing);
+      pose.set(foot(side), 0.25 * knee * fold - 0.2 * stride * swing * along, 0, -0.29 * lateral * swing);
       // Each arm swings against the leg on its side, and bends more as it comes forward.
-      pose.set(upperArm(side), -arms * swing, 0, -side * (ARM_DOWN - 0.04));
+      pose.set(upperArm(side), -arms * swing * (0.42 + 0.58 * along), 0, -side * (ARM_DOWN - 0.055) - 0.1 * lateral * swing);
       pose.set(lowerArm(side), 0, side * (elbow + 0.25 * arms * Math.max(0, -swing)));
     }
   };

@@ -1,10 +1,13 @@
 import * as THREE from 'three';
+import type { Drive } from './avatar/avatar';
+import { createGreeting } from './avatar/greeting';
 import { createAvatars, spareAvatar } from './avatars';
 import { spareChunk } from './blueprint/material';
 import { createBlocks, spareBlock, type BlockInfo } from './blocks';
 import { createContent, spareContent } from './content';
 import { createControls } from './controls';
 import { programOf } from './dev-program';
+import { createFollowView } from './follow';
 import { hud } from './hud';
 import { createInteriors } from './interior';
 import { connect, type Net, type VisitStatus } from './net';
@@ -20,6 +23,7 @@ hud('gpu', world.backend);
 const controls = createControls(world.rig, world.camera, world.renderer.domElement);
 const avatars = createAvatars(world.scene);
 const blocks = createBlocks(world.scene);
+const view = createFollowView(world, blocks);
 // A block that has a program is another world inside: once the visitor has stepped through its wall,
 // the frame draws its interior in place of this world (see ./interior). Which block has one is the
 // dev world's own table for now.
@@ -60,6 +64,7 @@ connect({
 }).then(
   (connected) => {
     net = connected;
+    view.identify(net.identity);
     hud('me', `${connected.identity.slice(0, 8)} / ${connected.key.slice(0, 8)}`);
   },
   (error) => hud('node', `failed to start: ${error}`),
@@ -71,18 +76,31 @@ connect({
 await world.keep(spareAvatar(), spareBlock(), spareContent(), spareChunk());
 
 // The local pose, in the layout crates/client-web describes: where the rig stands, how it moves,
-// and the head (the camera) in the world. A desktop has no tracked hands, so both stay unset.
+// the head in the world and, while waving, the right wrist.
 const pose = new Float32Array(29);
 const headPosition = new THREE.Vector3();
 const headRotation = new THREE.Quaternion();
 
-function sendPose(): void {
-  if (!net) return;
+const greeting = createGreeting();
+const local: Drive = {
+  position: world.rig.position,
+  head: { position: headPosition, rotation: headRotation },
+  left: null,
+  right: null,
+};
+
+function sendPose(now: number): void {
   world.rig.position.toArray(pose, 0);
   controls.velocity.toArray(pose, 3);
   world.camera.getWorldPosition(headPosition).toArray(pose, 6);
   world.camera.getWorldQuaternion(headRotation).toArray(pose, 9);
-  net.setPose(pose);
+  local.right = greeting(now, world.rig, world.camera.position.y);
+  pose[21] = Number(local.right !== null);
+  if (local.right) {
+    local.right.position.toArray(pose, 22);
+    local.right.rotation.toArray(pose, 25);
+  }
+  net?.setPose(pose);
 }
 
 /** What the panel says of a block whose node refused this client's visit, by the reason. */
@@ -152,12 +170,14 @@ void world.renderer.setAnimationLoop((time) => {
   controls.update(delta);
   world.update();
   world.scene.updateMatrixWorld();
-  sendPose();
+  sendPose(time / 1000);
   avatars.update(time / 1000, delta);
   blocks.update(delta);
   // Inside a block's interior that is what is drawn, and the world is not. Everything else of the frame
   // goes on as it does outside.
-  if (!interiors.draw(time / 1000, delta)) world.renderer.render(world.scene, world.camera);
+  const inside = interiors.draw(time / 1000, delta);
+  document.body.classList.toggle('inside', inside);
+  if (!inside) world.renderer.render(world.scene, view.outside(local, delta));
 
   frames += 1;
   since += delta;

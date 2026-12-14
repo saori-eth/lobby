@@ -162,6 +162,7 @@ function surface(isFloor: boolean): THREE.NodeMaterial {
 
     // In metres: how far in from the box's sides along x and along z, and how far up.
     const inset = abs(positionLocal.xz).negate().add(0.5).mul(size.xz);
+    const post = max(inset.x, inset.y);
     const height = saturate(positionLocal.y);
     const up = height.mul(size.y);
 
@@ -169,31 +170,39 @@ function surface(isFloor: boolean): THREE.NodeMaterial {
     // How far this point of a wall is from the nearest edge of that wall, and this point of the
     // floor from the nearest wall.
     let rim: Float;
+    let corner: Float;
     if (isFloor) {
       rim = min(inset.x, inset.y);
+      corner = post;
       light = opened
         .mul(0.07)
         .mul(mix(1, 0.3, closed))
         .add(max(lines(positionWorld.x), lines(positionWorld.z)).mul(0.1).mul(near).mul(open).mul(opened));
     } else {
-      rim = min(min(up, size.y.sub(up)), max(inset.x, inset.y));
+      const horizontal = min(up, size.y.sub(up));
+      rim = min(horizontal, post);
+      corner = max(horizontal, post);
       // A wall right in front of the eye covers the whole view, so there it is thinner: what is
       // inside the box, and beyond it, must stay easy to see.
       const thin = mix(0.3, 1, smoothstep(3, 30, distance));
-      const fade = mix(0.32, 0.05, pow(height, 0.45));
+      const fade = mix(0.21, 0.016, pow(height, 0.32));
       // The rail of a closed box.
       const rail = band(up.sub(1.05), 0.05).mul(oneMinus(breaks(positionWorld.x.add(positionWorld.z))));
       light = fade
         .mul(thin)
         .mul(opened)
         .mul(mix(1, 0.7, closed))
-        .add(lines(positionWorld.y).mul(0.1).mul(near).mul(open).mul(opened))
+        .add(lines(positionWorld.y).mul(0.046).mul(near).mul(open).mul(opened))
         .add(rail.mul(0.55).mul(closed));
     }
-    // A visitor's box is framed: a narrow bright band along every edge, and a glow beside it.
-    const frame = band(rim, 0.14).mul(0.5).add(exp(rim.div(-0.7)).mul(0.13)).mul(visiting);
-
-    return vec4(stateColor.mul(light.add(frame)).mul(far), 1);
+    // Bright corner brackets keep an empty claim legible without tinting the
+    // view through it. The footprint becomes a continuous rail on visiting.
+    const bracket = oneMinus(smoothstep(0.48, 0.54, corner)).mul(band(rim, 0.1)).mul(open);
+    const frame = band(rim, 0.055).mul(0.46).add(exp(rim.mul(-6)).mul(0.19)).mul(visiting);
+    const rail = exp(rim.mul(-3.8)).mul(0.12).mul(open).mul(oneMinus(smoothstep(0, 0.12, height)));
+    const color = stateColor.mul(light.add(frame).add(rail))
+      .add(mix(stateColor, vec3(1), 0.45).mul(bracket).mul(0.73));
+    return vec4(color.mul(far), 1);
   })();
   return material;
 }
@@ -213,11 +222,11 @@ const EDGES_MATERIAL = new THREE.NodeMaterial();
 EDGES_MATERIAL.fog = false;
 EDGES_MATERIAL.fragmentNode = Fn(() => {
   const fog = smoothstep(60, 420, distance);
-  const whole = mix(stateColor.mul(0.85), mix(tint, vec3(1), 0.65), visiting);
+  const whole = mix(stateColor.mul(0.46), mix(tint, vec3(1), 0.44), visiting);
   // Every edge runs along one axis, so the sum of the coordinates counts metres along it.
   const along = positionWorld.x.add(positionWorld.y).add(positionWorld.z);
   const color = whole.mul(oneMinus(closed.mul(breaks(along))));
-  return vec4(display(mix(color, vec3(0, 0.0006, 0.0015), fog)), 1);
+  return vec4(mix(display(color), vec3(0.21, 0.26, 0.46), fog), 1);
 })();
 
 class Box {

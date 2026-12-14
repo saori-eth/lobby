@@ -13,6 +13,7 @@
 //   boxes     A made-up scene in a made-up block (src/content.ts): a thing lying flat on the ground still
 //             gets a box, nothing is drawn outside the block, and when no node lists the block any more no
 //             box counts as drawn.
+//   player    Two visitors switch cameras, crouch and wave. The other sees the same pose.
 //   arrivals  An avatar, a block and its content arrive in an empty world and leave again, three times. The
 //             renderer builds nothing for them and gives nothing up (`World.keep` in src/world.ts): its count
 //             of shader programs stays what it was before the first of them came. The longest frame of each
@@ -320,6 +321,51 @@ async function boxes(browser, node) {
   return `${drawn.count} boxes from ${drawn.low} to ${drawn.high}, none once the block is unlisted`;
 }
 
+/** Both clients start at the origin. The eye, never the follow camera, drives the network pose. */
+async function player(browser, node) {
+  const actor = await openPage(browser, node);
+  const observer = await openPage(browser, node);
+  await Promise.all([linked(actor), linked(observer)]);
+  const { page } = actor;
+  // Sample after skinning. Height is measured from the floor, including the arm's parents.
+  const atHeight = ([joint, threshold, above]) => {
+    const root = window.mv.world.scene.children.find((part) => part.name.startsWith('avatar '));
+    if (!root?.visible) return false;
+    const bone = root.getObjectByName(joint);
+    const height = bone.getWorldPosition(bone.position.clone()).y;
+    return above ? height > threshold : height < threshold;
+  };
+  const waitFor = (joint, threshold, above) =>
+    observer.page.waitForFunction(atHeight, [joint, threshold, above], { timeout: 10000 });
+  const visible = (shown) => window.mv.world.scene.getObjectByName('local player')?.visible === shown;
+  await page.waitForFunction(visible, true);
+  await waitFor('head', 1.4, true);
+  await page.keyboard.down('c');
+  await waitFor('head', 1.2, false);
+  await page.keyboard.up('c');
+  await waitFor('head', 1.4, true);
+  await page.keyboard.press('v');
+  await page.waitForFunction(visible, false);
+  await page.click('#wave');
+  await waitFor('rightHand', 1.53, true);
+  await waitFor('rightHand', 1.1, false);
+  await page.click('#view');
+  await page.waitForFunction(visible, true);
+  await page.keyboard.down('q');
+  const offset = await page.evaluate(() => {
+    const { camera, rig } = window.mv.world;
+    return camera.getWorldPosition(camera.position.clone()).distanceTo(rig.position);
+  });
+  check(Math.abs(offset - 1.6) < 0.01, 'the eye moved with the outside camera');
+  await page.keyboard.up('q');
+  await page.keyboard.down('a');
+  await page.waitForFunction(() => window.mv.world.rig.position.x < -0.45);
+  await page.keyboard.up('a');
+  await page.waitForFunction(() => window.mv.controls.velocity.lengthSq() === 0);
+  check(actor.errors.length + observer.errors.length === 0, [...actor.errors, ...observer.errors].join('; '));
+  return 'third and first person, remote crouch and wave, strafe and stop';
+}
+
 async function arrivals(browser, node) {
   const { page, errors } = await openPage(browser, node);
   const rounds = await page.evaluate(async () => {
@@ -533,8 +579,9 @@ async function geometry(browser, node) {
   };
   await standBefore(page, 4);
   await settled(page);
-  // The panel is written twice a second.
-  await page.waitForFunction(() => /content.* drawn/.test(document.getElementById('hud').textContent), null, { timeout: WAIT_MS });
+  // The panel is written twice a second. A partial count also ends in "drawn".
+  await page.waitForFunction((total) => document.getElementById('hud').textContent.includes(`${total} of ${total} drawn`),
+    expected.entities, { timeout: WAIT_MS });
   const seen = await seenInside(page);
   const { entities, vertices, triangles } = expected;
   check(seen.entities === entities, `the scene has ${seen.entities} entities, and validate counts ${entities}`);
@@ -560,6 +607,9 @@ async function geometry(browser, node) {
   // that was cut off lies right of the middle of the picture, and there the picture must be the same
   // with the meshes and without them. The panel and the host's avatar change by themselves, so the one
   // is hidden and the other is taken out as if the host had left.
+  // The follow view includes the local player's breathing animation. Use the eye for pixel comparisons.
+  await page.keyboard.press('KeyV');
+  await page.waitForFunction(() => !window.mv.world.scene.getObjectByName('local player').visible);
   const cut = 3;
   await standBefore(page, 4, cut);
   await page.evaluate(() => window.mv.avatars.leave(window.mv.blocks.list()[0].host));
@@ -573,7 +623,7 @@ async function geometry(browser, node) {
     const { x, y, z } = window.__whole;
     blocks.seen(block.host, block.owner, Int32Array.from([block.min.x, block.min.z, wide ? x : width, z, y, block.maxVisitors]));
     content.placed(block.host);
-    for (const id of ['hud', 'hint']) document.getElementById(id).style.visibility = 'hidden';
+    for (const element of document.querySelectorAll('#hud, #hint, #notice, header')) element.style.visibility = 'hidden';
   }, [wide, cut]);
   const meshes = (visible) => page.evaluate((visible) => {
     const { content, world } = window.mv;
@@ -702,7 +752,7 @@ async function safemode(browser, node) {
   return `${seen.lit} of ${entities} boxes show, no worker, no frame, and the panel ends "safe mode"`;
 }
 
-const cases = { text, boxes, arrivals, geometry, reload, safemode };
+const cases = { text, boxes, player, arrivals, geometry, reload, safemode };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {
