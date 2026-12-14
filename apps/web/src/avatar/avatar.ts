@@ -15,7 +15,7 @@ import * as THREE from 'three';
 import { animations, type Animation, type Motion } from './animations';
 import { buildBase } from './base';
 import { reach, setWorldQuaternion } from './ik';
-import { avatarMaterial, contactMaterial } from './material';
+import { auraMaterial, avatarMaterial, contactMaterial } from './material';
 import { Pose } from './pose';
 import { JOINT, SIDES, createRig, foot, hand, lowerArm, lowerLeg, upperArm, upperLeg, type Rig, type Side } from './skeleton';
 
@@ -64,6 +64,7 @@ export class Avatar {
   readonly object: THREE.Group;
   private readonly rig: Rig;
   private readonly contact: THREE.Mesh;
+  private readonly aura: THREE.Mesh;
   private readonly mesh: THREE.SkinnedMesh;
   private readonly seed: number;
   private readonly last = new THREE.Vector3();
@@ -85,6 +86,9 @@ export class Avatar {
     this.contact = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.4).rotateX(-Math.PI / 2), contactMaterial);
     this.contact.position.y = 0.009;
     this.contact.userData.tint = new THREE.Color(tint);
+    this.aura = new THREE.Mesh(new THREE.PlaneGeometry(1.28, 2.2), auraMaterial);
+    this.aura.userData.tint = this.contact.userData.tint;
+    this.rig.bones.spine.add(this.aura);
     this.object.add(mesh, this.contact);
     mesh.bind(this.rig.skeleton);
     // The mesh moves with its bones, so its bounds are those of anything the body can reach.
@@ -221,6 +225,8 @@ export class Avatar {
     // Every avatar shares one material, so the renderer keeps what it made for this mesh (its bones'
     // buffer among it) until the mesh itself is given up.
     this.contact.dispose();
+    this.aura.dispose();
+    this.aura.geometry.dispose();
     this.contact.geometry.dispose();
     this.mesh.dispose();
     this.mesh.geometry.dispose();

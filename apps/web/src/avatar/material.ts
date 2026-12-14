@@ -1,24 +1,88 @@
-// The one material that paints every avatar surface, from what the mesh writer stored per vertex:
-// a colour, a kind of surface and a baked shade. How those are lit is in ../surface.ts, which what
-// stands in a block is lit by too.
-//
-// It is a node material written in TSL, so the one description runs under WebGPU and under the WebGL 2
-// the renderer falls back to (world.ts). The renderer moves the vertices with their bones itself for a
-// skinned mesh.
-
-import { Fn, attribute, exp, mix, oneMinus, positionLocal, smoothstep, userData, vec3, vec4 } from 'three/tsl';
+// The spirit has light inside it. Keep the currents in bind space so they
+// travel with the skin, including when the wearer turns or bends a joint.
+import {
+  Fn, abs, attribute, billboarding, cameraPosition, dot, exp, fract, fwidth, mix,
+  normalWorld, oneMinus, positionGeometry, positionLocal, positionWorld, pow,
+  select, sin, smoothstep, time, userData, vec2, vec3, vec4,
+} from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { surface } from '../surface';
 import { display } from '../world';
+import { SPIRIT } from './writer';
+
+type Scalar = THREE.Node<'float'>;
+type Color = THREE.Node<'vec3'>;
+
+// Sparse points of light with a soft falloff. Each cell has its own centre
+// and phase. Fade below a pixel so stars don't flicker on distant players.
+function dust(p: THREE.Node<'vec3'>, t: Scalar) {
+  const cell = p.floor();
+  const seed = fract(cell.mul(vec3(0.1031, 0.103, 0.0973)));
+  const h = seed.add(dot(seed, seed.yzx.add(33.33)));
+  const r = fract(h.xxy.add(h.yzz).mul(h.zyx));
+  const d = fract(p).sub(0.2).sub(r.mul(0.6));
+  const pulse = sin(t.mul(1.7).add(r.z.mul(30))).mul(0.4).add(0.6);
+  const size = fwidth(p).length();
+  return exp(dot(d, d).mul(-99)).mul(smoothstep(0.13, 0.46, r.z)).mul(pulse)
+    .mul(oneMinus(smoothstep(0.245, 0.76, size)));
+}
+
+function spirit(tint: Color) {
+  const p = positionGeometry;
+  const t = time.mul(0.55).add(dot(tint, vec3(3, 5, 7)));
+  const eye = cameraPosition.sub(positionWorld).normalize();
+  const edge = oneMinus(abs(dot(eye, normalWorld)).clamp());
+  const rim = pow(edge, 2.4);
+  const crown = smoothstep(1.41, 1.77, p.y);
+  const pale = mix(tint, vec3(0.78, 0.93, 1), 0.33);
+  // Warp two waves of different wavelengths into thin, slowly rising folds.
+  const q = p.mul(vec3(9, 5, 10)).sub(vec3(0, t.mul(0.55), 0));
+  const fold = q.add(sin(q.yzx.mul(1.8).add(t)).mul(0.65)).add(sin(q.zxy.add(t.mul(0.6))));
+  const cloud = sin(fold.x.add(fold.z)).add(sin(fold.y.mul(1.7).sub(fold.x))).mul(0.5);
+  const veil = abs(cloud.add(sin(fold.z.mul(2.4).add(fold.y)).mul(0.28)));
+  const ripple = sin(fold.y.mul(4.2).add(q.z.mul(3)).sub(fold.x.mul(3))).mul(0.1);
+  const filament = exp(veil.mul(-7)).mul(0.16).add(exp(abs(veil.sub(ripple).sub(0.14)).mul(-32)).mul(0.09));
+  const core = p.xy.sub(vec2(0, 1.294)).mul(vec2(1.2, 1));
+  const heart = exp(dot(core, core).mul(-94)).mul(sin(t.mul(2.3)).mul(0.15).add(0.85));
+  const stars = dust(p.mul(33).sub(vec3(0, t.mul(0.31), 0)), t);
+  const base = vec3(0.002, 0.003, 0.017).add(tint.mul(0.008));
+  const body = base.add(tint.mul(cloud.add(1).pow2().mul(0.023).add(filament).add(heart.mul(0.34))))
+    .add(vec3(0.017, 0.011, 0.086).mul(oneMinus(cloud).mul(0.5)));
+  const light = pale.mul(crown.mul(0.24).add(heart.pow2().mul(0.39)).add(stars.mul(2.3)));
+  const shine = exp(dot(core, core).mul(-1320)).mul(heart);
+  const depth = smoothstep(0.15, 1.36, p.y).mul(0.55).add(0.45);
+  return body.add(light).mul(depth).add(shine).add(tint.mul(edge).mul(0.18)).add(pale.mul(rim.mul(1.15)))
+    .add(vec3(0.75, 0.92, 1).mul(pow(edge, 7)));
+}
 
 export const avatarMaterial = new THREE.NodeMaterial();
-// Ribbons and patches are single sheets, seen from both sides.
 avatarMaterial.side = THREE.DoubleSide;
-// The scene's fog is laid over what this gives (`fog` is on for a node material).
 avatarMaterial.fragmentNode = Fn(() => {
-  // The writer's `dye` is the colour in linear light, and its `surface` the kind and the shade.
   const stored = attribute('surface', 'vec2');
-  return vec4(display(surface(attribute('dye', 'vec3'), stored.x, stored.y)), 1);
+  const dye = attribute('dye', 'vec3');
+  const color = select(stored.x.greaterThan(SPIRIT - 0.5), spirit(dye), surface(dye, stored.x, stored.y));
+  return vec4(display(color), 1);
+})();
+
+// One depth-tested, camera-facing veil on the spine. No full-screen bloom pass.
+export const auraMaterial = new THREE.NodeMaterial();
+auraMaterial.transparent = true;
+auraMaterial.depthWrite = false;
+auraMaterial.blending = THREE.AdditiveBlending;
+auraMaterial.fog = false;
+auraMaterial.vertexNode = billboarding({ horizontal: true });
+auraMaterial.fragmentNode = Fn(() => {
+  const tint = userData('tint', 'color') as unknown as Color;
+  const p = positionGeometry.xy;
+  const t = time.add(dot(tint, vec3(8, 11, 4)));
+  const head = p.sub(vec2(0, 0.56));
+  const falloff = exp(p.x.pow2().mul(-20).sub(p.y.pow2().mul(2.7)));
+  const haze = falloff.mul(0.26).add(exp(dot(head, head).mul(-53)).mul(0.43));
+  const sparks = dust(vec3(p.mul(7), 0.5).sub(vec3(sin(t.add(p.y.mul(4))).mul(0.35), t.mul(0.68), 0)), t);
+  const fade = oneMinus(smoothstep(0.68, 1.1, abs(p.y))).mul(oneMinus(smoothstep(0.38, 0.64, abs(p.x))));
+  const distance = cameraPosition.sub(positionWorld).length();
+  const alpha = haze.add(sparks.mul(0.83)).mul(fade).mul(oneMinus(smoothstep(12, 36, distance)));
+  return vec4(mix(tint, vec3(0.69, 0.83, 1), 0.2), alpha);
 })();
 
 // One translucent quad per avatar. The dark centre anchors the feet, and the
@@ -27,7 +91,7 @@ export const contactMaterial = new THREE.NodeMaterial();
 contactMaterial.transparent = true;
 contactMaterial.depthWrite = false;
 contactMaterial.fragmentNode = Fn(() => {
-  const color = userData('tint', 'color') as unknown as THREE.Node<'vec3'>;
+  const color = userData('tint', 'color') as unknown as Color;
   const p = positionLocal.xz;
   const d2 = p.dot(p);
   const shadow = exp(d2.mul(-14)).mul(0.95);

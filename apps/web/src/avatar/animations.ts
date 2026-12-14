@@ -11,7 +11,7 @@
 // (ref/swing/src/world/sidewalk/pose.js); these particular motions are ours, and simpler.
 
 import type { Pose } from './pose';
-import { SIDES, foot, lowerArm, lowerLeg, upperArm, upperLeg } from './skeleton';
+import { SIDES, foot, hand, lowerArm, lowerLeg, upperArm, upperLeg } from './skeleton';
 
 /** What an animation is told about the moment it is posing. */
 export interface Motion {
@@ -40,8 +40,9 @@ const idle: Animation = (pose, { time, seed }) => {
   pose.set('spine', 0.015 * breath, 0, -0.012 * sway).set('chest', 0.012 * breath);
   pose.set('neck', 0).set('head', 0);
   for (const side of SIDES) {
-    pose.set(upperArm(side), 0.03 * sway, 0, -side * (ARM_DOWN - 0.025 * breath));
-    pose.set(lowerArm(side), 0, side * 0.14);
+    pose.set(upperArm(side), 0.03 * sway, 0, -side * (ARM_DOWN - 0.05 - 0.028 * breath));
+    pose.set(lowerArm(side), -0.28, side * (0.19 + 0.02 * breath), -side * 0.025);
+    pose.set(hand(side), -0.19, 0, -side * (0.09 + 0.04 * breath));
     pose.set(upperLeg(side), 0, 0, side * 0.062).set(lowerLeg(side), 0).set(foot(side), 0, -side * 0.08);
   }
 };
