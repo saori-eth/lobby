@@ -11,8 +11,8 @@
 //              buildMaterial makes a material of each of the six types with every switch, number,
 //              colour, texture and node the wire has for it, and refuses one that reads what is gone.
 //              The kit says by name what it does not have. A chain of 200,000 is encoded.
-//   surfaces   Every surface of the street (dev/blocks/street/program.js, written once in
-//              nodes-surfaces.js against whatever 'three/tsl' is): encoded by the kit, checked,
+//   surfaces   Every surface of the street (the materials dev/blocks/street/main.js makes, written
+//              once in nodes-surfaces.js against whatever 'three/tsl' is): encoded by the kit, checked,
 //              rebuilt, drawn, and drawn again from the same text read by three's own TSL. The two
 //              pictures are compared byte by byte (8 bits a channel, sRGB) and laid side by side in
 //              a picture. The wet ground is done twice: with a constant colour for the mirror, and

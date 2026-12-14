@@ -92,6 +92,12 @@ Decision 42 was agreed on 2026-12-14. The others were proposed that day and are 
 46. **Limits, all provisional until a headset has been measured:** 65,535 vertices a mesh and 131,072 a block; 4,096 engine steps and 64 MiB a build at the host; half a second a build and 4 s a block at a visitor, which is far more than the host's budget takes in a browser, so that what passes at the host passes at a visitor; 256 KiB of source a module.
 47. **The host checks before it serves.** `mv-bot validate <folder>` builds a folder as a visitor would, with no browser, and says what is wrong by file, line and entity. A hosting client runs the same check on every load and keeps the last good scene when it fails. The contract an agent writes against is the doc comments of one declarations file, which `validate --api` prints.
 
+## Running a block's program
+
+Agreed on 2026-12-14.
+
+48. **A block's program runs only behind the wall,** also when the content is our own: in the worker of a sandboxed frame (decision 42), behind a gate that checks every message. The page never imports or evaluates a block's code and never hands it the renderer; it draws its own mirror of the program's scene. There is no trusted path in any build, because one way in is the only way the promise that a script can at worst crash the tab (decision 18) can be checked.
+
 ## Working assumptions (proposed, not yet confirmed)
 
 - A shared core in Rust, native for the node and host, compiled to WASM for the browser.

@@ -1,11 +1,11 @@
 // The page of the node-table test (nodes.mjs drives it; see there for what is checked and how to run it).
 //
-// It stands where three of stage 2's parts will stand, with as little of its own as it can:
+// It stands where three of the runtime's parts stand, with as little of its own as it can:
 //  - the sandbox: the kit (src/runtime/kit/tsl.js) is evaluated here, in the page, as the classic
 //    script it is. No sandbox is needed to test what it writes.
 //  - the inside runtime and the gate: `cross()` below encodes a surface's nodes with the kit, makes
 //    the `uni` and `mat` items, passes every table through JSON (so only plain data is left) and
-//    through checkTable, as the gate will.
+//    through checkTable, as the gate does.
 //  - the mirror and the scene: `alive` below gives buildMaterial the textures and uniforms by id,
 //    and a mirror, a scene colour and a bloom made of three's own reflector, pass and BloomNode.
 // It exposes `window.api`, which nodes.mjs calls one case at a time.
@@ -93,7 +93,7 @@ function cross(name, desc, limits = LIMITS) {
   return { item, sizes };
 }
 const CLASSES = { standard: THREE.MeshStandardNodeMaterial, physical: THREE.MeshPhysicalNodeMaterial, basic: THREE.MeshBasicNodeMaterial, sprite: THREE.SpriteNodeMaterial };
-/** The same surface as program.js makes it: three's constructor with its parameters, and the nodes set on it. */
+/** The same surface made with three's own means: three's constructor with its parameters, and the nodes set on it. */
 function direct(desc) { const m = new CLASSES[desc.type](desc.params ?? {}); Object.assign(m, desc.nodes); return m; }
 
 // ---------- what the surfaces are drawn on ----------

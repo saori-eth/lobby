@@ -19,6 +19,7 @@ A peer-to-peer world: light nodes introduce people to each other, and their clie
 | `apps/bot` | A headless client, alone or as a swarm. |
 | `apps/web` | The browser client: the page does the I/O (WebSocket, WebRTC, three.js) around the WASM client. `src/avatar` holds the shared skeleton, the mesh writer, the base humanoid and the animations. |
 | `scripts/` | The development world: `dev.sh` and the user service that runs it. |
+| `dev/blocks` | What the development world shows: the sample block the bots serve and the five home blocks. |
 | `ref/` | Reference codebases (not in git). Read the matching one before designing a piece. |
 
 The two `-core` crates hold all protocol behaviour and never touch a socket or a clock. The simulator and the real binaries are thin drivers around the same code, which is what lets thousands of clients be tested deterministically in one process.
@@ -38,7 +39,9 @@ The WASM build needs `rustup target add wasm32-unknown-unknown` and `cargo insta
 
 A user service keeps one node, twelve bots (five of them hosting a block, which they pack up and place again somewhere else every minute or two) and the web client's dev server running on this machine. A few seconds after any Rust source file changes it rebuilds everything, restarts the node and bots, and the open page reloads with the new WASM; a change to the page's own files reloads it at once. A build that fails leaves the previous build running.
 
-The web client is at `http://127.0.0.1:7701`: open it and you are standing among the bots and their blocks. Walk up to a block and you become a visitor of it, unless it is full: each serves two visitors here, so that a full one is easy to find. It signs in to the node on port 7700 of whatever host served the page, or to the one named by `?node=<id>@<ws url>`.
+The web client is at `http://127.0.0.1:7701`: open it and you are standing among the bots and their blocks. Walk up to a block and you become a visitor of it, unless it is full: each of the bots' blocks serves two visitors here, so that a full one is easy to find. It signs in to the node on port 7700 of whatever host served the page, or to the one named by `?node=<id>@<ws url>`.
+
+Five home blocks stand around where the page starts and stay where they are, each served by a host of its own (`MV_DEV_HOMES` in `scripts/dev.sh`): the street beside the start, the rave and Mulholland west of it, the penthouse east of it and the rainforest behind the penthouse. Walking into one hands the picture over to the block's program, which draws the inside in place of the world. A program runs in a sandbox, the worker of a hidden sandboxed frame behind a gate that checks every message, and the page mirrors its scene and draws it; the page never runs a block's code as its own. The programs are the folders under `dev/blocks`, read from this repository through the dev server.
 
 ```bash
 journalctl --user -u metaverse-dev -f          # follow the log (a counter line every 30 s)

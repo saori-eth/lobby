@@ -1,19 +1,21 @@
 // The street from outside: what a passer-by sees who has not stepped in. A dark silhouette of the
-// same corner the interior draws (program.js), made from the same numbers scene.js uses: where the
-// fronts stand, how many floors and bays they have, where the signs hang, the poles, the kerbs and
-// the paint on the road. No rain, no wet road, no light but what glows: all of that is inside.
+// same corner the block's program draws inside (main.js), made from the same numbers scene.js uses:
+// where the fronts stand, how many floors and bays they have, where the signs hang, the poles, the
+// kerbs and the paint on the road. No rain, no wet road, no light but what glows: all of that is
+// inside.
 //
 // It is one mesh for one entity whose box is the whole block. The street's own box is 24 m wide (x),
 // 22 m high and 19 m deep (z). The origin of a module is the middle of the bottom of its box, and
-// that is the interior's origin too, so a thing stands in the same place seen from outside and from
-// within. scene.js measures from the middle of the main street, which lies at STREET from here:
-// everything below is written in scene.js's numbers and drawn after one push to STREET.
+// that is the origin of the program's frame too, so a thing stands in the same place seen from
+// outside and from within. scene.js measures from the middle of the main street, which lies at
+// STREET from here: everything below is written in scene.js's numbers and drawn after one push to
+// STREET.
 //
-// The page turns the interior in the block's box by quarter turns (apps/web/src/dev-program.ts),
-// and the scene file says the same number as `params.turns`. An entity's box does not turn with it,
-// so the turn is made here and not by a `rotation` in the scene file: the scene file declares the
-// box as it stands in the block (19 x 22 x 24 m for an odd number of turns), and this module turns
-// what it draws and reads the box's width and depth the other way round.
+// The program turns the street in the block's box by three quarter turns (`TURN` in main.js), and
+// the scene file says the same number as `params.turns`. An entity's box does not turn with it, so
+// the turn is made here and not by a `rotation` in the scene file: the scene file declares the box
+// as it stands in the block (19 x 22 x 24 m for an odd number of turns), and this module turns what
+// it draws and reads the box's width and depth the other way round.
 //
 // The street goes on past the box on every side and the box cuts it: of the buildings north of the
 // road the part inside is drawn, and of the two south of it only their fronts, which stand half a

@@ -1,14 +1,15 @@
-// The street's surfaces (dev/blocks/street/program.js), each written ONCE as a function of `t`:
-// whatever 'three/tsl' is. nodes-page.js calls each twice, with the sandbox's kit (and sends what
-// comes out across as tables) and with three's own TSL, and compares the two pictures. So what is
-// compared is one source text read by the two things that claim to mean the same by it.
+// The street's surfaces: the materials dev/blocks/street/main.js makes, with the street standing
+// unturned and its own origin at STREET. Each is written ONCE as a function of `t`: whatever
+// 'three/tsl' is. nodes-page.js calls each twice, with the sandbox's kit (and sends what comes out
+// across as tables) and with three's own TSL, and compares the two pictures. So what is compared is
+// one source text read by the two things that claim to mean the same by it.
 //
 // Three names differ between the two, as they do for a program: `t.mirror` (three: `reflector`),
 // `t.sceneColor` (three: a pass's output) and `t.bloom` (three: the addon). nodes-page.js gives the
 // three-side `t` those names with three's own things behind them.
 //
 // Each surface returns { type, params, nodes, on }: the material's kind (the wire's MatType), the
-// parameters program.js gives three's constructor, the node properties, and what it is drawn on.
+// parameters three's constructor of that kind takes, the node properties, and what it is drawn on.
 
 export const STREET = [1, 0, 4.5];
 
@@ -58,7 +59,7 @@ export function surfaces(t, THREE, env) {
   const ripple = Fn(([p]) => { let off = vec2(0); for (let L = 0; L < 3; L++) { const s = [2.3, 3.7, 1.4][L], q = p.mul(s).add(L * 17.3), cell = floor(q), f = fract(q).sub(0.5), h = hash(cell.x.mul(127.1).add(cell.y.mul(311.7)).add(L)), ph = fract(now.mul(0.75 + L * 0.2).add(h.mul(7))), c = vec2(hash(cell.x.add(cell.y.mul(57))).sub(0.5), hash(cell.y.add(cell.x.mul(91))).sub(0.5)).mul(0.4), dv = f.sub(c), d = length(dv), rr = ph.mul(0.45), ring = sin(d.sub(rr).mul(70)).mul(smoothstep(0.07, 0.0, abs(d.sub(rr)))).mul(float(1).sub(ph)); off = off.add(normalize(dv.add(1e-4)).mul(ring)); } return off; });
   const grain = texture(noiseTex, wp.mul(1.9)).ba.sub(0.5), grain2 = texture(noiseTex, wp.mul(0.37)).rg.sub(0.5);
   const rip = ripple(wp);
-  // program.js: refl = reflector({ resolutionScale: 0.5 }), turned to face up at y 0.004, its uvNode moved by this.
+  // The road's mirror, facing up at y 0.004 and drawn at half the size. With three's own TSL it is reflector({ resolutionScale: 0.5 }), its uvNode moved by `distort`.
   const refl = t.mirror({ y: 0.004, resolution: 0.5, distort: mix(vec2(grain.x.mul(0.012), grain.y.mul(0.07).add(grain2.y.mul(0.05))), rip.mul(0.012), puddle) });
   const mk = texture(markTex, wp.add(20).div(40)).r;
   const asphalt = mix(vec3(0.028, 0.03, 0.034), vec3(0.06, 0.06, 0.062), texture(noiseTex, wp.mul(2.7)).a).mul(float(0.7).add(grain2.x.mul(0.6)));

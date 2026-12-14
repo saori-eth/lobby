@@ -32,14 +32,16 @@
 #                 own that stands still in it. One line for each, of four words:
 #                     <seed> <folder> <x,z,width,depth,height> <x,z>
 #                 The seed decides the host's identity, so it is the same one every time; the web
-#                 client's dev server knows the hosts by it (apps/web/src/dev-program.ts). The
-#                 folder is what is seen of the block from outside, read again whenever a file of
-#                 it changes, and the dev server draws the inside from the program in the same
-#                 folder. The box is in whole metres: its corner with the lowest x and z, then its
-#                 size. Each box lies in one 64 m cell of the grid, 2 m from the cell's edges, and
-#                 4 m from every other box. The last word is where the host stands, inside its
-#                 box. Set it to nothing for no home blocks. The default is five, around where the
-#                 page starts (0,0), each with its door in its south wall:
+#                 client knows the hosts by it (apps/web/src/dev-program.ts). The host serves
+#                 the folder's scene file and what it names, which is what is seen of the block
+#                 from outside, read again whenever a file of it changes. The program in the same
+#                 folder (main.js and the files beside it) draws the inside: the page gets it
+#                 from the dev server and runs it in a sandbox, as it runs every program. The box
+#                 is in whole metres: its corner with the lowest x and z, then its size. Each box
+#                 lies in one 64 m cell of the grid, 2 m from the cell's edges, and 4 m from every
+#                 other box. The last word is where the host stands, inside its box. Set it to
+#                 nothing for no home blocks. The default is five, around where the page starts
+#                 (0,0), each with its door in its south wall:
 #                     the street       19 x 24 m, beside the start, so the page visits it at once
 #                     the rave         18 x 24 m, west of the street
 #                     Mulholland       24 x 16 m, west of the rave

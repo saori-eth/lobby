@@ -1,12 +1,13 @@
 // One program behind the wall, looked at by itself: a page with no node, no network and no world but
 // a dark ground, one box, and the program of ?program run through the sandbox exactly as the world's
-// page will run a stranger's (./runtime/program). It is how a program is looked at while it is written,
+// page runs a block's program (./runtime/program). It is how a program is looked at while it is written,
 // and what scripts/look.mjs takes its pictures through. A development page: it reads the program's
 // files from the repository through the dev server, and is not part of a production build.
 //
 //   runtime-check.html?program=street     the folder under dev/blocks: main.js and the other .js files
 //                                         beside it (but exterior.js, which is the block's outside, and
-//                                         program.js, which is stage 1's trusted program)
+//                                         program.js, which is what the stand-alone preview,
+//                                         dev/blocks/preview.html, shows a block with)
 //   runtime-check.html?test=flood         or a test's program: the folder under tests/runtime/programs
 //   &size=19,22,24                        the block's box along x, y, z in metres
 //   &view=hero                            stands at one of the program's views (the table below)
@@ -51,13 +52,17 @@ const DARK = new THREE.Color().setHex(0x000205, THREE.LinearSRGBColorSpace);
 const HEAD = 1.6;
 
 /**
- * The street's views, in the box's frame. They are the standalone showpiece's cameras
- * (dev/blocks/street/program.js `views`, whose numbers are in the street's own frame around the middle
- * of the main street), moved to the frame stage 1 gave the page (its origin at the mouth of the alley),
- * and turned as the street turns itself in the box (dev/blocks/street/main.js): three quarter turns
- * to the left, (x, y, z) to (-z, y, x). `entry` is half a metre in from where stage 1 puts a visitor
- * who walks in through the south wall (the place itself is on the wall, where this page still draws
- * the outside), looking the way they then face.
+ * The street's views, in the box's frame.
+ *
+ * The numbers are written in the street's own frame, the one dev/blocks/street/main.js models the
+ * street in: its origin is the middle of the main street, which runs along x. `place` takes a place of
+ * that frame into the box's exactly as main.js stands the street in the box, turned three quarter
+ * turns to the left as seen from above and moved so that the mouth of the alley is in the middle of
+ * the box's floor: (x, y, z) becomes (-(z + 4.5), y, x + 1). In the box the street runs along z, and
+ * the end a visitor comes in at is in the south wall (+Z).
+ *
+ * So `hero` is at (-6.8, 1.62, 9.6) in the box's frame. `entry` is at (-7.1, 1.62, 11.5): half a metre
+ * inside the south wall, which is 12 m from the middle, looking up the street.
  */
 function streetViews(): Record<string, View> {
   const place = ([x, y, z]: Vec): Vec => [-(z + 4.5), y, x + 1];

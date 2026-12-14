@@ -12,8 +12,8 @@ function makeAtlas(size = 2048) {
 const uvQuad = (w, h, c) => { const p = new Part([[-w / 2, -h / 2, 0], [w / 2, -h / 2, 0], [w / 2, h / 2, 0], [-w / 2, h / 2, 0]], [[0, 1, 2, 3]]); p.uv = [[c.u0, c.v0], [c.u1, c.v0], [c.u1, c.v1], [c.u0, c.v1]]; return p; };
 const hex = (h) => [((h >> 16) & 255) / 255, ((h >> 8) & 255) / 255, (h & 255) / 255].map((v) => Math.pow(v, 2.2));
 
-// `pause(stage)` is awaited between the stages of the modelling, so that whoever runs this can draw a
-// frame of its own and say what is being made. Nothing else differs from the standalone page's file.
+// `pause(stage)` is awaited between the stages of the modelling, with the name of what comes next, so
+// that whoever runs this can say what is being made. The street's program (main.js) hands none in.
 export async function buildScene(pause = async () => {}) {
   const B = new Builder(), R = rng(7), atlas = makeAtlas(), lights = [], mists = [];
   const light = (p, c, i, d = 9) => lights.push({ p, c, i, d });

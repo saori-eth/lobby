@@ -1,5 +1,6 @@
 // A program that runs behind the wall, as the page takes a program: `Program` and `Interior` of
-// ../interior, the seam the trusted street of stage 1 stands behind too.
+// ../interior. It is the one way a block's program runs, and what stands behind that seam is always
+// what this file makes.
 //
 // Here the parts of the runtime meet. ./host runs the stranger's code in the worker of a sandboxed
 // frame and hands over, in batches, what passed the gate; ./mirror makes three objects of it; ./scene
@@ -119,8 +120,8 @@ export interface SandboxedProgram extends Program {
 }
 
 /**
- * A program that runs behind the wall, as the stage-1 seam takes one (Program in ../interior). size is
- * the block's box in metres along x, y, z; the interior's frame is the box's (no quarter turns).
+ * A program that runs behind the wall, as the seam takes one (Program in ../interior). size is the
+ * block's box in metres along x, y, z, and the interior's frame is the box's.
  *
  * `host` is the peer the block is hosted by and `owner` the identity it belongs to: the sandbox is
  * kept by the first and the crash guard keeps its mark by the second. `create` resolves once the
@@ -218,8 +219,6 @@ export function sandboxedProgram(files: ProgramFiles, host: string, owner: strin
       const interior: Interior = {
         // The scene's own THREE.Scene: the mirror's root hangs in it since `attach`.
         scene: mirror.root.parent as THREE.Scene,
-        extent: { halfX: sizeX / 2, halfZ: sizeZ / 2, height: sizeY },
-        entry: { position: [0, 0, sizeZ / 2], yaw: 0 },
 
         update(_time, delta) {
           // A sandbox that was ended has no program to go on with: the page takes the visitor back to the world.

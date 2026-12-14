@@ -1,32 +1,33 @@
-// The rainy street corner as the program of the home block's interior. STAGE 2.
+// The rainy street corner: the program of the dev world's first home block.
 //
-// This is program.js written against the contract of a sandboxed program: it runs in a worker behind a
-// wall, with three.js beside it and no renderer, and what it builds crosses to the visitor's page as
-// data. So everything that belonged to a renderer is gone from here and asked of the page instead:
+// It runs as every program does: in a worker behind a wall, with three.js beside it and no renderer,
+// and what it builds crosses to the visitor's page as data. Whatever needs a renderer is asked of the
+// page:
 //
 // - the scene is `scene` of 'mv': what is added to it is mirrored. `flush()` after each stage of the
 //   modelling sends what is there, so the page gets ready piece by piece. A line of progress is logged
 //   at each stage, for the author's tools: a few lines, since the page takes at most twenty a second;
 // - the environment map is a small scene of bright cards handed to `world.set`, which the page
-//   photographs and blurs (program.js did that itself with a PMREM generator);
+//   photographs and blurs;
 // - tone mapping, exposure and the last colour of the picture are settings of `world.set`. The last
-//   colour is a node made of `sceneColor`, `bloom` and `screenUV` (program.js had a pipeline of its own);
-// - the wet road's reflection is `mirror`, which the page carries out (program.js had three's reflector);
+//   colour is a node made of `sceneColor`, `bloom` and `screenUV`; the page does the tone mapping and
+//   the screen's colour space after it;
+// - the wet road's reflection is `mirror`, which the page carries out;
 // - the time of the weather is a uniform set in `frame` from the page's clock;
-// - the rain's sound is samples handed to `audio`, played by the page while the visitor is inside. The
-//   two filters program.js put behind the noise are worked into the samples here.
+// - the rain's sound is samples handed to `audio`, played by the page while the visitor is inside. A
+//   program has no filters to ask for, so the two behind the noise are worked into the samples here.
 //
 // No camera, no warming up, no resizing, no document: those are the page's.
 //
-// THE FRAME. A sandboxed program's frame is the block's box itself: metres, +Y up, the origin in the
-// middle of the floor, the axes the world's. The page turns nothing. The street is 24 m long and the
-// home block's box is 19 m along x and 24 m along z, with the street's east end, where its entry is,
-// in the box's south wall (+Z). Stage 1 had the page turn the street by three quarter turns to the left
-// (seen from above) by where it put the camera. Here the street turns itself: everything hangs under
-// `root`, which is turned and placed, and every surface that computes from a place or a direction takes
-// it through `own`, which turns it back into the street's own frame. That frame is the standalone
-// page's, whose numbers (scene.js, the rain's volume, the road markings) are kept as they were: its
-// origin is the middle of the main street. So a picture taken here is stage 1's picture.
+// THE FRAME. A program's frame is the block's box itself: metres, +Y up, the origin in the middle of
+// the floor, the axes the world's. The page turns nothing. The street is 24 m long and the home
+// block's box is 19 m along x and 24 m along z, with the street's east end, where its entry is, in
+// the box's south wall (+Z). So the street turns itself, by three quarter turns to the left (seen
+// from above), which is the number scene.json gives the outside as `params.turns`. Everything hangs
+// under `root`, which is turned and placed, and every surface that computes from a place or a
+// direction takes it through `own`, which turns it back into the street's own frame. That frame is
+// the one scene.js is written in, and the rain's volume and the road markings here: its origin is the
+// middle of the main street.
 import * as THREE from 'three';
 import { texture, uniform, uniformArray, attribute, positionWorld, normalWorld, cameraPosition, float, vec2, vec3, mix, smoothstep, clamp, fract, floor, sin, abs, length, normalize, cross, dot, max, pow, mod, step, hash, uv, varying, mirror, triplanarTexture, screenUV, positionViewDirection, normalView, sceneColor, bloom } from 'three/tsl';
 import { scene, world, flush, audio } from 'mv';
@@ -58,7 +59,7 @@ const LOUD = 0.16;
 export async function init() {
   scene.background = new THREE.Color(0x04060b); scene.fog = new THREE.FogExp2(0x070a11, 0.011);
   const root = new THREE.Group(); root.name = 'street'; root.position.set(...boxed(STREET)); root.rotation.y = TURN; scene.add(root);
-  // A point, a surface's direction and the eye as the standalone page's numbers have them: the street's own frame.
+  // A point, a surface's direction and the eye in the street's own frame, the one scene.js's numbers are in.
   const at = own(positionWorld).sub(vec3(...STREET)), eyeAt = own(cameraPosition).sub(vec3(...STREET)), facing = own(normalWorld);
 
   // ---------- the picture's last colour ----------
@@ -210,11 +211,11 @@ export async function init() {
 }
 
 /**
- * The rain's sound: three seconds of noise that loops, in stereo. program.js sent white noise mixed
- * with a smoothed copy of itself through a high-pass at 900 Hz and a low-pass at 7 kHz of the
- * browser's. There are no filters here, so the same two (second order, as the browser's) are worked
- * into the samples. Each channel goes through them twice and the second round is kept: by then the
- * filters are in the state they will be in whenever the loop comes round, so it does not click.
+ * The rain's sound: three seconds of noise that loops, in stereo. It is white noise mixed with a
+ * smoothed copy of itself, put through a high-pass at 900 Hz and a low-pass at 7 kHz. A program has
+ * no filters to ask for, so the two (second order, as the browser's own are) are worked into the
+ * samples. Each channel goes through them twice and the second round is kept: by then the filters
+ * are in the state they will be in whenever the loop comes round, so it does not click.
  */
 function rainSamples(rate = 48000) {
   const n = rate * 3, channels = [];

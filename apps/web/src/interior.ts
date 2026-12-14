@@ -1,33 +1,39 @@
 // The inside of a block that has a program: once the visitor has stepped through the wall, the block
 // is the world.
 //
-// A program makes a whole scene of its own and draws it its own way: its sky, its lights and shadows,
+// A program makes a whole scene of its own and says how it is drawn: its sky, its lights and shadows,
 // its fog, its tone mapping and bloom. Inside the block the page draws that in place of the world (no
 // grid, no sky, no other blocks), and outside none of it. The page keeps the camera: the eye is the
-// visitor's own head, handed to the program in the block's frame every frame, so walking and looking
-// never wait on a program.
+// visitor's own head, placed in the block's frame every frame, so walking and looking never wait on a
+// program.
+//
+// A block's program never runs as page code and never holds the renderer. It runs behind the wall, and
+// what the page draws is its own mirror of the program's scene: three objects the page made itself
+// (./runtime/program).
 //
 // `Interior` is the seam. This file knows how the page gets an interior ready, when it steps in and
-// out, and how a frame of it is drawn. It does not know where an interior comes from: `source` says
-// which block has one and how to load it. Today that is trusted content of the dev world (see
-// ./dev-program). A stranger's program will run in a sandboxed frame, and what stands behind this
-// same interface then is the page's own mirror of that program's scene.
+// out, and how a frame of it is drawn. It does not know how a program is run or how its scene is
+// mirrored: `source` says which block has a program and how it is got (see ./dev-program), and what
+// stands behind `Interior` is always that mirror.
 
 import * as THREE from 'three/webgpu';
 import type { BlockInfo, Blocks } from './blocks';
 import type { World } from './world';
 
-/** What the page gives a program. */
+/**
+ * What the page gives an interior to draw with. None of it reaches the block's program: the program is
+ * behind the wall, and what holds these is the page's own code that mirrors its scene.
+ */
 export interface InteriorHost {
   /**
-   * The page's renderer, ready to draw. It is the page's: the world draws with it, in a linear output
-   * colour space, without tone mapping and without shadow maps (see ./world), also while `create` runs.
-   * What an interior must change on it, it changes in `enter` and puts back in `leave`.
+   * The page's renderer, ready to draw. The world draws with it, in a linear output colour space,
+   * without tone mapping and without shadow maps (see ./world), also while `create` runs. What an
+   * interior must change on it, it changes in `enter` and puts back in `leave`.
    */
   renderer: THREE.WebGPURenderer;
   /**
    * The visitor's eye in the interior's frame. The page moves it every frame and its projection follows
-   * the window. It has no parent. The program draws with it and never moves it.
+   * the window. It has no parent. The interior draws with it and never moves it.
    */
   camera: THREE.PerspectiveCamera;
   /** One short line for the panel about how far `create` has come. */
@@ -35,13 +41,12 @@ export interface InteriorHost {
 }
 
 /**
- * A block's interior, as its program hands it over. Its frame is in metres with +Y up and the origin
- * on the ground in the middle of the part meant to be walked. The page puts that origin at the middle
- * of the block's floor and may turn the interior about Y by quarter turns, which it does by where it
- * puts the camera and never by moving the scene.
+ * A block's interior: the page's own mirror of the scene the block's program makes behind the wall, and
+ * what draws it. Its frame is the block's box: metres, +Y up, the origin in the middle of the box's
+ * floor, the axes the world's.
  */
 export interface Interior {
-  /** Everything that is drawn inside. */
+  /** Everything that is drawn inside: three objects the page made itself from what the program sent. */
   scene: THREE.Scene;
   /** Once a frame while the visitor is inside, before `render`. Both in seconds. */
   update(time: number, delta: number): void;
@@ -53,35 +58,24 @@ export interface Interior {
   enter(): void;
   /** The visitor stepped out: put the renderer back exactly, stop sound. */
   leave(): void;
-  /** Frees everything. */
+  /** Ends the block's program and frees everything. */
   dispose(): void;
-  /** The part of the scene meant to be walked, in metres around the origin. */
-  extent: { halfX: number; halfZ: number; height: number };
-  /**
-   * Where on the extent's edge a visitor should come in, and which way they then face (radians to the
-   * left of -Z), to walk into the best first picture.
-   */
-  entry: { position: [number, number, number]; yaw: number };
 }
 
 /**
- * A program: it does all its modelling in `create` and has the renderer build everything it draws
- * with, so the first picture after `enter` does not stall. That may take seconds. It touches nothing
- * of the page but what `InteriorHost` gives it.
+ * A block's program as the page holds it: something that can be started, and never code the page runs.
+ * `create` starts the program behind the wall and answers once the program has done its modelling, the
+ * page has mirrored it, and the renderer has built everything the mirror is drawn with, so the first
+ * picture after `enter` does not stall. That may take seconds. It fails when the program does.
  */
 export interface Program {
   create(host: InteriorHost): Promise<Interior>;
 }
 
-/** How a block's program is got, and how its interior is turned in the block's box. */
+/** How a block's program is got. */
 export interface ProgramSource {
-  /** `block` is the block the program is for: one that runs behind the wall is made for its host, its owner and its box. */
+  /** `block` is the block the program is for: it runs for the block's host, its owner and its box. */
   load(block: BlockInfo): Promise<Program>;
-  /**
-   * Quarter turns of the interior about Y, to the left as seen from above. Without it the interior is
-   * turned so that its entry lies nearest to where the page starts.
-   */
-  turns?: number;
 }
 
 /** Where an interior stands: `create` runs, it waits to be stepped into, it is what is drawn, or it failed. */
@@ -94,8 +88,6 @@ export interface InteriorInfo {
   state: InteriorState;
   /** The program's last line of progress, or why it failed. */
   report: string;
-  /** Quarter turns of the interior in the block's box, known once it is ready. */
-  turns: number;
 }
 
 export interface Interiors {
@@ -123,9 +115,9 @@ const LINGER_SECONDS = 30;
 
 /**
  * The most device pixels to one CSS pixel while an interior is drawn. The world draws at up to 2 (see
- * ./world), which its few flat things afford. An interior draws a whole scene several times over (its
- * mirror, its shadows, its bloom), and the street was made, and looked at, with at most 1.5. The page
- * lowers the renderer's ratio as the visitor steps in and puts it back as they step out.
+ * ./world), which its few flat things afford. An interior draws a whole scene several times over (a
+ * reflection, its shadows, its bloom), and the street was made, and looked at, with at most 1.5. The
+ * page lowers the renderer's ratio as the visitor steps in and puts it back as they step out.
  */
 const INSIDE_PIXEL_RATIO = 1.5;
 
@@ -186,7 +178,6 @@ interface Held {
   interior: Interior | undefined;
   /** The visitor's eye in the interior's frame: what `InteriorHost.camera` is. */
   camera: THREE.PerspectiveCamera;
-  turns: number;
   /** Whether the rig is inside the block's box, with the step at the wall. Kept also while the interior is not ready. */
   inside: boolean;
   /** Seconds since the block was last visited. */
@@ -197,7 +188,7 @@ interface Held {
   before: RendererState | undefined;
   /** The renderer's pixel ratio before the page lowered it for the interior, while entered and lowered. */
   ratio: number | undefined;
-  /** A picture the program is still drawing: no other is begun until it is done. */
+  /** A picture the interior is still drawing: no other is begun until it is done. */
   drawing: boolean;
 }
 
@@ -252,7 +243,6 @@ export function createInteriors(
       report: '',
       interior: undefined,
       camera: new THREE.PerspectiveCamera(),
-      turns: 0,
       inside: false,
       unvisited: 0,
       wanted: true,
@@ -277,11 +267,7 @@ export function createInteriors(
       .then(
         (interior) => {
           if (!one.wanted) return interior.dispose();
-          // A program that was given another copy of three makes things the page's renderer cannot
-          // draw. That is a mistake of how the page is served, and is said here once and plainly.
-          if (!(interior.scene instanceof THREE.Scene)) throw new Error('the program was not given the page’s own copy of three');
           one.interior = interior;
-          one.turns = from.turns ?? turnsTowardStart(block, interior);
           interior.resize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
           one.state = 'ready';
           one.report = '';
@@ -361,19 +347,16 @@ export function createInteriors(
     camera.updateProjectionMatrix();
   }
 
-  const center = new THREE.Vector3();
   const toInterior = new THREE.Matrix4();
-  const shift = new THREE.Matrix4();
   const scale = new THREE.Vector3();
 
   /**
-   * Puts the interior's camera where the world's is, in the interior's frame: its origin is the middle
-   * of the block's floor, and it is turned by the interior's quarter turns.
+   * Puts the interior's camera where the world's is, in the interior's frame: the block's box, whose
+   * origin is the middle of the block's floor and whose axes are the world's.
    */
   function place(one: Held, block: BlockInfo): void {
     project(one);
-    center.set(block.min.x + block.size.x / 2, 0, block.min.z + block.size.z / 2);
-    toInterior.makeRotationY((-one.turns * Math.PI) / 2).multiply(shift.makeTranslation(-center.x, -center.y, -center.z));
+    toInterior.makeTranslation(-(block.min.x + block.size.x / 2), 0, -(block.min.z + block.size.z / 2));
     one.camera.matrix.multiplyMatrices(toInterior, world.camera.matrixWorld).decompose(one.camera.position, one.camera.quaternion, scale);
     one.camera.updateMatrixWorld();
   }
@@ -386,23 +369,6 @@ export function createInteriors(
     const inZ = z >= block.min.z + margin && z <= block.min.z + block.size.z - margin;
     // Nobody walks through the floor or the roof, so there is no step there.
     return inX && inZ && y >= (was ? -STEP : 0) && y < block.size.y;
-  }
-
-  /**
-   * The quarter turns that put the interior's entry nearest to where the page starts, the world's
-   * origin: the home block stands beside it, and whoever walks in from there walks into the picture
-   * the program meant to be the first. It is the same for every visitor.
-   */
-  function turnsTowardStart(block: BlockInfo, interior: Interior): number {
-    const [x, , z] = interior.entry.position;
-    const middle = new THREE.Vector3(block.min.x + block.size.x / 2, 0, block.min.z + block.size.z / 2);
-    let best = 0;
-    let nearest = Infinity;
-    for (let turns = 0; turns < 4; turns += 1) {
-      const entry = new THREE.Vector3(x, 0, z).applyAxisAngle(THREE.Object3D.DEFAULT_UP, (turns * Math.PI) / 2).add(middle);
-      if (entry.length() < nearest - 1e-6) [best, nearest] = [turns, entry.length()];
-    }
-    return best;
   }
 
   // The world's own listener has given the renderer its new size by now: it was added first.
@@ -477,7 +443,7 @@ export function createInteriors(
       }
       return true;
     },
-    list: () => [...held.values()].map(({ host, owner, state, report, turns }) => ({ host, owner, state, report, turns })),
+    list: () => [...held.values()].map(({ host, owner, state, report }) => ({ host, owner, state, report })),
     of: (host) => held.get(host)?.interior,
   };
 }

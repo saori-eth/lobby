@@ -7,20 +7,13 @@ const HERE = fileURLToPath(new URL('.', import.meta.url));
 // the host compiles it in, the page imports the same files as text ('...?raw') and posts them into
 // its sandbox.
 const BLUEPRINT_JS = fileURLToPath(new URL('../../crates/blueprint/js', import.meta.url));
-// The dev world's blocks. The program of one of them is trusted content of the dev world, which the
-// page imports and runs as its own code in development builds (see src/dev-program.ts).
+// The dev world's blocks. A development build reads the files of their programs as text ('...?raw')
+// and runs them behind the wall (see src/dev-program.ts). The page imports none of them as a module.
 const DEV_BLOCKS = fileURLToPath(new URL('../../dev/blocks', import.meta.url));
 
 // The dev server listens on loopback only. devhub puts it on the tailnet over HTTPS, so any host
 // name must be accepted here.
 export default defineConfig({
-  resolve: {
-    // A program lies outside this directory and imports three by name ('three/webgpu', 'three/tsl',
-    // 'three/addons/...'). Looked for from where the program lies, three would not be found; found
-    // some other way, it would be a second copy, whose objects the page's renderer does not take for
-    // its own. So three is always the one copy in this directory's node_modules, whoever asks.
-    dedupe: ['three'],
-  },
   server: {
     host: '127.0.0.1',
     port: Number(process.env.MV_DEV_WEB_PORT ?? 7701),

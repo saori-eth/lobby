@@ -1,4 +1,8 @@
-// The dev page owns its renderer. Convert to sRGB here without changing page settings.
+// The stand-alone preview's renderer (../preview.html): it draws a scene's model as the preview
+// page's own code, through the scene's program.js. The world's page never loads this file: in the
+// world a program runs behind the wall, from main.js. The preview page owns its renderer, so tone
+// mapping and the conversion to sRGB are the last node of the pipeline here and change no setting
+// of the renderer.
 import * as T from 'three/webgpu';
 import { pass, float, vec4, length, screenUV, smoothstep, toneMapping, workingToColorSpace } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
