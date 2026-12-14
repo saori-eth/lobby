@@ -9,7 +9,7 @@ import { animations, type Animation, type Motion } from './animations';
 import { buildBase } from './base';
 import { FloatMotion } from './float';
 import { reach, setWorldQuaternion } from './ik';
-import { auraMaterial, avatarMaterial, contactMaterial } from './material';
+import { AURA_HEAD, auraMaterial, avatarMaterial, contactMaterial } from './material';
 import { Pose } from './pose';
 import { JOINT, SIDES, createRig, foot, hand, lowerArm, lowerLeg, upperArm, upperLeg, type Rig, type Side } from './skeleton';
 
@@ -84,7 +84,9 @@ export class Avatar {
     this.contact.userData.tint = new THREE.Color(tint);
     this.aura = new THREE.Mesh(new THREE.PlaneGeometry(1.28, 2.2), auraMaterial);
     this.aura.userData.tint = this.contact.userData.tint;
-    this.object.add(mesh, this.contact, this.aura);
+    this.aura.name = 'spirit aura';
+    this.rig.bones.spine.add(this.aura);
+    this.object.add(mesh, this.contact);
     mesh.bind(this.rig.skeleton);
     // The mesh moves with its bones, so its bounds are those of anything the body can reach.
     mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.7);
@@ -194,9 +196,12 @@ export class Avatar {
       bones.hips.position.y += step.y;
       bones.hips.position.z -= step.dot(forwards);
     }
-    // The glow stays upright under the head even when the spine banks.
-    step.subVectors(input.head.position, input.position);
-    this.aura.position.set(step.dot(rightwards), height - 0.55, -step.dot(forwards));
+    // The neck counter-rotates during a bank. Aim the bright end of the
+    // veil at the posed head instead of extrapolating the spine's tilt.
+    step.set(0, measure.eye - measure.joints[JOINT.head].y, 0);
+    bones.spine.worldToLocal(bones.head.localToWorld(step));
+    this.aura.scale.y = step.length() / AURA_HEAD;
+    this.aura.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, step.normalize());
     this.contact.position.x = bones.hips.position.x;
     this.contact.position.z = bones.hips.position.z;
 

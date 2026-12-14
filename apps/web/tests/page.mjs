@@ -365,6 +365,11 @@ async function player(browser, node) {
     const at = (name) => root.getObjectByName(name).getWorldPosition(root.position.clone()).sub(root.position);
     const head = at('head'), hips = at('hips'), foot = at('rightFoot');
     if (Math.abs(head.x) > 0.01 || foot.y < 0.18) return false;
+    // Both ends of the glow follow the pose when the head leads the hips.
+    const aura = root.getObjectByName('spirit aura');
+    const halo = aura.localToWorld(root.position.clone().set(0, 0.56, 0));
+    const skull = root.getObjectByName('head').localToWorld(root.position.clone().set(0, 0.09, 0));
+    if (at('spirit aura').distanceTo(at('spine')) > 0.001 || halo.distanceTo(skull) > 0.001) return false;
     return moving ? hips.x > 0.15 && foot.x > hips.x + 0.25 : Math.abs(hips.x) < 0.04 && foot.x < 0.24;
   };
   await page.keyboard.down('a');

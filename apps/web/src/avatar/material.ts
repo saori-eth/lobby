@@ -1,7 +1,7 @@
 // The spirit has light inside it. Keep the currents in bind space so they
 // travel with the skin, including when the wearer turns or bends a joint.
 import {
-  Fn, abs, attribute, billboarding, cameraPosition, dot, exp, fract, fwidth, mix,
+  Fn, abs, attribute, cameraPosition, cameraProjectionMatrix, dot, exp, fract, fwidth, mix, modelViewMatrix,
   normalWorld, oneMinus, positionGeometry, positionLocal, positionWorld, pow,
   select, sin, smoothstep, step, time, userData, vec2, vec3, vec4,
 } from 'three/tsl';
@@ -66,18 +66,28 @@ avatarMaterial.fragmentNode = Fn(() => {
   return vec4(display(color), 1);
 })();
 
-// One depth-tested, camera-facing veil below the head. No full-screen bloom pass.
+// The veil follows the spine. Build its width perpendicular to the projected
+// spine so the glow banks with the torso without shearing or turning edge-on.
+export const AURA_HEAD = 0.56;
 export const auraMaterial = new THREE.NodeMaterial();
 auraMaterial.transparent = true;
 auraMaterial.depthWrite = false;
 auraMaterial.blending = THREE.AdditiveBlending;
 auraMaterial.fog = false;
-auraMaterial.vertexNode = billboarding({ horizontal: true });
+auraMaterial.vertexNode = Fn(() => {
+  const center = modelViewMatrix.mul(vec4(0, 0, 0, 1));
+  const axis = modelViewMatrix.mul(vec4(0, 1, 0, 0)).xyz;
+  const projected = axis.xy.mul(center.z.negate()).add(center.xy.mul(axis.z));
+  const up = select(projected.length().greaterThan(0.0001), projected.normalize(), vec2(0, 1));
+  const right = vec2(up.y, up.x.negate());
+  return cameraProjectionMatrix.mul(center.add(vec4(axis.mul(positionGeometry.y), 0))
+    .add(vec4(right.mul(positionGeometry.x), 0, 0)));
+})();
 auraMaterial.fragmentNode = Fn(() => {
   const tint = userData('tint', 'color') as unknown as Color;
   const p = positionGeometry.xy;
   const t = time.add(dot(tint, vec3(8, 11, 4)));
-  const head = p.sub(vec2(0, 0.56));
+  const head = p.sub(vec2(0, AURA_HEAD));
   const falloff = exp(p.x.pow2().mul(-20).sub(p.y.pow2().mul(2.7)));
   const haze = falloff.mul(0.26).add(exp(dot(head, head).mul(-53)).mul(0.43));
   const sparks = dust(vec3(p.mul(7), 0.5).sub(vec3(sin(t.add(p.y.mul(4))).mul(0.35), t.mul(0.68), 0)), t, 0.25);
