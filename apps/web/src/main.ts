@@ -21,8 +21,8 @@ const world = await createWorld().catch((error: unknown) => {
 });
 hud('gpu', world.backend);
 const controls = createControls(world.rig, world.camera, world.renderer.domElement);
-const avatars = createAvatars(world.scene);
 const blocks = createBlocks(world.scene);
+const avatars = createAvatars(world.scene, blocks);
 const view = createFollowView(world, blocks);
 // A block that has a program is another world inside: once the visitor has stepped through its wall,
 // the frame draws its interior in place of this world (see ./interior). Which block has one is the
@@ -167,7 +167,7 @@ let since = 0;
 void world.renderer.setAnimationLoop((time) => {
   timer.update(time);
   const delta = Math.min(timer.getDelta(), 0.1);
-  controls.update(delta);
+  controls.update(delta, !blocks.at(world.rig.position));
   world.update();
   world.scene.updateMatrixWorld();
   sendPose(time / 1000);
@@ -175,9 +175,10 @@ void world.renderer.setAnimationLoop((time) => {
   blocks.update(delta);
   // Inside a block's interior that is what is drawn, and the world is not. Everything else of the frame
   // goes on as it does outside.
+  const camera = view.update(local, delta);
   const inside = interiors.draw(time / 1000, delta);
   document.body.classList.toggle('inside', inside);
-  if (!inside) world.renderer.render(world.scene, view.outside(local, delta));
+  if (!inside) world.renderer.render(world.scene, camera);
 
   frames += 1;
   since += delta;

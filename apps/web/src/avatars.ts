@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { animations } from './avatar/animations';
 import { Avatar, type Drive, type Tracked } from './avatar/avatar';
+import type { Blocks } from './blocks';
 import { PoseInterpolation } from './pose-interpolation';
 import { identityTint } from './tint';
 
@@ -44,7 +45,7 @@ class Person {
     this.interpolation.push(pose, time / 1000, interval / 1000, now);
   }
 
-  update(now: number, delta: number): void {
+  update(now: number, delta: number, blocks: Blocks): void {
     const drawn = this.interpolation.sample(now);
     if (!drawn) return;
     const { from, to, alpha } = drawn;
@@ -59,7 +60,7 @@ class Person {
     };
     this.drive.left = hand(this.left, 13);
     this.drive.right = hand(this.right, 21);
-    this.avatar.drive(this.drive, delta);
+    this.avatar.drive(this.drive, delta, !blocks.at(this.position));
   }
 }
 
@@ -83,7 +84,7 @@ export interface Avatars {
   takePoseCount(): number;
 }
 
-export function createAvatars(scene: THREE.Scene): Avatars {
+export function createAvatars(scene: THREE.Scene, blocks: Blocks): Avatars {
   const people = new Map<string, Person>();
   let poses = 0;
 
@@ -112,7 +113,7 @@ export function createAvatars(scene: THREE.Scene): Avatars {
       if (found) people.get(peer)?.avatar.play(found, seconds);
     },
     update(now, delta) {
-      for (const person of people.values()) person.update(now, delta);
+      for (const person of people.values()) person.update(now, delta, blocks);
     },
     count: () => people.size,
     takePoseCount() {

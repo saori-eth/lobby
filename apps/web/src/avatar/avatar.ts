@@ -1,19 +1,13 @@
 // One avatar: a mesh on the shared skeleton, moved each frame. For now the mesh is always the base
 // humanoid (base.ts); a generated avatar will be another mesh on the same skeleton, moved the same way.
 //
-// What moves it, in order:
-//   1. where the person is and how fast they are going picks and blends the whole-body
-//      animations (idle, walk, run), and any layer playing over them (a wave);
-//   2. the head is turned to where the person is really looking;
-//   3. if the head is lower than standing height the hips drop and the legs fold to keep the
-//      feet where the animation put them;
-//   4. a hand that is tracked is reached for, in place of the animation's arm.
-// Steps 2 to 4 are what the network pose says (head and hands); step 1 fills in everything it
-// does not. A desktop sends a wrist while waving. A headset can override both hands.
+// The shared rig walks inside blocks. Outdoors its head leads, with the
+// other joints swinging below it. Both poses support tracked hands and layers.
 
 import * as THREE from 'three';
 import { animations, type Animation, type Motion } from './animations';
 import { buildBase } from './base';
+import { FloatMotion } from './float';
 import { reach, setWorldQuaternion } from './ik';
 import { auraMaterial, avatarMaterial, contactMaterial } from './material';
 import { Pose } from './pose';
@@ -67,6 +61,7 @@ export class Avatar {
   private readonly aura: THREE.Mesh;
   private readonly mesh: THREE.SkinnedMesh;
   private readonly seed: number;
+  private readonly floating: FloatMotion;
   private readonly last = new THREE.Vector3();
   private readonly velocity = new THREE.Vector3();
   private yaw = 0;
@@ -79,6 +74,7 @@ export class Avatar {
   constructor(tint: number, seed: number) {
     const { geometry, measure } = buildBase(tint);
     this.rig = createRig(measure);
+    this.floating = new FloatMotion(measure);
     this.object = this.rig.root;
     this.seed = seed;
 
@@ -88,8 +84,7 @@ export class Avatar {
     this.contact.userData.tint = new THREE.Color(tint);
     this.aura = new THREE.Mesh(new THREE.PlaneGeometry(1.28, 2.2), auraMaterial);
     this.aura.userData.tint = this.contact.userData.tint;
-    this.rig.bones.spine.add(this.aura);
-    this.object.add(mesh, this.contact);
+    this.object.add(mesh, this.contact, this.aura);
     mesh.bind(this.rig.skeleton);
     // The mesh moves with its bones, so its bounds are those of anything the body can reach.
     mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.7);
@@ -110,15 +105,16 @@ export class Avatar {
   }
 
   /** Moves the avatar for this frame. `delta` is the frame's length in seconds. */
-  drive(input: Drive, delta: number): void {
+  drive(input: Drive, delta: number, outside: boolean): void {
     const { rig } = this;
     const { bones, measure } = rig;
     const headYaw = euler.setFromQuaternion(input.head.rotation, 'YXZ').y;
+    const anchor = outside ? input.head.position : input.position;
     if (!this.started) {
       this.started = true;
       this.object.visible = true;
       this.yaw = headYaw;
-      this.last.copy(input.position);
+      this.last.copy(anchor);
     }
     this.time += delta;
 
@@ -130,29 +126,41 @@ export class Avatar {
     forwards.set(-sin, 0, -cos);
     rightwards.set(cos, 0, -sin);
 
-    // How fast it is going is measured from where it is drawn, so the legs match what is seen.
-    step.subVectors(input.position, this.last);
+    // Derive drag from the rendered head path, including for interpolated
+    // peers. Descending into a crouch never adds horizontal momentum.
+    step.subVectors(anchor, this.last).setY(0);
     // Repositioning a visitor should not send the limbs through a sprint.
-    if (step.lengthSq() > 4) this.velocity.set(0, 0, 0);
-    else if (delta > 0) this.velocity.lerp(step.divideScalar(delta), 1 - Math.exp(-16 * delta));
-    this.last.copy(input.position);
+    if (step.lengthSq() > Math.max(2, 30 * delta) ** 2) {
+      this.velocity.setScalar(0);
+      this.floating.reset();
+    } else if (delta > 0) this.velocity.lerp(step.divideScalar(delta), 1 - Math.exp(-16 * delta));
+    this.last.copy(anchor);
     const speed = Math.hypot(this.velocity.x, this.velocity.z);
     const forward = this.velocity.dot(forwards);
     const strafe = this.velocity.dot(rightwards);
-    const walking = smoothstep(speed, 0.15, 0.9);
+    const height = input.head.position.y - input.position.y;
     const running = smoothstep(speed, 2.6, 4.6);
-    // A stride covers more ground the faster the gait; walking backwards runs it in reverse.
-    this.phase += ((forward < -0.35 * speed ? -1 : 1) * speed * delta) / THREE.MathUtils.lerp(1.5, 3.3, running);
     const motion: Motion = { time: this.time, phase: this.phase, speed, forward, strafe, seed: this.seed };
-
-    animations.idle(whole.reset(), motion);
-    if (walking > 0) {
-      animations.walk(moving.reset(), motion);
-      if (running > 0) {
-        animations.run(faster.reset(), motion);
-        moving.blend(faster, running);
+    if (outside) {
+      this.floating.pose(whole.reset(), motion, this.velocity, forwards, rightwards, height, delta);
+    } else {
+      this.floating.reset();
+      const walking = smoothstep(speed, 0.15, 0.9);
+      this.phase += ((forward < -0.35 * speed ? -1 : 1) * speed * delta) / THREE.MathUtils.lerp(1.5, 3.3, running);
+      motion.phase = this.phase;
+      animations.idle(whole.reset(), motion);
+      if (walking > 0) {
+        animations.walk(moving.reset(), motion);
+        if (running > 0) {
+          animations.run(faster.reset(), motion);
+          moving.blend(faster, running);
+        }
+        whole.blend(moving, walking);
       }
-      whole.blend(moving, walking);
+      // Lean over the planted feet if the tracked eye moves off-axis.
+      step.subVectors(input.head.position, input.position);
+      const lean = (offset: number) => THREE.MathUtils.clamp(offset / 0.6, -0.5, 0.5);
+      whole.add('spine', -lean(step.dot(forwards)), 0, -lean(step.dot(rightwards)));
     }
     if (this.layer) {
       const layer = this.layer;
@@ -165,14 +173,45 @@ export class Avatar {
       }
     }
 
-    // A head that is not over the feet leans the spine towards it.
     this.object.position.copy(input.position);
     this.object.rotation.y = this.yaw;
-    step.subVectors(input.head.position, input.position);
-    const lean = (offset: number) => THREE.MathUtils.clamp(offset / 0.6, -0.5, 0.5);
-    whole.add('spine', -lean(step.dot(forwards)), 0, -lean(step.dot(rightwards)));
     whole.apply(rig);
+    if (!outside) this.plantFeet(height, running);
 
+    // The head looks where the person looks; the neck takes some of the turn.
+    bones.chest.getWorldQuaternion(quaternion);
+    relative.copy(quaternion).invert().multiply(input.head.rotation);
+    bones.neck.quaternion.slerpQuaternions(IDENTITY, relative, 0.4);
+    bones.head.quaternion.copy(bones.neck.quaternion).invert().multiply(relative);
+
+    // Solve from the head down. Moving the hips by the remaining error
+    // anchors the neck even when the spine pitches far behind the eye.
+    if (outside) {
+      bones.head.getWorldPosition(step);
+      step.subVectors(input.head.position, step);
+      step.y -= measure.eye - measure.joints[JOINT.head].y;
+      bones.hips.position.x += step.dot(rightwards);
+      bones.hips.position.y += step.y;
+      bones.hips.position.z -= step.dot(forwards);
+    }
+    // The glow stays upright under the head even when the spine banks.
+    step.subVectors(input.head.position, input.position);
+    this.aura.position.set(step.dot(rightwards), height - 0.55, -step.dot(forwards));
+    this.contact.position.x = bones.hips.position.x;
+    this.contact.position.z = bones.hips.position.z;
+
+    // A tracked hand is reached for, with the elbow kept low, behind and out to the side.
+    for (const side of SIDES) {
+      const tracked = side > 0 ? input.right : input.left;
+      if (!tracked) continue;
+      pole.set(0, -0.8, 0).addScaledVector(rightwards, 0.4 * side).addScaledVector(forwards, -0.5);
+      reach(bones[upperArm(side)], bones[lowerArm(side)], ARM[side], tracked.position, pole, measure.arm.upper, measure.arm.lower);
+      setWorldQuaternion(bones[hand(side)], quaternion.copy(tracked.rotation).multiply(GRIP[side]));
+    }
+  }
+
+  private plantFeet(height: number, running: number) {
+    const { bones, measure } = this.rig;
     // Keep the lower foot on the floor through the stride. The y row of each
     // foot matrix gives the height of either end of the sole without allocating
     // vectors. A run still has a short airborne phase between contacts.
@@ -185,13 +224,13 @@ export class Avatar {
       const toe = e[9] * -0.142;
       clearance = Math.min(clearance, e[13] - e[5] * measure.joints[JOINT[foot(side)]].y + Math.min(heel, toe));
     }
-    const gap = clearance - input.position.y;
+    const gap = clearance - this.object.position.y;
     const flight = running * THREE.MathUtils.clamp(gap, 0, 0.115);
     bones.hips.position.y -= THREE.MathUtils.clamp(gap - flight, -0.07, 0.115);
 
     // A head lower than standing height is a crouch: drop the hips, and fold the legs to keep
     // each foot where the animation had it.
-    const drop = THREE.MathUtils.clamp(step.y - measure.eye, -0.85, 0.03);
+    const drop = THREE.MathUtils.clamp(height - measure.eye, -0.85, 0.03);
     if (Math.abs(drop) > 0.01) {
       SIDES.forEach((side, i) => {
         bones[foot(side)].getWorldPosition(ankles[i]);
@@ -203,21 +242,6 @@ export class Avatar {
         reach(bones[upperLeg(side)], bones[lowerLeg(side)], DOWN, ankles[i], pole, measure.leg.upper, measure.leg.lower);
         setWorldQuaternion(bones[foot(side)], soles[i]);
       });
-    }
-
-    // The head looks where the person looks; the neck takes some of the turn.
-    bones.chest.getWorldQuaternion(quaternion);
-    relative.copy(quaternion).invert().multiply(input.head.rotation);
-    bones.neck.quaternion.slerpQuaternions(IDENTITY, relative, 0.4);
-    bones.head.quaternion.copy(bones.neck.quaternion).invert().multiply(relative);
-
-    // A tracked hand is reached for, with the elbow kept low, behind and out to the side.
-    for (const side of SIDES) {
-      const tracked = side > 0 ? input.right : input.left;
-      if (!tracked) continue;
-      pole.set(0, -0.8, 0).addScaledVector(rightwards, 0.4 * side).addScaledVector(forwards, -0.5);
-      reach(bones[upperArm(side)], bones[lowerArm(side)], ARM[side], tracked.position, pole, measure.arm.upper, measure.arm.lower);
-      setWorldQuaternion(bones[hand(side)], quaternion.copy(tracked.rotation).multiply(GRIP[side]));
     }
   }
 

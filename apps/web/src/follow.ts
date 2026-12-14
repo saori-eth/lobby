@@ -51,13 +51,14 @@ export function createFollowView(world: World, blocks: Blocks) {
       player.object.name = 'local player';
       scene.add(player.object);
     },
-    outside(drive: Drive, delta: number): THREE.PerspectiveCamera {
+    update(drive: Drive, delta: number): THREE.PerspectiveCamera {
       if (!player) return eye;
-      player.drive(drive, delta);
+      const outside = !blocks.at(rig.position);
+      player.drive(drive, delta, outside);
       player.object.visible = false;
-      if ((!follow && !reverse) || eye.rotation.x > 0.51 || blocks.at(rig.position)) return eye;
+      if ((!follow && !reverse) || eye.rotation.x > 0.51 || !outside) return eye;
 
-      const pitch = THREE.MathUtils.clamp(eye.rotation.x - 0.09, -1.36, 0.38);
+      const pitch = THREE.MathUtils.clamp(eye.rotation.x - 0.15, -1.36, 0.38);
       camera.rotation.set(pitch, rig.rotation.y + (reverse ? Math.PI : 0), 0, 'YXZ');
       ray.origin.copy(drive.head.position);
       ray.origin.y -= 0.23;
@@ -65,7 +66,7 @@ export function createFollowView(world: World, blocks: Blocks) {
       const limit = clearance();
       // Pull in immediately, ease back out when the obstruction clears.
       distance = Math.min(limit, THREE.MathUtils.damp(distance, limit, 9, delta));
-      if (distance < 1.18) return eye;
+      if (distance < 1.95) return eye;
       ray.at(distance, camera.position);
       camera.position.y = Math.max(0.22, camera.position.y);
       if (camera.aspect !== eye.aspect || camera.fov !== eye.fov || camera.far !== eye.far || camera.near !== eye.near) {

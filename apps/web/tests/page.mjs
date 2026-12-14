@@ -339,16 +339,16 @@ async function player(browser, node) {
     observer.page.waitForFunction(atHeight, [joint, threshold, above], { timeout: 10000 });
   const visible = (shown) => window.mv.world.scene.getObjectByName('local player')?.visible === shown;
   await page.waitForFunction(visible, true);
-  await waitFor('head', 1.4, true);
+  await waitFor('head', 1.73, true);
   await page.keyboard.down('c');
   await waitFor('head', 1.2, false);
   await page.keyboard.up('c');
-  await waitFor('head', 1.4, true);
+  await waitFor('head', 1.73, true);
   await page.keyboard.press('v');
   await page.waitForFunction(visible, false);
   await page.click('#wave');
   await waitFor('rightHand', 1.53, true);
-  await waitFor('rightHand', 1.1, false);
+  await waitFor('rightHand', 1.3, false);
   await page.click('#view');
   await page.waitForFunction(visible, true);
   await page.keyboard.down('q');
@@ -356,14 +356,41 @@ async function player(browser, node) {
     const { camera, rig } = window.mv.world;
     return camera.getWorldPosition(camera.position.clone()).distanceTo(rig.position);
   });
-  check(Math.abs(offset - 1.6) < 0.01, 'the eye moved with the outside camera');
+  check(Math.abs(offset - 1.86) < 0.01, 'the eye moved with the outside camera');
   await page.keyboard.up('q');
+  // From a second client the head stays over the rig and the hips and feet
+  // trail it to the right as the player glides left, then swing back under it.
+  const trailing = (moving) => {
+    const root = window.mv.world.scene.children.find((part) => part.name.startsWith('avatar '));
+    const at = (name) => root.getObjectByName(name).getWorldPosition(root.position.clone()).sub(root.position);
+    const head = at('head'), hips = at('hips'), foot = at('rightFoot');
+    if (Math.abs(head.x) > 0.01 || foot.y < 0.18) return false;
+    return moving ? hips.x > 0.15 && foot.x > hips.x + 0.25 : Math.abs(hips.x) < 0.04 && foot.x < 0.24;
+  };
   await page.keyboard.down('a');
-  await page.waitForFunction(() => window.mv.world.rig.position.x < -0.45);
+  await page.waitForFunction(() => window.mv.controls.velocity.x < -8.6);
+  await observer.page.waitForFunction(trailing, true, { timeout: 10000 });
+  await page.keyboard.down('Shift');
+  await page.waitForFunction(() => window.mv.controls.velocity.x < -21.5);
   await page.keyboard.up('a');
+  await page.keyboard.up('Shift');
   await page.waitForFunction(() => window.mv.controls.velocity.lengthSq() === 0);
+  await observer.page.waitForFunction(trailing, false, { timeout: 10000 });
+
+  // A block under the rig restores the original walking height and speed.
+  await page.evaluate(() => {
+    const { blocks, world } = window.mv;
+    const x = Math.floor(world.rig.position.x) - 5;
+    blocks.seen('bf'.padEnd(64, '0'), 'ee'.padEnd(64, '0'), Int32Array.from([x, -20, 10, 22, 4, 8]));
+  });
+  await page.waitForFunction(() => Math.abs(window.mv.world.camera.position.y - 1.6) < 0.01);
+  await page.keyboard.down('w');
+  await page.waitForFunction(() => window.mv.world.rig.position.z < -1);
+  const speed = await page.evaluate(() => window.mv.controls.velocity.length());
+  check(Math.abs(speed - 2.2) < 0.02, 'inside walking speed changed');
+  await page.keyboard.up('w');
   check(actor.errors.length + observer.errors.length === 0, [...actor.errors, ...observer.errors].join('; '));
-  return 'third and first person, remote crouch and wave, strafe and stop';
+  return 'third and first person, remote crouch and wave, head-led glide, boost, settle and land';
 }
 
 async function arrivals(browser, node) {

@@ -1,5 +1,5 @@
-// Desktop and touch controls: the keyboard and mouse, or two thumbs, stand in for a headset. Walking
-// moves the rig on the ground; looking turns the head.
+// Desktop and touch controls: the keyboard and mouse, or two thumbs, stand in for a headset. The rig
+// stays on the grid as the eye lifts outdoors and settles inside a block.
 //
 // Touch: a stick stays in the lower left corner, where index.html puts it. A finger that lands on
 // it steers, and any other finger turns the view. Pushing the stick to its edge runs, as in
@@ -11,6 +11,9 @@ import { EYE_HEIGHT } from './avatar/skeleton';
 /** The camera is at the avatar's eyes, so the avatar others see stands as tall as this view. */
 export const HEAD_HEIGHT = EYE_HEIGHT;
 const WALK_SPEED = 2.2;
+const GLIDE_SPEED = 8.7;
+const BOOST_SPEED = 21.6;
+const HOVER_HEIGHT = 0.26;
 const CROUCH_SPEED = 1.15;
 const RUN_SPEED = 6;
 const LOOK_SPEED = 0.0022;
@@ -29,14 +32,14 @@ const STICK_DEAD_ZONE = 6;
 /** The part of the stick's travel from which walking becomes running. */
 const STICK_RUN = 0.9;
 
-const HINT_TOUCH = 'stick to walk · push it far to run · drag anywhere else to look';
+const HINT_TOUCH = 'stick to move · push it far to speed up · drag anywhere else to look';
 
 export interface Controls {
   /** Metres per second the person is moving, in the world. */
   velocity: THREE.Vector3;
   /** Turns the view to face this way: `yaw` in radians to the left of -Z, `pitch` in radians up. For a test or the console. */
   face(yaw: number, pitch: number): void;
-  update(delta: number): void;
+  update(delta: number, outside: boolean): void;
 }
 
 /** The finger that steers, and where the knob is from the stick's centre, in CSS pixels. */
@@ -173,28 +176,33 @@ export function createControls(rig: THREE.Group, camera: THREE.Camera, element: 
       yaw = toYaw;
       pitch = THREE.MathUtils.clamp(toPitch, -MAX_PITCH, MAX_PITCH);
     },
-    update(delta) {
+    update(delta, outside) {
+      const cruise = outside ? GLIDE_SPEED : WALK_SPEED;
+      const fast = outside ? BOOST_SPEED : RUN_SPEED;
       let speed = 0;
       if (stick && Math.hypot(stick.x, stick.y) > STICK_DEAD_ZONE) {
         // Screen down is backwards, which is +Z for a rig that faces -Z.
         desired.set(stick.x, 0, stick.y);
         const travel = (desired.length() - STICK_DEAD_ZONE) / (STICK_TRAVEL - STICK_DEAD_ZONE);
-        speed = WALK_SPEED * travel + (RUN_SPEED - WALK_SPEED) * THREE.MathUtils.smoothstep(travel, 0.7, STICK_RUN);
+        speed = cruise * travel + (fast - cruise) * THREE.MathUtils.smoothstep(travel, 0.7, STICK_RUN);
       } else {
         const forward =
           Number(keys.has('KeyW') || keys.has('ArrowUp')) - Number(keys.has('KeyS') || keys.has('ArrowDown'));
         const right =
           Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft'));
         desired.set(right, 0, -forward);
-        speed = keys.has('ShiftLeft') || keys.has('ShiftRight') ? RUN_SPEED : WALK_SPEED;
+        speed = keys.has('ShiftLeft') || keys.has('ShiftRight') ? fast : cruise;
       }
       // The eye is part of the transmitted pose. Lowering it also bends the
       // knees of the avatar drawn by other clients, with no extra message.
       const crouching = keys.has('KeyC');
-      camera.position.y = THREE.MathUtils.damp(camera.position.y, HEAD_HEIGHT - (crouching ? 0.48 : 0), 15, delta);
+      const height = HEAD_HEIGHT + (crouching ? -0.48 : outside ? HOVER_HEIGHT : 0);
+      camera.position.y = THREE.MathUtils.damp(camera.position.y, height, 12, delta);
       if (crouching) speed = Math.min(speed, CROUCH_SPEED);
       desired.normalize().multiplyScalar(speed).applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
-      velocity.lerp(desired, 1 - Math.exp(-(desired.lengthSq() ? 14 : 24) * delta));
+      if (!outside) velocity.clampLength(0, fast);
+      const response = desired.lengthSq() ? (outside ? 10 : 14) : (outside ? 14 : 24);
+      velocity.lerp(desired, 1 - Math.exp(-response * delta));
       if (velocity.lengthSq() < 1e-5) velocity.set(0, 0, 0);
       rig.position.addScaledVector(velocity, delta);
       rig.rotation.y = yaw;

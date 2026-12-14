@@ -66,7 +66,7 @@ avatarMaterial.fragmentNode = Fn(() => {
   return vec4(display(color), 1);
 })();
 
-// One depth-tested, camera-facing veil on the spine. No full-screen bloom pass.
+// One depth-tested, camera-facing veil below the head. No full-screen bloom pass.
 export const auraMaterial = new THREE.NodeMaterial();
 auraMaterial.transparent = true;
 auraMaterial.depthWrite = false;
