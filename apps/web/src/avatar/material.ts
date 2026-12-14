@@ -3,7 +3,7 @@
 import {
   Fn, abs, attribute, billboarding, cameraPosition, dot, exp, fract, fwidth, mix,
   normalWorld, oneMinus, positionGeometry, positionLocal, positionWorld, pow,
-  select, sin, smoothstep, time, userData, vec2, vec3, vec4,
+  select, sin, smoothstep, step, time, userData, vec2, vec3, vec4,
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { surface } from '../surface';
@@ -15,15 +15,17 @@ type Color = THREE.Node<'vec3'>;
 
 // Sparse points of light with a soft falloff. Each cell has its own centre
 // and phase. Fade below a pixel so stars don't flicker on distant players.
-function dust(p: THREE.Node<'vec3'>, t: Scalar) {
+function dust(p: THREE.Node<'vec3'>, t: Scalar, density = 1) {
   const cell = p.floor();
   const seed = fract(cell.mul(vec3(0.1031, 0.103, 0.0973)));
   const h = seed.add(dot(seed, seed.yzx.add(33.33)));
   const r = fract(h.xxy.add(h.yzz).mul(h.zyx));
+  // Keep whole cells so thinning the aura doesn't dim or resize the remaining sparks.
+  const keep = density === 1 ? 1 : step(1 - density, fract(r.x.mul(17).add(r.y.mul(31))));
   const d = fract(p).sub(0.2).sub(r.mul(0.6));
   const pulse = sin(t.mul(1.7).add(r.z.mul(30))).mul(0.4).add(0.6);
   const size = fwidth(p).length();
-  return exp(dot(d, d).mul(-99)).mul(smoothstep(0.13, 0.46, r.z)).mul(pulse)
+  return exp(dot(d, d).mul(-99)).mul(smoothstep(0.13, 0.46, r.z)).mul(pulse).mul(keep)
     .mul(oneMinus(smoothstep(0.245, 0.76, size)));
 }
 
@@ -78,7 +80,7 @@ auraMaterial.fragmentNode = Fn(() => {
   const head = p.sub(vec2(0, 0.56));
   const falloff = exp(p.x.pow2().mul(-20).sub(p.y.pow2().mul(2.7)));
   const haze = falloff.mul(0.26).add(exp(dot(head, head).mul(-53)).mul(0.43));
-  const sparks = dust(vec3(p.mul(7), 0.5).sub(vec3(sin(t.add(p.y.mul(4))).mul(0.35), t.mul(0.68), 0)), t);
+  const sparks = dust(vec3(p.mul(7), 0.5).sub(vec3(sin(t.add(p.y.mul(4))).mul(0.35), t.mul(0.68), 0)), t, 0.25);
   const fade = oneMinus(smoothstep(0.68, 1.1, abs(p.y))).mul(oneMinus(smoothstep(0.38, 0.64, abs(p.x))));
   const distance = cameraPosition.sub(positionWorld).length();
   const alpha = haze.add(sparks.mul(0.83)).mul(fade).mul(oneMinus(smoothstep(12, 36, distance)));
