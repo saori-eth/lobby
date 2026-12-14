@@ -206,8 +206,8 @@ const opened = [];
  * it throws, and apart from that what it writes to the console as an error. `query` is added to its
  * address, and `scale` is how many device pixels its pictures have to a CSS pixel.
  */
-async function openPage(browser, node, { query = '', scale = 1 } = {}) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: scale });
+async function openPage(browser, node, { query = '', scale = 1, reducedMotion = 'no-preference' } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: scale, reducedMotion });
   opened.push(context);
   const page = await context.newPage();
   const errors = [];
@@ -570,7 +570,8 @@ async function shootSign(page, shoot) {
 async function geometry(browser, node) {
   const dir = startHost(node);
   const expected = validated(dir);
-  const { page, errors, complaints, context } = await openPage(browser, node, { scale: shots ? 2 : 1 });
+  // Keep the stars still for the exact pixel comparison across frames.
+  const { page, errors, complaints, context } = await openPage(browser, node, { scale: shots ? 2 : 1, reducedMotion: 'reduce' });
   const shoot = async (name) => {
     if (!shots) return;
     mkdirSync(shots, { recursive: true });

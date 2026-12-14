@@ -12,9 +12,12 @@
 // a headset that pass each frame. A material that works in linear light (the avatars' does) ends with
 // the sRGB transfer itself.
 
-import { Fn, abs, cameraPosition, fract, fwidth, max, min, mix, oneMinus, positionWorld, positionWorldDirection, equirectUV, exp, float, sRGBTransferOETF, smoothstep, texture, vec2, vec3, vec4 } from 'three/tsl';
+import {
+  Fn, abs, cameraPosition, dot, equirectUV, exp, float, fract, fwidth, max, min, mix, oneMinus,
+  positionWorld, positionWorldDirection, sRGBTransferOETF, sin, smoothstep, texture, time, vec2, vec3, vec4,
+} from 'three/tsl';
 import * as THREE from 'three/webgpu';
-import { makeSky } from './sky';
+import { HORIZON, makeSky } from './sky';
 
 /** How far the ground is drawn, in metres. */
 const GROUND_SIZE = 4000;
@@ -107,9 +110,20 @@ export async function createWorld(): Promise<World> {
   const scene = new THREE.Scene();
   // Only a material that asks for the scene's fog gets it (the avatars' does). The ground, the sky
   // and the blocks fade by themselves.
-  scene.fog = new THREE.Fog(new THREE.Color(0.21, 0.26, 0.46), 42, VIEW_DISTANCE);
+  scene.fog = new THREE.Fog(new THREE.Color(...HORIZON), 42, VIEW_DISTANCE);
   const sky = makeSky();
-  scene.backgroundNode = texture(sky, skyUV(positionWorldDirection));
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  scene.backgroundNode = Fn(() => {
+    const ray = positionWorldDirection;
+    const light = texture(sky, skyUV(ray));
+    if (still) return vec4(light.rgb, 1);
+    // Only the star contribution flickers. Two slow waves keep nearby stars
+    // out of sync while their positions stay fixed when the camera turns.
+    const phase = dot(ray, vec3(91, 147, 61));
+    const pulse = sin(phase.add(time.mul(3.6))).mul(0.17)
+      .add(sin(dot(ray, vec3(-167, 83, 42)).sub(time.mul(5.2))).mul(0.11));
+    return vec4(light.rgb.add(light.a.mul(pulse)), 1);
+  })();
 
   const camera = new THREE.PerspectiveCamera(fieldOfView(), window.innerWidth / window.innerHeight, 0.05, 2000);
   const rig = new THREE.Group();
@@ -211,7 +225,7 @@ function createGround(sky: THREE.Texture): THREE.Mesh {
     const color = enamel.add(vec3(0.2, 0.65, 1).mul(grid))
       .add(vec3(0.28, 0.92, 1).mul(edge)).add(vec3(0.89, 0.82, 1).mul(dash))
       .add(vec3(0.42, 0.53, 1).mul(center));
-    return vec4(mix(color, vec3(0.21, 0.26, 0.46), smoothstep(18, 190, distance)), 1);
+    return vec4(mix(color, vec3(...HORIZON), smoothstep(18, 190, distance)), 1);
   })();
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE), material);
   mesh.rotation.x = -Math.PI / 2;

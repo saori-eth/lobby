@@ -18,6 +18,7 @@ import { Fn, abs, cameraPosition, exp, fract, fwidth, max, min, mix, oneMinus, p
 import * as THREE from 'three/webgpu';
 import type { Visits, VisitStatus } from './net';
 import { identityTint } from './tint';
+import { HORIZON } from './sky';
 import { display } from './world';
 
 export interface BlockInfo {
@@ -226,7 +227,7 @@ EDGES_MATERIAL.fragmentNode = Fn(() => {
   // Every edge runs along one axis, so the sum of the coordinates counts metres along it.
   const along = positionWorld.x.add(positionWorld.y).add(positionWorld.z);
   const color = whole.mul(oneMinus(closed.mul(breaks(along))));
-  return vec4(mix(display(color), vec3(0.21, 0.26, 0.46), fog), 1);
+  return vec4(mix(display(color), vec3(...HORIZON), fog), 1);
 })();
 
 class Box {
