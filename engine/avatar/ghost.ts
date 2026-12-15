@@ -7,6 +7,10 @@ import {
 } from 'three/tsl';
 import { SIDES, type Rig } from './skeleton';
 
+// About 37 cm from crown to hem. Shrink the visuals around the head,
+// leaving the shared humanoid rig and the player's view at their real size.
+export const GHOST_SCALE = 0.36;
+
 const BODY = 0, LEFT = 1, RIGHT = 2, EYE = 3;
 
 // Seed the same field once for every visitor. Each instance is a soft point,
@@ -25,7 +29,7 @@ function particles() {
     const r = random();
     const radius = r < 0.18 ? 0.045 + random() * 0.044 : 0.006 + random() * 0.01;
     const power = r < 0.18 ? 0.086 : r < 0.986 ? 0.228 : 0.89;
-    style.push(size * radius, light * power, r > 0.986 ? 0.78 : random() * 0.175, angle());
+    style.push(size * radius * GHOST_SCALE, light * power, r > 0.986 ? 0.78 : random() * 0.175, angle());
   }
 
   // Cut arches all the way through the cloud in both directions. The
@@ -95,7 +99,7 @@ material.vertexNode = Fn(() => {
   If(source.w.equal(EYE), () => {
     // Fade the far eye as it turns away so it can't shine through the back.
     const face = modelViewMatrix.mul(head);
-    const front = face.mul(vec4(source.x.sign().mul(0.28), 0, -0.96, 0)).xyz;
+    const front = face.mul(vec4(source.x.sign().mul(0.28), 0, -0.96, 0)).xyz.normalize();
     const toward = face.mul(vec4(source.xyz, 1)).xyz.negate().normalize();
     p.assign(head.mul(vec4(source.xyz, 1)).xyz);
     alpha.assign(smoothstep(0.12, 0.7, dot(toward, front)).mul(3.2));
@@ -143,6 +147,7 @@ export class Ghost {
 
   constructor(tint: number) {
     this.points.name = 'spirit particles';
+    this.points.scale.setScalar(GHOST_SCALE);
     this.data.tint.setHex(tint);
     this.points.userData = this.data;
   }
@@ -170,6 +175,7 @@ export class Ghost {
     look.setFromRotationMatrix(data.head, 'YXZ');
     lean.set(look.x * 0.55 - data.lag.z * 1.8, look.y, data.lag.x * 1.8, 'YXZ');
     origin.setFromMatrixPosition(data.head);
+    this.points.position.copy(origin).multiplyScalar(1 - GHOST_SCALE);
     origin.y += 0.023 * Math.sin(time * 2.1);
     data.head.makeRotationFromEuler(lean).setPosition(origin);
 

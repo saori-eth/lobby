@@ -80,8 +80,11 @@ auraMaterial.vertexNode = Fn(() => {
   const projected = axis.xy.mul(center.z.negate()).add(center.xy.mul(axis.z));
   const up = select(projected.length().greaterThan(0.0001), projected.normalize(), vec2(0, 1));
   const right = vec2(up.y, up.x.negate());
-  return cameraProjectionMatrix.mul(center.add(vec4(axis.mul(positionGeometry.y), 0))
-    .add(vec4(right.mul(positionGeometry.x), 0, 0)));
+  // Keep the halo at the tracked head as the visible body shrinks.
+  const scale = userData('scale', 'float') as unknown as Scalar;
+  const y = positionGeometry.y.sub(AURA_HEAD).mul(scale).add(AURA_HEAD);
+  return cameraProjectionMatrix.mul(center.add(vec4(axis.mul(y), 0))
+    .add(vec4(right.mul(positionGeometry.x.mul(scale)), 0, 0)));
 })();
 auraMaterial.fragmentNode = Fn(() => {
   const tint = userData('tint', 'color') as unknown as Color;
