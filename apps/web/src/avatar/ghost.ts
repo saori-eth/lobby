@@ -7,7 +7,7 @@ import {
 } from 'three/tsl';
 import { SIDES, type Rig } from './skeleton';
 
-const HEAD = 0, EYES = 1, LEFT = 2, RIGHT = 3, PLUME = 4, HEART = 5;
+const EYES = 0, LEFT = 1, RIGHT = 2, PLUME = 3, HEART = 4;
 
 // Seed the same field once for every visitor. Each instance is a soft point,
 // expanded in the eye plane because WebGPU hardware points are one pixel.
@@ -28,39 +28,28 @@ function particles() {
     style.push(size * radius, light * power, r > 0.986 ? 0.78 : random() * 0.175, angle());
   }
 
-  // An open hood. The crown leans back and the sides continue down into
-  // the shoulders, with no closed underside to pick out a separate ball.
-  for (let i = 0; i < 1650; i++) {
-    const y = 0.21 - random() * 0.44;
-    const cap = Math.max(0, y / 0.21);
-    const skirt = Math.max(0, -y / 0.23);
-    const r = (0.66 + 0.34 * (1 - random() ** 2)) * Math.sqrt(1 - cap ** 1.7);
-    const a = angle();
-    const width = 0.166 - 0.018 * Math.sin(skirt * Math.PI) + 0.014 * skirt ** 2;
-    const back = 0.058 * cap ** 2 + 0.035 * skirt;
-    emit(HEAD, width * r * Math.sin(a), y, back + 0.16 * r * Math.cos(a), 0.91, 1.02 * (1 - skirt ** 2));
-  }
   for (const side of SIDES) {
-    for (let i = 0; i < 56; i++) {
-      const a = angle(), r = Math.sqrt(random());
-      emit(EYES, side * 0.059 + r * Math.cos(a) * 0.013, r * Math.sin(a) * 0.035, -0.151, 0.51);
-    }
     for (let i = 0; i < 360; i++) {
       const y = random() * 2 - 1, a = angle();
       const r = Math.sqrt((1 - y * y) * random()) * 0.088;
       emit(side < 0 ? LEFT : RIGHT, Math.cos(a) * r, y * 0.129, Math.sin(a) * r, 0.93, 1.52);
     }
   }
-  // Store age, position across the cape and depth within its folds. Motes
-  // keep their place across the width as they drift from shoulder to hem.
-  for (let i = 0; i < 5250; i++) {
-    // Gather a little more light along the ridges of the fabric.
-    const x = random() * 2 - 1;
-    const across = x - 0.053 * Math.sin(x * Math.PI * 4);
-    const depth = (random() * 2 - 1) * Math.sqrt(1 - across * across);
-    emit(PLUME, random(), across, depth, 1.18, 0.98);
+  // One continuous volume from above the eyes to the trailing tip. Each
+  // seed carries an age and a position inside a diffuse cross section.
+  for (let i = 0; i < 6900; i++) {
+    const a = angle(), r = Math.sqrt(random()) * (0.62 + 0.66 * random());
+    emit(PLUME, random(), r * Math.sin(a), r * Math.cos(a), 1.16, 1.02);
   }
   for (let i = 0; i < 130; i++) emit(HEART, random(), angle(), random(), 1.2);
+
+  // Blend the eyes last so they stay legible through the moving haze.
+  for (const side of SIDES) {
+    for (let i = 0; i < 56; i++) {
+      const a = angle(), r = Math.sqrt(random());
+      emit(EYES, side * 0.059 + r * Math.cos(a) * 0.013, r * Math.sin(a) * 0.035, -0.151, 0.48);
+    }
+  }
 
   const field = new THREE.InstancedBufferGeometry();
   field.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
@@ -94,62 +83,56 @@ material.vertexNode = Fn(() => {
   const white = style.z.toVar();
   const flicker = sin(t.mul(3.4).add(phase)).mul(0.29).add(0.87);
 
-  If(kind.lessThan(LEFT), () => {
+  If(kind.equal(EYES), () => {
     // The eyes are two hot knots in the mist. Extinguish them as the
     // viewer turns behind the head so they don't shine through the back.
     const face = modelViewMatrix.mul(head);
     const front = face.mul(vec4(0, 0, -1, 0)).xyz;
     const toward = face.mul(vec4(0, 0, 0, 1)).xyz.negate().normalize();
-    const drift = sin(source.yzx.mul(18).add(t.mul(2)).add(phase.mul(0.17))).mul(0.012)
-      .add(sin(source.xyz.mul(6).add(phase).add(t)).mul(0.007));
-    const local = source.xyz.add(vec3(0, 0.04, 0)).add(select(kind.equal(EYES), drift.mul(0.11), drift));
-    // Let the lower edge follow the pull of the cape when banking.
-    const join = smoothstep(0, 0.23, source.y.negate());
-    const collar = head.mul(vec4(0, 0, 0, 1)).xyz.add(local)
-      .add(vector('nearWake').mul(vec3(0.37, 0, 0.37)));
-    p.assign(mix(head.mul(vec4(local, 1)).xyz, collar, join));
-    If(kind.equal(EYES), () => {
-      alpha.assign(smoothstep(0.15, 0.72, dot(toward, front)).mul(3.2));
-      white.assign(1);
-    });
+    const local = source.xyz.add(vec3(0, 0.04, 0));
+    p.assign(head.mul(vec4(local, 1)).xyz);
+    alpha.assign(smoothstep(0.15, 0.72, dot(toward, front)).mul(3.2));
+    white.assign(1);
   }).ElseIf(kind.lessThan(PLUME), () => {
     const hand = select(kind.equal(LEFT), vector('left'), vector('right'));
     p.assign(hand.add(source.xyz).add(sin(source.zxy.mul(23).add(phase).add(t.mul(3))).mul(0.019)));
   }).Else(() => {
     const heart = kind.equal(HEART);
-    const age = fract(source.x.add(t.mul(phase.mul(0.011).add(0.29))));
-    const u = select(heart, float(0.17), age);
+    // Start each particle in the haze above the face, then let it drift
+    // past the eyes and into the wake. Only the eyes turn with the head.
+    const age = fract(source.x.add(t.mul(phase.mul(0.017).add(0.19))));
+    const height = select(heart, float(0.17), age.mul(1.19).sub(0.19));
+    const u = height.max(0);
     const v = oneMinus(u);
     const direction = vector('nearWake').mul(v.pow2().mul(3)).add(vector('midWake').mul(u.mul(v).mul(3)))
       .add(vector('farWake').mul(u.pow2()));
-    const path = direction.mul(u);
+    const path = direction.mul(u).add(vec3(0, height.min(0).mul(-1.65), 0));
 
-    // A travelling wave lifts a whole row together. Give the two edges
-    // different delays and let the free end move more than the shoulders.
-    const x = source.y;
-    const edge = x.pow2();
-    const loose = u.mul(0.55).add(u.pow2().mul(0.45));
-    const wave = u.mul(8.4).sub(t.mul(1.85)).add(x.mul(0.72)).add(edge.mul(0.48));
-    const billow = sin(wave).mul(loose).mul(0.25);
-    const sway = sin(u.mul(7.4).sub(t.mul(1.56))).mul(loose).mul(0.17);
-    const folds = sin(x.mul(12.57).add(wave.mul(0.42))).mul(u.mul(0.052).add(0.024));
-    const width = smoothstep(0.06, 0.33, u).mul(0.075).add(0.137).add(loose.mul(0.107));
-    const depth = source.z.mul(oneMinus(u.mul(0.6))).mul(0.15);
-    const fringe = sin(phase.add(t.mul(1.6))).mul(u.pow2().mul(0.053).add(0.009));
-    const hem = sin(x.mul(8).add(wave)).mul(0.12).add(edge.mul(0.14)).mul(loose);
-    const cape = vec3(x.mul(width).add(sway).add(fringe),
-      hem.add(fringe),
-      depth.add(edge.mul(0.11).mul(smoothstep(0, 0.17, u))).add(billow).add(folds).add(fringe));
+    // Let the shoulders carry the volume. Narrow both axes farther down,
+    // and dim the gathering particles so the tip stays translucent.
+    const shoulder = smoothstep(-0.15, 0.25, height);
+    const taper = oneMinus(smoothstep(0.25, 1, u).mul(0.91));
+    const width = shoulder.mul(0.13).add(0.155).mul(taper);
+    const depth = shoulder.mul(0.06).add(0.16).mul(taper);
 
-    // Turn the cross section with the wake so a dash can lift the cape
-    // all the way to horizontal without losing its depth.
-    const axis = direction.normalize();
+    // A broad travelling wave carries the cloud. Independent drift lets
+    // particles cross each other without forming long parallel strands.
+    const wave = u.mul(8.4).sub(t.mul(1.85)).add(source.y.mul(0.64));
+    const billow = sin(wave).mul(u).mul(0.21);
+    const sway = sin(u.mul(7.4).sub(t.mul(1.56))).mul(u).mul(0.15);
+    const drift = sin(vec3(phase, phase.mul(3), phase.mul(5).add(source.y)).add(t.mul(1.4)).add(height.mul(12)))
+      .mul(taper.mul(0.027).add(0.018));
+    const cloud = vec3(source.y.mul(width).add(sway), 0, source.z.mul(depth).add(billow)).add(drift);
+
+    // Tilt the cross section with the wake, easing into the bank below the eyes.
+    const axis = mix(vec3(0, -1, 0), direction.normalize(), smoothstep(0, 0.25, u)).normalize();
     const turn = cross(vec3(0, -1, 0), axis);
-    const bend = cross(turn, cape);
-    const wake = cape.add(bend).add(cross(turn, bend).div(oneMinus(axis.y)));
+    const bend = cross(turn, cloud);
+    const wake = cloud.add(bend).add(cross(turn, bend).div(oneMinus(axis.y)));
     const spark = sin(vec3(phase, source.y, source.z.mul(6)).add(t)).mul(0.029);
     p.assign(head.mul(vec4(0, 0, 0, 1)).xyz.add(path).add(select(heart, spark, wake)));
-    alpha.assign(select(heart, float(1), smoothstep(0, 0.11, u).mul(oneMinus(smoothstep(0.39, 1, u)))));
+    const density = smoothstep(-0.19, 0.095, height).mul(taper).mul(oneMinus(smoothstep(0.61, 1, u)));
+    alpha.assign(select(heart, float(1), density));
     white.assign(select(heart, float(0.65), white));
   });
   const view = modelViewMatrix.mul(vec4(p, 1));
