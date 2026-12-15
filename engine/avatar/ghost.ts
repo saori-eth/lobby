@@ -7,9 +7,9 @@ import {
 } from 'three/tsl';
 import { SIDES, type Rig } from './skeleton';
 
-// About 37 cm from crown to hem. Shrink the visuals around the head,
+// About 46 cm from crown to hem. Shrink the visuals around the head,
 // leaving the shared humanoid rig and the player's view at their real size.
-export const GHOST_SCALE = 0.36;
+export const GHOST_SCALE = 0.45;
 
 const BODY = 0, LEFT = 1, RIGHT = 2, EYE = 3;
 

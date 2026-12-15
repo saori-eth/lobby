@@ -393,11 +393,11 @@ async function player(browser, node) {
     observer.page.waitForFunction(atHeight, [joint, threshold, above], { timeout: 10000 });
   const visible = (shown) => window.mv.world.scene.getObjectByName('local player')?.visible === shown;
   await page.waitForFunction(visible, true);
-  await waitFor('head', 1.73, true);
+  await waitFor('head', 1.47, true);
   await page.keyboard.down('c');
   await waitFor('head', 1.2, false);
   await page.keyboard.up('c');
-  await waitFor('head', 1.73, true);
+  await waitFor('head', 1.47, true);
   await page.keyboard.press('v');
   await page.waitForFunction(visible, false);
   await page.click('#wave');
@@ -410,7 +410,7 @@ async function player(browser, node) {
     const { camera, rig } = window.mv.world;
     return camera.getWorldPosition(camera.position.clone()).distanceTo(rig.position);
   });
-  check(Math.abs(offset - 1.86) < 0.01, 'the eye moved with the outside camera');
+  check(Math.abs(offset - 1.6) < 0.01, 'the eye moved with the outside camera');
   await page.keyboard.up('q');
   // From a second client the head stays over the rig and the hips and feet
   // trail it to the right as the player glides left, then swing back under it.
@@ -436,13 +436,21 @@ async function player(browser, node) {
   await page.waitForFunction(() => window.mv.controls.velocity.lengthSq() === 0);
   await observer.page.waitForFunction(trailing, false, { timeout: 10000 });
 
-  // A block under the rig restores the original walking height and speed.
+  // Switching from follow to first person at a block must keep a level view.
+  const viewHeight = () => {
+    const { view, rig } = window.mv.world;
+    return view.getWorldPosition(rig.position.clone()).y - rig.position.y;
+  };
+  const before = await page.evaluate(viewHeight);
+  check(Math.abs(before - 1.6) < 0.01, `outdoor camera height is ${before}`);
   await page.evaluate(() => {
     const { blocks, world } = window.mv;
     const x = Math.floor(world.rig.position.x) - 5;
     blocks.seen('bf'.padEnd(64, '0'), 'ee'.padEnd(64, '0'), Int32Array.from([x, -20, 10, 22, 4, 8]));
   });
-  await page.waitForFunction(() => Math.abs(window.mv.world.camera.position.y - 1.6) < 0.01);
+  await page.waitForFunction(visible, false);
+  const inside = await page.evaluate(viewHeight);
+  check(Math.abs(inside - before) < 0.01, `camera height changed from ${before} to ${inside} on entry`);
   await page.keyboard.down('w');
   await page.waitForFunction(() => window.mv.world.rig.position.z < -1);
   const speed = await page.evaluate(() => window.mv.controls.velocity.length());

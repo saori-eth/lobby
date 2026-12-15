@@ -30,7 +30,7 @@ export interface Drive {
 }
 
 // A local preview choice shared by the player and peers in this tab.
-const useGhost = new URLSearchParams(location.search).get('avatar') !== 'humanoid';
+export const useGhost = new URLSearchParams(location.search).get('avatar') !== 'humanoid';
 const DOWN = new THREE.Vector3(0, -1, 0);
 const ARM = { 1: new THREE.Vector3(1, 0, 0), [-1]: new THREE.Vector3(-1, 0, 0) } as Record<Side, THREE.Vector3>;
 /** Turns a hand from the T-pose, where its fingers point sideways, to pointing where a tracked hand points (−Z). */
