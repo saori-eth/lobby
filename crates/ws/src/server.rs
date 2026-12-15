@@ -177,6 +177,12 @@ impl Server {
         self.local_addr
     }
 
+    /// True when the connection has no frames waiting in the writer queue.
+    /// A low-priority producer can leave room for the next coordination message.
+    pub fn writer_idle(&self, conn: u64) -> bool {
+        self.conns.get(&conn).and_then(|h| h.outbound.as_ref()).is_some_and(|q| q.capacity() == q.max_capacity())
+    }
+
     /// The next event from any connection, waiting until there is one.
     ///
     /// Cancel-safe: if the returned future is dropped before it completes, no event is lost.
@@ -253,6 +259,9 @@ fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
     // would let another program take over a port that is in use.
     #[cfg(not(windows))]
     socket.set_reuseaddr(true)?;
+    // Inherited by accepted sockets. Leave bulk traffic in the scheduler,
+    // where coordination and movement can still go first.
+    socket.set_send_buffer_size(16 * 1024)?;
     socket.bind(addr)?;
     socket.listen(LISTEN_BACKLOG)
 }

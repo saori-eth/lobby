@@ -71,7 +71,7 @@ export interface HostOptions {
    * the transport takes. A socket that cannot be bound there is a `Refusal` with status 2, and nothing is
    * bound anywhere else instead.
    */
-  rtc: { bind: string; port: number | undefined };
+  rtc: { bind: string; port: number | undefined; hideIp?: boolean };
   /** The most content the host sends, in bytes a second, or `undefined` for the engine's own limit. */
   uploadBytesPerSecond: number | undefined;
   /**

@@ -245,7 +245,7 @@ async function run(call: RunCall, surroundings: Surroundings): Promise<number> {
       at,
       maxVisitors: call.maxVisitors,
       identity: keyFile.seeds,
-      rtc: { bind: call.rtcBind.address, port: call.rtcBind.port },
+      rtc: { bind: call.rtcBind.address, port: call.rtcBind.port, ...(call.hideIp ? { hideIp: true } : {}) },
       uploadBytesPerSecond: call.uploadBytesPerSecond,
       hostHalf: call.hostHalf,
       report: (event: HostEvent): void => {

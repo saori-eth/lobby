@@ -1,7 +1,8 @@
 //! The client as a state machine with no I/O.
 //!
 //! [`Client`] is the peer's side of the protocol in `mv-proto`, written "sans-IO" in the way of
-//! str0m and quinn-proto: it owns no socket, thread, clock or random number. The caller feeds it
+//! str0m and quinn-proto: it owns no socket, thread or clock. An opt-in relay handshake
+//! uses fresh platform randomness through Snow. The caller feeds it
 //! what happened (a node sent this, a link opened, the avatar moved) together with the current
 //! time, and drains [`ClientOutput`]s that say what to send and which links to open or close.
 //! The same code therefore runs over real WebSocket and WebRTC, inside a simulator, and in a
@@ -12,7 +13,8 @@
 //! 1. Call the method for each thing that happens. Every method takes `now_ms`, Unix time in
 //!    milliseconds.
 //! 2. After every call, drain [`Client::poll_output`] until it returns `None` and act on each
-//!    output in order.
+//!    output in order. When using [`Client::start_relay`], also drain [`Client::poll_relay`]
+//!    after the node outputs so the last confirmation precedes any application data.
 //! 3. Call [`Client::tick`] no later than [`Client::next_deadline_ms`]. Ask for the deadline again
 //!    after every call, because any call can move it.
 //!
@@ -306,6 +308,8 @@ use mv_proto::{
     is_initiator, sequence_newer, signal_message,
 };
 
+mod relay;
+pub use relay::RelayEvent;
 #[cfg(test)]
 mod tests;
 
@@ -711,6 +715,8 @@ pub struct Client {
     allowances: BTreeMap<PeerKey, Allowance>,
     /// Outputs not yet taken by [`Client::poll_output`].
     outputs: VecDeque<ClientOutput>,
+    relay_events: VecDeque<RelayEvent>,
+    relay_upload: relay::Upload,
 }
 
 /// [`ClientConfig`] in the form the state machine uses.
@@ -864,6 +870,9 @@ struct Peer {
     signal_sent: Option<u64>,
     /// The last [`Signal::counter`] accepted from this peer.
     signal_accepted: Option<u64>,
+    relay_accepted: Option<u64>,
+    relay_request: Option<(NodeSlot, Signal, u64)>,
+    relay: Option<Box<relay::Attempt>>,
     /// What the client and this peer have left to send each other of [`PeerReliable::Program`].
     /// It is the peer's and not a link's: it stands while no link does, and every link to the
     /// peer goes on from it.
@@ -1123,6 +1132,8 @@ impl Client {
             signal_floor: None,
             allowances: BTreeMap::new(),
             outputs: VecDeque::new(),
+            relay_events: VecDeque::new(),
+            relay_upload: relay::Upload::default(),
         }
     }
 
@@ -1203,7 +1214,9 @@ impl Client {
             (NodeToClient::Peers { updates, gone }, Stage::Ready(_)) => {
                 self.apply_peers(node, updates, gone, now_ms);
             }
-            (NodeToClient::Signal { from, signal }, Stage::Ready(_)) => self.accept_signal(from, signal, now_ms),
+            (NodeToClient::Signal { from, signal }, Stage::Ready(_)) => self.accept_signal(node, from, signal, now_ms),
+            (NodeToClient::Relay { from, frame }, Stage::Ready(_)) => self.receive_relay(node, from, frame, now_ms),
+            (NodeToClient::RelayBusy { peer, attempt }, Stage::Ready(_)) => self.relay_busy(node, peer, attempt),
             (NodeToClient::Blocks { updates, gone }, Stage::Ready(_)) => {
                 self.apply_blocks(node, updates, gone);
                 self.service_visits(now_ms);
@@ -1240,6 +1253,8 @@ impl Client {
                 | NodeToClient::Welcome(_)
                 | NodeToClient::Peers { .. }
                 | NodeToClient::Signal { .. }
+                | NodeToClient::Relay { .. }
+                | NodeToClient::RelayBusy { .. }
                 | NodeToClient::Blocks { .. }
                 | NodeToClient::Claimed { .. }
                 | NodeToClient::ClaimRefused { .. }
@@ -1286,14 +1301,25 @@ impl Client {
         else {
             return;
         };
+        if payload.starts_with(mv_proto::RELAY_PREFIX) {
+            return; // Only the Noise state machine may sign relay handshakes.
+        }
+        let _ = self.send_signal(node, peer, payload, now_ms);
+    }
+
+    fn send_signal(&mut self, node: NodeSlot, peer: PeerKey, payload: Vec<u8>, now_ms: u64) -> Option<[u8; 64]> {
+        let entry = self.peers.get_mut(&peer).expect("introduced");
         let counter = match entry.signal_sent {
-            Some(last) => now_ms.max(last.saturating_add(1)),
+            Some(u64::MAX) => return None,
+            Some(last) => now_ms.max(last + 1),
             None => now_ms,
         };
         entry.signal_sent = Some(counter);
         let signature = self.identity.key.sign(DOMAIN_SIGNAL, &signal_message(&self.key, &peer, counter, &payload));
+        let tag = signature.0.0;
         let message = ClientToNode::Signal { to: peer, signal: Signal { counter, payload, signature } };
         self.outputs.push_back(ClientOutput::SendNode { node, message });
+        Some(tag)
     }
 
     /// The transport opened the link to `peer`. The client sends its [`PeerReliable::Hello`], and
@@ -1675,7 +1701,11 @@ impl Client {
             visit.over(host, &mut self.outputs);
         }
         self.at_box.clear();
+        self.relay_upload = relay::Upload::default();
         for (key, peer) in std::mem::take(&mut self.peers) {
+            if peer.relay.is_some() {
+                self.relay_events.push_back(RelayEvent::Closed(key));
+            }
             self.signal_floor = self.signal_floor.max(peer.signal_sent);
             let allowance = peer.forget(key, &mut self.outputs);
             self.remember_allowance(key, allowance, now_ms);
@@ -1696,11 +1726,19 @@ impl Client {
     /// [`PeerReliable::Program`] for each peer that is no longer introduced and whose buckets
     /// would all be full by now. No deadline is set for that: the next call does it.
     pub fn tick(&mut self, now_ms: u64) {
+        self.service_relay_upload(now_ms);
+        let mut expired = Vec::new();
         let pose = self.pose.as_ref();
         for (slot, node) in &mut self.nodes {
             node.service_announce(*slot, pose, &self.timing, now_ms, &mut self.outputs);
         }
         for (key, peer) in &mut self.peers {
+            if peer.relay_request.as_ref().is_some_and(|(_, _, until)| *until <= now_ms) {
+                peer.relay_request = None;
+            }
+            if peer.relay.as_ref().is_some_and(|r| r.expired(now_ms)) {
+                expired.push(*key);
+            }
             match peer.link {
                 Link::Connecting { deadline_ms, .. } if now_ms >= deadline_ms => {
                     peer.fail(*key, true, &self.timing, now_ms, &mut self.outputs);
@@ -1711,6 +1749,9 @@ impl Client {
                 Link::Joined(_) => peer.service_pose(*key, pose, self.pose_at_ms, now_ms, &mut self.outputs),
                 Link::Connecting { .. } | Link::Backoff { .. } => {}
             }
+        }
+        for key in expired {
+            self.close_relay(key);
         }
         self.service_visits(now_ms);
         self.ask_at_ms.retain(|_, at_ms| *at_ms > now_ms);
@@ -1746,7 +1787,8 @@ impl Client {
         let waiting = self.visits.iter().filter_map(|(host, visit)| {
             (visit.state == VisitState::Waiting && !self.ask_at_ms.contains_key(host)).then_some(0)
         });
-        nodes.chain(peers).chain(asks).chain(waiting).min()
+        let relays = self.peers.values().filter_map(|p| p.relay.as_ref()?.deadline);
+        nodes.chain(peers).chain(asks).chain(waiting).chain(relays).chain(self.relay_upload.deadline()).min()
     }
 
     /// Takes the next output, oldest first.
@@ -1795,6 +1837,7 @@ impl Client {
             self.outputs.push_back(ClientOutput::DisconnectNode { node: slot });
         }
         for peer in std::mem::take(&mut node.introductions).into_keys() {
+            self.stop_relay_on(slot, peer);
             self.reconcile(peer, now_ms);
         }
         for host in std::mem::take(&mut node.blocks).into_keys() {
@@ -2128,6 +2171,9 @@ impl Client {
             }
         }
         for peer in touched {
+            if !self.nodes[&slot].introductions.contains_key(&peer) {
+                self.stop_relay_on(slot, peer);
+            }
             self.reconcile(peer, now_ms);
         }
     }
@@ -2164,6 +2210,9 @@ impl Client {
                     link: Link::Backoff { retry_at_ms: now_ms },
                     signal_sent: self.signal_floor,
                     signal_accepted: None,
+                    relay_accepted: None,
+                    relay_request: None,
+                    relay: None,
                     // Where the two stood when the peer was forgotten, if that is remembered.
                     allowance: self.allowances.remove(&peer).unwrap_or_else(|| Allowance::full(now_ms)),
                 };
@@ -2213,15 +2262,17 @@ impl Client {
     /// keep the attempt, and what the transport holds for it, for as long as it liked. So a link
     /// that does not open is given up at most one [`ClientConfig::link_timeout_ms`] after the
     /// first signal of its attempt, whatever arrives after it.
-    fn accept_signal(&mut self, from: PeerKey, signal: Signal, now_ms: u64) {
+    fn accept_signal(&mut self, node: NodeSlot, from: PeerKey, signal: Signal, now_ms: u64) {
         if signal.payload.len() > MAX_SIGNAL_PAYLOAD_LEN {
             return;
         }
         let Some(entry) = self.peers.get_mut(&from) else { return };
-        if entry.signal_accepted.is_some_and(|last| signal.counter <= last) {
+        if signal.payload.starts_with(mv_proto::RELAY_PREFIX) {
+            self.accept_relay_signal(node, from, signal, now_ms);
             return;
         }
-        if signal.verify(&from, &self.key).is_err() {
+        if entry.signal_accepted.is_some_and(|last| signal.counter <= last) || signal.verify(&from, &self.key).is_err()
+        {
             return;
         }
         entry.signal_accepted = Some(signal.counter);

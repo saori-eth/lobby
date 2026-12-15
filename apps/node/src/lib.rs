@@ -16,6 +16,8 @@
 //! the node holds needs handing over, and `mv-node-core` has no call that says goodbye to
 //! everybody.
 
+mod stun;
+
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -70,6 +72,7 @@ pub struct NodeCounters {
 /// [`NodeServer::spawn`].
 pub struct NodeServer {
     server: Server,
+    stun: tokio::net::UdpSocket,
     node: Node,
     clock: Clock,
     stats_every: Option<Duration>,
@@ -88,9 +91,13 @@ impl NodeServer {
         server_config.max_connections = options.max_connections;
         server_config.info = Some(info_page(&options.config.id));
         let server = Server::bind(server_config).await?;
+        let stun = tokio::net::UdpSocket::bind(server.local_addr())
+            .await
+            .map_err(|e| io::Error::new(e.kind(), format!("cannot bind UDP {} for STUN: {e}", server.local_addr())))?;
         let node = Node::new(options.config, random32());
         Ok(Self {
             server,
+            stun,
             node,
             clock: Clock::new(),
             stats_every: options.stats_every,
@@ -115,7 +122,8 @@ impl NodeServer {
 
     /// Serves peers until `stop` completes, then drops the listener and every connection.
     pub async fn run(mut self, stop: impl Future<Output = ()>) {
-        tokio::pin!(stop);
+        let bindings = stun::serve(self.stun);
+        tokio::pin!(stop, bindings);
         let mut stats = tokio::time::interval(self.stats_every.unwrap_or(Duration::from_secs(3600)));
         stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut counters = NodeCounters::default();
@@ -124,7 +132,9 @@ impl NodeServer {
         loop {
             // The counters are shown inside `pass`, which cannot send. So nothing of a pass is sent before
             // the counters tell of it.
-            pass(&mut self.node, self.clock.now_ms(), &mut counters, &self.counters, &mut due);
+            pass(&mut self.node, self.clock.now_ms(), &mut counters, &self.counters, &mut due, |conn| {
+                self.server.writer_idle(conn)
+            });
             for (conn, frame) in due.drain(..) {
                 match frame {
                     Some(bytes) => {
@@ -140,6 +150,7 @@ impl NodeServer {
                 None => Duration::from_secs(3600),
             };
             tokio::select! {
+                () = &mut bindings => unreachable!(),
                 event = self.server.next_event() => {
                     let now = self.clock.now_ms();
                     match event {
@@ -201,11 +212,15 @@ fn pass(
     counters: &mut NodeCounters,
     shown: &Mutex<NodeCounters>,
     due: &mut Vec<(u64, Option<Vec<u8>>)>,
+    writable: impl Fn(u64) -> bool,
 ) {
     node.tick(now_ms);
-    while let Some(output) = node.poll_output() {
+    // At most one relay per idle writer per pass, behind any pending coordination.
+    let mut scheduled = std::collections::BTreeSet::new();
+    while let Some(output) = node.poll_output_when(|conn| !scheduled.contains(&conn) && writable(conn.0)) {
         match output {
             NodeOutput::Send { conn, message } => {
+                scheduled.insert(conn);
                 let bytes = message.encode();
                 counters.frames_out += 1;
                 counters.bytes_out += bytes.len() as u64;
@@ -349,7 +364,7 @@ mod tests {
         // over, which is before anything of it is sent: `due` is all the pass leaves to send.
         let mut pass_at = |node: &mut Node, now_ms: u64, due: &mut Vec<(u64, Option<Vec<u8>>)>| {
             due.clear();
-            pass(node, now_ms, &mut counters, &shown, due);
+            pass(node, now_ms, &mut counters, &shown, due, |_| true);
             *shown.lock().unwrap()
         };
         let only_frame = |due: &[(u64, Option<Vec<u8>>)]| match due {

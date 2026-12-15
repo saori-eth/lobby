@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { animations, type Animation, type Motion } from './animations';
 import { buildBase } from './base';
-import { Ghost } from './ghost';
+import { Ghost, GHOST_SCALE } from './ghost';
 import { FloatMotion } from './float';
 import { reach, setWorldQuaternion } from './ik';
 import { AURA_HEAD, auraMaterial, avatarMaterial, contactMaterial } from './material';
@@ -30,7 +30,7 @@ export interface Drive {
 }
 
 // A local preview choice shared by the player and peers in this tab.
-const useGhost = new URLSearchParams(location.search).get('avatar') !== 'humanoid';
+export const useGhost = new URLSearchParams(location.search).get('avatar') !== 'humanoid';
 const DOWN = new THREE.Vector3(0, -1, 0);
 const ARM = { 1: new THREE.Vector3(1, 0, 0), [-1]: new THREE.Vector3(-1, 0, 0) } as Record<Side, THREE.Vector3>;
 /** Turns a hand from the T-pose, where its fingers point sideways, to pointing where a tracked hand points (−Z). */
@@ -94,9 +94,12 @@ export class Avatar {
     this.seed = seed;
 
     this.contact = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.4).rotateX(-Math.PI / 2), contactMaterial);
+    const scale = this.ghost ? GHOST_SCALE : 1;
+    this.contact.scale.setScalar(scale);
     this.contact.position.y = 0.009;
     this.contact.userData.tint = new THREE.Color(tint);
     this.aura = new THREE.Mesh(new THREE.PlaneGeometry(1.28, 2.2), auraMaterial);
+    this.aura.userData.scale = scale;
     this.aura.userData.tint = this.contact.userData.tint;
     this.aura.name = 'spirit aura';
     this.rig.bones.spine.add(this.aura);

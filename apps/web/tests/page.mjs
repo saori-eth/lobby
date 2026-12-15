@@ -31,6 +31,8 @@
 //             of the outside being drawn. The person walks away and back: the outside is drawn again and
 //             no frame is made. Nor is one made after the page is loaded anew.
 //   safemode  With `?safemode` no program runs: no worker, no frame, no mesh, and the panel says why.
+//   hideip    Two pages, one with `?hideip`. They are linked over the node, and that page never makes a
+//             peer connection, also not when direct links are due to be tried again.
 //   plate     The two ends of a block's program talk. A real host serves dev/blocks/plate and runs its
 //             host half, and three pages run their copies of it. Everything is read from what a page
 //             draws (its own mirror of the program's scene: the lamp's light, the ring on the plate,
@@ -283,6 +285,13 @@ function reachIn() {
     return post.call(this, message, ...rest);
   };
   window.__links = [];
+  window.__connections = 0;
+  window.RTCPeerConnection = class extends RTCPeerConnection {
+    constructor(...args) {
+      super(...args);
+      window.__connections++;
+    }
+  };
   const make = RTCPeerConnection.prototype.createDataChannel;
   RTCPeerConnection.prototype.createDataChannel = function (label, options) {
     const channel = make.call(this, label, options);
@@ -393,11 +402,11 @@ async function player(browser, node) {
     observer.page.waitForFunction(atHeight, [joint, threshold, above], { timeout: 10000 });
   const visible = (shown) => window.mv.world.scene.getObjectByName('local player')?.visible === shown;
   await page.waitForFunction(visible, true);
-  await waitFor('head', 1.73, true);
+  await waitFor('head', 1.47, true);
   await page.keyboard.down('c');
   await waitFor('head', 1.2, false);
   await page.keyboard.up('c');
-  await waitFor('head', 1.73, true);
+  await waitFor('head', 1.47, true);
   await page.keyboard.press('v');
   await page.waitForFunction(visible, false);
   await page.click('#wave');
@@ -410,7 +419,7 @@ async function player(browser, node) {
     const { camera, rig } = window.mv.world;
     return camera.getWorldPosition(camera.position.clone()).distanceTo(rig.position);
   });
-  check(Math.abs(offset - 1.86) < 0.01, 'the eye moved with the outside camera');
+  check(Math.abs(offset - 1.6) < 0.01, 'the eye moved with the outside camera');
   await page.keyboard.up('q');
   // From a second client the head stays over the rig and the hips and feet
   // trail it to the right as the player glides left, then swing back under it.
@@ -436,13 +445,21 @@ async function player(browser, node) {
   await page.waitForFunction(() => window.mv.controls.velocity.lengthSq() === 0);
   await observer.page.waitForFunction(trailing, false, { timeout: 10000 });
 
-  // A block under the rig restores the original walking height and speed.
+  // Switching from follow to first person at a block must keep a level view.
+  const viewHeight = () => {
+    const { view, rig } = window.mv.world;
+    return view.getWorldPosition(rig.position.clone()).y - rig.position.y;
+  };
+  const before = await page.evaluate(viewHeight);
+  check(Math.abs(before - 1.6) < 0.01, `outdoor camera height is ${before}`);
   await page.evaluate(() => {
     const { blocks, world } = window.mv;
     const x = Math.floor(world.rig.position.x) - 5;
     blocks.seen('bf'.padEnd(64, '0'), 'ee'.padEnd(64, '0'), Int32Array.from([x, -20, 10, 22, 4, 8]));
   });
-  await page.waitForFunction(() => Math.abs(window.mv.world.camera.position.y - 1.6) < 0.01);
+  await page.waitForFunction(visible, false);
+  const inside = await page.evaluate(viewHeight);
+  check(Math.abs(inside - before) < 0.01, `camera height changed from ${before} to ${inside} on entry`);
   await page.keyboard.down('w');
   await page.waitForFunction(() => window.mv.world.rig.position.z < -1);
   const speed = await page.evaluate(() => window.mv.controls.velocity.length());
@@ -866,6 +883,24 @@ async function safemode(browser, node) {
   check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
   check(complaints.length === 0, `the page's console has errors: ${complaints.join('; ')}`);
   return `all ${seen.filesTotal} files held, no mesh, no worker, no frame, and the panel ends "safe mode"`;
+}
+
+async function hideip(browser, node) {
+  const one = await openPage(browser, node, { query: 'hideip' });
+  const two = await openPage(browser, node);
+  for (const { page } of [one, two]) {
+    await page.waitForFunction(() => window.mv.engine.network.stats().links === 1, null, { timeout: WAIT_MS });
+  }
+  // Long enough for a direct connection to be tried again, were one ever to be.
+  await one.page.waitForTimeout(16_000);
+  const made = await one.page.evaluate(() => window.__connections);
+  const other = await two.page.evaluate(() => window.__connections);
+  const links = await one.page.evaluate(() => window.mv.engine.network.stats().links);
+  check(made === 0, `with ?hideip the page made ${made} peer connections`);
+  check(other > 0, 'the page without it never tried to connect directly, so the check shows nothing');
+  check(links === 1, 'the link over the node did not last');
+  for (const { errors } of [one, two]) check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
+  return `linked over the node with 0 peer connections, where the other page made ${other}`;
 }
 
 // ---- the two ends of a program ----
@@ -1513,7 +1548,7 @@ async function endings(browser, node) {
   return `ms until free: ${took.join(', ')}; seen by another ${seen.past.toFixed(2)} m past a wall and ${(-seen.top).toFixed(2)} m under the roof in ${seen.frames} frames`;
 }
 
-const cases = { text, player, arrivals, geometry, reload, cache, safemode, plate, hidden, steer, endings };
+const cases = { text, player, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

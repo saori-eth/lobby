@@ -17,7 +17,7 @@ mv-host: a block's host. It serves one folder as one block of the world.
 
 USAGE:
     mv-host run <folder> --node <id>@<ws url> [--node ...] --corner <x,z>
-                [--at <x,z>] [--max-visitors <n>] [--key <file>] [--rtc-bind <address>[:<port>]]
+                [--at <x,z>] [--max-visitors <n>] [--key <file>] [--rtc-bind <address>[:<port>]] [--hide-ip]
                 [--upload <KiB/s>] [--no-host-half] [--json] [--control <path>]
     mv-host validate <folder>
     mv-host --api
@@ -72,6 +72,7 @@ OPTIONS:
     --max-visitors <n>       The most visitors the host says it will serve [default: 16]
     --key <file>             The key file [default: $XDG_CONFIG_HOME/metaverse/host.key, or
                              ~/.config/metaverse/host.key]
+    --hide-ip                Relay every link through a node. Send visitors no address candidates.
     --rtc-bind <address>[:<port>]
                              Where the one UDP socket for the links to visitors is bound: an
                              address of one of this machine's interfaces, never every interface at
@@ -124,6 +125,7 @@ export interface RunCall {
   /** The key file, or `undefined` for the default one. */
   key: string | undefined;
   rtcBind: Bind;
+  hideIp?: boolean;
   /** `--upload` in bytes a second, or `undefined` if it was not given. */
   uploadBytesPerSecond: number | undefined;
   /** Whether the host runs the host half of its block's program: true unless `--no-host-half` was given. */
@@ -471,6 +473,7 @@ function parseRun(sorted: Sorted, machine: Machine): RunCall {
     at,
     maxVisitors,
     key: pathOf(sorted, '--key'),
+    ...(sorted.values.has('--hide-ip') ? { hideIp: true } : {}),
     rtcBind: parseBind(value(sorted, '--rtc-bind') ?? '127.0.0.1', machine),
     uploadBytesPerSecond,
     hostHalf: !sorted.values.has('--no-host-half'),
@@ -510,7 +513,7 @@ export function parseArgs(words: string[], machine?: Machine): Call {
     case 'run': {
       const sorted = sort(rest, {
         '--node': 'repeat', '--corner': 'value', '--at': 'value', '--max-visitors': 'value', '--key': 'value',
-        '--rtc-bind': 'value', '--upload': 'value', '--no-host-half': 'switch', '--json': 'switch', '--control': 'value',
+        '--hide-ip': 'switch', '--rtc-bind': 'value', '--upload': 'value', '--no-host-half': 'switch', '--json': 'switch', '--control': 'value',
       });
       return sorted.help ? { command: 'help' } : parseRun(sorted, machine ?? thisMachine());
     }

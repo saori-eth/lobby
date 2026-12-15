@@ -30,6 +30,8 @@ import { BlockList, isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { cleanup, PeerConnection } from 'node-datachannel';
 import { RTCPeerConnection as LibraryConnection } from 'node-datachannel/polyfill';
+import { stunUrl } from './stun';
+import type { PeerOptions } from './stun';
 import { rtcLinks } from './links';
 import type { SignalMessage } from './links';
 import { nodeSocket } from './socket';
@@ -37,7 +39,7 @@ import type { NodeSocket } from './socket';
 import type { NodeAddress, Transport, TransportEvents } from './types';
 
 /** What a host's transport is made with. */
-export interface NodeTransportOptions {
+export interface NodeTransportOptions extends PeerOptions {
   /**
    * The address the one UDP socket for links is bound to: an IPv4 or IPv6 address of one of this
    * machine's interfaces, written as numbers. `0.0.0.0`, `::` and an empty value are refused, as is every
@@ -150,11 +152,11 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
   /** Every connection made here that has not closed yet. `close` waits for it to empty. */
   const connections = new Set<PeerConnection>();
 
-  /** What the library is given for a connection on `port`: no server to ask, the one address, the one port. */
+  const servers = new Map<number, string>();
   function connect(port: number, describesItself: boolean): { native: PeerConnection; pc: LibraryConnection } {
     const native = new PeerConnection('link', {
-      // No STUN or TURN server: the only address offered is the one the socket is bound to.
-      iceServers: [],
+      // The holder never gathers a mapping. Only real links query the node.
+      iceServers: describesItself || options.hideIp ? [] : [...(options.stun ?? servers.values())],
       bindAddress: bind,
       // One socket for every connection that names the same port.
       enableIceUdpMux: true,
@@ -263,6 +265,7 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
 
   function connectNode(node: number, address: NodeAddress): void {
     if (stopped) return;
+    servers.delete(node);
     sockets.get(node)?.drop();
     sockets.delete(node);
     opened(node);
@@ -271,10 +274,12 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       made = nodeSocket(address.url, {
         opened: () => {
           opened(node);
+          servers.set(node, stunUrl(address.url));
           events.nodeConnected(address.id, node);
         },
         frame: (bytes) => events.nodeFrame(bytes, node),
         closed: () => {
+          servers.delete(node);
           if (sockets.get(node) === made) sockets.delete(node);
           opened(node);
           events.nodeDisconnected(node);
@@ -319,6 +324,8 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
   return {
     bound,
 
+    relay: { hideIp: !!options.hideIp },
+    nodeBuffered: (node) => sockets.get(node)?.queued() ?? 0,
     start(listener, settings) {
       events = listener;
       links.start(listener, settings);
@@ -336,9 +343,9 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       sockets.get(node)?.close();
     },
 
-    openLink: links.openLink,
+    openLink: options.hideIp ? () => {} : links.openLink,
     closeLink: links.closeLink,
-    signal: links.signal,
+    signal: options.hideIp ? () => {} : links.signal,
 
     sendReliable(peer, bytes) {
       lastReliableAt = Date.now();
