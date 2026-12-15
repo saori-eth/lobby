@@ -15,6 +15,7 @@
 //   &view=hero                            stands at one of the program's views (the table below)
 //   &eye=x,y,z,yaw,pitch                  or anywhere: metres in the box's frame, degrees (yaw to the
 //                                         left of -Z, pitch up), and a sixth number for the field of view
+//   &play                                 follow a program's player and camera, click to capture the mouse
 //   &outside                              starts outside the box, in front of its south wall
 //   &webgl                                draws with WebGL 2
 //
@@ -26,7 +27,7 @@
 // export `outside` as well, which is the block's outside and is not called here.
 //
 // THE FRAME is the box's: the origin in the middle of its floor, +Y up, the axes the world's. The box
-// stands at this page's origin, so the page's frame and the interior's are one, and one camera is both
+// stands at this page's origin, so the page's frame and the interior's are one, and by default one camera is both
 // the page's and the eye handed to the interior.
 //
 // The page drives the interior as mv-engine/systems/Interiors does, so that what works here works in the world: `create`
@@ -194,6 +195,7 @@ function rendererState(renderer: THREE.WebGPURenderer): Record<string, unknown> 
 
 async function main(): Promise<void> {
   const query = new URLSearchParams(location.search);
+  const play = query.has('play');
   const test = query.get('test');
   const name = test ?? query.get('program') ?? 'street';
   // The program is read first, since its folder says how large the box is. A folder that cannot be
@@ -259,28 +261,55 @@ async function main(): Promise<void> {
   if (query.has('outside')) standOutside();
   else standInside();
   const feet = new THREE.Vector3();
+  const head = play ? new THREE.Object3D() : camera;
+  let released = false;
   const placeCamera = (): void => {
-    feet.set(eye.x, 0, eye.z);
+    feet.set(eye.x, play ? Math.max(0, eye.y - HEAD) : 0, eye.z);
     camera.position.set(eye.x, eye.y, eye.z);
     camera.rotation.set(eye.pitch, eye.yaw, 0, 'YXZ');
     camera.updateMatrixWorld();
+    if (play) {
+      head.position.copy(camera.position);
+      head.quaternion.copy(camera.quaternion);
+      head.updateMatrixWorld();
+    }
   };
   placeCamera();
 
   // Looking and walking.
   const keys = new Set<string>();
-  window.addEventListener('keydown', (event) => keys.add(event.code));
+  const taps = new Set<string>();
+  const press = (key: string) => { keys.add(key); taps.add(key); };
+  window.addEventListener('keydown', (event) => {
+    if (event.code === 'Escape' && play) released = true;
+    if (!play) keys.add(event.code);
+    else if (!event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey) press(event.code);
+  });
   window.addEventListener('keyup', (event) => keys.delete(event.code));
-  window.addEventListener('blur', () => keys.clear());
+  const clear = () => { keys.clear(); taps.clear(); };
+  window.addEventListener('blur', clear);
+  if (play) {
+    renderer.domElement.addEventListener('mousedown', (event) => {
+      if (document.pointerLockElement === renderer.domElement) press('Mouse' + event.button);
+      else if (event.button === 0) void renderer.domElement.requestPointerLock()?.catch(() => {});
+    });
+    renderer.domElement.addEventListener('contextmenu', (event) => event.preventDefault());
+    document.addEventListener('pointerlockchange', clear);
+    window.addEventListener('mouseup', (event) => keys.delete('Mouse' + event.button));
+  }
   renderer.domElement.addEventListener('pointermove', (event) => {
-    if (event.buttons === 0) return;
+    if (event.buttons === 0 && document.pointerLockElement !== renderer.domElement) return;
     eye.yaw -= event.movementX * 0.004;
     eye.pitch = Math.max(-1.5, Math.min(1.5, eye.pitch - event.movementY * 0.004));
   });
-  const walk = (delta: number): void => {
+  const move: [number, number] = [0, 0];
+  const walk = (delta: number, controlled: boolean): void => {
     const held = (...codes: string[]) => (codes.some((code) => keys.has(code)) ? 1 : 0);
     const forward = held('KeyW', 'ArrowUp') - held('KeyS', 'ArrowDown');
     const right = held('KeyD', 'ArrowRight') - held('KeyA', 'ArrowLeft');
+    move[0] = right;
+    move[1] = forward;
+    if (controlled) return;
     const speed = (held('ShiftLeft', 'ShiftRight') ? 8 : 2.5) * delta;
     eye.x += (-Math.sin(eye.yaw) * forward + Math.cos(eye.yaw) * right) * speed;
     eye.z += (-Math.cos(eye.yaw) * forward - Math.sin(eye.yaw) * right) * speed;
@@ -307,6 +336,7 @@ async function main(): Promise<void> {
     report(`failed: ${String(error).split('\n')[0].slice(0, 300)}`);
   };
   const stepIn = (): void => {
+    released = false;
     before = rendererState(renderer);
     state = 'entered';
     try {
@@ -355,8 +385,7 @@ async function main(): Promise<void> {
   const host: InteriorHost = {
     renderer,
     camera,
-    // Nobody is held on this page, so the visitor's head is what the picture is drawn from, over feet on the floor.
-    eye: camera,
+    eye: head,
     feet,
     report(text) {
       if (state === 'starting') report(text);
@@ -423,7 +452,12 @@ async function main(): Promise<void> {
     if (gaps.length < 200_000) gaps.push([Math.round(now - started), +(now - last).toFixed(1)]);
     last = now;
     frames += 1;
-    walk(delta);
+    const asked = play && !released && state === 'entered' ? interior?.asked() : null;
+    walk(delta, !!asked);
+    if (asked) {
+      const [x, y, z] = asked.player.position;
+      eye.x = x; eye.y = y + HEAD; eye.z = z;
+    }
     placeCamera();
     inside = isInside(inside);
     if (state === 'ready' && inside) stepIn();
@@ -432,10 +466,22 @@ async function main(): Promise<void> {
       lastSaid = now;
       say();
     }
+    if (play) said.hidden = !!asked;
     if (state !== 'entered' || !interior) return void renderer.render(outside, camera);
     // The picture before is still being drawn: it stays on the canvas.
     if (drawing) return;
     try {
+      if (play) {
+        if (asked) {
+          camera.position.fromArray(asked.view.position);
+          camera.quaternion.fromArray(asked.view.rotation);
+          camera.fov = asked.view.fov;
+          camera.updateProjectionMatrix();
+          camera.updateMatrixWorld();
+        }
+        interior.give({ held: released ? 2 : asked ? 1 : 0, keys: new Set([...keys, ...taps]), move });
+      }
+      taps.clear();
       interior.update(ms / 1000, delta);
       const picture = interior.render();
       if (picture) {

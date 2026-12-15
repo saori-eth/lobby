@@ -27,7 +27,7 @@ const FOLDERS = {
   rave: { size: [18, 8, 24], vertices: 24928, triangles: 19984, inside: true, copies: ['sandbox.js', 'studio.js'] },
   mulholland: { size: [24, 14, 16], vertices: 27631, triangles: 19836, inside: true, copies: ['sandbox.js', 'sound.js', 'studio.js'] },
   penthouse: { size: [16, 6, 12], vertices: 11978, triangles: 7352, inside: true, copies: ['sandbox.js', 'sound.js', 'studio.js'] },
-  rainforest: { size: [20, 22, 20], vertices: 35324, triangles: 26168, inside: true, copies: ['sandbox.js', 'sound.js', 'studio.js'] },
+  rainforest: { size: [20, 22, 20], vertices: 33808, triangles: 25036, inside: true, copies: ['sandbox.js', 'sound.js', 'studio.js'] },
   sample: { size: [6, 3, 6], vertices: 961, triangles: 712, inside: false, copies: [] },
   plate: { size: [8, 4, 8], vertices: 415, triangles: 456, inside: true, copies: [] },
 };
