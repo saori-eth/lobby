@@ -3062,3 +3062,5 @@ fn the_same_inputs_and_seed_give_byte_identical_outputs() {
     assert_ne!(first, run([8; 32], 5));
     assert_ne!(first, run([7; 32], 6));
 }
+
+mod relay;

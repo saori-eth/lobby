@@ -11,7 +11,7 @@ mv-node-core.workspace = true
 mv-proto.workspace = true
 mv-ws.workspace = true
 getrandom.workspace = true
-tokio = { workspace = true, features = ["rt", "macros", "time", "signal", "sync"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "signal", "sync", "net"] }
 
 [dev-dependencies]
 # One test needs the node's task and the test on different threads.

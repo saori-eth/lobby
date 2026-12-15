@@ -139,6 +139,10 @@ export interface TransportEvents {
 
 /** The connections to the nodes and the links to peers, for the network system to drive. */
 export interface Transport {
+  /** Opt in to the shared WebRTC and encrypted relay driver. */
+  readonly relay?: { hideIp: boolean };
+  /** Explicit node list when supplied by the transport itself. */
+  readonly nodes?: readonly NodeAddress[];
   /**
    * Begins: the transport reports to `events` from now on, and one that finds its node by itself begins
    * to look for it. It reports nothing before this has returned. `blobLowMark` is in bytes: when the queue
@@ -163,6 +167,9 @@ export interface Transport {
    * message is dropped.
    */
   sendNode(bytes: Uint8Array, node?: number): void;
+
+  /** Bytes queued locally on a node WebSocket. */
+  nodeBuffered?(node: number): number;
 
   /**
    * Closes the node connection `node`, if there is one. What it was given to send before goes out first.

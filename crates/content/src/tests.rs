@@ -1780,7 +1780,46 @@ fn a_visit_that_ends_gives_up_its_requests_and_keeps_the_blobs_that_are_whole() 
 }
 
 #[test]
-fn a_link_that_closes_takes_the_scene_with_it_and_a_new_link_starts_from_nothing() {
+fn repeated_rejoins_resume_only_checked_chunks_of_the_same_visit() {
+    let data = blob(1, 4 * C);
+    let (mut visitor, _, _) = visitor_knowing(ContentConfig::default(), &[&data]);
+    let manifest = visitor.scenes()[0].manifest;
+    give(&mut visitor, H, hashes(1, &data), T);
+    for i in 0..3 {
+        give(&mut visitor, H, chunk(if i == 0 { 2 } else { 0 }, i, &data), T);
+        visitor.peer_left(key(H), T);
+        drain(&mut visitor);
+        visitor.peer_joined(key(H), T);
+        assert!(drain(&mut visitor).is_empty());
+        visitor.scene_received(key(H), Some(manifest), T);
+        assert_eq!(sent_to(&drain(&mut visitor), H), [PeerBlob::Get { id: 0, blob: name(&data), first: i + 1 }]);
+    }
+    give(&mut visitor, H, chunk(0, 3, &data), T);
+    assert!(visitor.has_blob(&name(&data)));
+    assert!(visitor.paused.is_empty());
+}
+
+#[test]
+fn paused_chunks_expire_with_the_visit_or_a_different_manifest() {
+    let data = blob(1, 3 * C);
+    for changed in [false, true] {
+        let (mut visitor, _, _) = visitor_knowing(ContentConfig::default(), &[&data]);
+        give(&mut visitor, H, hashes(1, &data), T);
+        give(&mut visitor, H, chunk(2, 0, &data), T);
+        visitor.peer_left(key(H), T);
+        assert_eq!(visitor.paused.len(), 1);
+        if changed {
+            visitor.peer_joined(key(H), T);
+            visitor.scene_received(key(H), Some(name(&blob(2, 100))), T);
+        } else {
+            visitor.visit_over(key(H), T);
+        }
+        assert!(visitor.paused.is_empty());
+    }
+}
+
+#[test]
+fn a_link_that_closes_takes_the_scene_with_it_and_a_new_link_starts_with_fresh_ids() {
     let (small, big) = (blob(1, 10), blob(2, 3 * C));
     let (mut visitor, _, _) = visitor_knowing(ContentConfig::default(), &[&small, &big]);
     give(&mut visitor, H, chunk(1, 0, &small), T);

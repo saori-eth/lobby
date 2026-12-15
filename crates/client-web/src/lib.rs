@@ -364,6 +364,11 @@ impl ClientOptions {
 /// [`WebClient::visits`] says where every visit stands, also one that is asked for or waits to be,
 /// which no output tells of.
 ///
+/// A relay attempt reports `relay-open` or `relay-closed` with its peer.
+/// Decrypted packets use `relay-control`, `relay-blob` and `relay-pose` with
+/// the peer and bytes. The transport chooses when to open the logical
+/// link and delivers the data through the same calls as direct channels.
+///
 /// The `block-` kinds other than `block-seen` and `block-gone`, and the two `visitor-` kinds,
 /// come only to a client that claims a block with [`WebClient::claim`] (see *Hosting* in the
 /// crate docs). They are the events of `mv-client-core` about a block of the client's own:
@@ -804,6 +809,73 @@ impl WebClient {
         self.settle(time(now_ms));
     }
 
+    /// Live introducing nodes in deterministic order, preferring a verified incoming request.
+    pub fn relay_routes(&self, peer: &str) -> Vec<u16> {
+        let Some(key) = peer_key(peer) else { return Vec::new() };
+        let mut routes = self.client.relay_routes(key);
+        if let Some(request) = self.client.requested_relay(key) {
+            routes.sort_by_key(|&slot| slot != request);
+        }
+        routes.into_iter().map(|node| node.0).collect()
+    }
+
+    /// Start one fresh Noise handshake or arm the responder.
+    pub fn relay_start(&mut self, peer: &str, node: u16, now_ms: f64) -> bool {
+        let now = time(now_ms);
+        let started = peer_key(peer).is_some_and(|key| self.client.start_relay(key, NodeSlot(node), now));
+        self.settle(now);
+        started
+    }
+
+    /// Forget this attempt and its keys.
+    pub fn relay_close(&mut self, peer: &str, now_ms: f64) {
+        if let Some(key) = peer_key(peer) {
+            self.client.close_relay(key);
+            self.settle(time(now_ms));
+        }
+    }
+
+    /// Seal a control (0), pose (1) or download (2) message on an open relay.
+    pub fn relay_send(&mut self, peer: &str, class: u8, bytes: &[u8], now_ms: f64) -> bool {
+        use mv_proto::RelayClass;
+        let class = match class {
+            0 => RelayClass::Control,
+            1 => RelayClass::Pose,
+            2 => RelayClass::Blob,
+            _ => return false,
+        };
+        let now = time(now_ms);
+        let sent = peer_key(peer).is_some_and(|key| self.client.send_relay_at(key, class, bytes, now));
+        self.settle(now);
+        sent
+    }
+
+    /// Node carrying the active relay.
+    pub fn relay_node(&self, peer: &str) -> Option<u16> {
+        self.client.relay_node(peer_key(peer)?).map(|n| n.0)
+    }
+
+    /// The remote peer may have opened its relay already.
+    pub fn relay_committing(&self, peer: &str) -> bool {
+        peer_key(peer).is_some_and(|key| self.client.relay_committing(key))
+    }
+
+    /// Move unsent blob messages to the pending direct stream.
+    pub fn take_relay_upload(&mut self, peer: &str) -> js_sys::Array {
+        let pending = js_sys::Array::new();
+        if let Some(key) = peer_key(peer) {
+            for bytes in self.client.take_relay_upload(key) {
+                pending.push(&js_sys::Uint8Array::from(bytes.as_slice()));
+            }
+        }
+        pending
+    }
+
+    /// Blob bytes waiting to be sent or acknowledged on this link.
+    pub fn relay_queued(&self, peer: &str) -> usize {
+        peer_key(peer).map_or(0, |key| self.client.relay_queued(key))
+    }
+
     /// The WebRTC connection to `peer` produced a signalling payload that must reach it.
     pub fn link_signal(&mut self, peer: &str, payload: &[u8], now_ms: f64) {
         if let Some(peer) = peer_key(peer) {
@@ -1151,6 +1223,23 @@ impl WebClient {
             if let Some(output) = self.client.poll_output() {
                 self.tell_content(&output, now_ms);
                 self.outputs.extend(self::output(output, self.claimed));
+            } else if let Some(event) = self.client.poll_relay() {
+                use mv_client_core::RelayEvent;
+                self.outputs.push_back(match event {
+                    RelayEvent::Opened(peer) => Output::for_peer("relay-open", &peer),
+                    RelayEvent::Closed(peer) => Output::for_peer("relay-closed", &peer),
+                    RelayEvent::Message(peer, class, bytes) => Output {
+                        bytes,
+                        ..Output::for_peer(
+                            match class {
+                                mv_proto::RelayClass::Control => "relay-control",
+                                mv_proto::RelayClass::Pose => "relay-pose",
+                                mv_proto::RelayClass::Blob => "relay-blob",
+                            },
+                            &peer,
+                        )
+                    },
+                });
             } else if let Some(output) = self.content.poll_output() {
                 self.content_output(output, now_ms);
             } else {

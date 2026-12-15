@@ -26,7 +26,7 @@ export type HostTransport = Transport & {
  * that stands for all of them, and `port` is the UDP port to bind there, or `undefined` for a free one the
  * transport takes. Nothing is bound anywhere else instead. It throws if the socket cannot be bound there.
  */
-export type MakeTransport = (rtc: { bind: string; port: number | undefined }) => HostTransport | Promise<HostTransport>;
+export type MakeTransport = (rtc: { bind: string; port: number | undefined; hideIp?: boolean }) => HostTransport | Promise<HostTransport>;
 
 /**
  * The transport of `mv-host run`: the engine's transport for Node, with its one UDP socket bound at
@@ -38,5 +38,5 @@ export type MakeTransport = (rtc: { bind: string; port: number | undefined }) =>
 export const createTransport: MakeTransport = async (rtc) => {
   engineImports();
   const { createNodeTransport } = await import('../../../engine/transport/node.ts');
-  return createNodeTransport(rtc.port === undefined ? { bind: rtc.bind } : { bind: rtc.bind, port: rtc.port });
+  return createNodeTransport(rtc);
 };
