@@ -2,8 +2,8 @@
 // head and wrist poses drive it as the humanoid, including tracked gestures.
 import * as THREE from 'three/webgpu';
 import {
-  Fn, If, abs, attribute, cameraProjectionMatrix, dot, float, fract, fwidth, mix, modelViewMatrix,
-  oneMinus, positionGeometry, select, sin, smoothstep, userData, varyingProperty, vec2, vec3, vec4,
+  Fn, If, attribute, cameraProjectionMatrix, dot, float, mix, modelViewMatrix,
+  oneMinus, positionGeometry, select, sin, smoothstep, userData, varyingProperty, vec3, vec4,
 } from 'three/tsl';
 import { SIDES, type Rig } from './skeleton';
 
@@ -55,8 +55,13 @@ function particles() {
       emit(side < 0 ? LEFT : RIGHT, Math.cos(a) * r, y * 0.101, Math.sin(a) * r, 0.93, 1.52);
     }
   }
-  // The last two instances are the face. They turn with the head.
-  for (const side of SIDES) emit(EYE, side * 0.153, -0.023, -0.355);
+  // Draw the eyes last, as two small clusters of white light in the mist.
+  for (const side of SIDES) {
+    for (let i = 0; i < 80; i++) {
+      const a = angle(), r = Math.sqrt(random());
+      emit(EYE, side * 0.132 + r * Math.cos(a) * 0.029, r * Math.sin(a) * 0.078, -0.35, 1.05);
+    }
+  }
 
   const field = new THREE.InstancedBufferGeometry();
   field.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
@@ -77,30 +82,24 @@ material.blendSrc = THREE.OneFactor;
 material.blendDst = THREE.OneMinusSrcAlphaFactor;
 const glow = varyingProperty('vec4', 'particleLight');
 const vector = (key: string) => userData(key, 'vec3') as unknown as THREE.Node<'vec3'>;
-const source = attribute('source', 'vec4');
-// The instance tag is interpolated in the fragment stage. Avoid exact equality there.
-const eye = source.w.greaterThan(EYE - 0.5);
 material.vertexNode = Fn(() => {
   const head = userData('head', 'mat4') as unknown as THREE.Node<'mat4'>;
   const t = userData('clock', 'float') as unknown as THREE.Node<'float'>;
+  const source = attribute('source', 'vec4');
   const style = attribute('style', 'vec4');
   const phase = style.w;
   const p = vec3(0).toVar();
   const alpha = float(1).toVar();
-  const corner = positionGeometry.xy;
+  const white = style.z.toVar();
 
-  If(eye, () => {
-    // Tilt each eye around the dome. Fade the far eye before it could
-    // shine through the back of the cloud.
+  If(source.w.equal(EYE), () => {
+    // Fade the far eye as it turns away so it can't shine through the back.
     const face = modelViewMatrix.mul(head);
-    const side = source.x.sign();
-    const front = face.mul(vec4(side.mul(0.31), 0, -0.95, 0)).xyz;
+    const front = face.mul(vec4(source.x.sign().mul(0.28), 0, -0.96, 0)).xyz;
     const toward = face.mul(vec4(source.xyz, 1)).xyz.negate().normalize();
-    alpha.assign(smoothstep(0.03, 0.38, dot(toward, front)));
-    const blink = smoothstep(0, 0.025, abs(fract(t.mul(0.235)).sub(0.5)));
-    const local = vec3(corner.x.mul(-0.132), corner.y.mul(0.168).mul(blink.mul(0.94).add(0.06)),
-      corner.x.mul(side).mul(-0.043));
-    p.assign(head.mul(vec4(source.xyz.add(local), 1)).xyz);
+    p.assign(head.mul(vec4(source.xyz, 1)).xyz);
+    alpha.assign(smoothstep(0.12, 0.7, dot(toward, front)).mul(3.2));
+    white.assign(1);
   }).ElseIf(source.w.equal(BODY), () => {
     // The dome stays put while a small wave travels across the lower edge.
     const hem = smoothstep(0.14, 0.54, source.y.negate());
@@ -116,32 +115,16 @@ material.vertexNode = Fn(() => {
   const view = modelViewMatrix.mul(vec4(p, 1));
   const tint = userData('tint', 'color') as unknown as THREE.Node<'vec3'>;
   const fade = oneMinus(smoothstep(42, 420, view.z.negate())).mul(smoothstep(0.1, 0.55, view.z.negate()));
-  const color = mix(tint.mul(1.21), vec3(1.35, 1.52, 1.7), style.z);
+  const color = mix(tint.mul(1.21), vec3(1.35, 1.52, 1.7), white);
   const flicker = sin(t.mul(3.4).add(phase)).mul(0.29).add(0.87);
-  glow.assign(vec4(color, select(eye, alpha, style.y.mul(flicker)).mul(fade)));
-  const radius = select(eye, float(0), style.x);
-  return cameraProjectionMatrix.mul(view.add(vec4(corner.mul(radius), 0, 0)));
+  glow.assign(vec4(color, style.y.mul(alpha).mul(flicker).mul(fade)));
+  return cameraProjectionMatrix.mul(view.add(vec4(positionGeometry.xy.mul(style.x), 0, 0)));
 })();
 material.fragmentNode = Fn(() => {
   const d = positionGeometry.xy;
   const falloff = oneMinus(dot(d, d)).max(0);
   const light = glow.w.mul(falloff.pow2()).mul(falloff);
-  const result = vec4(glow.xyz.mul(light), light.mul(0.97).min(1)).toVar();
-
-  // A white oval, deep blue iris and one catchlight, all on the same quad.
-  const edge = d.length();
-  const aa = fwidth(edge).max(0.018);
-  If(eye, () => {
-    const opacity = oneMinus(smoothstep(float(0.91).sub(aa), 0.91, edge)).mul(glow.w);
-    const gaze = d.sub(vec2(0.17, -0.04));
-    const iris = gaze.length();
-    const blue = mix(vec3(0.1, 0.48, 1), vec3(0.055, 0.045, 0.35), smoothstep(-0.51, 0.23, gaze.y));
-    const glint = oneMinus(smoothstep(0.105, 0.16, gaze.sub(vec2(-0.14, 0.22)).length()));
-    const pupil = mix(blue, vec3(1), glint);
-    const face = mix(pupil, vec3(0.97, 0.99, 1), smoothstep(0.5, float(0.5).add(aa), iris));
-    result.assign(vec4(face.mul(opacity), opacity));
-  });
-  return result;
+  return vec4(glow.xyz.mul(light), light.mul(0.97).min(1));
 })();
 
 let field: THREE.InstancedBufferGeometry | undefined;
