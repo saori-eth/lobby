@@ -97,6 +97,7 @@ Decision 42 was agreed on 2026-12-14. The others were proposed that day and are 
 Agreed on 2026-12-14.
 
 48. **A block's program runs only behind the wall,** also when the content is our own: in the worker of a sandboxed frame (decision 42), behind a gate that checks every message. The page never imports or evaluates a block's code and never hands it the renderer; it draws its own mirror of the program's scene. There is no trusted path in any build, because one way in is the only way the promise that a script can at worst crash the tab (decision 18) can be checked.
+49. **Every visitor runs a block's `outside`,** in the block's sandbox, and remembers the result for that version of the program; the host runs it once as its check and ships no arrays. Decided on 2026-12-14 against the other way round (the host building the outside and serving the mesh, 168 to 863 KB for a dev home against a few KB of code), because a host is somebody's home computer and its upload must stay small. What this costs is accepted: a stranger's code runs, behind the wall and on a clock, for whoever walks past; first sight waits for a sandbox; safe mode shows plain boxes; a slow device can show a box for what a fast one draws. A version of a block seen from further away has to come from what the visitor's own browser remembers, or from a later decision.
 
 ## Working assumptions (proposed, not yet confirmed)
 
