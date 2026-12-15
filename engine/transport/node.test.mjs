@@ -13,6 +13,7 @@ import '../tests/resolve-ts.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { createSocket } from 'node:dgram';
+import { startNode } from '../tests/node.mjs';
 import { createServer } from 'node:net';
 import { test } from 'node:test';
 
@@ -142,6 +143,42 @@ if (process.env.MV_TRANSPORT_TEST_CHILD) {
 }
 
 function cases() {
+  test('four simultaneous links gather mapped candidates through one host socket', async (t) => {
+    // Translate the source port on loopback. The real node sees the forwarder's
+    // port. A candidate with that port proves the reply reached the right ICE agent.
+    const { port } = await startNode(t);
+    const net = new Net();
+    const proxy = createSocket('udp4');
+    const transactions = new Set();
+    try {
+      await new Promise((resolve) => proxy.bind(0, BIND, resolve));
+      const mapping = proxy.address().port;
+      const host = net.add('a', { stun: ['stun:' + BIND + ':' + mapping] });
+      const visitors = [...'bcde'].map((letter) => net.add(letter));
+      proxy.on('message', (packet, remote) => {
+        if (remote.port === port) {
+          proxy.send(packet, host.transport.bound.port, BIND);
+        } else if (packet.readUInt16BE() === 1 && packet.readUInt32BE(4) === 0x2112a442) {
+          assert.equal(remote.address, BIND);
+          assert.equal(remote.port, host.transport.bound.port);
+          transactions.add(packet.subarray(8, 20).toString('hex'));
+          proxy.send(packet, port, BIND);
+        }
+      });
+      // Don't send connectivity checks to the translation fixture.
+      net.hold = ({ message }) => message.candidate?.includes('typ srflx');
+      await Promise.all(visitors.map((visitor, i) => i % 2 ? net.link(host, visitor) : net.link(visitor, host)));
+      await until('each link signalled the translated port', () => visitors.every((v) =>
+        net.sent(host, v, 'candidate').some(({ message }) => message.candidate.includes('127.0.0.1 ' + mapping + ' typ srflx'))));
+      assert.ok(transactions.size >= visitors.length);
+      assert.equal(host.transport.links().open, visitors.length);
+      assert.equal(udpSockets(process.pid).length, visitors.length + 2);
+    } finally {
+      proxy.close();
+      await net.close();
+    }
+  });
+
   test('two transports link, talk on all three channels both ways, heed the blob low mark, and close', async () => {
     const net = new Net();
     const a = net.add('a');

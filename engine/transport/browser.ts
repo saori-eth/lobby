@@ -3,13 +3,14 @@
 // (./links, which keeps the rules of a link), reports what arrives on them and carries out what it is
 // asked. It decides nothing about the protocol.
 //
-// It is a transport that finds its node by itself: it has the one node connection, number 0, and takes
-// every call about a node to be about that one.
+// An explicit list uses Network's multi-node dialler. With no list we discover one node.
 //
 // What only a browser has is named in few places: the page's address and a request in `findNode`, the
 // browser's storage in `browserSeed`, the page going away in `onLeaving`, and the line that makes an
 // RTCPeerConnection. Everything else here works on what those give.
 
+import { stunUrl } from './stun';
+import type { PeerOptions } from './stun';
 import { rtcLinks } from './links';
 import { nodeSocket } from './socket';
 import type { NodeSocket, SocketEvents } from './socket';
@@ -22,10 +23,13 @@ const RECONNECT_MS = 2000;
  * Makes the page's transport (`Transport` in ./types, which says what each member promises). It does
  * nothing until it is started.
  */
-export function browserTransport(): Transport {
+export function browserTransport(options: PeerOptions & { nodes?: readonly NodeAddress[] } = {}): Transport {
+  const names = new URLSearchParams(globalThis.location?.search).getAll('node');
+  const nodes = options.nodes ?? (names.length > 1 ? names.map(namedNode) : undefined);
+  const servers = new Map<number, string>();
+  const sockets = new Map<number, NodeSocket>();
   /** Who is told what happens, from `start` on. */
   let events!: TransportEvents;
-  let socket: NodeSocket | null = null;
   /** The wait before the node is looked for again, while there is one. */
   let redial: ReturnType<typeof setTimeout> | undefined;
   /** Takes the listener for the page going away off again, once `start` has put it on. */
@@ -33,7 +37,12 @@ export function browserTransport(): Transport {
   /** `stop` was called: nothing is reported and nothing is opened any more. */
   let stopped = false;
   /** The links to the peers, each on a connection as the browser makes it and signalled as the browser words it. */
-  const links = rtcLinks({ connection: () => new RTCPeerConnection() });
+  const links = rtcLinks({
+    connection() {
+      const urls = [...(options.stun ?? servers.values())];
+      return new RTCPeerConnection({ iceServers: urls.length ? [{ urls }] : [] });
+    },
+  });
 
   // ---- the node ----
 
@@ -45,7 +54,7 @@ export function browserTransport(): Transport {
       // The listener refuses the id by throwing, which ends here like a node that was not found.
       events.nodeFound(address.id);
       if (stopped) return;
-      socket = connect(address);
+      connect(address, 0);
     } catch (error) {
       if (stopped) return;
       redial = setTimeout(dial, RECONNECT_MS);
@@ -57,37 +66,55 @@ export function browserTransport(): Transport {
   }
 
   /** Opens the connection to the node at `address`. It throws, saying why, if no WebSocket can be made for that address. */
-  function connect(address: NodeAddress): NodeSocket {
+  function connect(address: NodeAddress, slot: number): void {
+    sockets.get(slot)?.drop();
+    sockets.delete(slot);
+    servers.delete(slot);
     const reports: SocketEvents = {
-      opened: () => events.nodeConnected(address.id),
-      frame: (bytes) => events.nodeFrame(bytes),
+      opened: () => {
+        servers.set(slot, stunUrl(address.url));
+        events.nodeConnected(address.id, slot);
+      },
+      frame: (bytes) => events.nodeFrame(bytes, slot),
       closed: () => {
-        socket = null;
-        events.nodeDisconnected();
-        if (!stopped) redial = setTimeout(dial, RECONNECT_MS);
+        sockets.delete(slot);
+        servers.delete(slot);
+        events.nodeDisconnected(slot);
+        if (!stopped && !nodes) redial = setTimeout(dial, RECONNECT_MS);
       },
     };
     try {
-      return nodeSocket(address.url, reports);
+      sockets.set(slot, nodeSocket(address.url, reports));
     } catch (error) {
       throw new Error(`no connection can be made to '${address.url}': ${error instanceof Error ? error.message : error}`);
     }
   }
 
   return {
+    ...(nodes ? {
+      nodes,
+      connectNode(slot: number, address: NodeAddress) {
+        if (stopped) return;
+        try {
+          connect(address, slot);
+        } catch {
+          events.nodeDisconnected(slot);
+        }
+      },
+    } : {}),
     start(listener, settings) {
       events = listener;
       links.start(listener, settings);
       unhook = onLeaving(() => events.leaving());
-      void dial();
+      if (!nodes) void dial();
     },
 
-    sendNode(bytes) {
-      socket?.send(bytes);
+    sendNode(bytes, slot = 0) {
+      sockets.get(slot)?.send(bytes);
     },
 
-    disconnectNode() {
-      socket?.close();
+    disconnectNode(slot = 0) {
+      sockets.get(slot)?.close();
     },
 
     openLink: links.openLink,
@@ -104,11 +131,17 @@ export function browserTransport(): Transport {
       clearTimeout(redial);
       unhook?.();
       // Without a report, so that the close this causes is not followed by a new look either.
-      socket?.drop();
-      socket = null;
+      for (const socket of sockets.values()) socket.drop();
+      sockets.clear();
       links.stop();
     },
   };
+}
+
+function namedNode(named: string): NodeAddress {
+  const at = named.indexOf('@');
+  if (at !== 64) throw new Error('?node= must be <64 hex digits>@<ws url>');
+  return { id: named.slice(0, at), url: named.slice(at + 1) };
 }
 
 /**
@@ -118,11 +151,7 @@ export function browserTransport(): Transport {
  */
 async function findNode(): Promise<NodeAddress> {
   const named = new URLSearchParams(location.search).get('node');
-  if (named) {
-    const at = named.indexOf('@');
-    if (at !== 64) throw new Error('?node= must be <64 hex digits>@<ws url>');
-    return { id: named.slice(0, at), url: named.slice(at + 1) };
-  }
+  if (named) return namedNode(named);
   const secure = location.protocol === 'https:';
   const host = `${location.hostname}:7700`;
   const response = await fetch(`${secure ? 'https' : 'http'}://${host}/`, { headers: { Accept: 'application/json' } });

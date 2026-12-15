@@ -16,6 +16,8 @@
 //! the node holds needs handing over, and `mv-node-core` has no call that says goodbye to
 //! everybody.
 
+mod stun;
+
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -70,6 +72,7 @@ pub struct NodeCounters {
 /// [`NodeServer::spawn`].
 pub struct NodeServer {
     server: Server,
+    stun: tokio::net::UdpSocket,
     node: Node,
     clock: Clock,
     stats_every: Option<Duration>,
@@ -88,9 +91,11 @@ impl NodeServer {
         server_config.max_connections = options.max_connections;
         server_config.info = Some(info_page(&options.config.id));
         let server = Server::bind(server_config).await?;
+        let stun = tokio::net::UdpSocket::bind(server.local_addr()).await?;
         let node = Node::new(options.config, random32());
         Ok(Self {
             server,
+            stun,
             node,
             clock: Clock::new(),
             stats_every: options.stats_every,
@@ -115,7 +120,8 @@ impl NodeServer {
 
     /// Serves peers until `stop` completes, then drops the listener and every connection.
     pub async fn run(mut self, stop: impl Future<Output = ()>) {
-        tokio::pin!(stop);
+        let bindings = stun::serve(self.stun);
+        tokio::pin!(stop, bindings);
         let mut stats = tokio::time::interval(self.stats_every.unwrap_or(Duration::from_secs(3600)));
         stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut counters = NodeCounters::default();
@@ -142,6 +148,7 @@ impl NodeServer {
                 None => Duration::from_secs(3600),
             };
             tokio::select! {
+                () = &mut bindings => unreachable!(),
                 event = self.server.next_event() => {
                     let now = self.clock.now_ms();
                     match event {

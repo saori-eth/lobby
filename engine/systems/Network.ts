@@ -528,7 +528,8 @@ export class Network extends System<NetworkEvents> {
    * bytes each and a node id that is not 64 hex digits fail it, and the world's `init` with it.
    */
   override init(options: WorldOptions): void | Promise<void> {
-    const { transport, seed, identity, nodes } = options;
+    const { transport, seed, identity } = options;
+    const nodes = options.nodes ?? transport?.nodes;
     if (!transport || (!seed && !identity)) {
       throw new Error("the network needs the option 'transport', and 'seed' or 'identity'");
     }
