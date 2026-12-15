@@ -186,6 +186,8 @@ test('the numbers the contract repeats in its sentences are the code\'s', () => 
   said(/At most (\d+) play at once\./, wire.LIMITS.voices);
   said(/At most two cast shadows\./);
   assert.equal(wire.LIMITS.shadowLights, 2);
+  said(/Whether the page draws the other people who are inside the box \[true\]/);
+  assert.deepEqual(wire.WORLD_NUMBERS.people, [0, 1, 1]);
   // What the part about the other end of the block says of sends, of the state and of actions.
   const A = wire.APP_TABLES;
   said(/at most ([\d,]+) bytes as JSON, or nothing\. Gives true if the message was sent or is held to be sent, and false if it was not: more than (\d+) sends or (\d+) KiB in about a second/, A.MAX_SEND_BYTES, A.MAX_SENDS_A_SECOND, A.MAX_SEND_BYTES_A_SECOND / 1024);

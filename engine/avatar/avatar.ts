@@ -9,7 +9,7 @@ import { buildBase } from './base';
 import { Ghost, GHOST_SCALE } from './ghost';
 import { FloatMotion } from './float';
 import { reach, setWorldQuaternion } from './ik';
-import { AURA_HEAD, auraMaterial, avatarMaterial, contactMaterial } from './material';
+import { AURA_HEAD, materials } from './material';
 import { Pose } from './pose';
 import { JOINT, SIDES, createRig, measure, foot, hand, lowerArm, lowerLeg, upperArm, upperLeg, type Rig, type Side } from './skeleton';
 
@@ -83,7 +83,7 @@ export class Avatar {
       this.ghost = null;
       const base = buildBase(tint);
       this.rig = createRig(base.measure);
-      const mesh = new THREE.SkinnedMesh(base.geometry, avatarMaterial);
+      const mesh = new THREE.SkinnedMesh(base.geometry, materials.street.body);
       mesh.bind(this.rig.skeleton);
       mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.7);
       mesh.boundingBox = new THREE.Box3(new THREE.Vector3(-1.7, -0.8, -1.7), new THREE.Vector3(1.7, 2.6, 1.7));
@@ -93,18 +93,31 @@ export class Avatar {
     this.object = this.rig.root;
     this.seed = seed;
 
-    this.contact = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.4).rotateX(-Math.PI / 2), contactMaterial);
+    this.contact = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.4).rotateX(-Math.PI / 2), materials.street.contact);
     const scale = this.ghost ? GHOST_SCALE : 1;
     this.contact.scale.setScalar(scale);
     this.contact.position.y = 0.009;
     this.contact.userData.tint = new THREE.Color(tint);
-    this.aura = new THREE.Mesh(new THREE.PlaneGeometry(1.28, 2.2), auraMaterial);
+    this.aura = new THREE.Mesh(new THREE.PlaneGeometry(1.28, 2.2), materials.street.aura);
     this.aura.userData.scale = scale;
     this.aura.userData.tint = this.contact.userData.tint;
     this.aura.name = 'spirit aura';
     this.rig.bones.spine.add(this.aura);
     this.object.add(this.mesh, this.contact);
     this.object.visible = false; // until it is first told where it is
+  }
+
+  /**
+   * Has the avatar drawn as the street draws people, which it is from the start, or as they are drawn
+   * `inside` a block (see ./inside). What the renderer made for it is given up: the two are drawn in
+   * different scenes, and it would keep that for the one the avatar left.
+   */
+  stand(where: 'street' | 'inside'): void {
+    for (const part of [this.mesh, this.contact, this.aura]) part.dispose();
+    if (this.ghost) this.ghost.stand(where);
+    else this.mesh.material = materials[where].body;
+    this.contact.material = materials[where].contact;
+    this.aura.material = materials[where].aura;
   }
 
   /**

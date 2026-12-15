@@ -3,9 +3,9 @@
 // A program behind the wall describes things (./wire); ./mirror makes three objects of them. This file
 // holds what is drawn with those objects and is not an object itself: the background and the fog, the
 // environment the surfaces reflect, the planar mirror, the picture's last steps (bloom, vignette,
-// grain, tone mapping, the screen's colour space), the switch for shadow maps, and sound. It also gets
-// an interior ready before anybody steps in, by really drawing it into a tiny target a piece at a time
-// (THE WARM PASS, below).
+// grain, tone mapping, the screen's colour space), the switch for shadow maps, where the page hangs the
+// other people inside, and sound. It also gets an interior ready before anybody steps in, by really
+// drawing it into a tiny target a piece at a time (THE WARM PASS, below).
 //
 // THE RENDERER is the page's. It draws the world in a linear colour space with no tone mapping and no
 // shadow maps (see ../systems/Graphics), and it must be found exactly so after a visit. So tone mapping and the
@@ -43,6 +43,17 @@ import type { Mirror } from './mirror';
 export interface InteriorScene {
   /** The parts of Alive the scene provides, for createMirror. */
   readonly special: Pick<Alive, 'mirror' | 'sceneColor' | 'bloom'>;
+  /**
+   * Where the page hangs the other people inside, in the block's frame. It is drawn with everything else
+   * and the planar mirror shows it. It stands beside the mirror's root and not under it: what is in it is
+   * never counted, admitted or freed here.
+   */
+  readonly people: THREE.Group;
+  /**
+   * The part of `people` for those the program is told of, whom it may draw itself: `people` of the
+   * world's numbers shows and hides this group, and nothing hides who hangs in `people` beside it.
+   */
+  readonly known: THREE.Group;
   /** Takes the mirror's groups. Call once, after createMirror. */
   attach(mirror: Mirror): void;
   /** The mirror hands these on: 'world', 'sound', 'voice' and their drops. */
@@ -249,11 +260,14 @@ const clamp = (value: unknown, low: number, high: number, standard: number): num
 
 /**
  * Makes the scene of one interior. `renderer` is the page's, initialised. `report` takes what the scene
- * refused or could not do, for the program's author (it goes down the wire as a `report`).
+ * refused or could not do, for the program's author (it goes down the wire as a `report`). `spare` is a
+ * person who is nobody, drawn as those in `people` will be: the warm pass builds what they are drawn
+ * with, and no picture inside shows it. Whoever made it frees it after `dispose`.
  */
 export function createInteriorScene(
   renderer: THREE.WebGPURenderer,
   report: (kind: ReportKind, about: number, message: string) => void,
+  spare?: THREE.Object3D,
 ): InteriorScene {
   const scene = new THREE.Scene();
   scene.name = 'interior';
@@ -262,6 +276,11 @@ export function createInteriorScene(
   const envScene = new THREE.Scene();
   envScene.name = 'interior environment';
   envScene.background = new THREE.Color(0, 0, 0);
+  const people = new THREE.Group();
+  people.name = 'people';
+  const known = new THREE.Group();
+  known.name = 'known people';
+  scene.add(people.add(known));
   let mirror: Mirror | undefined;
   let disposed = false;
 
@@ -422,6 +441,7 @@ export function createInteriorScene(
     world.envBlur = num('envBlur');
     world.shadows = num('shadows') >= 0.5;
     if (entered) renderer.shadowMap.enabled = world.shadows;
+    known.visible = num('people') >= 0.5;
 
     (scene.background as THREE.Color).setRGB(clamp(item.background?.[0], 0, 1000, 0), clamp(item.background?.[1], 0, 1000, 0), clamp(item.background?.[2], 0, 1000, 0));
     (envScene.background as THREE.Color).setRGB(clamp(item.envBackground?.[0], 0, 1000, 0), clamp(item.envBackground?.[1], 0, 1000, 0), clamp(item.envBackground?.[2], 0, 1000, 0));
@@ -529,7 +549,9 @@ export function createInteriorScene(
   //   - one material, on the things of one layout, admitted to one kind of picture (`admit`): its
   //     shader for that layout and kind is built in this frame's picture (one shader; for the shadow
   //     maps of lights of two sorts, two), and its pipeline is asked for in the background
-  //     (`inBackground`).
+  //     (`inBackground`);
+  //   - one part of the spare person, admitted to one kind of picture likewise (`admitSpare`), once
+  //     nothing of the program's is left to admit: what the other people are drawn with.
   // A material the mirror made is hidden (Material.visible, which nothing of the wire sets) until it is
   // admitted to the main picture with the first of its layouts. After that the same layout is
   // admitted to the mirror's picture and to the shadow maps, then its other layouts to each kind, one
@@ -596,6 +618,16 @@ export function createInteriorScene(
   let spent = 0;
   let held = 0;
   let entered = false;
+  /** The drawn parts of the spare person, each with the kinds of picture it is admitted to. They are in warm pictures only. */
+  const spares = new Map<THREE.Object3D, number>();
+  spare?.traverse((part) => {
+    part.visible = true;
+    part.frustumCulled = false;
+    if (materialsOf(part).length > 0) spares.set(part, 0);
+  });
+  const forgetSpares = (): void => {
+    for (const part of spares.keys()) spares.set(part, 0);
+  };
   /** What `enter` took of the renderer, to put back in `leave`. */
   let kept: { enabled: boolean; type: THREE.ShadowMapType } | null = null;
 
@@ -613,6 +645,7 @@ export function createInteriorScene(
     // The shadow maps are drawn with a material of three's in place of every other; the main picture is drawn through `eye`.
     const kind = scene.overrideMaterial !== null ? SHADOWS : camera === eye ? MAIN : MIRROR;
     drew |= kind;
+    for (const [part, kinds] of spares) part.visible = (kinds & kind) !== 0;
     const mine: THREE.Object3D[] = [];
     for (const { object, materials, layout } of things) {
       if (!object.visible) continue;
@@ -809,6 +842,18 @@ export function createInteriorScene(
     return { material: next, layout: first, kind: MAIN, first: true };
   }
 
+  /** Admits the next part of the spare person to a kind of picture, and says which: to the main picture first, then to the mirror's if the last warm picture drew one. Null when none is left. */
+  function admitSpare(): { part: THREE.Object3D; kind: number } | null {
+    for (const kind of [MAIN, seen & MIRROR]) {
+      for (const [part, kinds] of spares) {
+        if ((kinds & kind) === kind) continue;
+        spares.set(part, kinds | kind);
+        return { part, kind };
+      }
+    }
+    return null;
+  }
+
   /** Takes the place and the lens of the page's camera. */
   function sight(camera: THREE.PerspectiveCamera): void {
     camera.updateWorldMatrix(true, false);
@@ -852,6 +897,7 @@ export function createInteriorScene(
     if (rebuilt) {
       rebuilt = false;
       hideAll(uses);
+      forgetSpares();
     }
     // Other last steps are this frame's unit: nothing is admitted beside them.
     const unit = lastSteps ? null : admit(uses, false);
@@ -859,7 +905,8 @@ export function createInteriorScene(
       spent += 1;
       return;
     }
-    if (!lastSteps && unit === null && shape === drawnTree) {
+    const person = lastSteps || unit !== null ? null : admitSpare();
+    if (!lastSteps && unit === null && person === null && shape === drawnTree) {
       if (whole) {
         // Nothing is left but last steps not due yet. The first sent in a hurry are waited for, no
         // longer than LAST_STEPS_REST; a program that goes on sending them in a hurry is not.
@@ -895,6 +942,7 @@ export function createInteriorScene(
     drew = 0;
     things = found;
     warming = true;
+    if (spare) scene.add(spare);
     try {
       renderer.shadowMap.enabled = world.shadows;
       renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -904,6 +952,7 @@ export function createInteriorScene(
     } finally {
       warming = false;
       things = [];
+      if (spare) scene.remove(spare);
       // A picture that threw leaves its hidden things in `hid`.
       for (const mine of hid.splice(0)) for (const object of mine) object.visible = true;
       renderer.setRenderTarget(target);
@@ -923,6 +972,7 @@ export function createInteriorScene(
         pending.unshift(unit.material);
       } else kinds.set(unit.layout, (kinds.get(unit.layout) ?? 0) & ~unit.kind);
     }
+    if (person !== null && (drew & person.kind) === 0) spares.set(person.part, spares.get(person.part)! & ~person.kind);
     if ((drew & MAIN) === 0) return;
     spent += 1;
     seen = drew;
@@ -1068,6 +1118,8 @@ export function createInteriorScene(
 
   return {
     special,
+    people,
+    known,
 
     attach(to) {
       if (mirror) throw new Error('the scene has its mirror already');
@@ -1142,6 +1194,7 @@ export function createInteriorScene(
       intake();
       // Inside, three builds anew at once what lights, fog or the environment changed: hiding the
       // picture's things to spread that work would be worse than the one long frame.
+      if (rebuilt) forgetSpares();
       rebuilt = false;
       photograph();
       buildOutput();

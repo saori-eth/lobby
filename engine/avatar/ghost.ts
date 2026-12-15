@@ -3,8 +3,9 @@
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, attribute, cameraProjectionMatrix, dot, float, mix, modelViewMatrix,
-  oneMinus, positionGeometry, select, sin, smoothstep, userData, varyingProperty, vec3, vec4,
+  oneMinus, positionGeometry, select, sin, smoothstep, userData, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
+import { blendsLight, ground, light, over, shown } from './inside';
 import { SIDES, type Rig } from './skeleton';
 
 // About 46 cm from crown to hem. Shrink the visuals around the head,
@@ -12,6 +13,7 @@ import { SIDES, type Rig } from './skeleton';
 export const GHOST_SCALE = 0.45;
 
 const BODY = 0, LEFT = 1, RIGHT = 2, EYE = 3;
+const EYE_PARTICLES = 80;
 
 // Seed the same field once for every visitor. Each instance is a soft point,
 // expanded in the eye plane because WebGPU hardware points are one pixel.
@@ -61,10 +63,38 @@ function particles() {
   }
   // Draw the eyes last, as two small clusters of white light in the mist.
   for (const side of SIDES) {
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < EYE_PARTICLES; i++) {
       const a = angle(), r = Math.sqrt(random());
       emit(EYE, side * 0.132 + r * Math.cos(a) * 0.029, r * Math.sin(a) * 0.078, -0.35, 1.05);
     }
+  }
+
+  // Inside a block a particle must know how much of the ground it lies on is hidden by those drawn before
+  // it (see ./inside). So lay them down once in their order on a coarse grid, seen from the front and
+  // from the side, and note what each of them finds. An eye is small and even: each of its particles
+  // finds more of the white before it.
+  const under: number[] = [];
+  const cell = 0.05, side = 40;
+  const laid: Record<string, Float32Array> = {};
+  for (let i = 0; i < source.length / 4; i++) {
+    const [x, y, z, kind] = source.slice(i * 4, i * 4 + 4);
+    if (kind === EYE) {
+      under.push(((i % EYE_PARTICLES) / EYE_PARTICLES) * 0.65);
+      continue;
+    }
+    const adds = (Math.PI / 4) * (style[i * 4] / GHOST_SCALE / cell) ** 2 * style[i * 4 + 1];
+    let depth = 0;
+    [x, z].forEach((across, view) => {
+      const grid = laid[`${kind} ${view}`] ??= new Float32Array(side * side);
+      const u = across / cell + side / 2, v = y / cell + side / 2;
+      const left = Math.floor(u), low = Math.floor(v);
+      for (const [at, share] of [[low * side + left, (left + 1 - u) * (low + 1 - v)], [low * side + left + 1, (u - left) * (low + 1 - v)],
+        [(low + 1) * side + left, (left + 1 - u) * (v - low)], [(low + 1) * side + left + 1, (u - left) * (v - low)]]) {
+        depth += (grid[at] * share) / 2;
+        grid[at] += adds * share;
+      }
+    });
+    under.push(1 - Math.exp(-depth));
   }
 
   const field = new THREE.InstancedBufferGeometry();
@@ -72,64 +102,83 @@ function particles() {
   field.setIndex([0, 1, 2, 0, 2, 3]);
   field.setAttribute('source', new THREE.InstancedBufferAttribute(new Float32Array(source), 4));
   field.setAttribute('style', new THREE.InstancedBufferAttribute(new Float32Array(style), 4));
+  field.setAttribute('under', new THREE.InstancedBufferAttribute(new Float32Array(under), 1));
   field.instanceCount = source.length / 4;
   field.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.25, 0), 1.7);
   return field;
 }
 
-const material = new THREE.NodeMaterial();
-material.transparent = true;
-material.depthWrite = false;
-material.fog = false;
-material.blending = THREE.CustomBlending;
-material.blendSrc = THREE.OneFactor;
-material.blendDst = THREE.OneMinusSrcAlphaFactor;
 const glow = varyingProperty('vec4', 'particleLight');
+// Inside a block only: the light of what a particle lies on, and how far off it is.
+const lies = varyingProperty('vec3', 'particleGround');
+const distance = varyingProperty('float', 'particleDistance');
 const vector = (key: string) => userData(key, 'vec3') as unknown as THREE.Node<'vec3'>;
-material.vertexNode = Fn(() => {
-  const head = userData('head', 'mat4') as unknown as THREE.Node<'mat4'>;
-  const t = userData('clock', 'float') as unknown as THREE.Node<'float'>;
-  const source = attribute('source', 'vec4');
-  const style = attribute('style', 'vec4');
-  const phase = style.w;
-  const p = vec3(0).toVar();
-  const alpha = float(1).toVar();
-  const white = style.z.toVar();
+const WHITE = vec3(1.35, 1.52, 1.7);
 
-  If(source.w.equal(EYE), () => {
-    // Fade the far eye as it turns away so it can't shine through the back.
-    const face = modelViewMatrix.mul(head);
-    const front = face.mul(vec4(source.x.sign().mul(0.28), 0, -0.96, 0)).xyz.normalize();
-    const toward = face.mul(vec4(source.xyz, 1)).xyz.negate().normalize();
-    p.assign(head.mul(vec4(source.xyz, 1)).xyz);
-    alpha.assign(smoothstep(0.12, 0.7, dot(toward, front)).mul(3.2));
-    white.assign(1);
-  }).ElseIf(source.w.equal(BODY), () => {
-    // The dome stays put while a small wave travels across the lower edge.
-    const hem = smoothstep(0.14, 0.54, source.y.negate());
-    const wave = sin(source.x.mul(8).add(t.mul(2.4))).mul(hem).mul(0.032);
-    const jitter = sin(source.zxy.mul(17).add(phase).add(t.mul(1.9))).mul(0.012);
-    const local = source.xyz.add(vec3(0, wave, 0)).add(jitter);
-    p.assign(head.mul(vec4(local, 1)).xyz.add(vector('lag').mul(hem)));
-  }).Else(() => {
-    const hand = select(source.w.equal(LEFT), vector('left'), vector('right'));
-    p.assign(hand.add(source.xyz).add(sin(source.zxy.mul(23).add(phase).add(t.mul(3))).mul(0.019)));
-  });
+/** The particles' material: as the street draws them, or as they are drawn inside a block (see ./inside). */
+function particleMaterial(inside: boolean): THREE.NodeMaterial {
+  const material = new THREE.NodeMaterial();
+  material.transparent = true;
+  material.depthWrite = false;
+  blendsLight(material);
+  material.vertexNode = Fn(() => {
+    const head = userData('head', 'mat4') as unknown as THREE.Node<'mat4'>;
+    const t = userData('clock', 'float') as unknown as THREE.Node<'float'>;
+    const source = attribute('source', 'vec4');
+    const style = attribute('style', 'vec4');
+    const phase = style.w;
+    const p = vec3(0).toVar();
+    const alpha = float(1).toVar();
+    const white = style.z.toVar();
 
-  const view = modelViewMatrix.mul(vec4(p, 1));
-  const tint = userData('tint', 'color') as unknown as THREE.Node<'vec3'>;
-  const fade = oneMinus(smoothstep(42, 420, view.z.negate())).mul(smoothstep(0.1, 0.55, view.z.negate()));
-  const color = mix(tint.mul(1.21), vec3(1.35, 1.52, 1.7), white);
-  const flicker = sin(t.mul(3.4).add(phase)).mul(0.29).add(0.87);
-  glow.assign(vec4(color, style.y.mul(alpha).mul(flicker).mul(fade)));
-  return cameraProjectionMatrix.mul(view.add(vec4(positionGeometry.xy.mul(style.x), 0, 0)));
-})();
-material.fragmentNode = Fn(() => {
-  const d = positionGeometry.xy;
-  const falloff = oneMinus(dot(d, d)).max(0);
-  const light = glow.w.mul(falloff.pow2()).mul(falloff);
-  return vec4(glow.xyz.mul(light), light.mul(0.97).min(1));
-})();
+    If(source.w.equal(EYE), () => {
+      // Fade the far eye as it turns away so it can't shine through the back.
+      const face = modelViewMatrix.mul(head);
+      const front = face.mul(vec4(source.x.sign().mul(0.28), 0, -0.96, 0)).xyz.normalize();
+      const toward = face.mul(vec4(source.xyz, 1)).xyz.negate().normalize();
+      p.assign(head.mul(vec4(source.xyz, 1)).xyz);
+      alpha.assign(smoothstep(0.12, 0.7, dot(toward, front)).mul(3.2));
+      white.assign(1);
+    }).ElseIf(source.w.equal(BODY), () => {
+      // The dome stays put while a small wave travels across the lower edge.
+      const hem = smoothstep(0.14, 0.54, source.y.negate());
+      const wave = sin(source.x.mul(8).add(t.mul(2.4))).mul(hem).mul(0.032);
+      const jitter = sin(source.zxy.mul(17).add(phase).add(t.mul(1.9))).mul(0.012);
+      const local = source.xyz.add(vec3(0, wave, 0)).add(jitter);
+      p.assign(head.mul(vec4(local, 1)).xyz.add(vector('lag').mul(hem)));
+    }).Else(() => {
+      const hand = select(source.w.equal(LEFT), vector('left'), vector('right'));
+      p.assign(hand.add(source.xyz).add(sin(source.zxy.mul(23).add(phase).add(t.mul(3))).mul(0.019)));
+    });
+
+    const view = modelViewMatrix.mul(vec4(p, 1));
+    const tint = userData('tint', 'color') as unknown as THREE.Node<'vec3'>;
+    const fade = oneMinus(smoothstep(42, 420, view.z.negate())).mul(smoothstep(0.1, 0.55, view.z.negate()));
+    const color = mix(tint.mul(1.21), WHITE, white);
+    const flicker = sin(t.mul(3.4).add(phase)).mul(0.29).add(0.87);
+    glow.assign(vec4(color, style.y.mul(alpha).mul(flicker).mul(fade)));
+    if (inside) {
+      const clip = cameraProjectionMatrix.mul(view);
+      const behind = shown(ground(clip.xy.div(clip.w).mul(vec2(0.5, -0.5)).add(0.5)));
+      const under = attribute('under', 'float');
+      const eye = source.w.equal(EYE);
+      // Under an eye the body hides six tenths of the ground. The mean of its colours stands for all of it.
+      const mist = mix(behind, mix(tint.mul(1.21), WHITE, 0.1).min(1), select(eye, 0.6, under).mul(fade));
+      lies.assign(light(mix(mist, vec3(1), select(eye, under.mul(alpha.div(3.2)), 0)) as THREE.Node<'vec3'>));
+      distance.assign(view.z.negate());
+    }
+    return cameraProjectionMatrix.mul(view.add(vec4(positionGeometry.xy.mul(style.x), 0, 0)));
+  })();
+  material.fragmentNode = Fn(() => {
+    const d = positionGeometry.xy;
+    const falloff = oneMinus(dot(d, d)).max(0);
+    const power = glow.w.mul(falloff.pow2()).mul(falloff);
+    const color = glow.xyz.mul(power), cover = power.mul(0.97).min(1);
+    return inside ? over(lies, color, cover, distance) : vec4(color, cover);
+  })();
+  return material;
+}
+const materials = { street: particleMaterial(false), inside: particleMaterial(true) };
 
 let field: THREE.InstancedBufferGeometry | undefined;
 const local = new THREE.Matrix4();
@@ -138,7 +187,7 @@ const look = new THREE.Euler();
 const lean = new THREE.Euler();
 
 export class Ghost {
-  readonly points = new THREE.Mesh(field ??= particles(), material);
+  readonly points = new THREE.Mesh(field ??= particles(), materials.street);
   private readonly data = {
     clock: 0, tint: new THREE.Color(), head: new THREE.Matrix4(), left: new THREE.Vector3(), right: new THREE.Vector3(),
     lag: new THREE.Vector3(),
@@ -150,6 +199,11 @@ export class Ghost {
     this.points.scale.setScalar(GHOST_SCALE);
     this.data.tint.setHex(tint);
     this.points.userData = this.data;
+  }
+
+  /** Has the particles drawn as on the street, or as inside a block. */
+  stand(where: 'street' | 'inside') {
+    this.points.material = materials[where];
   }
 
   reset() {

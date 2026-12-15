@@ -48,6 +48,16 @@
 //   refused   a pipeline the GPU refuses in the background is said by three, once; the scene becomes
 //             warm all the same, nothing is thrown and no promise is left rejected, and the pictures
 //             inside do not ask for it again.
+//   people    the other people inside, for the ghost and for the humanoid. With no tone mapping and an
+//             exposure of 1 they look as on the street, before grounds from black to nearly white and
+//             before a sky (the mean difference of a channel where somebody is drawn, and the share of
+//             pixels that are far off), and exposure and tone mapping do to them what they do to all
+//             else. Alone they give no glow. A wall hides them, a pane of glass before them tints them
+//             and one behind them does not, fog takes them, and the planar mirror shows them. The first
+//             of them to come has nothing built, for the picture or for the mirror's. `people` of the
+//             world's numbers takes those the program knows out and brings them back while they are there,
+//             and leaves whom it does not know. Nothing of them is left on the graphics card when the
+//             interior is gone.
 //   limits    a second mirror at another height, glows beyond the most, sceneColor outside the final colour.
 //   sound     a voice is heard between enter() and leave() only.
 //
@@ -308,6 +318,100 @@ export function frame() {}
       got.warm.warm && got.warm.visible === got.warm.of && told.length >= 1 && told.every((line) => line.includes('ender pipeline creation failed')) && got.frames.every((f) => f.builds === 0 && f.waited === 0 && f.background === 0),
       `warm after ${got.warm.steps} steps, ${got.warm.visible} of ${got.warm.of} admitted; the page said: ${told.join(' / ') || 'nothing'}`);
     await bad.close();
+  }
+
+  // ---------- the other people ----------
+  for (const avatar of ['ghost', 'humanoid']) {
+    const room = await open(`mode=runtime&count=0&lights=0&avatar=${avatar}`);
+    const bare = await room.evaluate(() => window.t.holds());
+    // One wall far off to the side, so that the program has something, and no light at all.
+    const set = (over = {}) => room.evaluate((o) => window.t.world({ tone: 'none', fog: null, env: 0, post: null, background: [0, 0, 0], ...o, num: { exposure: 1, vignette: 0, ...o.num } }), over);
+    await room.evaluate(() => { window.t.addPane(30, -30, 1, [1, 1, 1]); window.t.view('people', [0, 1.5, 3], [0, 1.3, 0], 40); });
+    await set();
+    const ready = await room.evaluate(() => window.t.warm('people'));
+    await room.evaluate(() => window.t.enter());
+    const alone = await room.evaluate(() => window.t.frames(3, 'people'));
+    await room.evaluate(() => { window.t.addPerson(-0.6, 0, 2.7); window.t.addPerson(0.55, 0, 3.9, 0xff9944); window.t.addPerson(0.25, -1.5, 0.3, 0xb070ff); });
+    const came = await room.evaluate(() => window.t.frames(4, 'people'));
+    const made = (frames) => frames.reduce((sum, f) => sum + f.builds + f.otherBuilds + f.waited + f.background + f.others.length, 0);
+    check(`people: ${avatar}: the first to come has nothing built`, ready.warm && ready.mostBuilds <= 1 && made(alone.slice(1)) === 0 && made(came) === 0, `warm after ${ready.steps} steps, the most other shaders in one ${ready.mostOtherBuilds}; with nobody ${alone.map((f) => f.done).join(' ')} ms, with three ${came.map((f) => f.done).join(' ')} ms, ${made(came)} things made`);
+
+    await room.evaluate(() => window.t.hold(5000));
+    const shot = async () => bytes(await room.evaluate(() => window.t.shot('people')));
+    const light = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    /** Over the pixels where `of` is not the plain `ground`: how many those are, the mean difference of a channel, and the share of them where a channel is far off. */
+    const apart = (one, two, of, ground = [0, 0, 0]) => {
+      let sum = 0, n = 0, far = 0;
+      for (let i = 0; i < of.length; i += 4) {
+        if (![0, 1, 2].some((c) => Math.abs(of[i + c] - ground[c] * 255) > 3)) continue;
+        const off = [0, 1, 2].map((c) => Math.abs(one[i + c] - two[i + c]));
+        n += 1; sum += off[0] + off[1] + off[2]; if (Math.max(...off) > 48) far += 1;
+      }
+      return { mean: sum / n / 3, far: far / n, n };
+    };
+    const same = (one, two, most = 1) => one.every((v, i) => Math.abs(v - two[i]) <= most);
+    // From black to nearly white, and a sky: one channel near white is where a trace of colour could take all of the ground.
+    for (const ground of [[0, 0, 0], [0.25, 0.25, 0.25], [0.5, 0.5, 0.5], [0.8, 0.8, 0.8], [0.95, 0.95, 0.95], [0.45, 0.7, 0.98]]) {
+      const name = ground[0] === ground[1] ? ground[0] : 'sky';
+      await set({ background: ground.map(light) });
+      const here = await shot(); await save(room, `people-${avatar}-${name}`);
+      const there = bytes(await room.evaluate((g) => window.t.onStreet('people', g), ground)); await save(room, `people-${avatar}-${name}-street`);
+      const { mean, far, n } = apart(here, there, there, ground);
+      check(`people: ${avatar}: before a ground of ${name} they look as on the street`, n > 5000 && mean < 10 && far < 0.06, `mean difference ${mean.toFixed(2)} of 255 over ${n} pixels, more than 48 on ${(100 * far).toFixed(1)}% of them`);
+    }
+    // Reinhard's tone mapping makes x * e / (1 + x * e) of light x at exposure e, channel by channel.
+    await set(); const full = await shot();
+    for (const exposure of [0.25, 2]) {
+      await set({ tone: 'reinhard', num: { exposure } }); const toned = await shot();
+      let sum = 0, n = 0; for (let i = 0; i < full.length; i += 1) { if (i % 4 === 3 || full[i] < 60) continue; const x = light(full[i] / 255) * exposure; n += 1; sum += Math.abs(light(toned[i] / 255) - x / (1 + x)); }
+      check(`people: ${avatar}: they go through the tone mapping at an exposure of ${exposure} as everything does`, n > 5000 && sum / n < 0.01, `the light is what it makes of theirs to within ${(sum / n).toFixed(4)} over ${n} channel values`);
+    }
+    await set({ num: { bloomStrength: 3, bloomRadius: 1 } });
+    check(`people: ${avatar}: alone they give no glow at the threshold it has by itself`, same(await shot(), full), 'a glow of 3 changes nothing');
+
+    // The switch, and back.
+    await room.evaluate(() => window.t.removePeople()); await set(); const nobody = await shot();
+    await room.evaluate(() => window.t.addPerson(0, 0, 2.7)); const one = await shot();
+    await set({ num: { people: 0 } }); const off = await shot();
+    await set(); const on = await shot();
+    check(`people: ${avatar}: the program takes them out of the picture and brings them back`, same(off, nobody, 0) && same(on, one) && apart(one, nobody, one).n > 2000, `drawn on ${apart(one, nobody, one).n} pixels`);
+    // Beside whom the program knows stands somebody it does not.
+    await room.evaluate(() => { window.t.removePeople(); window.t.addPerson(0.5, 0, 2.7, 0xff9944, false); }); const stranger = await shot();
+    await room.evaluate(() => window.t.addPerson(-0.6, 0, 2.7));
+    await set({ num: { people: 0 } }); const left = await shot();
+    await room.evaluate(() => { window.t.removePeople(); window.t.addPerson(0, 0, 2.7); }); await set();
+    check(`people: ${avatar}: whom the program does not know it cannot take out`, same(left, stranger) && apart(stranger, nobody, stranger).n > 2000, `drawn on ${apart(stranger, nobody, stranger).n} pixels`);
+
+    // A pane behind them is tinted by nothing, one before them tints them, a wall hides them, fog takes them.
+    const red = (px) => { let sum = 0; for (let i = 0; i < one.length; i += 4) if (one[i + 2] > 120) sum += px[i] - px[i + 2]; return sum; };
+    await room.evaluate(() => window.t.addPane(0, -1, 8, [0.6, 0, 0], 0.5)); const behind = await shot(); await save(room, `people-${avatar}-behind`);
+    await room.evaluate(() => window.t.addPane(0, 1, 8, [0.6, 0, 0], 0.5)); const before = await shot(); await save(room, `people-${avatar}-before`);
+    check(`people: ${avatar}: glass before them tints them more than glass behind them`, red(before) > red(behind) + 0.25 * Math.abs(red(one)), `red over blue where the person is: nothing ${red(one)}, behind ${red(behind)}, both ${red(before)}`);
+    await room.evaluate(() => { window.t.removePeople(); window.t.addPane(0, 1.2, 8, [0.1, 0.2, 0.1]); }); const wall = await shot();
+    await room.evaluate(() => window.t.addPerson(0, 0, 2.7));
+    check(`people: ${avatar}: a wall hides them`, same(await shot(), wall, 0));
+    await room.evaluate(() => { window.t.removePeople(); window.t.view('people', [0, 1.5, -2], [0, 1.3, -8], 40); });
+    for (const [name, fog] of [['thick fog', [2, 0.2, 0.2, 0.2, 1, 0]], ['a fog that ends', [1, 0.2, 0.2, 0.2, 1, 4]]]) {
+      await set({ fog, background: [0.2, 0.2, 0.2] }); const empty = await shot();
+      await room.evaluate(() => window.t.addPerson(0, -8, 2.7));
+      check(`people: ${avatar}: ${name} takes them`, same(await shot(), empty));
+      await room.evaluate(() => window.t.removePeople());
+    }
+
+    // The planar mirror: somebody over the road, looked for below it.
+    await set(); await room.evaluate(() => { window.t.hold(null); window.t.leave(); window.t.addRoad(); window.t.view('people', [0, 1, 6], [0, 0.4, 3], 70); });
+    const again = await room.evaluate(async () => { const w = await window.t.warm('people'); window.t.enter(); await window.t.frames(2, 'people'); window.t.hold(5000); return w; });
+    const road = await shot();
+    await room.evaluate(() => { window.t.hold(null); window.t.addPerson(0, 3, 2.7); });
+    const inMirror = await room.evaluate(() => window.t.frames(3, 'people')); await room.evaluate(() => window.t.hold(5000));
+    const shown = await shot(); await save(room, `people-${avatar}-mirror`);
+    let below = 0; for (let y = HEIGHT * 0.62 | 0; y < HEIGHT; y++) for (let x = 0; x < WIDTH; x++) { const i = (y * WIDTH + x) * 4; if (shown[i + 2] > road[i + 2] + 12) below += 1; }
+    check(`people: ${avatar}: the mirror shows them, and the first in it has nothing built`, again.warm && below > 300 && made(inMirror) === 0, `${below} pixels of the road; ${made(inMirror)} things made`);
+
+    // As the page gives an interior up: whoever is in it is taken out first, or a tick later.
+    const [drawn, after] = await room.evaluate(() => { const full = window.t.holds(); window.t.hold(null); window.t.leave(); window.t.dispose(); window.t.removePeople(); window.t.freeSpare(); return [full, window.t.holds()]; });
+    check(`people: ${avatar}: nothing of them stays on the graphics card`, drawn.textures > bare.textures && after.textures === bare.textures && after.programs === bare.programs, `textures: ${bare.textures} at first, ${drawn.textures} with somebody there, ${after.textures} when the interior was freed; programs: ${bare.programs}, ${drawn.programs}, ${after.programs}`);
+    await room.close();
   }
 
   // ---------- limits ----------

@@ -552,7 +552,7 @@ self.__mv_remote = function (THREE, kit, WIRE, deps) {
     const num = {};
     const put = (key, value) => { const range = WIRE.WORLD_NUMBERS[key]; if (typeof value === 'number' && Number.isFinite(value)) num[key] = Math.min(range[1], Math.max(range[0], value)); };
     put('exposure', s.exposure); put('environmentIntensity', s.environmentIntensity); put('envBlur', s.environmentBlur);
-    if (typeof s.shadows === 'boolean') num.shadows = s.shadows ? 1 : 0;
+    for (const key of ['shadows', 'people']) if (typeof s[key] === 'boolean') num[key] = s[key] ? 1 : 0;
     if (post.bloom) { put('bloomStrength', post.bloom.strength); put('bloomRadius', post.bloom.radius); put('bloomThreshold', post.bloom.threshold); }
     put('vignette', post.vignette); put('grain', post.grain);
     const tone = TONES.includes(s.toneMapping) ? s.toneMapping : 'none';

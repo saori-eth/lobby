@@ -4,14 +4,19 @@
 // the world. This file smooths those over time (../lib/pose-interpolation.ts) and hands them to the
 // avatar (../avatar/avatar.ts), which works out the rest of the body.
 //
-// Everybody has the same body, the base humanoid (../avatar/base.ts), in a colour taken from their
-// identity, so that people can be told apart and the same person looks the same to everyone.
+// Everybody has the same body (the small ghost of ../avatar/ghost.ts, or the base humanoid of
+// ../avatar/base.ts in a page opened with ?avatar=humanoid), in a colour taken from their identity, so
+// that people can be told apart and the same person looks the same to everyone.
+//
+// People hang in the world's scene, but for those the visitor is in a block with: a block's inside is a
+// scene of its own (./Interiors), and they are put into that for as long as the visitor is in it (`gather`).
 
 import * as THREE from 'three';
 import { animations } from '../avatar/animations';
 import { Avatar, type Drive, type Tracked } from '../avatar/avatar';
 import { System } from '../core/System';
 import type { World } from '../core/World';
+import type { BlockInfo } from './Blocks';
 import { PoseInterpolation } from '../lib/pose-interpolation';
 import { identityTint } from '../lib/tint';
 
@@ -67,15 +72,28 @@ class Person {
     this.avatar.drive(this.drive, delta, !blocks.at(this.position));
   }
 
+  /** Hangs the avatar under `parent`, and has it drawn as that asks: as on the street, or as inside a block. */
+  hang(parent: THREE.Object3D, where: 'street' | 'inside'): void {
+    if (this.avatar.object.parent === parent) return;
+    this.avatar.stand(where);
+    parent.add(this.avatar.object);
+  }
+
   /** What the avatar was last driven with, in the world: the very values it is drawn from. Null until a pose has arrived and a tick has drawn from it. */
   drawn(): Readonly<Drive> | null {
     return this.posed ? this.drive : null;
   }
 }
 
-/** An avatar for `Graphics.keep` (see ./Graphics): nobody's, never shown and never disposed of. */
-function spareAvatar(): THREE.Object3D {
-  return new Avatar(0, 0).object;
+/**
+ * An avatar that is nobody's, to have the renderer build what people are drawn with before anybody comes:
+ * for `Graphics.keep` (see ./Graphics), never shown and never disposed of, and for the interior of each
+ * block (see ./Interiors).
+ */
+export function spareAvatar(where: 'street' | 'inside'): Avatar {
+  const spare = new Avatar(0, 0);
+  spare.stand(where);
+  return spare;
 }
 
 /**
@@ -90,9 +108,12 @@ export class Avatars extends System {
   /** Poses taken since `takePoseCount` was last called. */
   #poses = 0;
 
+  /** What the people inside the visitor's block hang under, while the visitor is in one. */
+  #inside: THREE.Object3D | null = null;
+
   /** Hands the renderer a spare avatar, so that nobody's arrival costs a long frame (see `Graphics.keep`). */
   init(): void {
-    this.world.graphics.keep(spareAvatar());
+    this.world.graphics.keep(spareAvatar('street').object);
   }
 
   /** Begins to listen to the network for who joins, what pose they send and who leaves. */
@@ -122,7 +143,7 @@ export class Avatars extends System {
     const person = this.#people.get(peer);
     if (!person) return;
     this.#people.delete(peer);
-    this.world.graphics.scene.remove(person.avatar.object);
+    person.avatar.object.removeFromParent();
     person.avatar.dispose();
   }
 
@@ -156,11 +177,33 @@ export class Avatars extends System {
   }
 
   /**
+   * Says what this tick's picture is of: the inside of a block, or null, the world. Whoever is drawn at a
+   * place in the block's box is put under `people` of its scene, and everybody else in the world's scene,
+   * so nobody is ever in two of them or in none. Those of them the block's program knows (`Programs.knows`)
+   * are put under `known`, a part of `people` that the program can hide. The block's own host stays in the
+   * world's: it is the machine that serves the block, stands in the box for as long as the block does, and
+   * is nobody inside to the program either. It is called in every tick after `lateUpdate` and before the
+   * picture.
+   */
+  gather(inside: { block: BlockInfo; people: THREE.Object3D; known: THREE.Object3D } | null): void {
+    const { blocks, graphics, programs } = this.world;
+    this.#inside = inside?.people ?? null;
+    if (inside) inside.people.position.set(-(inside.block.min.x + inside.block.size.x / 2), 0, -(inside.block.min.z + inside.block.size.z / 2));
+    for (const [peer, person] of this.#people) {
+      const drawn = inside && peer !== inside.block.host && person.drawn();
+      if (drawn && blocks.at(drawn.position)?.host === inside.block.host) person.hang(programs.knows(inside.block.host, peer) ? inside.known : inside.people, 'inside');
+      else person.hang(graphics.scene, 'street');
+    }
+  }
+
+  /**
    * Moves every avatar on by one tick: to where its person was a moment before `world.time`, which is in
    * seconds on the `performance.now()` clock, the clock `pose` notes arrivals on.
    */
   lateUpdate(delta: number): void {
     const { time, blocks } = this.world;
+    // An avatar is driven by places in the world: `gather` takes them to the block's frame again.
+    this.#inside?.position.setScalar(0);
     for (const person of this.#people.values()) person.update(time, delta, blocks);
   }
 }

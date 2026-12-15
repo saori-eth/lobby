@@ -151,8 +151,11 @@ if (mode === 'plain') {
   await renderer.init();
   // The test answers the scene's request for ./materials with a stand-in (see scene.mjs).
   const { createInteriorScene } = await import('mv-engine/sandbox/scene.ts');
+  const { Avatar } = await import('mv-engine/avatar/avatar.ts');
   const reports = [];
-  const scene = createInteriorScene(renderer, (kind, about, message) => reports.push([kind, about, message]));
+  // What engine/systems/Interiors.ts hands over for the warm pass: a person who is nobody.
+  const spare = new Avatar(0, 0); spare.stand('inside');
+  const scene = createInteriorScene(renderer, (kind, about, message) => reports.push([kind, about, message]), spare.object);
   // The stand-in mirror: what engine/sandbox/mirror.ts will be to the scene.
   const fresh = [];
   const mirror = { root: new THREE.Group(), envRoot: new THREE.Group(), alive: { tex: () => undefined, uni: () => undefined, ...scene.special }, takeNewMaterials: () => fresh.splice(0), lightsVersion: 1, apply() {}, applyState() {}, dispose() {} };
@@ -209,6 +212,8 @@ if (mode === 'plain') {
     };
   };
   let tables = 0;
+  /** The people inside, and the street they are compared with: the world as engine/systems/Graphics.ts draws it, with nothing in it. */
+  const people = [], street = new THREE.Scene();
   /** A light that comes and goes. */
   const turned = new THREE.PointLight(0xff8040, 10, 8, 2); turned.position.set(-2, 2, 2);
 
@@ -300,6 +305,32 @@ if (mode === 'plain') {
     },
     /** A new thing whose one material reads three textures of `side` x `side` texels. */
     addTextured(side, x) { const tex = () => { const t = new THREE.DataTexture(new Uint8Array(side * side * 4).fill(180), side, side); t.needsUpdate = true; return t; }; const material = new THREE.MeshStandardNodeMaterial({ map: tex(), roughnessMap: tex(), emissiveMap: tex() }); const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material); mesh.position.set(x, 1, 3); mirror.root.add(mesh); fresh.push(material); made.materials.push(material); },
+    /** Somebody comes inside at [x, z], turned by `yaw`, and has stood there for a while. The program knows them or does not. */
+    addPerson(x, z, yaw = 0, tint = 0x55ddff, known = true) {
+      const person = new Avatar(tint, 1.5), position = new THREE.Vector3(x, 0, z), rotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+      for (let i = 0; i < 30; i++) person.drive({ position, head: { position: new THREE.Vector3(x, 1.6, z), rotation }, left: null, right: null }, 1 / 60, false);
+      person.stand('inside'); person.place = known ? scene.known : scene.people; person.place.add(person.object); people.push(person);
+    },
+    removePeople() { for (const person of people.splice(0)) { person.object.removeFromParent(); person.dispose(); } },
+    /** The same people on the street, before a ground of one colour, in the numbers the screen shows. */
+    async onStreet(name, color) {
+      street.background = new THREE.Color().setRGB(...color, THREE.LinearSRGBColorSpace);
+      for (const person of people) { person.stand('street'); street.add(person.object); }
+      place(camera, name); renderer.render(street, camera); await gpuDone(); renderer.render(street, camera);
+      const got = base64(pixels(renderer.domElement));
+      for (const person of people) { person.stand('inside'); person.place.add(person.object); }
+      return got;
+    },
+    /** A plain pane of the program's, `width` by 4 m, seen through if its opacity is below 1. */
+    addPane(x, z, width, color, opacity = 1) {
+      const material = new THREE.MeshBasicNodeMaterial({ color: new THREE.Color().setRGB(...color, THREE.LinearSRGBColorSpace), transparent: opacity < 1, opacity, depthWrite: opacity === 1 });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, 4), material); mesh.position.set(x, 2, z); mirror.root.add(mesh); fresh.push(material); made.materials.push(material); made.things.push(mesh);
+    },
+    /** Holds the clock that everything which moves by itself goes by, or lets it go on with null. */
+    hold(at) { const real = Performance.prototype.now; performance.now = at === null ? () => real.call(performance) : () => at; },
+    /** How many textures and shader programs the renderer holds. */
+    holds: () => ({ textures: renderer.info.memory.textures, programs: renderer.info.memory.programs }),
+    freeSpare() { spare.dispose(); },
     /** As engine/sandbox/program.ts frees an interior: the scene, then everything the mirror made. */
     dispose() { scene.dispose(); for (const material of made.materials) material.dispose(); for (const thing of made.things) thing.geometry?.dispose(); },
   };

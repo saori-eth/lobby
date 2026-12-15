@@ -956,6 +956,19 @@ declare module 'mv' {
     exposure?: number;
     /** Whether lights with `castShadow` cast shadows [true]. */
     shadows?: boolean;
+    /**
+     * Whether the page draws the other people who are inside the box [true]: each with their ordinary
+     * avatar, where the page knows them to be. The visitor's own is never drawn. Light does not fall on
+     * them and they cast no shadow; the fog, the tone mapping and `post` apply to them as to the rest of
+     * the picture, and a `mirror` shows them. They cost the program nothing: they are not in `scene` and
+     * count toward none of `block.limits`. A program that draws people itself, from `world.players()` or
+     * `frame.others`, sets this to false, or everybody is there twice. False hides those alone whom
+     * `world.players()` gives, from the picture of the first `frame` that gives them to that of the last:
+     * draw each of them in all of those. Somebody inside whom this copy does not know is drawn by the page
+     * all the same: whoever the host has not welcomed, which is everybody while `world.me` is 0. It may
+     * change at any time.
+     */
+    people?: boolean;
     /** The last steps of the picture. null puts all of it back. */
     post?: {
       /** The glow of what is bright: strength [0 to 3, 0], radius [0 to 1, 0.5], threshold [0 to 100, 1]. */

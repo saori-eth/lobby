@@ -636,10 +636,11 @@ export const LIGHT = { INTENSITY: 0, DISTANCE: 1, DECAY: 2, ANGLE: 3, PENUMBRA: 
  */
 export const SHADOW = { SIDE: 0, BIAS: 1, NORMAL_BIAS: 2, RADIUS: 3, NEAR: 4, FAR: 5, LEFT: 6, RIGHT: 7, TOP: 8, BOTTOM: 9, LENGTH: 10 } as const;
 
-/** The numbers of a `world` item: the range each is clamped to and its default. `shadows` is 0 or 1. `envBlur` is how much the environment is blurred when photographed. */
+/** The numbers of a `world` item: the range each is clamped to and its default. `shadows` is 0 or 1, and so is `people`: whether the page draws those of the other people inside whom the program is told of. `envBlur` is how much the environment is blurred when photographed. */
 export const WORLD_NUMBERS: Readonly<Record<string, [low: number, high: number, standard: number]>> = {
   exposure: [0, 16, 1], environmentIntensity: [0, 10, 1], envBlur: [0, 1, 0.04], shadows: [0, 1, 1],
   bloomStrength: [0, 3, 0], bloomRadius: [0, 1, 0.5], bloomThreshold: [0, 100, 1], vignette: [0, 1, 0], grain: [0, 0.1, 0],
+  people: [0, 1, 1],
 };
 /** The places in a `world` item's fog: `KIND` 1 is three's Fog (then `A` near, `B` far), 2 its FogExp2 (then `A` density). */
 export const FOG = { KIND: 0, R: 1, G: 2, B: 3, A: 4, B_FAR: 5, LENGTH: 6 } as const;

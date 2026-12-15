@@ -211,6 +211,8 @@ interface Copy {
   channel: VisitorChannel;
   /** Whether `create` has resolved: the copy's `init` has returned and its picture is ready. The host is not asked before. */
   built: boolean;
+  /** Whom the copy was told of, by the number of the tick that told it: for the tick it has answered last, and for those since. */
+  told: Map<number, Set<string>>;
 }
 
 /** What is kept of one block's host. */
@@ -474,11 +476,25 @@ export class Programs extends System {
   }
 
   /**
-   * The other people inside the block's box, for one tick of the copy: `PLAYER` records of the wall one
-   * after the other, in the block's frame (PEOPLE, at the top of this file), or null for nobody. The
-   * floats are this system's own and are written over at the next call.
+   * Whether the copy of `host`'s block that runs here knows `peer`, so that it can draw them itself: it was
+   * told of them (PEOPLE, at the top of this file) in the tick it has answered last, which is the one the
+   * picture of its things is of. Whoever its host has only just named is not known before the copy has
+   * heard of them too, and a copy that is not welcomed knows nobody.
    */
-  #people(held: Held, copy: Copy, wire: Sandbox['wire']): Float32Array | null {
+  knows(host: string, peer: string): boolean {
+    const copy = this.#held.get(host)?.copy;
+    return copy?.told.get(copy.program.answered())?.has(peer) ?? false;
+  }
+
+  /**
+   * The other people inside the block's box, for one `tick` of the copy: `PLAYER` records of the wall one
+   * after the other, in the block's frame (PEOPLE, at the top of this file), or null for nobody. The
+   * floats are this system's own and are written over at the next call. Whom it names is kept for `knows`.
+   */
+  #people(held: Held, copy: Copy, wire: Sandbox['wire'], tick: number): Float32Array | null {
+    for (const before of copy.told.keys()) if (before < copy.program.answered()) copy.told.delete(before);
+    const told = new Set<string>();
+    copy.told.set(tick, told);
     const block = held.block;
     const numbers = copy.channel.numbers();
     if (!block || numbers.size === 0) return null;
@@ -517,6 +533,7 @@ export class Programs extends System {
         records[from + HAND.POSITION + 2] = hand.position.z - centreZ;
         hand.rotation.toArray(records, from + HAND.ROTATION);
       }
+      told.add(peer);
       count += 1;
     }
     return count === 0 ? null : records.subarray(0, count * PLAYER.LENGTH);
@@ -796,9 +813,9 @@ export class Programs extends System {
         // The actions a program declares are shown by nobody yet.
         acts() {},
       },
-      people: () => this.#people(held, copy, sandbox.wire),
+      people: (tick) => this.#people(held, copy, sandbox.wire, tick),
     });
-    const copy: Copy = { name: version.name, program, channel, built: false };
+    const copy: Copy = { name: version.name, program, channel, built: false, told: new Map() };
     const source: InteriorSource = {
       create: (page) =>
         program.create(page).then(

@@ -23,11 +23,19 @@
 // nor which block has a program worth running: ./Programs decides that, for the programs the blocks'
 // hosts serve, and hands each one here (`hold`) as something that makes an `Interior`. What stands
 // behind `Interior` is always that mirror.
+//
+// THE OTHER PEOPLE who are in the block's box are drawn inside with their ordinary avatars. They are the
+// page's (`Avatars.gather`) and stand in the scene beside the mirror of the program's scene, not in it:
+// no program reaches them, and they cost it nothing. A program that draws people itself turns that off,
+// and then those it knows are not shown; whom its host has not named to it, it cannot draw, so the page
+// goes on doing that. The visitor's own avatar is not among them, also not in a mirror.
 
 import * as THREE from 'three/webgpu';
+import type { Avatar } from '../avatar/avatar';
 import { System } from '../core/System';
 import type { Asked, Given } from '../sandbox/control';
 import { CTL_FOV, EXIT_MARGIN, PLAYER_HEADROOM } from '../sandbox/wire';
+import { spareAvatar } from './Avatars';
 import type { BlockInfo } from './Blocks';
 
 /**
@@ -55,6 +63,11 @@ export interface InteriorHost {
   eye: THREE.Object3D;
   /** Where the visitor stands, in the interior's frame. The page moves it every frame. */
   feet: THREE.Vector3;
+  /**
+   * A person who is nobody, drawn as people are inside: `create` has the renderer build what they are
+   * drawn with, so that the first to come inside costs no long frame. Left out where nobody can come.
+   */
+  spare?: THREE.Object3D;
   /** One short line for the panel about how far `create` has come. */
   report(text: string): void;
 }
@@ -67,6 +80,10 @@ export interface InteriorHost {
 export interface Interior {
   /** Everything that is drawn inside: three objects the page made itself from what the program sent. */
   scene: THREE.Scene;
+  /** Where the page hangs the other people inside, in the interior's frame. */
+  people: THREE.Object3D;
+  /** The part of `people` for those the program knows. Whether these are shown is the program's to say, since it may draw them itself. */
+  known: THREE.Object3D;
   /** Once a frame while the visitor is inside, before `render`. Both in seconds. */
   update(time: number, delta: number): void;
   /** Draws one picture to the canvas with the host's camera. */
@@ -225,6 +242,7 @@ interface Held {
   camera: THREE.PerspectiveCamera;
   eye: THREE.Object3D;
   feet: THREE.Vector3;
+  spare: Avatar;
   /** Whether the rig is inside the block's box, with the step at the wall. Kept also while the interior is not ready. */
   inside: boolean;
   /** Seconds since the block was last visited. */
@@ -396,6 +414,8 @@ export class Interiors extends System<InteriorsEvents> {
    */
   postLateUpdate(delta: number): void {
     const inside = this.#draw(this.world.time, delta);
+    // Also when the interior failed in this very tick: the world is drawn then, with everybody in it.
+    if (!inside) this.world.avatars.gather(null);
     document.body.classList.toggle('inside', inside);
     this.world.graphics.covered = inside;
   }
@@ -466,6 +486,7 @@ export class Interiors extends System<InteriorsEvents> {
       camera: new THREE.PerspectiveCamera(),
       eye: new THREE.Object3D(),
       feet: new THREE.Vector3(),
+      spare: spareAvatar('inside'),
       inside: false,
       unvisited: 0,
       wanted: true,
@@ -480,6 +501,7 @@ export class Interiors extends System<InteriorsEvents> {
       camera: one.camera,
       eye: one.eye,
       feet: one.feet,
+      spare: one.spare.object,
       report: (text) => {
         if (one.state !== 'starting' || !one.wanted) return;
         one.report = text;
@@ -520,6 +542,7 @@ export class Interiors extends System<InteriorsEvents> {
       console.error(`the interior of ${whose(one.owner)} block failed as it was disposed of`, error);
     }
     one.interior = undefined;
+    one.spare.dispose();
     this.#tell();
     this.emit('dropped', one.host);
   }
@@ -667,12 +690,10 @@ export class Interiors extends System<InteriorsEvents> {
     const one = entered;
     const interior = one.interior!;
     this.#place(one, enteredBlock);
-    // The other people inside would be drawn here. The world's scene draws avatars with materials that
-    // write the colours the screen shows (see ./Graphics), which would come out wrong through an
-    // interior's tone mapping, so for now nobody else is seen inside.
     try {
       interior.give({ held: visit.refused ? 2 : this.#steering ? 1 : 0, ...this.world.controls.input });
       interior.update(time, delta);
+      this.world.avatars.gather({ block: enteredBlock, people: interior.people, known: interior.known });
       const drawn = interior.render();
       if (drawn) {
         one.drawing = true;

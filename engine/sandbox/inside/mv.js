@@ -149,7 +149,7 @@ self.__mv_mv = function (THREE, deps) {
       /**
        * Changes the settings named and leaves the others: environment (a Scene of meshes with
        * MeshBasicMaterial, or null), environmentIntensity, environmentBlur, toneMapping, exposure,
-       * shadows, post { bloom { strength, radius, threshold }, vignette, grain, output }.
+       * shadows, people, post { bloom { strength, radius, threshold }, vignette, grain, output }.
        */
       set(settings) {
         if (settings === null || typeof settings !== 'object') throw new TypeError('world.set takes an object of settings');

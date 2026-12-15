@@ -71,6 +71,21 @@
 //             the wall and a kilometre up. What a real Escape does to a locked pointer is not to be had here: a
 //             browser under test is sent its keys past the part that ends the lock.
 //
+//   others    Two people inside blocks that real hosts serve (runtime/programs/people, twice)
+//             are drawn to each other there, where they stand. In every frame of both pages the other one is
+//             in the scene that is drawn and in no second one, or, seen from inside and standing outside, in
+//             the world's: while one walks out through the wall and back, while the other does, and while they
+//             go to the next block, one of them from one frame to the next. The first to come in has the
+//             renderer build nothing. The program takes people out of the picture and brings them back while
+//             somebody is there. Last the host of the block goes with both inside, and then one of the two:
+//             nobody is left behind.
+//   unknown   The same block with three people inside: the host has welcomed ann and bob, and not cat, whose
+//             page was opened with `?safemode` and runs no copy. When the program turns people off, ann's
+//             page takes bob out of the picture and goes on drawing cat. Then the process the host half runs
+//             in is killed: bob is drawn until the next one has welcomed them both, and then is not. The
+//             program draws whom it is told of while people are off, and from the kill on each of the two is
+//             drawn once in every frame, by the page or by the program.
+//
 // What the page makes of a program is checked without a node and without a host, case by case, by
 // tests/programs.mjs.
 //
@@ -93,6 +108,7 @@
 //                 CSS pixel: from outside the block, from inside it, and of the mesh in a narrower box.
 //                 The case `plate` saves what one of its people sees of the room with the lamp on, and
 //                 after the reload with the lamp off.
+//                 The cases `others` and `unknown` save what ann sees of the other people, on and off.
 //   NODE_PATH     must lead to a `playwright` package if Node cannot find one from this directory.
 //   CHROMIUM_ARGS extra Chromium flags, space separated, e.g. --enable-unsafe-webgpu --use-angle=vulkan
 //
@@ -211,21 +227,22 @@ let hostEnded;
  * Starts `mv-host` on a copy of a folder, named as in dev/blocks or by its whole path, and gives the copy's directory (`dir`), which
  * the case may edit: the host watches it. The host claims the box the folder's block.json names, with
  * its corner at CORNER. Its key file, which it makes, and its control socket lie in a directory of
- * their own, which goes when the case ends. Its one UDP socket is bound on 127.0.0.1.
+ * their own, which goes when the case ends. Its one UDP socket is bound on 127.0.0.1. A second host of a
+ * case takes a `corner` of its own.
  *
  * What it gives also asks the host that runs (`ask('status', '--json')` is `mv-host status <dir> --json`
  * and gives what it printed and what it exited with), kills it as a fault would, with no word to
  * anybody (`kill`, which resolves when the process is gone), and starts it again on the same folder
  * with the same key (`start`). `pid` is the process id of the host that runs.
  */
-function startHostOf(node, folder) {
+function startHostOf(node, folder, corner = CORNER) {
   check(existsSync(hostBin), `the host is not at ${hostBin}`);
   const dir = mkdtempSync(join(tmpdir(), 'mv-page-test-block-'));
   cpSync(resolve(root, 'dev/blocks', folder), dir, { recursive: true });
   const own = mkdtempSync(join(tmpdir(), 'mv-page-test-host-'));
   const control = join(own, 'control.sock');
   const args = [
-    hostBin, 'run', dir, '--node', node, '--corner', CORNER, '--max-visitors', '8',
+    hostBin, 'run', dir, '--node', node, '--corner', corner, '--max-visitors', '8',
     '--key', join(own, 'host.key'), '--rtc-bind', '127.0.0.1', '--control', control,
   ];
   let child;
@@ -1548,7 +1565,262 @@ async function endings(browser, node) {
   return `ms until free: ${took.join(', ')}; seen by another ${seen.past.toFixed(2)} m past a wall and ${(-seen.top).toFixed(2)} m under the roof in ${seen.frames} frames`;
 }
 
-const cases = { text, player, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings };
+/**
+ * Runs in a page: from now on notes, at the end of every tick, where the one other person is drawn and
+ * whether that is right (`window.others`). A block's host has an avatar too, which is never to be inside.
+ */
+function watchOther() {
+  const { interiors, blocks, world } = window.mv;
+  const seen = (window.others = { frames: 0, inside: 0, missing: 0, twice: 0, wrong: [], at: null });
+  const commit = world.commit;
+  world.commit = function () {
+    commit.call(this);
+    const rooms = interiors.list().map(({ host, state }) => ({ host, state, room: interiors.of(host) })).filter(({ room }) => room);
+    const here = rooms.find(({ state }) => state === 'entered');
+    const found = [world.scene, ...rooms.map(({ room }) => room.scene)].flatMap((scene) => {
+      const inIt = [];
+      scene.traverse((thing) => thing.name.startsWith('avatar ') && (scene !== world.scene || !blocks.list().some(({ host }) => thing.name.endsWith(host))) && inIt.push({ scene, thing }));
+      return inIt;
+    });
+    seen.frames += 1;
+    if (found.length === 0) seen.missing += 1;
+    if (found.length > 1) seen.twice += 1;
+    if (found.length !== 1) return;
+    const [{ scene, thing }] = found;
+    const place = thing.position;
+    const covered = document.body.classList.contains('inside');
+    const block = blocks.at(place)?.host;
+    const right = covered && here && block === here.host ? here.room.scene : world.scene;
+    if (scene !== right) seen.wrong.push([covered, block, scene === world.scene ? 'the world' : 'an interior']);
+    if (scene !== world.scene) seen.inside += 1;
+    // In the interior's frame, as it was drawn.
+    seen.at = { inside: scene !== world.scene, visible: thing.visible && thing.parent.visible, x: thing.matrixWorld.elements[12], z: thing.matrixWorld.elements[14] };
+  };
+}
+
+/** How many pixels of two pictures differ in their left halves and in their right ones. */
+function halvesDiffer(page, one, two) {
+  return page.evaluate(async (pictures) => {
+    const [a, b] = await Promise.all(pictures.map(async (text) => {
+      const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(text), (c) => c.charCodeAt(0))]));
+      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+      context.drawImage(bitmap, 0, 0);
+      return context.getImageData(0, 0, bitmap.width, bitmap.height);
+    }));
+    const count = [0, 0];
+    for (let i = 0; i < a.data.length; i += 4) {
+      const off = Math.abs(a.data[i] - b.data[i]) + Math.abs(a.data[i + 1] - b.data[i + 1]) + Math.abs(a.data[i + 2] - b.data[i + 2]);
+      if (off > 60) count[(i / 4) % a.width < a.width / 2 ? 0 : 1] += 1;
+    }
+    return count;
+  }, [one.toString('base64'), two.toString('base64')]);
+}
+
+async function others(browser, node) {
+  const folder = resolve(here, 'runtime/programs/people');
+  const host = startHostOf(node, folder);
+  const ann = { name: 'ann', ...(await openPage(browser, node)) };
+  if ((await ann.page.evaluate(() => window.mv.world.backend)) !== 'webgpu') return 'not shown: without WebGPU no inside is drawn';
+  const bob = { name: 'bob', ...(await openPage(browser, node)) };
+  const both = [ann, bob];
+  const until = (one, what, is, arg, timeout = 15_000) => one.page.waitForFunction(is, arg, { timeout }).catch(async () => {
+    throw new Error(`${one.name}: ${what}; the page has ${JSON.stringify(await one.page.evaluate(() => [window.others, window.mv.interiors.list().map(({ state }) => state)]))}`);
+  });
+  const entered = (one) => until(one, 'the inside is not drawn', () => document.body.classList.contains('inside'), null, WAIT_MS);
+  const sees = (one, what, want) => until(one, what, (want) => Object.entries(want).every(([key, value]) => (typeof value === 'number' ? Math.abs(window.others.at?.[key] - value) < 0.1 : window.others.at?.[key] === value)), want);
+  for (const one of both) await one.page.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
+
+  // Ann alone inside, looking at the middle from the far wall. Bob waits by the road, and then walks in.
+  await standAt(ann.page, 0, -2.5);
+  await ann.page.evaluate(() => window.mv.controls.face(Math.PI, 0));
+  await standAt(bob.page, 0.5, 6);
+  await entered(ann);
+  for (const one of both) {
+    await until(one, 'the other did not join', () => window.mv.avatars.count() === 2, null, WAIT_MS);
+    await one.page.evaluate(watchOther);
+  }
+  await sees(ann, 'bob is not in the world while he is outside', { inside: false });
+  await until(bob, 'its interior is not ready', () => window.mv.interiors.list()[0]?.state === 'ready', null, WAIT_MS);
+  await ann.page.waitForTimeout(500);
+  const programs = () => Promise.all(both.map((one) => one.page.evaluate(() => window.mv.world.renderer.info.memory.programs)));
+  const before = await programs();
+  const walk = async (one, key, is, arg) => {
+    await one.page.keyboard.down(key);
+    await until(one, `did not get there with ${key}`, is, arg);
+    await one.page.keyboard.up(key);
+  };
+  const zIs = ([way, z]) => {
+    const { blocks, world } = window.mv;
+    const [block] = blocks.list();
+    return way * (world.rig.position.z - block.min.z - block.size.z / 2 - z) >= 0;
+  };
+  const zOf = (one) => one.page.evaluate(() => { const [block] = window.mv.blocks.list(); return window.mv.world.rig.position.z - block.min.z - block.size.z / 2; });
+  const xOf = (one) => one.page.evaluate(() => { const [block] = window.mv.blocks.list(); return window.mv.world.rig.position.x - block.min.x - block.size.x / 2; });
+  await walk(bob, 'KeyW', zIs, [-1, 0.5]);
+  await entered(bob);
+  const standing = { x: await xOf(bob), z: await zOf(bob) };
+  await sees(ann, 'bob is not drawn inside where he stands', { inside: true, visible: true, ...standing });
+  await sees(bob, 'ann is not drawn inside where she stands', { inside: true, visible: true, x: 0, z: -2.5 });
+  const after = await programs();
+  check(after[0] === before[0], `the first to come in had ann's renderer hold ${after[0]} programs in place of ${before[0]}`);
+
+  // What ann sees, with him and without: the program takes him out and brings him back.
+  await ann.page.waitForTimeout(300);
+  const shoot = async (name) => {
+    const path = shots && join(shots, `others-${name}.png`);
+    if (shots) mkdirSync(shots, { recursive: true });
+    return ann.page.screenshot({ path, clip: { x: 340, y: 100, width: 600, height: 520 } });
+  };
+  const shown = await shoot('shown');
+  await ann.page.keyboard.press('KeyP', { delay: 50 });
+  await sees(ann, 'bob is still shown after the program turned people off', { inside: true, visible: false });
+  await ann.page.waitForTimeout(100);
+  const hidden = await shoot('off');
+  await ann.page.keyboard.press('KeyP', { delay: 50 });
+  await sees(ann, 'bob is not shown after the program turned people on again', { inside: true, visible: true });
+  await ann.page.waitForTimeout(100);
+  const again = await shoot('on');
+  const differ = async (one, two) => (await halvesDiffer(ann.page, one, two)).reduce((sum, half) => sum + half);
+  const pixels = [await differ(shown, hidden), await differ(hidden, again)];
+  check(pixels.every((count) => count > 2000), `bob takes ${pixels} pixels of ann's picture`);
+
+  // Bob walks out through the wall and back in, and then ann does through another.
+  await walk(bob, 'KeyS', zIs, [1, 5]);
+  await sees(ann, 'bob walked out and is still drawn inside', { inside: false });
+  await sees(bob, 'ann is not in the world bob walked out to', { inside: false });
+  await walk(bob, 'KeyW', zIs, [-1, 1]);
+  await sees(ann, 'bob came back and is not drawn', { inside: true, visible: true });
+  await sees(bob, 'bob came back and ann is not drawn', { inside: true, visible: true });
+  await walk(ann, 'KeyS', zIs, [-1, -5]);
+  await sees(ann, 'bob is not in the world ann walked out to', { inside: false });
+  await walk(ann, 'KeyW', zIs, [1, -2]);
+  await sees(ann, 'ann came back and bob is not drawn', { inside: true, visible: true });
+
+  // Next door, over the 4 m that lie between any two blocks: ann walks there, and bob is there from one frame to the next.
+  const [x, z] = CORNER.split(',').map(Number);
+  startHostOf(node, folder, `${x + 12},${z}`);
+  for (const one of both) {
+    await until(one, 'the block next door is not ready', () => window.mv.interiors.list().filter(({ state }) => state === 'ready').length === 1, null, WAIT_MS);
+    await one.page.evaluate(() => window.mv.controls.face(-Math.PI / 2, 0));
+  }
+  const nextDoor = (corner) => window.mv.world.rig.position.x > corner + 14;
+  await walk(ann, 'KeyW', nextDoor, x);
+  await entered(ann);
+  await sees(ann, 'bob stayed in the block ann left, and is drawn in the one she is in', { inside: false });
+  await standAt(bob.page, 14, 0);
+  await entered(bob);
+  for (const one of both) await sees(one, 'the two are next door and not drawn to each other', { inside: true, visible: true });
+
+  // Back to the first block, whose host goes with both of them inside.
+  for (const one of both) await standAt(one.page, one === ann ? -1 : 1, 0);
+  for (const one of both) await sees(one, 'the two are back and not drawn to each other', { inside: true, visible: true });
+  await host.kill();
+  for (const one of both) await until(one, 'the other did not come back to the world when the block went', () => !document.body.classList.contains('inside') && window.others.at?.inside === false, null, WAIT_MS);
+  host.start();
+  for (const one of both) await until(one, 'the two are not drawn to each other after the block came back', () => window.others.at?.inside === true, null, 2 * WAIT_MS);
+  const seen = await Promise.all(both.map((one) => one.page.evaluate(() => window.others)));
+  for (const [at, { missing, twice, wrong }] of seen.entries()) check(missing + twice + wrong.length === 0, `${both[at].name}: of ${seen[at].frames} frames the other was in no scene in ${missing}, in two in ${twice} and in the wrong one in ${wrong.length}: ${JSON.stringify(wrong.slice(0, 3))}`);
+
+  // Bob goes for good, from inside.
+  await bob.context.close();
+  opened.splice(opened.indexOf(bob.context), 1);
+  await until(ann, 'bob is gone and still drawn', () => {
+    const { avatars, interiors } = window.mv;
+    const { host } = interiors.list().find(({ state }) => state === 'entered');
+    const { people, known } = interiors.of(host);
+    // The two hosts have an avatar each. `known` hangs in `people`.
+    return avatars.count() === 2 && people.children.length === 1 && known.children.length === 0;
+  }, null, WAIT_MS);
+  for (const one of both) check(one.errors.length + one.complaints.length === 0, `${one.name}'s page: ${[...one.errors, ...one.complaints].join('; ')}`);
+  return `each drawn to the other in all of ${seen.map(({ frames, inside }) => `${frames} frames (${inside} inside)`).join(' and ')}, ${pixels[0]} pixels of the picture; ${before[0]} programs before the first came in and after; off and on again by the program; out and back, into the next block, the block gone and back, and gone for good`;
+}
+
+/**
+ * Runs in a page: from now on notes, at the end of every tick, how many ways each of the other people inside
+ * is drawn (`window.drawnBy`): by the page, and by the program (a mark of runtime/programs/people).
+ */
+function watchBoth() {
+  const { interiors, world } = window.mv;
+  const seen = (window.drawnBy = { frames: 0, marked: 0, missing: 0, twice: 0 });
+  const commit = world.commit;
+  world.commit = function () {
+    commit.call(this);
+    const { scene, people } = interiors.of(interiors.list().find(({ state }) => state === 'entered').host);
+    const place = ({ matrixWorld: { elements } }) => [elements[12], elements[14]];
+    const marks = [], all = [], drawn = new Set();
+    scene.traverseVisible((thing) => Math.abs(thing.matrixWorld.elements[13] + 1) < 1e-3 && marks.push(place(thing)));
+    people.traverse((thing) => thing.name.startsWith('avatar ') && all.push(thing));
+    people.traverseVisible((thing) => drawn.add(thing));
+    const ways = all.map((one) => Number(drawn.has(one)) + marks.filter(([x, z]) => Math.hypot(x - place(one)[0], z - place(one)[1]) < 0.3).length);
+    seen.frames += 1;
+    if (marks.length > 0) seen.marked += 1;
+    if (ways.includes(0)) seen.missing += 1;
+    if (ways.some((count) => count > 1)) seen.twice += 1;
+  };
+}
+
+async function unknown(browser, node) {
+  const host = startHostOf(node, resolve(here, 'runtime/programs/people'));
+  const open = async (name, query) => ({ name, ...(await openPage(browser, node, { query })) });
+  const ann = await open('ann');
+  if ((await ann.page.evaluate(() => window.mv.world.backend)) !== 'webgpu') return 'not shown: without WebGPU no inside is drawn';
+  const bob = await open('bob'), cat = await open('cat', 'safemode');
+  for (const one of [ann, bob, cat]) await one.page.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
+  // Ann looks in from the far wall: bob is on the left of her picture and cat on the right.
+  await standAt(ann.page, 0, -3);
+  await ann.page.evaluate(() => window.mv.controls.face(Math.PI, 0));
+  await standAt(bob.page, 0.8, -1);
+  await standAt(cat.page, -0.8, -1);
+
+  /** Whom ann is shown, from the left: for each person drawn inside and seen, where they stand and whether her copy knows them. */
+  const shown = () => {
+    const { interiors, programs } = window.mv;
+    const one = interiors.list().find(({ state }) => state === 'entered');
+    if (!one) return null;
+    const { people, known } = interiors.of(one.host);
+    const list = [];
+    people.traverseVisible((thing) => thing.name.startsWith('avatar ') && list.push({ x: thing.matrixWorld.elements[12], known: thing.parent === known }));
+    return { list: list.sort((a, b) => b.x - a.x), welcomed: programs.list()[0].channel?.state === 'welcomed', epoch: programs.list()[0].channel?.epoch };
+  };
+  const until = (what, is, arg, timeout = WAIT_MS) => ann.page.waitForFunction(`((is, arg) => { const seen = (${shown})(); return seen && is(seen, arg) && seen; })(${is}, ${JSON.stringify(arg ?? null)})`, null, { timeout }).then((found) => found.jsonValue()).catch(async () => {
+    throw new Error(`${what}; ann's page has ${JSON.stringify(await ann.page.evaluate(shown))}`);
+  });
+  const both = ({ list, welcomed }) => welcomed && list.length === 2 && list[0].known && list[0].x > 0 && !list[1].known && list[1].x < 0;
+  const catAlone = ({ list, welcomed }) => welcomed && list.length === 1 && !list[0].known && list[0].x < 0;
+  await until('bob, who is welcomed, and cat, who is not, are not both drawn', both);
+  check(halfStatus(host).welcomed === 2, `the host half says it welcomed ${halfStatus(host).welcomed}, where only two pages run a copy`);
+
+  const shoot = async (name) => {
+    await ann.page.waitForTimeout(300);
+    if (shots) mkdirSync(shots, { recursive: true });
+    return ann.page.screenshot({ path: shots && join(shots, `unknown-${name}.png`), clip: { x: 340, y: 100, width: 600, height: 520 } });
+  };
+  const all = await shoot('all');
+  await ann.page.keyboard.press('KeyP', { delay: 50 });
+  await until('the program turned people off, and cat is not all who is drawn', catAlone);
+  const one = await shoot('cat-alone');
+  await ann.page.evaluate(watchBoth);
+
+  // The host half ends while people are off: whom nobody knows any more the page draws, until the next half has named them.
+  process.kill(halfProcess(host.pid()), 'SIGKILL');
+  await until('bob is not drawn while there is no host half', ({ list, welcomed }) => !welcomed && list.length === 2 && list.every(({ known }) => !known));
+  await until('bob is still drawn after the next host half named him', ({ list, welcomed, epoch }) => welcomed && epoch === 2 && list.length === 1 && !list[0].known && list[0].x < 0);
+
+  await standAt(cat.page, 0, 8);
+  await until('cat left and is still drawn inside', ({ list }) => list.length === 0);
+  const none = await shoot('nobody');
+  const { frames, marked, missing, twice } = await ann.page.evaluate(() => window.drawnBy);
+  check(marked > 0 && marked < frames && missing + twice === 0, `of ${frames} frames somebody inside was drawn by nobody in ${missing}, and by the page and the program both in ${twice}; the program drew somebody in ${marked}`);
+  await standAt(cat.page, -0.8, -1);
+  await ann.page.keyboard.press('KeyP', { delay: 50 });
+  await until('the program turned people on again and not both are drawn', both);
+  const [bobs, cats] = [await halvesDiffer(ann.page, all, one), await halvesDiffer(ann.page, one, none)];
+  check(bobs[0] > 1000 && cats[1] > 1000 && cats[0] === 0, `bob took ${bobs[0]} pixels of the left half with him; cat took ${cats[1]} of the right one, and ${cats[0]} of the left one`);
+  for (const one of [ann, bob, cat]) check(one.errors.length + one.complaints.length === 0, `${one.name}'s page: ${[...one.errors, ...one.complaints].join('; ')}`);
+  return `with people off the one who is welcomed is gone (${bobs[0]} pixels) and the one who is not is drawn (${cats[1]} pixels); while no host half ran both were drawn, and the next one hid the first again; each was drawn once in all of those ${frames} frames, the first by the program in ${marked} and else by the page`;
+}
+
+const cases = { text, player, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings, others, unknown };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

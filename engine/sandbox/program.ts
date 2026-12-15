@@ -217,6 +217,8 @@ export interface SandboxedProgram extends Program {
   net(down: NetDown): void;
   /** The visitor used the action `id`. The gate passes it down only for an action that is there, while the visitor is inside. */
   act(id: number): void;
+  /** The number of the newest tick the program has answered (0 before the first): what is drawn of it now is what it made of that one. */
+  answered(): number;
 }
 
 /**
@@ -357,9 +359,9 @@ export interface ProgramOptions {
   /**
    * Asked once for each tick for the other people inside this block's box, as `PLAYER` records one
    * after the other in the block's frame (./wire); without it a program is told of nobody. What it
-   * gives is held to the box here (`withPeople`).
+   * gives is held to the box here (`withPeople`). It is handed the tick's number (`SandboxedProgram.answered`).
    */
-  people?: () => Float32Array | null;
+  people?: (tick: number) => Float32Array | null;
 }
 
 /**
@@ -523,7 +525,9 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
   let giveUp: (() => void) | null = null;
   /** The way down to the sandbox that runs, while one does. */
   let way: { net(down: NetDown): void; act(id: number): void } | null = null;
+  let answered = 0;
   return {
+    answered: () => answered,
     stop() {
       giveUp?.();
     },
@@ -561,7 +565,7 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
       /** The first failure that came up while the outside phase was awaited. It is not the outside's own, which comes in the answer: it stops the inside once the outside is heard. */
       let early: Failure | null = null;
 
-      const scene = createInteriorScene(renderer, report);
+      const scene = createInteriorScene(renderer, report, page.spare);
       const mirror = createMirror({ buildMaterial, buildUniform, special: scene.special, other: (item: Item) => scene.other(item), report });
       scene.attach(mirror);
 
@@ -662,6 +666,8 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
       const interior: Interior = {
         // The scene's own THREE.Scene: the mirror's root hangs in it since `attach`.
         scene: mirror.root.parent as THREE.Scene,
+        people: scene.people,
+        known: scene.known,
 
         update(_time, delta) {
           // A sandbox that was ended has no program to go on with: the page takes the visitor back to the world.
@@ -692,7 +698,7 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
           writeGiven(f, given);
           quiet += Math.min(QUIET_FRAME_MS, seconds * 1000);
           told = true;
-          sandbox.frame((frames += 1), host, people ? withPeople(f, people(), size) : f);
+          sandbox.frame((frames += 1), host, people ? withPeople(f, people(frames), size) : f);
         },
 
         render() {
@@ -735,6 +741,7 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
         batch(batch) {
           if (!alive) return;
           counted.set(host, batch.held);
+          if (batch.tick > 0) answered = batch.tick;
           if (entered && batch.tick > since) {
             quiet = 0;
             asked = batch.ctl ? readAsked(batch.ctl, wish) : null;

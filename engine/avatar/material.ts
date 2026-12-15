@@ -1,13 +1,14 @@
 // The spirit has light inside it. Keep the currents in bind space so they
 // travel with the skin, including when the wearer turns or bends a joint.
 import {
-  Fn, abs, attribute, cameraPosition, cameraProjectionMatrix, dot, exp, fract, fwidth, mix, modelViewMatrix,
+  Fn, abs, attribute, cameraPosition, cameraProjectionMatrix, dot, exp, float, fract, fwidth, mix, modelViewMatrix,
   normalWorld, oneMinus, positionGeometry, positionLocal, positionWorld, pow,
   select, sin, smoothstep, step, time, userData, vec2, vec3, vec4,
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { surface } from '../lib/surface';
 import { display } from '../lib/display';
+import { blendsLight, ground, over } from './inside';
 import { SPIRIT } from './writer';
 
 type Scalar = THREE.Node<'float'>;
@@ -57,59 +58,81 @@ function spirit(tint: Color) {
     .add(vec3(0.75, 0.92, 1).mul(pow(edge, 7)));
 }
 
-export const avatarMaterial = new THREE.NodeMaterial();
-avatarMaterial.side = THREE.DoubleSide;
-avatarMaterial.fragmentNode = Fn(() => {
-  const stored = attribute('surface', 'vec2');
-  const dye = attribute('dye', 'vec3');
-  const color = select(stored.x.greaterThan(SPIRIT - 0.5), spirit(dye), surface(dye, stored.x, stored.y));
-  return vec4(display(color), 1);
-})();
+// Each of the three materials is made twice: as the street draws it, in the numbers the screen shows, and
+// `inside` a block, in linear light and never brighter than white (see ./inside).
+
+function bodyMaterial(inside: boolean): THREE.NodeMaterial {
+  const material = new THREE.NodeMaterial();
+  material.side = THREE.DoubleSide;
+  material.fragmentNode = Fn(() => {
+    const stored = attribute('surface', 'vec2');
+    const dye = attribute('dye', 'vec3');
+    const color = select(stored.x.greaterThan(SPIRIT - 0.5), spirit(dye), surface(dye, stored.x, stored.y));
+    return vec4(inside ? color.clamp(0, 1) : display(color), 1);
+  })();
+  return material;
+}
 
 // The veil follows the spine. Build its width perpendicular to the projected
 // spine so the glow banks with the torso without shearing or turning edge-on.
 export const AURA_HEAD = 0.56;
-export const auraMaterial = new THREE.NodeMaterial();
-auraMaterial.transparent = true;
-auraMaterial.depthWrite = false;
-auraMaterial.blending = THREE.AdditiveBlending;
-auraMaterial.fog = false;
-auraMaterial.vertexNode = Fn(() => {
-  const center = modelViewMatrix.mul(vec4(0, 0, 0, 1));
-  const axis = modelViewMatrix.mul(vec4(0, 1, 0, 0)).xyz;
-  const projected = axis.xy.mul(center.z.negate()).add(center.xy.mul(axis.z));
-  const up = select(projected.length().greaterThan(0.0001), projected.normalize(), vec2(0, 1));
-  const right = vec2(up.y, up.x.negate());
-  // Keep the halo at the tracked head as the visible body shrinks.
-  const scale = userData('scale', 'float') as unknown as Scalar;
-  const y = positionGeometry.y.sub(AURA_HEAD).mul(scale).add(AURA_HEAD);
-  return cameraProjectionMatrix.mul(center.add(vec4(axis.mul(y), 0))
-    .add(vec4(right.mul(positionGeometry.x.mul(scale)), 0, 0)));
-})();
-auraMaterial.fragmentNode = Fn(() => {
-  const tint = userData('tint', 'color') as unknown as Color;
-  const p = positionGeometry.xy;
-  const t = time.add(dot(tint, vec3(8, 11, 4)));
-  const head = p.sub(vec2(0, AURA_HEAD));
-  const falloff = exp(p.x.pow2().mul(-20).sub(p.y.pow2().mul(2.7)));
-  const haze = falloff.mul(0.26).add(exp(dot(head, head).mul(-53)).mul(0.43));
-  const sparks = dust(vec3(p.mul(7), 0.5).sub(vec3(sin(t.add(p.y.mul(4))).mul(0.35), t.mul(0.68), 0)), t, 0.25);
-  const fade = oneMinus(smoothstep(0.68, 1.1, abs(p.y))).mul(oneMinus(smoothstep(0.38, 0.64, abs(p.x))));
-  const distance = cameraPosition.sub(positionWorld).length();
-  const alpha = haze.add(sparks.mul(0.83)).mul(fade).mul(oneMinus(smoothstep(12, 36, distance)));
-  return vec4(mix(tint, vec3(0.69, 0.83, 1), 0.2), alpha);
-})();
+function auraMaterial(inside: boolean): THREE.NodeMaterial {
+  const material = new THREE.NodeMaterial();
+  material.transparent = true;
+  material.depthWrite = false;
+  material.blending = THREE.AdditiveBlending;
+  material.fog = false;
+  material.vertexNode = Fn(() => {
+    const center = modelViewMatrix.mul(vec4(0, 0, 0, 1));
+    const axis = modelViewMatrix.mul(vec4(0, 1, 0, 0)).xyz;
+    const projected = axis.xy.mul(center.z.negate()).add(center.xy.mul(axis.z));
+    const up = select(projected.length().greaterThan(0.0001), projected.normalize(), vec2(0, 1));
+    const right = vec2(up.y, up.x.negate());
+    // Keep the halo at the tracked head as the visible body shrinks.
+    const scale = userData('scale', 'float') as unknown as Scalar;
+    const y = positionGeometry.y.sub(AURA_HEAD).mul(scale).add(AURA_HEAD);
+    return cameraProjectionMatrix.mul(center.add(vec4(axis.mul(y), 0))
+      .add(vec4(right.mul(positionGeometry.x.mul(scale)), 0, 0)));
+  })();
+  material.fragmentNode = Fn(() => {
+    const tint = userData('tint', 'color') as unknown as Color;
+    const p = positionGeometry.xy;
+    const t = time.add(dot(tint, vec3(8, 11, 4)));
+    const head = p.sub(vec2(0, AURA_HEAD));
+    const falloff = exp(p.x.pow2().mul(-20).sub(p.y.pow2().mul(2.7)));
+    const haze = falloff.mul(0.26).add(exp(dot(head, head).mul(-53)).mul(0.43));
+    const sparks = dust(vec3(p.mul(7), 0.5).sub(vec3(sin(t.add(p.y.mul(4))).mul(0.35), t.mul(0.68), 0)), t, 0.25);
+    const fade = oneMinus(smoothstep(0.68, 1.1, abs(p.y))).mul(oneMinus(smoothstep(0.38, 0.64, abs(p.x))));
+    const distance = cameraPosition.sub(positionWorld).length();
+    const alpha = haze.add(sparks.mul(0.83)).mul(fade).mul(oneMinus(smoothstep(12, 36, distance)));
+    const color = mix(tint, vec3(0.69, 0.83, 1), 0.2);
+    return inside ? over(ground(), color.mul(alpha), float(0), distance) : vec4(color, alpha);
+  })();
+  if (inside) blendsLight(material);
+  return material;
+}
 
 // One translucent quad per avatar. The dark centre anchors the feet, and the
 // wider pool picks up the avatar's colour even on the unlit parts of the grid.
-export const contactMaterial = new THREE.NodeMaterial();
-contactMaterial.transparent = true;
-contactMaterial.depthWrite = false;
-contactMaterial.fragmentNode = Fn(() => {
-  const color = userData('tint', 'color') as unknown as Color;
-  const p = positionLocal.xz;
-  const d2 = p.dot(p);
-  const shadow = exp(d2.mul(-14)).mul(0.95);
-  const pool = oneMinus(smoothstep(0.015, 0.45, d2)).mul(0.21);
-  return vec4(mix(color, vec3(0.002, 0.003, 0.014), shadow), shadow.add(pool.mul(oneMinus(shadow))));
-})();
+function contactMaterial(inside: boolean): THREE.NodeMaterial {
+  const material = new THREE.NodeMaterial();
+  material.transparent = true;
+  material.depthWrite = false;
+  material.fragmentNode = Fn(() => {
+    const color = userData('tint', 'color') as unknown as Color;
+    const p = positionLocal.xz;
+    const d2 = p.dot(p);
+    const shadow = exp(d2.mul(-14)).mul(0.95);
+    const pool = oneMinus(smoothstep(0.015, 0.45, d2)).mul(0.21);
+    const seen = mix(color, vec3(0.002, 0.003, 0.014), shadow), cover = shadow.add(pool.mul(oneMinus(shadow)));
+    return inside ? over(ground(), seen.mul(cover), cover) : vec4(seen, cover);
+  })();
+  if (inside) blendsLight(material);
+  return material;
+}
+
+/** What a person is drawn with besides the ghost's particles, on the street and inside a block. */
+export const materials = {
+  street: { body: bodyMaterial(false), aura: auraMaterial(false), contact: contactMaterial(false) },
+  inside: { body: bodyMaterial(true), aura: auraMaterial(true), contact: contactMaterial(true) },
+};
