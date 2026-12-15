@@ -96,6 +96,15 @@ export interface HostOptions {
   warn(line: string): void;
 }
 
+/** One node in a host's status. See `nodes` of `HostStatus`. */
+export interface NodeStanding {
+  id: string;
+  url: string;
+  ready: boolean;
+  state: 'ready' | 'signing-in' | 'connecting' | 'waiting' | 'retired';
+  lastLost: string | null;
+}
+
 /**
  * What `mv-host status` gives, member for member. A key, an identity, a node and a manifest are named
  * by 64 lower-case hex digits. The counters are named after `BotStats` in `apps/bot/src/stats.rs` and
@@ -106,8 +115,22 @@ export interface HostStatus {
   key: string;
   /** The identity the device key acts for. */
   identity: string;
-  /** Every node of the world's list, in the order given, and whether the host is signed in there now. */
-  nodes: { id: string; url: string; ready: boolean }[];
+  /**
+   * Every node of the world's list, in the order given, and whether the host is signed in there now
+   * (`ready`). `state` says how it stands:
+   *
+   * * `ready`: the host is signed in.
+   * * `signing-in`: the connection is open and the host waits for the node's answer. A node that does not
+   *   answer is given up after a while (`signInMs` of the engine's network) and connected to again.
+   * * `connecting`: the connection is being made.
+   * * `waiting`: there is no connection, and the host tries again in a moment.
+   * * `retired`: another host with the same key has taken this one's place there, and the host does not
+   *   try again.
+   *
+   * `lastLost` is why the host last lost a connection to the node that was open, in the words of
+   * `node-lost`, or `null` if it lost none.
+   */
+  nodes: NodeStanding[];
   /** The box the host claims, the most visitors it serves, and whether a node has granted the claim. */
   block: { box: Box; maxVisitors: number; live: boolean };
   /** The name of the scene in force, or `null` while no reading of the folder has been served. */
@@ -258,7 +281,12 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
   const retired = new Promise<void>((settle) => void (retire = settle));
   // The listeners are on before the world starts, so that nothing it reports is missed.
   network.on('nodeReady', (node) => options.report({ event: 'node-ready', node }));
-  network.on('nodeLost', (reason, node) => options.report({ event: 'node-lost', node, reason }));
+  /** Why each node was last lost, by its id. */
+  const lastLost = new Map<string, string>();
+  network.on('nodeLost', (reason, node) => {
+    lastLost.set(node, reason);
+    options.report({ event: 'node-lost', node, reason });
+  });
   network.on('nodeRetired', () => retire());
   network.on('blockLive', () => options.report({ event: 'block-live' }));
   network.on('blockSuspended', () => options.report({ event: 'block-suspended' }));
@@ -349,7 +377,11 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
       return {
         key,
         identity,
-        nodes: network.nodes().map(({ id, url, ready }) => ({ id, url, ready })),
+        nodes: network.nodes().map(({ id, url, ready, retired }, number) => {
+          const connection = transport.nodeConnection?.(number);
+          const state = ready ? 'ready' : retired ? 'retired' : connection === 'open' ? 'signing-in' : connection ?? 'waiting';
+          return { id, url, ready, state, lastLost: lastLost.get(id) ?? null };
+        }),
         block: { box: now.block.box, maxVisitors: now.block.maxVisitors, live: now.block.live },
         scene: now.scene ?? null,
         files: now.files,

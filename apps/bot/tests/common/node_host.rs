@@ -68,6 +68,7 @@
 //! | `scene-loaded` | `manifest`: the name of the manifest now in force, 64 hex digits |
 //! | `folder-failed` | `lines`: strings, what is wrong, as above; `inForce`: the manifest still in force, 64 hex digits, or null or absent if there is none |
 //! | `visitor-joined`, `visitor-left` | `peer`: the visitor's key, 64 hex digits |
+//! | `program-started`, `program-ended`, `program-log` | none: what the program's host half does and writes |
 //!
 //! **The control socket** is a Unix stream socket at the path given. A request is one connection:
 //! the harness writes one JSON object and a newline, reads one line, and closes.
@@ -251,8 +252,8 @@ pub struct HostEvent {
     /// When, in Unix milliseconds by the host's clock.
     pub t: f64,
     /// What: `started`, `node-ready`, `node-lost`, `block-live`, `block-refused`,
-    /// `block-suspended`, `scene-loaded`, `folder-failed`, `visitor-joined`, `visitor-left` or
-    /// `stopping`.
+    /// `block-suspended`, `scene-loaded`, `folder-failed`, `visitor-joined`, `visitor-left`,
+    /// `program-started`, `program-ended`, `program-log` or `stopping`.
     pub event: String,
     /// The line's other members.
     pub members: Map<String, Value>,

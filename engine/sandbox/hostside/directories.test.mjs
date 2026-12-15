@@ -1,5 +1,5 @@
-// The directories that hosts which died without a word left behind are removed by the next host,
-// and nothing else is (./directories.ts).
+// The directories that hosts which died without a word left behind are removed by their reaper
+// (./reaper.mjs) or by a later host (./directories.ts), and nothing else is.
 
 import '../../tests/resolve-ts.mjs';
 
@@ -9,8 +9,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
-const { DIRECTORY_PREFIX, LEFT_AFTER_MS, removeLeft } = await import('./directories.ts');
+const { DIRECTORY_PREFIX, LEFT_AFTER_MS, LOOK_AGAIN_MS, clearUp, removeLeft } = await import('./directories.ts');
 const linux = process.platform === 'linux';
 
 const folder = mkdtempSync(join(realpathSync(tmpdir()), 'mv-left-'));
@@ -64,4 +65,32 @@ test('a host removes the empty directories that hosts before it left, and nothin
   assert.deepEqual(removeLeft('/proc', folder), [stoodIn]);
   // And the young one is left once it is old.
   assert.deepEqual(removeLeft('/proc', folder, Date.now() + LEFT_AFTER_MS), [young]);
+});
+
+test('a host that is started again at once removes what the one before it left a moment ago, when that is old enough', { skip: !linux && 'working directories are read from /proc' }, (t) => {
+  const young = directory(`${DIRECTORY_PREFIX}again1`, 1000);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  clearUp('/proc', folder);
+  assert.ok(existsSync(young), 'a directory that may be in use was removed');
+  t.mock.timers.tick(LEFT_AFTER_MS + LOOK_AGAIN_MS);
+  assert.ok(!existsSync(young), 'the directory is still there');
+});
+
+test('the reaper removes the empty directory of a child that is gone, and may remove nothing that is not named as one', async () => {
+  const left = directory(`${DIRECTORY_PREFIX}reaped`, 0);
+  const full = directory(`${DIRECTORY_PREFIX}reapfull`, 0, 0o700);
+  writeFileSync(join(full, 'kept'), 'x');
+  const otherName = directory('mv-other-reaped', 0);
+  // Three processes that are no more, so that the reaper has nothing to kill.
+  const gone = await Promise.all([left, full, otherName].map(async (path) => {
+    const one = spawn(process.execPath, ['-e', '']);
+    await new Promise((ok) => one.once('exit', ok));
+    return `+${one.pid} ${JSON.stringify(path)}\n`;
+  }));
+  const path = fileURLToPath(new URL('./reaper.mjs', import.meta.url));
+  const reaper = spawn(process.execPath, ['--permission', `--allow-fs-read=${path}`, `--allow-fs-write=${join(folder, DIRECTORY_PREFIX)}*`, path], { env: {}, stdio: ['pipe', 'ignore', 'inherit'] });
+  started.push(reaper);
+  reaper.stdin.end(gone.join(''));
+  assert.equal(await new Promise((ok) => reaper.once('exit', ok)), 0);
+  assert.deepEqual([left, full, otherName].map((one) => existsSync(one)), [false, true, true]);
 });

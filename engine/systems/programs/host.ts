@@ -273,8 +273,10 @@ export class SharedState {
     const one = `{"set":{${sets.join(',')}},"del":[${dels.join(',')}]}`;
     let patches = [one];
     // What was set is no longer than the state, and neither are the keys that went, but the two together
-    // can be longer than a frame takes: then they go as two patches, which come to the same.
-    if (utf8Length(one) > MAX_PATCH_BYTES) patches = [`{"set":{${sets.join(',')}},"del":[]}`, `{"set":{},"del":[${dels.join(',')}]}`];
+    // can be longer than a frame takes: then they go as two patches, which come to the same. What went is
+    // first, so that a visitor's copy is never over `MAX_STATE_BYTES` between the two: it would refuse the
+    // patch that took it there.
+    if (utf8Length(one) > MAX_PATCH_BYTES) patches = [`{"set":{},"del":[${dels.join(',')}]}`, `{"set":{${sets.join(',')}},"del":[]}`];
     if (patches.some((each) => utf8Length(each) > MAX_PATCH_BYTES)) {
       return { refused: 'a change of the state was dropped: it does not fit the frames that carry it' };
     }

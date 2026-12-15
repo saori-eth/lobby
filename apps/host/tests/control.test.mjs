@@ -4,14 +4,17 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
-import { createConnection } from 'node:net';
-import { join } from 'node:path';
+import { createConnection, createServer } from 'node:net';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 
 import { ask, controlPlace, serveControl } from '../src/control.ts';
 import { Refusal } from '../src/errors.ts';
 import { STATUS } from './fixtures/control-server.mjs';
 import { BIN, CONTROL_SERVER, run, start, tempDir, until } from './helpers.mjs';
+
+/** Holds a process just before it removes a file: see the file. */
+const HOLD_UNLINK = new URL('./fixtures/hold-unlink.mjs', import.meta.url).href;
 
 const mode = async (path) => ((await lstat(path)).mode & 0o777).toString(8);
 const exists = (path) => lstat(path).then(() => true, () => false);
@@ -185,6 +188,43 @@ test('the socket a dead server left behind is replaced, and one that was closed 
   await refused(ask(place.path, { cmd: 'status' }), 3, /^no host runs for this folder \(nothing answers at /);
 });
 
+test('of two servers that find the same dead socket at once, exactly one runs, and the other is refused', async (t) => {
+  const { top, place } = await places(t);
+  const dead = await server(t, place);
+  dead.child.kill('SIGKILL');
+  await dead.ended;
+
+  // The first has found that nobody answers, and is held just before it removes the socket, until `go` is there.
+  const go = join(top, 'go');
+  const env = { NODE_OPTIONS: `--import=${HOLD_UNLINK}`, HOLD_UNLINK: go };
+  const first = start(t, CONTROL_SERVER, [place.path, place.folder], env);
+  await first.line((line) => line === 'holding');
+  const second = start(t, CONTROL_SERVER, [place.path, place.folder]);
+  // The second has the time to find the dead socket too, and to take its place if nothing stops it.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await writeFile(go, '');
+  await first.line((line) => line === `listening ${place.path}`);
+  const ended = await Promise.race([second.ended, new Promise((resolve) => setTimeout(resolve, 3000, 'both run'))]);
+  assert.notEqual(ended, 'both run');
+  assert.equal(ended.status, 2);
+  assert.equal(ended.out, '');
+  assert.equal(ended.err, `a host already runs for this folder: its control socket ${place.path} answers`);
+  assert.deepEqual(await ask(place.path, { cmd: 'status' }), STATUS);
+});
+
+test('a server whose turn somebody else keeps starts all the same, late', async (t) => {
+  const { place } = await places(t);
+  const name = createHash('sha256').update(join(await realpath(place.folder).catch(() => place.folder), basename(place.path))).digest('hex');
+  const squatter = createServer().listen(`\0mv-host-turn-${name}`);
+  t.after(() => squatter.close());
+  await new Promise((resolve) => squatter.once('listening', resolve));
+  const started = Date.now();
+  const control = await serveControl(place, { status: async () => STATUS });
+  t.after(() => control.close());
+  assert.ok(Date.now() - started >= 4_900, 'it did not wait for its turn');
+  assert.deepEqual(await ask(place.path, { cmd: 'status' }), STATUS);
+});
+
 test('what is in the way and is no socket is not replaced', async (t) => {
   const { place } = await places(t);
   await mkdir(place.folder, { mode: 0o700 });
@@ -271,6 +311,8 @@ test('mv-host status prints what the host answers, as JSON or as text', async (t
     `key        ${'11'.repeat(32)}`,
     `identity   ${'22'.repeat(32)}`,
     `node       ${'ab'.repeat(32)} ws://127.0.0.1:7700 ready`,
+    `node       ${'ba'.repeat(32)} ws://127.0.0.1:7702 not ready: connected, and the node has not answered the sign-in yet (last lost: no answer to the sign-in within 15 s)`,
+    `node       ${'bc'.repeat(32)} ws://127.0.0.1:7703 not ready: no connection, tries again in a moment`,
     'block      2,2,10,10,10, at most 16 visitors, live',
     `scene      ${'33'.repeat(32)}, 6 files`,
     'outside    961 vertices, 712 triangles, 14 ms',

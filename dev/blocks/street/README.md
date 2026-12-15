@@ -19,4 +19,6 @@ by three quarter turns: `TURN` in `main.js` for the inside, and the same number 
 `outside.js` for the outside.
 
 Nothing at the top level of these files needs a canvas. `outside` is called before `init`, and at the
-host there is no canvas at all, so every canvas and texture of the street is made in `init`.
+host there is no canvas at all, so every canvas and texture of the street is made in `init`. The host
+also runs the program once as its host half, and there `init` and `frame` return at once
+(`world.isHost`): the street shares nothing between its visitors.

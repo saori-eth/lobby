@@ -10,8 +10,9 @@
 //!
 //! # The rule
 //!
-//! The rule for players in `ref/blockspace-engine/src/systems/ServerInterest.ts` is followed, with the same
-//! numbers ([`InterestConfig::default`]):
+//! The rule and its numbers ([`InterestConfig::default`]) are ported from the rule for players in
+//! `ServerInterest` of blockspace-engine (GPL-3.0-only), which is *the reference* wherever these docs name
+//! one. There a server sends every player's movement; here the peers send their own.
 //!
 //! - Members are indexed in a grid of 64 m cells on x and z, so a member only looks at the cells near it.
 //! - A member starts to want another when their 3D distance is at most 128 m, and keeps wanting it until the
@@ -60,8 +61,8 @@ use std::mem;
 /// A position in metres. `y` is up; the cell grid uses `x` and `z`.
 pub type Vec3 = [f32; 3];
 
-/// The numbers of the interest rule. [`InterestConfig::default`] gives the reference's values
-/// (`PLAYER_INTEREST` in `ref/blockspace-engine/src/systems/ServerInterest.ts`) plus the observer cap.
+/// The numbers of the interest rule. [`InterestConfig::default`] gives the reference's values plus the
+/// observer cap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InterestConfig {
     /// Side of a grid cell in metres. Only affects speed, not results. Default 64.
@@ -545,10 +546,10 @@ const POSE_MEDIUM_WITHIN: (f32, f32) = (80.0, 88.0);
 /// How often, in milliseconds, a sender should send its pose to a receiver `distance` metres away.
 /// `previous` is the interval currently in use for that pair, for hysteresis. Returns 125, 250 or 1000.
 ///
-/// This is `movementInterval` in `ref/blockspace-engine/src/systems/ServerInterest.ts`: 125 within 32 m, or
-/// within 40 m if the pair is already at 125; 250 within 80 m, or within 88 m if the pair is already at 250
-/// or faster; otherwise 1000. A pair speeds up as soon as it is near enough and slows down only 8 m further
-/// out, so the rate does not flicker at a boundary. All limits are inclusive.
+/// The answer is the reference's: 125 within 32 m, or within 40 m if the pair is already at 125; 250 within
+/// 80 m, or within 88 m if the pair is already at 250 or faster; otherwise 1000. A pair speeds up as soon as
+/// it is near enough and slows down only 8 m further out, so the rate does not flicker at a boundary. All
+/// limits are inclusive.
 ///
 /// It is independent of who selects whom. Use [`distance`] to measure, and pass `None` for a new pair.
 pub fn pose_interval_ms(distance: f32, previous: Option<u32>) -> u32 {

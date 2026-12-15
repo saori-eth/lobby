@@ -916,8 +916,7 @@ pub enum PeerDatagram {
     /// When the interval changes, the sender sends a pose at once and counts the new interval from it. The
     /// receiver then learns the new interval straight away; left to find out with the next pose, it would
     /// have waited for a pose at the old interval that was no longer coming, and its avatar of the sender
-    /// would have stalled and then jumped. (blockspace's `ServerNetwork` announces a change of tier the
-    /// same way.)
+    /// would have stalled and then jumped.
     Pose {
         /// Counts up by one for each pose the sender sends on this link, wrapping. A receiver
         /// drops a pose that is not newer than the last it kept (see [`sequence_newer`]).

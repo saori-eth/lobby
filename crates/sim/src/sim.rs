@@ -1034,11 +1034,6 @@ impl Sim {
         self.nodes.iter().position(|node| node.id == owner).map(|index| NodeHandle(index as u16))
     }
 
-    /// How many clients were added.
-    pub fn client_count(&self) -> usize {
-        self.clients.len()
-    }
-
     /// Every client, in the order they were added.
     pub fn client_ids(&self) -> impl Iterator<Item = ClientId> + use<> {
         (0..self.clients.len() as u32).map(ClientId)

@@ -71,6 +71,7 @@ interface RTCPeerConnection {
   readonly localDescription: RTCSessionDescription | null;
   onicecandidate: ((event: { candidate: RTCIceCandidate | null }) => void) | null;
   onconnectionstatechange: (() => void) | null;
+  ondatachannel: (() => void) | null;
   createDataChannel(label: string, settings?: RTCDataChannelInit): RTCDataChannel;
   setLocalDescription(): Promise<void>;
   setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void>;

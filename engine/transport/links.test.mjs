@@ -31,8 +31,15 @@ class Connection {
   signalingState = 'stable';
   connectionState = 'new';
   localDescription = null;
+  channels = [];
   createDataChannel(label) {
-    return { label, readyState: 'connecting', bufferedAmount: 0, send() {}, close() {} };
+    const channel = { label, readyState: 'connecting', bufferedAmount: 0, send() {}, close() {} };
+    this.channels.push(channel);
+    return channel;
+  }
+  /** The peer closes the link: every channel says so. */
+  peerCloses() {
+    for (const channel of this.channels) channel.onclose?.();
   }
   async setLocalDescription() {
     this.localDescription = { type: this.signalingState === 'have-remote-offer' ? 'answer' : 'offer', sdp: 'local' };
@@ -52,10 +59,11 @@ class Connection {
 }
 
 /** Links on a platform that counts, started, with what they reported kept as `[name, ...arguments]`. */
-function made() {
+function made(platform = {}) {
   const connections = [];
   const events = [];
   const links = rtcLinks({
+    ...platform,
     connection() {
       const connection = new Connection();
       connections.push(connection);
@@ -172,4 +180,53 @@ test('a link asked for when its peer has no connection left is reported as ended
   links.openLink(STRANGER, true);
   assert.equal(connections.length, CONNECTIONS_AT_ONCE + 1);
   assert.deepEqual(links.links(), { open: 0, opening: 1 });
+});
+
+test('a link this side closes is gone at once, and its connection is left to the peer to close first', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { links, connections, events } = made({ lingerMs: 250 });
+  const opened = (peer) => { links.openLink(peer, false); return connections.at(-1); };
+
+  // The peer closes it: then this side does, at once, and reports nothing.
+  const first = opened(STRANGER);
+  links.closeLink(STRANGER);
+  assert.deepEqual([first.closed, links.links()], [false, { open: 0, opening: 0 }]);
+  first.peerCloses();
+  assert.equal(first.closed, true);
+
+  // The peer does not: it is closed when the time is over.
+  const second = opened(STRANGER);
+  links.closeLink(STRANGER);
+  t.mock.timers.tick(249);
+  assert.equal(second.closed, false);
+  t.mock.timers.tick(1);
+  assert.equal(second.closed, true);
+
+  // A new link to the same peer, and the end of the links, wait for nothing.
+  const third = opened(STRANGER);
+  links.closeLink(STRANGER);
+  const fourth = opened(STRANGER);
+  assert.deepEqual([third.closed, fourth.closed], [true, false]);
+  const other = opened(OTHER);
+  links.closeLink(OTHER);
+  links.stop();
+  assert.deepEqual([fourth.closed, other.closed], [true, true]);
+  assert.deepEqual(events, []);
+});
+
+test('on a platform that names no time, a link this side closes has its connection closed at once', () => {
+  const { links, connections } = made();
+  links.openLink(STRANGER, false);
+  links.closeLink(STRANGER);
+  assert.equal(connections[0].closed, true);
+});
+
+test('a peer that opens a channel of its own has its link ended, and that is reported once', () => {
+  const { links, connections, events } = made({ lingerMs: 250 });
+  links.openLink(STRANGER, false);
+  connections[0].ondatachannel({ channel: {} });
+  connections[0].ondatachannel({ channel: {} });
+  assert.equal(connections[0].closed, true);
+  assert.deepEqual(links.links(), { open: 0, opening: 0 });
+  assert.deepEqual(events, [['linkClosed', STRANGER]]);
 });

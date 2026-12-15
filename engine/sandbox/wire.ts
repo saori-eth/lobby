@@ -310,7 +310,8 @@ export type Role = 'host' | 'visitor';
  *   welcomed again; each welcome replaces the state whole.
  * - `patch`, to a welcomed visitor's sandbox only: the shared state changed. `state` is the JSON of
  *   `{"set":{...},"del":[...]}`, at most `MAX_PATCH_BYTES` bytes: top-level keys with their new values,
- *   and top-level keys that are gone.
+ *   and top-level keys that are gone. The gate does not know the state it is laid over: the runtime
+ *   inside does, and drops a patch that would make that state longer than `MAX_STATE_BYTES`.
  * - `event`: a `send` of the other end. `name` matches `EVENT_NAME` and is no lifecycle name; `json` is
  *   its data, at most `MAX_SEND_BYTES` bytes, empty for none. At the host `from` is the number of the
  *   visitor whose copy sent it, 1 to `MAX_NUMBER`, which the host's engine knows from the link the

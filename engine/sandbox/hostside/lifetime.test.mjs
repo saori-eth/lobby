@@ -124,6 +124,7 @@ test('the host\'s process is killed: an honest child ends itself when its input 
   assert.ok(alive(one.reaper), 'the reaper was not held still');
   process.kill(one.reaper, 'SIGCONT');
   assert.ok(await gone(one.reaper), 'the reaper outlived the host\'s process');
+  assert.deepEqual(one.dirs.filter((directory) => existsSync(directory)), [], 'a child\'s directory was left behind');
 });
 
 test('the host\'s process is killed: the reaper kills the children that would never end', { skip: !linux && 'processes are read from /proc' }, async (t) => {
@@ -143,6 +144,7 @@ test('the host\'s process is killed: the reaper kills the children that would ne
       assert.ok(await allGone(one.children), 'the children outlived their host\'s process');
       console.log(`    ${what}: ${count} of ${count} children were gone ${Math.round(performance.now() - started)} ms after the signal`);
       assert.ok(await gone(one.reaper), 'the reaper outlived the host\'s process');
+      assert.deepEqual(one.dirs.filter((directory) => existsSync(directory)), [], 'a child\'s directory was left behind');
     });
   }
 });
@@ -164,13 +166,15 @@ test('the reaper itself: it ignores the signals that end a session, and one that
     one.parent.stdin.write('more\n');
     const { children: [third] } = await one.line();
     startedHere.add(third);
-    leftBehind.add(readlinkSync(`/proc/${third}/cwd`));
+    const dirs = [...one.dirs, readlinkSync(`/proc/${third}/cwd`)];
+    for (const directory of dirs) leftBehind.add(directory);
     const [reaper] = processes('reaper.mjs').filter((pid) => parentOf(pid) === one.parent.pid);
     assert.ok(reaper > 0 && reaper !== one.reaper, 'no new reaper was started');
     startedHere.add(reaper);
     one.parent.kill('SIGKILL');
     await one.exited;
     assert.ok(await allGone([...one.children, third, reaper]), 'a child outlived its host\'s process');
+    assert.deepEqual(dirs.filter((directory) => existsSync(directory)), [], 'a child\'s directory was left behind');
   });
 });
 

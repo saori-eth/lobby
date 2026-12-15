@@ -113,7 +113,7 @@ test('the command runs a host as the bot\'s tests start it: its events, its stat
   assert.deepEqual(now, {
     key: started.key,
     identity: started.identity,
-    nodes: [{ id: node.id, url: node.url, ready: true }],
+    nodes: [{ id: node.id, url: node.url, ready: true, state: 'ready', lastLost: null }],
     block: { box: BOX, maxVisitors: 4, live: true },
     scene: loaded.manifest,
     files: FILES,
@@ -479,7 +479,7 @@ test('a host of a world of two nodes signs in to both, and a claim another host 
   await event(host, 'block-live');
   const now = await status(t, place);
   // The nodes are listed in the order they were given, whichever answered first.
-  assert.deepEqual(now.nodes, [{ id: one.id, url: one.url, ready: true }, { id: two.id, url: two.url, ready: true }]);
+  assert.deepEqual(now.nodes, [{ id: one.id, url: one.url, ready: true, state: 'ready', lastLost: null }, { id: two.id, url: two.url, ready: true, state: 'ready', lastLost: null }]);
   assert.equal(now.block.live, true);
 
   // Another person's host claims the same ground.

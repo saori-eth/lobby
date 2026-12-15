@@ -32,7 +32,8 @@
 //             frame and after a batch of events, at 8 patches and 6 KiB a second at the most, and not at
 //             all while it is too large or no JSON; events come with who sent them; nothing is drawn,
 //             heard or offered. In a visitor's copy: the state is a frozen copy that only a welcome and
-//             a patch change, each raising `state`; sends before the welcome wait, 32 messages and
+//             a patch change, each raising `state`, and a patch that would make it too large is
+//             dropped whole; sends before the welcome wait, 32 messages and
 //             16 KiB at the most, and go in order after it; the rates of sends; who is inside, and
 //             `enter` and `leave` from the difference of two ticks; actions declared, changed, moved,
 //             removed and triggered; what a host says while init still runs waits for init. The
@@ -661,6 +662,13 @@ export function leave() { say('export', 'leave'); }
 export function frame(f) { if (f.time === -1) return dump(); if (f.time === 20) steps.list = f.others; if (steps[f.time]) steps[f.time](f); }
 ` };
 
+/** A visitor's copy that notes how long each key of its state is, and nothing else: the states of its case are too long to note whole. */
+const APP_FULL = { 'main.js': `import { app } from 'mv';
+${NOTES}
+export function init() { app.on('state', () => say('state', Object.fromEntries(Object.entries(app.state).map(([key, value]) => [key, JSON.stringify(value).length])))); }
+export function frame(f) { if (f.time === -1) dump(); }
+` };
+
 /** A visitor's copy: how many bytes wait for the welcome, and the rates of sends after it. */
 const APP_HELD = { 'main.js': `import { world, app } from 'mv';
 ${NOTES}
@@ -826,6 +834,39 @@ async function appCase(page) {
     const span = large.length > 1 ? (large[large.length - 1].at - large[0].at) / 1000 : 0;
     // Every one but the last was paid for by the wait after it.
     check('app host pace: 3 KiB at every frame goes up at 6 KiB a second at the most', large.length >= 4 && large.length <= 8 && bytes - large[large.length - 1].set.length <= 6144 * span + 600, { shares: large.length, bytes, seconds: Math.round(span * 100) / 100, each: large[0] && large[0].set.length });
+    await page.evaluate((id) => window.mvTest.stop(id), id);
+  }
+
+  // ---- a visitor's copy whose host is not honest -------------------------------------------
+  {
+    const r = await startApp(page, APP_FULL, 'visitor');
+    const id = r.session;
+    const patch = (set, del) => downTo(page, id, { t: 'patch', state: JSON.stringify({ set, del }) });
+    // What `app.state` was at every `state` event since this was last asked: the length of each key's JSON.
+    const raised = async () => { await page.waitForTimeout(50); return (await dump(page, id)).state || []; };
+    await downTo(page, id, { t: 'welcome', me: 1, epoch: 1, state: '{"a":1}' });
+    await raised();
+    // Patch after patch of another key, each small enough for the gate, and together far more than a state may be.
+    for (let n = 0; n < 40; n++) await patch({ [`fill${n}`]: 'x'.repeat(4998) }, []);
+    const full = await raised();
+    check('app visitor full: patches that together take the state over 12 KiB are taken until it is full, and each one after that is dropped and raises nothing', same(full, [{ a: 1, fill0: 5000 }, { a: 1, fill0: 5000, fill1: 5000 }]), full);
+    const said = (await readOf(page, id)).logs.filter((l) => /state would be over/.test(l.text)).map((l) => l.text);
+    check('app visitor full: and the log says so once', said.length === 1 && /^limit: a change of the state was dropped: with it app\.state would be over the 12288 bytes/.test(said[0]), said);
+    // To the byte, counted after what the patch removes. Of one that is too much not even the removals are done.
+    const room = 12288 - JSON.stringify({ a: 1, big: '' }).length;
+    await patch({ big: 'y'.repeat(room + 1) }, ['fill0', 'fill1']);
+    const over = await raised();
+    await patch({ a: 2 }, []);
+    const kept = await raised();
+    check('app visitor full: a patch that makes the state 12289 bytes is dropped whole, its deletions too, and the next one is laid over the state that was kept', over.length === 0 && same(kept, [{ a: 1, fill0: 5000, fill1: 5000 }]), { over, kept });
+    await patch({ big: 'y'.repeat(room) }, ['fill0', 'fill1']);
+    const exact = await raised();
+    check('app visitor full: a patch that makes it 12288 bytes is taken', same(exact, [{ a: 1, big: room + 2 }]), exact);
+    await patch({ b: 1 }, []);
+    await patch({ b: 1 }, ['big']);
+    const mended = await raised();
+    const end = await readOf(page, id);
+    check('app visitor full: then not one key more, until a patch makes room for it', same(mended, [{ a: 1, b: 1 }]) && end.fails.length === 0, { mended, fails: end.fails });
     await page.evaluate((id) => window.mvTest.stop(id), id);
   }
 

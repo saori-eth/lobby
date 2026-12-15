@@ -57,9 +57,11 @@ const LOUD = 0.16;
 
 /**
  * Builds the street. `block.size` is not read: the street has one size, and the box of the dev
- * world's home block is made to fit it (19 x 22 x 24 m).
+ * world's home block is made to fit it (19 x 22 x 24 m). At the block's host, where the program runs as
+ * its host half, nothing is built: the street shares nothing between its visitors, and a host has no canvas.
  */
 export async function init() {
+  if (world.isHost) return;
   scene.background = new THREE.Color(0x04060b); scene.fog = new THREE.FogExp2(0x070a11, 0.011);
   const root = new THREE.Group(); root.name = 'street'; root.position.set(...boxed(STREET)); root.rotation.y = TURN; scene.add(root);
   // A point, a surface's direction and the eye in the street's own frame, the one scene.js's numbers are in.
@@ -235,8 +237,9 @@ export function enter() {
   loud = 0; voice = audio.play(rainSound, { loop: true, gain: 0, rate: 1 });
 }
 
-/** Once for each picture while the visitor is inside: the weather's clock, and the sound coming up over half a second or so. */
+/** Once for each picture while the visitor is inside: the weather's clock, and the sound coming up over half a second or so. Nothing at the host. */
 export function frame(f) {
+  if (world.isHost) return;
   now.value = f.time;
   if (voice !== null && loud < LOUD) { loud = Math.min(LOUD, loud + (LOUD - loud) * Math.min(1, f.delta / 0.4) + 1e-4); voice.set({ gain: loud }); }
 }

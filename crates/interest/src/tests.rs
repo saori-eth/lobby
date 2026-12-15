@@ -1,4 +1,4 @@
-//! Tests. The first six are the player cases of `ref/blockspace-engine/test/systems/ServerInterest.test.ts`;
+//! Tests. The first six are the player cases of the tests of the reference (see the crate's docs), ported;
 //! the rest cover the observer cap, the change reports and a random comparison against a brute-force model.
 
 use std::fmt::Debug;

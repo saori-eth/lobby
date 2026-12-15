@@ -21,9 +21,9 @@
 // - When this process is killed with no chance to run a handler, a child that still reads its input
 //   ends itself, because the input closes; and one that does not (an endless loop) is killed by the
 //   reaper, a small process of ours that is told every child's id and kills them all once its own
-//   input closes, which the system does when this process is no more (./reaper.mjs). The child's
-//   directory, which is empty, is then left behind in the system's folder for temporary files,
-//   until the next host of this user starts its first child and removes it (./directories.ts).
+//   input closes, which the system does when this process is no more (./reaper.mjs). The reaper then
+//   removes the child's directory too. Only if the reaper was killed as well is the directory, which
+//   is empty, left behind, until a later host of this user removes it (./directories.ts).
 //
 // Two things about this are less than they sound, and are left so:
 //
@@ -38,10 +38,12 @@
 
 import { spawn } from 'node:child_process';
 import { rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { covered } from './descriptors';
-import { removeLeft } from './directories';
+import { DIRECTORY_PREFIX, clearUp } from './directories';
 import type { FromThread, ThreadStart, ToThread } from './messages';
 
 /** How long the gate's thread may say nothing before it is taken for stuck, and how often that is looked at. */
@@ -69,18 +71,27 @@ interface Reaper {
   unref(): void;
 }
 let reaper: Reaper | null = null;
+/** Whether this process has cleared up after the hosts before it, or has begun to. */
+let cleared = false;
 
-/** Tells the reaper of a child, or that one is gone. It is started when the first child is. */
-function tellReaper(sign: '+' | '-', pid: number, proc: string): void {
+/** Lets a timer not keep the process alive. */
+const quiet = (timer: unknown) => { (timer as { unref?: () => void }).unref?.(); };
+
+/** The line that tells the reaper of a child: its process id and the directory it stands in. */
+const there = (pid: number, dir: string) => `+${pid} ${JSON.stringify(dir)}\n`;
+
+/** Tells the reaper of a child and its directory, or, with no directory, that the child is gone. It is started when the first child is. */
+function tellReaper(pid: number, dir: string | null, proc: string): void {
   if (reaper === null) {
-    if (sign === '-') return;
+    if (dir === null) return;
     const path = fileURLToPath(new URL('./reaper.mjs', import.meta.url));
     // What this process holds open is not the reaper's: it lives until this process is gone, and a little longer.
     const given = covered(['pipe', 'ignore', 'ignore'], proc);
     let started: Reaper;
     try {
       // Detached: a signal meant for this process and those it started does not end the reaper with them.
-      started = spawn(process.execPath, ['--permission', `--allow-fs-read=${path}`, path], { env: {}, stdio: given.stdio, detached: true, windowsHide: true }) as unknown as Reaper;
+      const directories = join(tmpdir(), `${DIRECTORY_PREFIX}*`);
+      started = spawn(process.execPath, ['--permission', `--allow-fs-read=${path}`, `--allow-fs-write=${directories}`, path], { env: {}, stdio: given.stdio, detached: true, windowsHide: true }) as unknown as Reaper;
     } finally {
       given.close();
     }
@@ -92,14 +103,12 @@ function tellReaper(sign: '+' | '-', pid: number, proc: string): void {
     (started.stdin as unknown as { unref?: () => void }).unref?.();
     reaper = started;
     // The first child of this process: what hosts that died without a word left behind is removed now.
-    removeLeft(proc);
-    for (const other of live) if (other.pid > 0 && other.pid !== pid) started.stdin.write(`+${other.pid}\n`);
+    if (!cleared) clearUp(proc);
+    cleared = true;
+    for (const other of live) if (other.pid > 0 && other.pid !== pid && other.directory !== '') started.stdin.write(there(other.pid, other.directory));
   }
-  reaper.stdin.write(`${sign}${pid}\n`);
+  reaper.stdin.write(dir === null ? `-${pid}\n` : there(pid, dir));
 }
-
-/** Lets a timer not keep the process alive. */
-const quiet = (timer: unknown) => { (timer as { unref?: () => void }).unref?.(); };
 
 export class ChildRun {
   /** The gate's thread. A test ends it by force to see that the child goes with it. */
@@ -137,6 +146,11 @@ export class ChildRun {
   /** The child's process id, 0 until it has one. */
   get pid(): number {
     return Atomics.load(this.#shared, 0);
+  }
+
+  /** The directory the child stands in, empty until it has one. */
+  get directory(): string {
+    return this.#dir;
   }
 
   /** Whether nothing is called any more. */
@@ -179,7 +193,7 @@ export class ChildRun {
     this.#stale = false;
     if (message.t === 'spawned') {
       this.#dir = message.dir;
-      if (message.pid > 0) tellReaper('+', message.pid, this.#proc);
+      if (message.pid > 0) tellReaper(message.pid, message.dir, this.#proc);
       // Stopped before the child was there: it is killed now that it is.
       if (this.#silent) this.#kill();
       return;
@@ -218,7 +232,7 @@ export class ChildRun {
     this.#gone = true;
     live.delete(this);
     clearInterval(this.#beats as number);
-    if (pid > 0) tellReaper('-', pid, this.#proc);
+    if (pid > 0) tellReaper(pid, null, this.#proc);
     void this.worker.terminate();
     // The thread removes the child's directory itself, unless it was ended before it could.
     if (this.#dir !== '') { try { rmdirSync(this.#dir); } catch { /* it is gone already */ } }

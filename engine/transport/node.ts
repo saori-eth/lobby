@@ -19,6 +19,8 @@
 //   * A connection describes itself only when it is asked to, as a browser's does (see `RtcPlatform`).
 //   * A candidate the library hands over begins with `a=`, as a line of a description does. A browser
 //     takes it either way and crates/rtc does not, so the prefix is taken off before it is signalled.
+//   * It asks the library for no report that nobody listens to, since the library can crash the process on
+//     one as a connection closes (see `UNHEARD`).
 //   * When it answers an offer it leaves the opening of the DTLS handshake to the side that offered (see
 //     `asOfferToAnswerSecond`).
 
@@ -62,6 +64,12 @@ export interface NodeTransport extends Transport {
    */
   drained(): Promise<void>;
 
+  /**
+   * How the connection to the node with this number stands: being made (`connecting`), or `open`, which
+   * says nothing of whether the node has answered on it. `undefined` while there is none.
+   */
+  nodeConnection(node: number): 'connecting' | 'open' | undefined;
+
   /** Where the one UDP socket for links is bound: the address the transport was given, and its port. */
   readonly bound: { address: string; port: number };
 
@@ -90,10 +98,37 @@ const CHOSEN_PORT_TRIES = 16;
  * close is lost at a peer that runs this very library.
  */
 const LAST_WORDS_MS = 30;
+/**
+ * How long a connection to a node may take to open, in milliseconds. Node's WebSocket waits for minutes
+ * for a machine that takes the connection and then says nothing. After this the connection is dropped
+ * and reported as one that could not be opened.
+ */
+const OPEN_WAIT_MS = 15_000;
 /** How often `drained` and `close` look whether what they wait for has happened. */
 const LOOK_MS = 5;
 /** How long `close` waits for the connections it closed to be gone before it frees the library regardless. */
 const CLOSE_WAIT_MS = 1000;
+
+/**
+ * How long a link that this side closed is left to its peer to close first (`RtcPlatform.lingerMs`), in
+ * milliseconds. When both sides close a link in the same instant, as they do whenever a visitor says
+ * goodbye, the SCTP code inside the library can crash the whole process: it did once in some ten thousand
+ * such links, and not once in three hundred thousand that this side closed after the peer had. The time
+ * is the longest a peer's close should come behind the goodbye that made this side close too.
+ */
+const LINGER_MS = 250;
+/**
+ * The reports of a connection that the library's stand-in for a browser's connection asks for and
+ * nothing here listens to. They are never asked of the library. It frees what it would report them
+ * through in the same moment a connection is closed, while a thread of its own may be reporting the
+ * last change of state on its way down: it then uses what was freed, and the whole process dies. A
+ * visitor that hangs up is enough for that, once in some tens of thousands of links.
+ *
+ * `onDataChannel` is not among them. A channel that a peer opened and nobody is told of is read by
+ * nobody: the library keeps what comes in on it, tens of megabytes for a link, and then stands still,
+ * and closing that link stops this process with it. ./links.ts ends the link of a peer that opens one.
+ */
+const UNHEARD = ['onIceStateChange', 'onGatheringStateChange', 'onSignalingStateChange', 'onLocalDescription'] as const;
 
 /** The transports of this process that were made and not yet closed, each with the port it holds. */
 const inUse = new Map<object, number>();
@@ -128,6 +163,8 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       disableAutoNegotiation: !describesItself,
     });
     connections.add(native);
+    // The library's methods cannot be assigned to, so the connection is given members of its own in their place.
+    for (const unheard of UNHEARD) Object.defineProperty(native, unheard, { value: () => {} });
     const pc = new LibraryConnection({ peerConnection: native });
     pc.addEventListener('connectionstatechange', () => {
       if (native.state() === 'closed') connections.delete(native);
@@ -195,6 +232,8 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
   let closing: Promise<void> | undefined;
   /** The node connections that have not ended, by their numbers. */
   const sockets = new Map<number, NodeSocket>();
+  /** What gives up each of them that has not opened yet, by the same numbers. */
+  const openings = new Map<number, ReturnType<typeof setTimeout>>();
   /** When `sendReliable` was last called. */
   let lastReliableAt = 0;
 
@@ -219,19 +258,25 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     },
     outgoing: withoutLinePrefix,
     incoming: asOfferToAnswerSecond,
+    lingerMs: LINGER_MS,
   });
 
   function connectNode(node: number, address: NodeAddress): void {
     if (stopped) return;
     sockets.get(node)?.drop();
     sockets.delete(node);
+    opened(node);
     let made: NodeSocket;
     try {
       made = nodeSocket(address.url, {
-        opened: () => events.nodeConnected(address.id, node),
+        opened: () => {
+          opened(node);
+          events.nodeConnected(address.id, node);
+        },
         frame: (bytes) => events.nodeFrame(bytes, node),
         closed: () => {
           if (sockets.get(node) === made) sockets.delete(node);
+          opened(node);
           events.nodeDisconnected(node);
         },
       });
@@ -241,11 +286,24 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       return;
     }
     sockets.set(node, made);
+    openings.set(node, setTimeout(() => {
+      openings.delete(node);
+      sockets.delete(node);
+      made.drop();
+      events.nodeDisconnected(node);
+    }, OPEN_WAIT_MS));
+  }
+
+  /** The connection to this node has opened, or is no more: its opening is waited for no longer. */
+  function opened(node: number): void {
+    clearTimeout(openings.get(node));
+    openings.delete(node);
   }
 
   function stop(): void {
     if (stopped) return;
     stopped = true;
+    for (const node of [...openings.keys()]) opened(node);
     for (const socket of sockets.values()) socket.drop();
     sockets.clear();
     links.stop();
@@ -267,6 +325,8 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     },
 
     connectNode,
+
+    nodeConnection: (node) => (openings.has(node) ? 'connecting' : sockets.has(node) ? 'open' : undefined),
 
     sendNode(bytes, node = 0) {
       sockets.get(node)?.send(bytes);

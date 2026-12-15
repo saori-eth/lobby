@@ -57,6 +57,15 @@ export interface RtcPlatform {
    * place. Left out, a message is taken as it was read.
    */
   incoming?(message: SignalMessage): SignalMessage;
+
+  /**
+   * How long the connection of a link that this side closed is kept for the peer to close it first, in
+   * milliseconds. The link is gone for everybody else from the moment it is closed: nothing is reported
+   * of it and nothing is sent on it. Its connection is closed when the peer has closed it, when a link to
+   * the same peer is begun, when the links are stopped, or after this time, whichever comes first. Left
+   * out, a connection is closed at once.
+   */
+  lingerMs?: number;
 }
 
 /** What links report: the reports of `TransportEvents` that are about a link. */
@@ -154,6 +163,8 @@ export function rtcLinks(platform: RtcPlatform): Links {
    * Ending the link makes the state machine report the peer left, so that report must not drop the offer.
    */
   const keptOffers = new Map<string, { offer: SignalMessage; at: number }>();
+  /** The connections that are kept for their peer to close first (`RtcPlatform.lingerMs`), at most one for a peer. */
+  const lingering = new Map<string, { link: Link; timer: ReturnType<typeof setTimeout> }>();
   /** The peers whose `blob` channel was written to since `takeBlobQueues` was last asked. */
   const wrote = new Set<string>();
   /**
@@ -207,6 +218,8 @@ export function rtcLinks(platform: RtcPlatform): Links {
 
   /** Makes the link to `peer`, to whom there is none, with a connection that `mayConnect` has counted. */
   function begin(peer: string, initiator: boolean): void {
+    // Two connections between the same two addresses get in each other's way, so the last one goes first.
+    endLingering(peer);
     let made: ReturnType<typeof connect>;
     try {
       made = connect();
@@ -231,6 +244,9 @@ export function rtcLinks(platform: RtcPlatform): Links {
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') failLink(link);
     };
+    // The three channels are all a link has. A peer that opens one of its own breaks the protocol, and what
+    // it sends there would have to be taken in and thrown away for as long as the link stands.
+    pc.ondatachannel = () => failLink(link);
     const channelOpened = () => {
       if (!current() || link.opened) return;
       if (ctl.readyState !== 'open' || pose.readyState !== 'open' || blob.readyState !== 'open') return;
@@ -274,8 +290,30 @@ export function rtcLinks(platform: RtcPlatform): Links {
     link.pc.close();
   }
 
-  /** A link ended on its own: report it, once. */
+  /**
+   * Closes a link without a report and leaves its connection to the peer to close first, as
+   * `RtcPlatform.lingerMs` says.
+   */
+  function leaveLink(peer: string): void {
+    const link = links.get(peer);
+    if (!link || platform.lingerMs === undefined) return dropLink(peer);
+    links.delete(peer);
+    endLingering(peer);
+    lingering.set(peer, { link, timer: setTimeout(() => endLingering(peer), platform.lingerMs) });
+  }
+
+  /** Closes the connection that is kept for `peer` to close first, if there is one. */
+  function endLingering(peer: string): void {
+    const kept = lingering.get(peer);
+    if (!kept) return;
+    lingering.delete(peer);
+    clearTimeout(kept.timer);
+    kept.link.pc.close();
+  }
+
+  /** A link ended on its own: report it, once. One that this side had closed already is only let go. */
   function failLink(link: Link): void {
+    if (lingering.get(link.peer)?.link === link) endLingering(link.peer);
     if (links.get(link.peer) !== link) return;
     dropLink(link.peer);
     events.linkClosed(link.peer);
@@ -347,7 +385,8 @@ export function rtcLinks(platform: RtcPlatform): Links {
             if (Date.now() - kept.at >= KEEP_OFFER_MS) keptOffers.delete(other);
           }
           keptOffers.set(peer, { offer: message, at: Date.now() });
-          failLink(link);
+          leaveLink(peer);
+          events.linkClosed(peer);
         }
         break;
       case 'answer':
@@ -383,7 +422,7 @@ export function rtcLinks(platform: RtcPlatform): Links {
     },
 
     openLink,
-    closeLink: dropLink,
+    closeLink: leaveLink,
     signal: takeSignal,
 
     sendReliable(peer, bytes) {
@@ -434,6 +473,7 @@ export function rtcLinks(platform: RtcPlatform): Links {
     stop() {
       stopped = true;
       for (const peer of [...links.keys()]) dropLink(peer);
+      for (const peer of [...lingering.keys()]) endLingering(peer);
       keptOffers.clear();
       wholeAgainAt.clear();
       wrote.clear();

@@ -163,13 +163,20 @@ async function startWeb() {
       server.middlewares.use((request, _response, next) => (request.headers['user-agent'] === 'devhub' ? request.socket.destroy() : next()));
     },
   };
+  // Set here and not in the options below: Vite leaves an option that is null out when it merges them with the config file.
+  const unwatched = {
+    name: 'mv-test-unwatched',
+    configResolved(config) {
+      config.server.watch = null;
+    },
+  };
   const vite = await createVite({
     root: web,
     configFile: join(web, 'vite.config.ts'),
     cacheDir,
     logLevel: 'error',
-    plugins: [unpublished],
-    server: { port: await freePort(), strictPort: true, watch: null },
+    plugins: [unpublished, unwatched],
+    server: { port: await freePort(), strictPort: true },
   });
   await vite.listen();
   const close = async () => {

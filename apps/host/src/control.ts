@@ -14,9 +14,8 @@
 //     reach instead: the caller is told to set it or to give `--control <path>`.
 //   * A socket that is already there is tried. If something answers, a host already runs for the folder
 //     and this one does not start. If nothing does, it was left by a host that died, and is replaced.
-//     Two hosts that are started for one folder in the same instant, over such a socket, are not told
-//     apart by this: both may start, and the one that stops first then removes the other's socket. The
-//     other runs on, and is not found by `status`, `reload` and `logs` any more.
+//   * Looking at the socket that is there, removing it and making the new one is done by one host at a
+//     time, so that of hosts started for one folder in the same instant exactly one runs: see `inTurn`.
 //
 // The protocol is one line of JSON in and one line of JSON out, as often as the caller likes on one
 // connection:
@@ -28,12 +27,11 @@
 // A request that cannot be answered gets `{"error":"..."}`. No other answer has a member `error`.
 
 import { createHash } from 'node:crypto';
-import { unlinkSync } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { chmod, lstat, mkdir, realpath, stat, unlink } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import type { Server, Socket } from 'node:net';
-import { isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 
 import { Refusal, codeOf, messageOf } from './errors.ts';
 import type { HostStatus } from './host.ts';
@@ -75,6 +73,12 @@ export interface ControlServer {
 
 /** The longest path a Unix socket can have on Linux, in bytes. */
 const MAX_SOCKET_PATH_LEN = 107;
+/**
+ * How long a host waits for its turn at a control socket, and how often it asks for it, in milliseconds.
+ * A turn is a few calls of the file system and takes no more than some milliseconds.
+ */
+const TURN_WAIT_MS = 5_000;
+const TURN_ASK_MS = 10;
 /** The longest request that is read, in bytes. */
 const MAX_REQUEST_LEN = 64 * 1024;
 
@@ -158,6 +162,51 @@ async function clear(path: string): Promise<void> {
   }
   if (live) throw new Refusal(`a host already runs for this folder: its control socket ${path} answers`);
   await unlink(path).catch(() => {});
+}
+
+/**
+ * Takes the turn at the control socket `path`, if nobody has it, and gives what ends it; or gives
+ * `undefined` if another process has it.
+ *
+ * A turn is a Unix socket with a name in Linux's abstract namespace, which is no file: of any number of
+ * processes the system gives a name to one, and it frees the name when that process closes the socket or
+ * dies, however it dies, so a turn cannot be left behind. Nobody speaks on it.
+ */
+async function takeTurn(path: string): Promise<(() => Promise<void>) | undefined> {
+  const real = join(await realpath(dirname(path)).catch(() => dirname(path)), basename(path));
+  const name = `\0mv-host-turn-${createHash('sha256').update(real).digest('hex')}`;
+  const server = createServer((socket: Socket) => socket.destroy());
+  const taken = await new Promise<boolean>((settle, refuse) => {
+    server.once('error', (error: Error) => (codeOf(error) === 'EADDRINUSE' ? settle(false) : refuse(error)));
+    server.listen(name, () => settle(true));
+  });
+  return taken ? () => new Promise<void>((settle) => void server.close(() => settle())) : undefined;
+}
+
+/**
+ * Runs `work`, which looks at the control socket `path` and replaces it, while no other host does that
+ * for the same path. Without turns, two hosts that both found the socket of a host that died could both
+ * start: the slower one would remove the socket the faster one had just made.
+ *
+ * A name of the abstract namespace can be taken by any user of the machine. So a turn that does not come
+ * within `TURN_WAIT_MS` is not waited for any longer, and `work` is run without it: a stranger can make a
+ * host start late and cannot keep it from starting. The same goes for a system that has no such names.
+ */
+async function inTurn<T>(path: string, work: () => Promise<T>): Promise<T> {
+  const until = Date.now() + TURN_WAIT_MS;
+  let end: (() => Promise<void>) | undefined;
+  try {
+    while ((end = await takeTurn(path)) === undefined && Date.now() < until) {
+      await new Promise<void>((settle) => void setTimeout(settle, TURN_ASK_MS));
+    }
+  } catch {
+    // There are no turns to be had here.
+  }
+  try {
+    return await work();
+  } finally {
+    await end?.();
+  }
 }
 
 /** Refuses a path no socket can have, with status 2: it is longer than `MAX_SOCKET_PATH_LEN` bytes. */
@@ -250,7 +299,6 @@ export async function serveControl(place: ControlPlace, handlers: ControlHandler
   const { path } = place;
   fitsSocket(path);
   if (place.folder !== undefined) await keepFolder(place.folder);
-  await clear(path);
 
   const sockets = new Set<Socket>();
   const server: Server = createServer((socket: Socket) => {
@@ -258,7 +306,7 @@ export async function serveControl(place: ControlPlace, handlers: ControlHandler
     socket.on('close', () => sockets.delete(socket));
     serve(socket, handlers);
   });
-  await new Promise<void>((settle, refuse) => {
+  const listen = (): Promise<void> => new Promise<void>((settle, refuse) => {
     server.once('error', (error: Error) => {
       const taken = codeOf(error) === 'EADDRINUSE';
       refuse(
@@ -277,7 +325,11 @@ export async function serveControl(place: ControlPlace, handlers: ControlHandler
       process.umask(umask);
     }
   });
-  await chmod(path, 0o600);
+  await inTurn(path, async () => {
+    await clear(path);
+    await listen();
+    await chmod(path, 0o600);
+  });
   // An error of the listening socket after this ends nothing: the host goes on without it.
   server.on('error', () => {});
 
@@ -286,12 +338,9 @@ export async function serveControl(place: ControlPlace, handlers: ControlHandler
     if (closed) return;
     closed = true;
     for (const socket of sockets) socket.destroy();
+    // This removes the socket before it returns, and before anybody could find it dead. It is not removed
+    // a second time here, since what is at the path from now on may be the next host's.
     server.close();
-    try {
-      unlinkSync(path);
-    } catch {
-      // Closing the server removed it already.
-    }
   };
   return {
     path,

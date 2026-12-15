@@ -132,12 +132,16 @@ export function init(block) {
   light.name = 'lamp light';
   scene.add(light);
 
-  // A sign on the back wall, beside the lamp, says what the state holds. Its text is painted on a canvas.
+  // A sign on the lamp's post says what the state holds. Its text is painted on a canvas. It has two
+  // faces with the post between them, so the post stands in front of neither, wherever one looks from.
   const canvas = new OffscreenCanvas(512, 128);
   pen = canvas.getContext('2d');
   sign = new THREE.CanvasTexture(canvas);
   sign.colorSpace = THREE.SRGBColorSpace;
-  add(new THREE.PlaneGeometry(2.8, 0.7), new THREE.MeshBasicMaterial({ map: sign }), -2, 1.9, d / 2 - 0.21, 'sign').rotation.y = Math.PI;
+  const face = new THREE.PlaneGeometry(2.8, 0.7);
+  const text = new THREE.MeshBasicMaterial({ map: sign });
+  add(face, text, LAMP.x, 1.9, LAMP.z - 0.05, 'sign').rotation.y = Math.PI;
+  add(face, text, LAMP.x, 1.9, LAMP.z + 0.05, 'sign, from behind');
   write('no word from the host yet', '');
 
   // The other people in the room, each a small light above their head, hidden until somebody is there.

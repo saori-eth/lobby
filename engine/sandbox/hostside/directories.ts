@@ -3,12 +3,13 @@
 // Every child of a host is started in a directory of its own, which is empty and which nobody may
 // write into (./gate-thread.ts). The gate's thread removes it when the child is gone, and the host's
 // process removes it in its `exit` handler (./ChildRun.ts). A host that is killed with no chance to
-// run a handler removes nothing: its child is ended by the reaper, which can send signals and do
-// nothing else (./reaper.mjs), and the directory stays in the system's folder for temporary files.
-// One empty directory for each such death is not much, and it is still litter on somebody's machine.
+// run a handler removes nothing: its child is ended by the reaper, which then removes the directory
+// (./reaper.mjs). What ends the reaper as well, such as a service manager that kills every process of
+// a service at once, leaves the directory in the system's folder for temporary files.
 //
-// So a host that starts its first child clears up after the hosts before it (`removeLeft`). What it
-// removes is a directory that
+// So a host that starts its first child clears up after the hosts before it (`clearUp`), and once
+// more a little over LEFT_AFTER_MS later, since a host that is started again at once comes too early for
+// what was left a moment ago. What it removes is a directory that
 //
 // - is named as a child's directory is, directly in the system's folder for temporary files,
 // - is a directory of this user (not a link, and nobody else's),
@@ -29,6 +30,8 @@ import { join } from 'node:path';
 export const DIRECTORY_PREFIX = 'mv-host-';
 /** How long a child's directory must have stood unchanged before it can be one that was left behind. */
 export const LEFT_AFTER_MS = 60_000;
+/** How long after a directory that was left as this process began is old enough `clearUp` looks again, in milliseconds. */
+export const LOOK_AGAIN_MS = 1_000;
 
 /** The working directories of the processes that /proc tells them of. Null where it does not tell this process's own. */
 function workingDirectories(proc: string): Set<string> | null {
@@ -75,4 +78,14 @@ export function removeLeft(proc: string, folder: string = tmpdir(), now: number 
     try { rmdirSync(path); removed.push(path); } catch { /* not empty, or gone already */ }
   }
   return removed;
+}
+
+/**
+ * Removes what hosts before this one left, now and once more when a directory that was left a moment
+ * ago is old enough to be told from one in use. The second look keeps no process running.
+ */
+export function clearUp(proc: string, folder: string = tmpdir()): void {
+  removeLeft(proc, folder);
+  const again = setTimeout(() => removeLeft(proc, folder), LEFT_AFTER_MS + LOOK_AGAIN_MS);
+  (again as { unref?: () => void }).unref?.();
 }

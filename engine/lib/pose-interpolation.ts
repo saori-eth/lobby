@@ -1,14 +1,15 @@
 // Smoothing for a peer's poses, which arrive a few times a second.
 //
-// A buffered interpolation on the sender's timeline (the method of blockspace's PlayerInterpolation,
-// ref/blockspace-engine/src/network/PlayerInterpolation.ts): keep the recent poses with the time the
-// *sender* gave each, and draw the avatar as it was one and a half send intervals ago, between the
-// two poses around that moment. Drawing slightly in the past means there is nearly always a later
-// pose to move towards.
+// A buffered interpolation on the sender's timeline: keep the recent poses with the time the *sender*
+// gave each, and draw the avatar as it was one and a half send intervals ago, between the two poses
+// around that moment. Drawing slightly in the past means there is nearly always a later pose to move
+// towards.
 //
 // Using the sender's times, not the times of arrival, is what keeps the motion even: a pose that
 // was sent or delivered late still says when it was true. And the sender says which interval it
 // is using (it changes with distance), so the buffer follows it exactly instead of guessing.
+//
+// Adapted from `PlayerInterpolation` of blockspace-engine (GPL-3.0-only).
 
 /** One pose and the sender's time for it, in seconds. */
 interface Sample {

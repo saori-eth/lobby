@@ -33,6 +33,8 @@
 //                    In a visitor's copy it is a frozen copy of what the host last sent, `{}` until
 //                    the host has welcomed this copy. Writing to it throws. Every change gives
 //                    `app.state` a NEW frozen object, so read it again when the `state` event comes.
+//                    A change that would make it larger than a state may be is dropped whole, and the
+//                    copy keeps what it has: no honest host sends one.
 //                    The state belongs to one run of the host's program: a host that starts again
 //                    starts from `{}`, and welcomes every visitor with that.
 //
@@ -394,7 +396,14 @@
       return changed;
     }
 
-    /** A visitor's copy: lays a patch over the state. Gives the keys that changed. */
+    /**
+     * A visitor's copy: lays a patch over the state. Gives the keys that changed, or null if the patch
+     * would take the state over MAX_STATE_BYTES: the copy then keeps the state it has, whole, and nothing
+     * of the patch. That is the rule the host's side folds by too (../../systems/programs/host.ts), so an
+     * honest host never sends such a patch, and one that does could otherwise fill this copy's memory key
+     * by key. Half a patch would be a state that the host never had. The patches after it are laid over the
+     * state that was kept, and the next welcome replaces that state whole.
+     */
     function patch(json) {
       const parsed = parse(json);
       if (!plain(parsed)) throw new TypeError('the patch is no object');
@@ -419,6 +428,9 @@
         found.delete(key);
         changed.push(key);
       }
+      let total = 2 + Math.max(0, found.size - 1);
+      for (const [key, value] of found) total += bytesOf(stringify(key)) + 1 + bytesOf(value);
+      if (total > W.MAX_STATE_BYTES) return null;
       view = freeze(next);
       texts = found;
       return changed;
@@ -466,6 +478,7 @@
         if (!joined || typeof d.state !== 'string') return;
         let changed;
         try { changed = patch(d.state); } catch (error) { return once(`a change of the state could not be read and was dropped: ${text(error)}`); }
+        if (changed === null) return once(`limit: a change of the state was dropped: with it app.state would be over the ${W.MAX_STATE_BYTES} bytes as JSON it may have. This copy keeps the state it has.`);
         if (changed.length > 0) emit('state', changed, 0);
       }
     }

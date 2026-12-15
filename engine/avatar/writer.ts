@@ -1,12 +1,14 @@
 // Writes a mesh vertex by vertex. There are no model files: an avatar is code that calls this.
 // The base humanoid (base.ts) is written with it, and it is what a generated avatar is written with.
 //
-// The idea and the drawing calls (loft, oval, patch, ribbon) are swing's Pattern
-// (ref/swing/src/world/sidewalk/pattern.js). Every vertex carries where it is, which way it
-// faces, its colour, what kind of surface it is, a baked shade, and the one or two joints it
-// follows. One shader (material.ts) paints every surface from those.
+// A shape is drawn with four calls: a loft through cross-sections, an oval, a flat patch and a ribbon.
+// Every vertex carries where it is, which way it faces, its colour, what kind of surface it is, a baked
+// shade, and the one or two joints it follows. One shader (material.ts) paints every surface from those.
 //
 // Everything is in bind space (see skeleton.ts): metres, T-pose, facing −Z.
+//
+// The four calls are adapted from the `Pattern` class of swing (MIT licence, Copyright (c) 2026 Thompson
+// Labs LLC).
 
 import * as THREE from 'three';
 

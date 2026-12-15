@@ -60,8 +60,9 @@ export interface TransportEvents {
   nodeFound(id: string): void;
 
   /**
-   * The node was not found, or `nodeFound` refused its id. `reason` says why, for a person to read. The
-   * transport looks again by itself in a moment.
+   * The node was not found, `nodeFound` refused its id, or no connection can be made to its address at all
+   * (one that is not a ws: or wss: address). `reason` says why, for a person to read. The transport looks
+   * again by itself in a moment.
    */
   nodeNotFound(reason: string): void;
 

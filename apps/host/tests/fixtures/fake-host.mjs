@@ -55,7 +55,7 @@ async function startHost(options) {
     status: () => ({
       key: KEY,
       identity: IDENTITY,
-      nodes: options.nodes.map((node) => ({ ...node, ready: true })),
+      nodes: options.nodes.map((node) => ({ ...node, ready: true, state: 'ready', lastLost: null })),
       block: { box: options.box, maxVisitors: options.maxVisitors, live: true },
       scene: inForce ?? null,
       files,

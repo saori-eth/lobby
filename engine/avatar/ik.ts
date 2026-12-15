@@ -2,8 +2,7 @@
 //
 // Animations turn joints; they cannot say "put the hand here". When a position is known instead
 // (a tracked hand, a foot that must stay on the ground while the hips drop), the limb is solved
-// from its two ends. The elbow or knee is placed as in swing's `bend`
-// (ref/swing/src/world/sidewalk/pose.js): on the circle where both bones reach, on the side a
+// from its two ends: the elbow or knee is placed on the circle where both bones reach, on the side a
 // "pole" direction points to.
 
 import * as THREE from 'three';

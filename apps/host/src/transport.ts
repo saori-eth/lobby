@@ -12,9 +12,14 @@ import type { Transport } from '../../../engine/transport/types.ts';
  * A transport as a host uses it: one that connects to a node when it is told (`connectNode`), and that
  * may have a `close` of its own for what outlives `stop`. `stop` ends the connections and the links;
  * `close` is called after it, once, and its promise is done when nothing of the transport is left that
- * would keep the process from ending.
+ * would keep the process from ending. `nodeConnection` says how the connection to the node with a number
+ * stands (see `NodeTransport` in `engine/transport/node.ts`), which is for the host's status alone: without
+ * it a node the host is not signed in to is said to have no connection.
  */
-export type HostTransport = Transport & { close?(): Promise<void> | void };
+export type HostTransport = Transport & {
+  close?(): Promise<void> | void;
+  nodeConnection?(node: number): 'connecting' | 'open' | undefined;
+};
 
 /**
  * Makes the transport of a host. `bind` is the address of one of this machine's interfaces and never one

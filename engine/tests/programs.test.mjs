@@ -111,6 +111,8 @@ test('the shared state: patches are laid over it as a visitor lays them, and wha
   const two = many.fold({ set: JSON.stringify({ big: 'x'.repeat(12_000) }), del: keys });
   assert.equal(two.patches.length, 2);
   for (const patch of two.patches) assert.ok(new TextEncoder().encode(patch).length <= frames.MAX_PATCH_BYTES);
+  // What went goes first: a visitor's copy refuses a patch that takes it over the most, and the other order would.
+  assert.deepEqual(two.patches.map((patch) => JSON.parse(patch)).map(({ set, del }) => [Object.keys(set), del.length]), [[[], keys.length], [['big'], 0]]);
   assert.equal(many.size, 1);
   // Half a surrogate pair, which JSON may escape, is written as an escape again, so a frame can carry it.
   const odd = new host.SharedState();

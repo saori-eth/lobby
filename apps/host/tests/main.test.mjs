@@ -133,7 +133,7 @@ test('status, reload and logs reach the running host through its folder', async 
   assert.deepEqual(JSON.parse(before.out), {
     key: KEY,
     identity: IDENTITY,
-    nodes: [{ id: ID, url: 'ws://127.0.0.1:7700', ready: true }],
+    nodes: [{ id: ID, url: 'ws://127.0.0.1:7700', ready: true, state: 'ready', lastLost: null }],
     block: { box: [2, 2, 10, 10, 10], maxVisitors: 16, live: true },
     scene: null,
     files: 0,

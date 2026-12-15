@@ -3,6 +3,14 @@
 // node is, and whether and when to connect again after a close, is the transport's own business: this
 // file only opens the one connection, moves whole binary messages over it and says how it ended.
 
+/**
+ * How long a connection that `close` closed may take to say that it has closed, in milliseconds. A
+ * WebSocket waits for the other end to answer the close, and a browser waits over half a minute for a node
+ * that answers nothing. After this the connection is reported as closed all the same, so that whoever
+ * wants to connect again is not held up by a node that has gone silent.
+ */
+const CLOSE_WAIT_MS = 3_000;
+
 /** What a node connection reports. Each report is made as the thing happens, and none after `drop`. */
 export interface SocketEvents {
   /** The connection is open: what `send` is given goes out from now on. */
@@ -23,7 +31,10 @@ export interface NodeSocket {
   /** Sends one binary message. While the connection is not open the message is dropped. */
   send(bytes: Uint8Array): void;
 
-  /** Closes the connection. What it was given to send before goes out first, and `closed` follows. */
+  /**
+   * Closes the connection. What it was given to send before goes out first, and `closed` follows: when the
+   * node has answered the close, or after `CLOSE_WAIT_MS` if it does not, and nothing is reported after it.
+   */
   close(): void;
 
   /** Closes the connection without a report: nothing is reported for it from now on. */
@@ -40,12 +51,23 @@ export interface NodeSocket {
  */
 export function nodeSocket(url: string, events: SocketEvents): NodeSocket {
   const ws = new WebSocket(url);
+  /** Reports the connection as closed if the node does not answer a close in time. */
+  let waiting: ReturnType<typeof setTimeout> | undefined;
+  /** Takes the listeners off, so that nothing is reported from now on. */
+  const silence = (): void => {
+    clearTimeout(waiting);
+    ws.onopen = ws.onmessage = ws.onclose = null;
+  };
+  const closed = (): void => {
+    silence();
+    events.closed();
+  };
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => events.opened();
   ws.onmessage = (event) => {
     if (event.data instanceof ArrayBuffer) events.frame(new Uint8Array(event.data));
   };
-  ws.onclose = () => events.closed();
+  ws.onclose = closed;
   return {
     send(bytes) {
       if (ws.readyState === ws.OPEN) ws.send(bytes as Uint8Array<ArrayBuffer>);
@@ -53,11 +75,13 @@ export function nodeSocket(url: string, events: SocketEvents): NodeSocket {
 
     close() {
       ws.close();
+      // Once it has been reported as closed there is nobody to tell any more.
+      if (ws.onclose) waiting ??= setTimeout(closed, CLOSE_WAIT_MS);
     },
 
     drop() {
       // Taken off first, so that the close this causes is not reported.
-      ws.onopen = ws.onmessage = ws.onclose = null;
+      silence();
       ws.close();
     },
 

@@ -3,7 +3,7 @@
 //! A WebSocket connection starts as an HTTP request that asks to be upgraded. A request that does
 //! not ask (a browser tab, a health check, a tool finding out what listens on the port) gets a
 //! small page describing the server instead of a dropped connection. Nostr relays do the same on
-//! their WebSocket address (the relay information document, `ref/nostr/nips/11.md`).
+//! their WebSocket address (the relay information document of Nostr's NIP-11).
 
 use std::time::Duration;
 

@@ -14,7 +14,11 @@ import { Journal } from '../../src/journal.ts';
 export const STATUS = {
   key: '11'.repeat(32),
   identity: '22'.repeat(32),
-  nodes: [{ id: 'ab'.repeat(32), url: 'ws://127.0.0.1:7700', ready: true }],
+  nodes: [
+    { id: 'ab'.repeat(32), url: 'ws://127.0.0.1:7700', ready: true, state: 'ready', lastLost: 'disconnected' },
+    { id: 'ba'.repeat(32), url: 'ws://127.0.0.1:7702', ready: false, state: 'signing-in', lastLost: 'no answer to the sign-in within 15 s' },
+    { id: 'bc'.repeat(32), url: 'ws://127.0.0.1:7703', ready: false, state: 'waiting', lastLost: null },
+  ],
   block: { box: [2, 2, 10, 10, 10], maxVisitors: 16, live: true },
   scene: '33'.repeat(32),
   files: 6,

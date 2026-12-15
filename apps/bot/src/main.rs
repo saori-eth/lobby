@@ -316,7 +316,7 @@ fn print_line(
         "{:>5.0}s | nodes ready {}/{} | introduced {} joined {} (per bot {}..{}) | poses/s out {:.0} in {:.0} | \
          B/s per bot out: node {:.0} reliable {:.0} datagram {:.0} | links opened {} failed {} | reconnects {} | \
          blocks hosted {} seen {} refused {} | visits now {} waiting {} started {} refused {} | visitors {} | \
-         content: scenes sent {} serving {} B/s per bot out {:.0} in {:.0} | scenes known {} complete {} refused {}{cpu}",
+         content: B/s per bot out {:.0} in {:.0} | scenes known {} complete {} refused {}{cpu}",
         elapsed.as_secs_f64(),
         total.nodes_ready_now,
         summary.bots * nodes,
@@ -340,8 +340,6 @@ fn print_line(
         total.visits_started,
         total.visits_refused,
         total.visitors_now,
-        total.scenes_sent,
-        total.serving_now,
         per_bot(total.blob_bytes_sent, before.blob_bytes_sent),
         per_bot(total.blob_bytes_received, before.blob_bytes_received),
         total.scenes_known,

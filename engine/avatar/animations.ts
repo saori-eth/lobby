@@ -7,8 +7,8 @@
 // An animation that sets every joint is a whole-body one (idle, walk, run). One that sets only
 // some, a wave say, can be layered over whatever the body is doing: the rest keeps moving.
 //
-// The idea of computing a walk from its phase rather than playing a recording is swing's
-// (ref/swing/src/world/sidewalk/pose.js); these particular motions are ours, and simpler.
+// A walk is computed from its phase, how far through a stride the avatar is, so the feet keep to the
+// distance covered at any speed.
 
 import type { Pose } from './pose';
 import { SIDES, foot, hand, lowerArm, lowerLeg, upperArm, upperLeg } from './skeleton';

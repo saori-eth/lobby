@@ -43,11 +43,12 @@
 #                 as its host half, which every visitor's copy of it talks to. The fifth word,
 #                 no-host-half, has the host run none (mv-host's --no-host-half): it is for a
 #                 program that was not written to run at a host, whose `init` would fail there
-#                 again and again. The words are split at blanks, so a folder whose path has a
-#                 blank in it cannot be named. Set it to nothing for no home blocks.
+#                 again and again. None of the default homes needs it. The words are split at
+#                 blanks, so a folder whose path has a blank in it cannot be named. Set it to
+#                 nothing for no home blocks.
 #                 The default is six, around where the page starts (0,0). The first five have their
-#                 doors in their south walls and run no host half: their `init` paints on a canvas
-#                 before anything else, and a host has none.
+#                 doors in their south walls, and their host halves do nothing: their visitors share
+#                 nothing.
 #                     the street       19 x 24 m, beside the start, so the page visits it at once
 #                     the rave         18 x 24 m, west of the street
 #                     Mulholland       24 x 16 m, west of the rave
@@ -56,8 +57,9 @@
 #                                      the lane between the street and the penthouse
 #                     the plate        8 x 8 m, six metres south of the start and open towards
 #                                      it, so the page visits it at once too. It is the one home
-#                                      whose host half runs: whoever steps onto the plate in its
-#                                      floor switches its lamp for everybody (dev/blocks/plate)
+#                                      whose host half does something: whoever steps onto the
+#                                      plate in its floor switches its lamp for everybody
+#                                      (dev/blocks/plate)
 #                 A host is started again, by itself and without the node or the bots, when a file
 #                 it is made of changes (apps/host and engine) and when it has exited,
 #                 MV_DEV_HOME_RETRY seconds later; but not when it was retired because another host
@@ -97,11 +99,11 @@ BLOCK_SECONDS="${MV_DEV_BLOCK_SECONDS:-90}"
 MAX_VISITORS="${MV_DEV_MAX_VISITORS:-2}"
 # The street's host stands inside the building behind the izakaya, the others in a far corner of
 # their boxes, where their figures are in nobody's way.
-HOMES="${MV_DEV_HOMES-7001 dev/blocks/street 2,-28 16.5,-8 no-host-half
-7002 dev/blocks/rave -22,-28 -21,-27 no-host-half
-7003 dev/blocks/mulholland -50,-20 -49,-19 no-host-half
-7004 dev/blocks/penthouse 25,-16 40,-15 no-host-half
-7005 dev/blocks/rainforest 25,-40 44,-39 no-host-half
+HOMES="${MV_DEV_HOMES-7001 dev/blocks/street 2,-28 16.5,-8
+7002 dev/blocks/rave -22,-28 -21,-27
+7003 dev/blocks/mulholland -50,-20 -49,-19
+7004 dev/blocks/penthouse 25,-16 40,-15
+7005 dev/blocks/rainforest 25,-40 44,-39
 7006 dev/blocks/plate 2,6 9,13}"
 HOME_VISITORS="${MV_DEV_HOME_VISITORS:-32}"
 HOME_RETRY="${MV_DEV_HOME_RETRY:-10}"

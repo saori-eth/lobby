@@ -6,6 +6,8 @@
 
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -97,6 +99,40 @@ test('identify gives the two public names of two seeds, the same each time, and 
   });
 });
 
+/** A server on loopback that takes every connection and, with `upgrades`, also opens its WebSocket; it never says a word beyond that. */
+async function silent(t, n, upgrades) {
+  const sockets = new Set();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.once('data', (asked) => {
+      const key = /^sec-websocket-key: (.*)\r$/im.exec(asked)?.[1];
+      if (!upgrades || key === undefined) return;
+      const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      socket.on('data', () => {});
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { for (const socket of sockets) socket.destroy(); server.close(); });
+  return { id: nodeId(n), url: `ws://127.0.0.1:${server.address().port}` };
+}
+
+test('the status says of a node that is no use how the host stands with it: no answer to the sign-in, no connection, or one being made', async (t) => {
+  const nodes = [await silent(t, 1, true), await silent(t, 2, false), await nobody()];
+  const { options, reported } = await handed(t, nodes);
+  const host = await startHost(options);
+  t.after(() => host.stop());
+  await until(() => host.status().nodes[0].state === 'signing-in');
+  assert.deepEqual(host.status().nodes[0], { ...nodes[0], ready: false, state: 'signing-in', lastLost: null });
+  assert.deepEqual(host.status().nodes[1], { ...nodes[1], ready: false, state: 'connecting', lastLost: null });
+  await until(() => host.status().nodes[2].state === 'waiting');
+  // The silent one is given up in the end (`signInMs` of the network), and the status says why while the host tries again.
+  await until(() => host.status().nodes[0].lastLost !== null, 20_000);
+  assert.deepEqual(reported.filter((event) => event.event === 'node-lost'), [{ event: 'node-lost', node: nodes[0].id, reason: 'no answer to the sign-in within 15 s' }]);
+  assert.deepEqual([host.status().nodes[0].ready, host.status().nodes[0].lastLost], [false, 'no answer to the sign-in within 15 s']);
+});
+
 test('a host that has signed in nowhere yet says who it is, answers status and reload, and stops', async (t) => {
   const node = await nobody();
   const { folder, options, reported } = await handed(t, [node]);
@@ -117,7 +153,7 @@ test('a host that has signed in nowhere yet says who it is, answers status and r
   assert.deepEqual(first, {
     key: names.key,
     identity: names.identity,
-    nodes: [{ id: node.id, url: node.url, ready: false }],
+    nodes: [{ id: node.id, url: node.url, ready: false, state: 'waiting', lastLost: null }],
     block: { box: BOX, maxVisitors: 4, live: false },
     scene: null,
     files: 0,
@@ -136,7 +172,7 @@ test('a host that has signed in nowhere yet says who it is, answers status and r
   assert.ok(first.counters.sceneLoadFailures >= 1);
   assert.deepEqual(Object.keys(first), ['key', 'identity', 'nodes', 'block', 'scene', 'files', 'outside', 'folderErrors', 'visitors', 'serving', 'links', 'program', 'counters']);
   assert.deepEqual(Object.keys(first.block), ['box', 'maxVisitors', 'live']);
-  assert.deepEqual(Object.keys(first.nodes[0]), ['id', 'url', 'ready']);
+  assert.deepEqual(Object.keys(first.nodes[0]), ['id', 'url', 'ready', 'state', 'lastLost']);
   // As a line of JSON, a host with no scene has the members, and they say so.
   assert.ok(JSON.stringify(first).includes('"scene":null,"files":0,"outside":null,"folderErrors":['));
   assert.deepEqual(failed.lines, ['block.json: there is no such file in the folder']);
@@ -356,7 +392,7 @@ test('a claim that cannot pass is reported once with its reason and no time to t
   assert.deepEqual(refused, { event: 'block-refused', reason: 'out-of-bounds', retryMs: null });
   assert.equal(JSON.stringify(refused), '{"event":"block-refused","reason":"out-of-bounds","retryMs":null}');
   const now = host.status();
-  assert.deepEqual(now.nodes, [{ id: node.id, url: node.url, ready: true }]);
+  assert.deepEqual(now.nodes, [{ id: node.id, url: node.url, ready: true, state: 'ready', lastLost: null }]);
   assert.deepEqual(now.block, { box: [60, 60, 10, 10, 5], maxVisitors: 4, live: false });
   await new Promise((resolve) => setTimeout(resolve, 200));
   assert.equal(reported.filter((event) => event.event === 'block-refused').length, 1);

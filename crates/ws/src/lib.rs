@@ -36,7 +36,7 @@
 //! A request on the server's port that does not ask to become a WebSocket (a browser tab, a
 //! health check) is answered with the [`InfoPage`] from [`ServerConfig::info`], as HTML or, if the
 //! request accepts `application/json`, as JSON. Nostr relays answer on their WebSocket address
-//! the same way (`ref/nostr/nips/11.md`). Such a request never becomes a connection and causes
+//! the same way (Nostr's NIP-11). Such a request never becomes a connection and causes
 //! no [`ServerEvent`].
 //!
 //! # TLS
@@ -49,7 +49,7 @@
 //!
 //! # Where the design comes from
 //!
-//! The server follows the Nostr relay in `ref/nostr/nostr-rs-relay/src/server.rs`:
+//! The server follows the design of nostr-rs-relay, a Nostr relay written in Rust:
 //! one task per connection, size limits given to the WebSocket library, a ping
 //! on an interval with a deadline for silence, any unexpected error closes the
 //! connection, bounded channels towards each connection, and a bounded channel

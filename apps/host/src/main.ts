@@ -22,7 +22,7 @@ import { Refusal, messageOf } from './errors.ts';
 import { createFolderSource } from './folder.ts';
 import { sizeOf } from './format.ts';
 import { identify, startHost } from './host.ts';
-import type { HostOptions, HostStatus, Identified, RunningHost } from './host.ts';
+import type { HostOptions, HostStatus, Identified, NodeStanding, RunningHost } from './host.ts';
 import { Journal, eventJson, eventLine } from './journal.ts';
 import type { HostEvent, JournalEvent, LogsAnswer, LogsQuery } from './journal.ts';
 import { defaultKeyPath, loadKey } from './key.ts';
@@ -434,13 +434,25 @@ function programLines(program: HostStatus['program'] | undefined): string[] {
   ];
 }
 
+/** How the host stands with a node, for a person. */
+function nodeSaid({ ready, state, lastLost }: NodeStanding): string {
+  if (ready || state === 'ready') return 'ready';
+  const how = {
+    'signing-in': 'connected, and the node has not answered the sign-in yet',
+    connecting: 'connecting',
+    waiting: 'no connection, tries again in a moment',
+    retired: 'another host with this key took its place',
+  }[state];
+  return `not ready: ${how}${lastLost === null ? '' : ` (last lost: ${printable(lastLost)})`}`;
+}
+
 /** A status as lines of text for a person. */
 function statusLines(now: HostStatus): string[] {
   const { box, maxVisitors, live } = now.block;
   const lines = [
     `key        ${now.key}`,
     `identity   ${now.identity}`,
-    ...now.nodes.map((node) => `node       ${node.id} ${node.url} ${node.ready ? 'ready' : 'not ready'}`),
+    ...now.nodes.map((node) => `node       ${node.id} ${node.url} ${nodeSaid(node)}`),
     `block      ${box.join(',')}, at most ${maxVisitors} visitors, ${live ? 'live' : 'not live'}`,
     `scene      ${now.scene ?? 'none'}${now.scene === null ? '' : `, ${now.files} ${now.files === 1 ? 'file' : 'files'}`}`,
     ...(now.outside === null

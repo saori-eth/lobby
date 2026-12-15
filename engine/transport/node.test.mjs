@@ -13,6 +13,7 @@ import '../tests/resolve-ts.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { createSocket } from 'node:dgram';
+import { createServer } from 'node:net';
 import { test } from 'node:test';
 
 const { createNodeTransport } = await import('./node.ts');
@@ -27,6 +28,8 @@ const BLOB_LOW_MARK = 65_536;
 const BIND = '127.0.0.1';
 /** The UDP ports this test names. The others are chosen by the transports. */
 const PORTS = { child: 47870, taken: 47871, pinned: 47872 };
+/** How long ./node.ts waits for a connection to a node to open. */
+const OPEN_WAIT_MS = 15_000;
 /** How long a process may take to exit once its transport is closed. */
 const EXIT_MS = 2000;
 
@@ -453,6 +456,38 @@ function cases() {
       await pause(QUIET_MS);
       assert.equal(a.of('nodeDisconnected').length, 4);
     } finally {
+      await net.close();
+    }
+  });
+
+  test('a node that takes the connection and never opens the WebSocket is given up after a while, and reported once', async (t) => {
+    const net = new Net();
+    const a = net.add('a');
+    const taken = [];
+    const server = createServer((socket) => void taken.push(socket.on('error', () => {})));
+    await new Promise((resolve) => server.listen(0, BIND, resolve));
+    try {
+      const address = { id: 'ab'.repeat(32), url: `ws://${BIND}:${server.address().port}` };
+      assert.equal(a.transport.nodeConnection(0), undefined);
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      a.transport.connectNode(0, address);
+      assert.equal(a.transport.nodeConnection(0), 'connecting');
+      t.mock.timers.tick(OPEN_WAIT_MS - 1);
+      assert.deepEqual(a.of('nodeDisconnected'), []);
+      // One that replaces it has all of the time again.
+      a.transport.connectNode(0, address);
+      t.mock.timers.tick(OPEN_WAIT_MS - 1);
+      assert.deepEqual(a.of('nodeDisconnected'), []);
+      t.mock.timers.tick(1);
+      assert.deepEqual(a.of('nodeDisconnected'), [['nodeDisconnected', 0]]);
+      assert.equal(a.transport.nodeConnection(0), undefined);
+      t.mock.timers.reset();
+      await pause(QUIET_MS);
+      assert.equal(a.of('nodeDisconnected').length, 1);
+    } finally {
+      t.mock.timers.reset();
+      for (const socket of taken) socket.destroy();
+      server.close();
       await net.close();
     }
   });

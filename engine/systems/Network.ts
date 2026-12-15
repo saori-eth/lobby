@@ -101,6 +101,8 @@ export interface NetworkEvents {
    * The connection to the node with the id `node` ended, and `reason` says why, in words for a person to
    * read. Once the node is connected to again the state machine signs in again by itself, and
    * `nodeReady` follows. After the reason `bye: Replaced` that depends on who connects: see `nodeRetired`.
+   * It also comes for a connection that was opened and never signed in, among them one that this network
+   * gave up because the node did not answer in time (`signInMs` in `WorldOptions`).
    */
   nodeLost: [reason: string, node: string];
   /**
@@ -217,6 +219,14 @@ const RECONNECT_FLOOR_MS = 10;
  */
 const RECONNECT_JITTER = 0.25;
 /**
+ * How long a node may take from when the connection to it opens until this client is signed in, in
+ * milliseconds, if the world says nothing else. The state machine waits for the node's messages without a
+ * limit of its own, so it is kept here. A node itself ends a connection that has not signed in after ten
+ * seconds (`auth_timeout_ms` in crates/node-core); this is longer, so that a node that works is always the
+ * one to decide, and only one that says nothing at all is given up here.
+ */
+const SIGN_IN_MS = 15_000;
+/**
  * What `nodeLost` gives as its reason when the node ended the connection because another client with the
  * same device key signed in there (`ByeReason::Replaced`, as crates/client-web writes it).
  */
@@ -290,6 +300,8 @@ interface NodeLink {
   waitMs: number;
   /** The wait before the next attempt, while one runs. */
   timer: ReturnType<typeof setTimeout> | undefined;
+  /** What gives the connection up if it is not signed in by then: set while it is open and not signed in. */
+  signIn: ReturnType<typeof setTimeout> | undefined;
 }
 
 /**
@@ -326,6 +338,9 @@ export class Network extends System<NetworkEvents> {
   /** The shortest and the longest wait before connecting again to a node that was lost, in milliseconds. */
   #reconnectMinMs = RECONNECT_MIN_MS;
   #reconnectMaxMs = RECONNECT_MAX_MS;
+
+  /** How long a node may take to sign this client in, in milliseconds. */
+  #signInMs = SIGN_IN_MS;
 
   /**
    * The state machine's module being loaded, from `init` on: from the bytes the world was given, or else
@@ -378,6 +393,9 @@ export class Network extends System<NetworkEvents> {
   #blobTo: string | undefined;
   #blobRefused = false;
 
+  /** Why this system is giving a node connection up, while it tells the state machine so: see `#unanswered`. */
+  #lostWhy: string | undefined;
+
   /** How the client stands with the node, in the words `stats` gives. */
   #nodeState = 'starting';
 
@@ -403,7 +421,7 @@ export class Network extends System<NetworkEvents> {
       // its cell (see crates/client-web); an id that is not one is refused here, with a throw, which the
       // transport takes for a node that was not found.
       this.#client.set_world([id], Date.now());
-      this.#nodes[NODE] = { address: { id, url: '' }, ready: false, retired: false, waitMs: 0, timer: undefined };
+      this.#nodes[NODE] = { address: { id, url: '' }, ready: false, retired: false, waitMs: 0, timer: undefined, signIn: undefined };
       this.#pump();
     },
     nodeNotFound: (reason) => {
@@ -414,6 +432,12 @@ export class Network extends System<NetworkEvents> {
     },
     nodeConnected: (id, node = NODE) => {
       this.#nodeState = 'signing in';
+      const link = this.#nodes[node];
+      // None once the network is ending: a wait begun now would be cleared by nobody.
+      if (link && !this.#left && !this.#destroyed) {
+        clearTimeout(link.signIn);
+        link.signIn = setTimeout(() => this.#unanswered(node), this.#signInMs);
+      }
       this.#client.node_connected(node, id, Date.now());
       this.#pump();
     },
@@ -425,7 +449,10 @@ export class Network extends System<NetworkEvents> {
       // Why the state machine gave the node up says more than that the connection then closed.
       if (!this.#nodeState.startsWith('lost')) this.#nodeState = 'disconnected';
       const link = this.#nodes[node];
-      if (link) link.ready = false;
+      if (link) {
+        link.ready = false;
+        clearTimeout(link.signIn);
+      }
       this.#client.node_disconnected(node, Date.now());
       this.#pump();
       // A transport that was told its node does nothing more for it: connecting again is decided here.
@@ -514,13 +541,14 @@ export class Network extends System<NetworkEvents> {
     this.#transport = transport;
     this.#host = options.client === 'host';
     this.#uploadBytesPerSecond = options.uploadBytesPerSecond;
+    this.#signInMs = options.signInMs ?? SIGN_IN_MS;
     if (nodes) {
       this.#dials = true;
       const minMs = Math.max(RECONNECT_FLOOR_MS, options.reconnect?.minMs ?? RECONNECT_MIN_MS);
       this.#reconnectMinMs = minMs;
       this.#reconnectMaxMs = Math.max(minMs, options.reconnect?.maxMs ?? RECONNECT_MAX_MS);
       for (const { id, url } of nodes) {
-        this.#nodes.push({ address: { id, url }, ready: false, retired: false, waitMs: minMs, timer: undefined });
+        this.#nodes.push({ address: { id, url }, ready: false, retired: false, waitMs: minMs, timer: undefined, signIn: undefined });
       }
     }
     this.#module = init(options.wasm && { module_or_path: options.wasm });
@@ -766,12 +794,13 @@ export class Network extends System<NetworkEvents> {
     else this.#transport?.stop();
   }
 
-  /** Gives up the timer of the state machine's next deadline and every wait before connecting to a node again. */
+  /** Gives up the timer of the state machine's next deadline, every wait before connecting to a node again and every limit on a sign-in. */
   #stopTimers(): void {
     clearTimeout(this.#timer);
     this.#timerAt = undefined;
     for (const link of this.#nodes) {
       clearTimeout(link.timer);
+      clearTimeout(link.signIn);
       link.timer = undefined;
     }
   }
@@ -838,6 +867,23 @@ export class Network extends System<NetworkEvents> {
       link.timer = undefined;
       this.#connect(node, link);
     }, varied);
+  }
+
+  /**
+   * The node with this number has had `#signInMs` since its connection opened and has not signed this
+   * client in: the connection is given up. The state machine is told at once that it ended, so it reports
+   * the loss (`#nodeLost`) and takes nothing more from that connection, however late an answer comes and
+   * however long the close takes with a node that does not answer that either. Then the transport closes
+   * it, and what follows is what follows any other close: the transport reports it, and the node is
+   * connected to again after the usual wait.
+   */
+  #unanswered(node: number): void {
+    this.#lostWhy = `no answer to the sign-in within ${this.#signInMs / 1000} s`;
+    this.#client.node_disconnected(node, Date.now());
+    this.#pump();
+    this.#lostWhy = undefined;
+    // Whoever heard of the loss may have ended the network, and its transport with it.
+    if (!this.#left && !this.#destroyed) this.#transport.disconnectNode(node);
   }
 
   /**
@@ -955,6 +1001,7 @@ export class Network extends System<NetworkEvents> {
         case 'node-ready': {
           const link = this.#nodes[output.node];
           if (link) {
+            clearTimeout(link.signIn);
             link.ready = true;
             link.waitMs = this.#reconnectMinMs;
           }
@@ -1043,13 +1090,18 @@ export class Network extends System<NetworkEvents> {
   }
 
   /**
-   * The state machine lost a node connection, and `reason` says why. After `REPLACED` a network that
+   * The state machine lost a node connection, and `said` is its reason. Where this system ended the
+   * connection itself it knows better why, and `#lostWhy` is reported in its place. After `REPLACED` a network that
    * connects to its nodes itself gives the node up: the connection is closed by what the state machine
    * asks next, and is not opened again.
    */
-  #nodeLost(node: number, reason: string): void {
+  #nodeLost(node: number, said: string): void {
     const link = this.#nodes[node];
-    if (link) link.ready = false;
+    const reason = this.#lostWhy ?? said;
+    if (link) {
+      link.ready = false;
+      clearTimeout(link.signIn);
+    }
     this.#nodeState = `lost (${reason})`;
     const id = link?.address.id ?? '';
     const retires = this.#dials && link !== undefined && reason === REPLACED && !link.retired;
@@ -1167,6 +1219,12 @@ declare module '../core/World' {
      * quarter either way. From 500 to 10000 if left out.
      */
     reconnect?: { minMs: number; maxMs: number };
+    /**
+     * How long a node may take from when the connection to it opens until this client is signed in, in
+     * milliseconds. A connection that takes longer is given up (`nodeLost`) and made again like one that
+     * was lost. 15000 if left out, which is more than a node itself gives a client.
+     */
+    signInMs?: number;
     /**
      * The bytes of the client state machine's module (mv_client_web_bg.wasm in ../wasm). Left out, the
      * module is fetched from beside the file that loads it, which is what a page does. Where that cannot

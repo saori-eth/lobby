@@ -12,20 +12,15 @@
 
 import { rtcLinks } from './links';
 import { nodeSocket } from './socket';
-import type { NodeSocket } from './socket';
+import type { NodeSocket, SocketEvents } from './socket';
 import type { NodeAddress, Transport, TransportEvents } from './types';
 
-/** How long after the node was not found, or the connection to it closed, the node is looked for again. */
+/** How long after the node was not found or could not be connected to, or the connection to it closed, the node is looked for again. */
 const RECONNECT_MS = 2000;
 
 /**
  * Makes the page's transport (`Transport` in ./types, which says what each member promises). It does
  * nothing until it is started.
- *
- * It keeps one of those promises short. It is to keep looking for the node whatever happens, and it
- * gives up in one case: a node address that no WebSocket can be made for (`?node=` with something that
- * is not a ws: or wss: address). It then reports `nodeConnecting`, the error goes unhandled, and it
- * neither reports again nor looks again (see `dial`).
  */
 export function browserTransport(): Transport {
   /** Who is told what happens, from `start` on. */
@@ -42,37 +37,41 @@ export function browserTransport(): Transport {
 
   // ---- the node ----
 
-  /**
-   * Looks for the node and connects to it. Whatever way that ends, it is called again `RECONNECT_MS`
-   * later, with one exception: an address that a WebSocket cannot be made for at all throws out of
-   * here after `nodeConnecting` was reported, and the node is then not looked for again.
-   */
+  /** Looks for the node and connects to it. Whatever way that ends, it is called again `RECONNECT_MS` later. */
   async function dial(): Promise<void> {
-    let address: NodeAddress;
     try {
-      address = await findNode();
+      const address = await findNode();
       if (stopped) return;
       // The listener refuses the id by throwing, which ends here like a node that was not found.
       events.nodeFound(address.id);
+      if (stopped) return;
+      socket = connect(address);
     } catch (error) {
       if (stopped) return;
       redial = setTimeout(dial, RECONNECT_MS);
       events.nodeNotFound(error instanceof Error ? error.message : String(error));
       return;
     }
-    if (stopped) return;
+    // The socket reports nothing before this, so `nodeConnecting` comes ahead of all it has to say.
     events.nodeConnecting();
-    if (stopped) return;
-    const made: NodeSocket = nodeSocket(address.url, {
+  }
+
+  /** Opens the connection to the node at `address`. It throws, saying why, if no WebSocket can be made for that address. */
+  function connect(address: NodeAddress): NodeSocket {
+    const reports: SocketEvents = {
       opened: () => events.nodeConnected(address.id),
       frame: (bytes) => events.nodeFrame(bytes),
       closed: () => {
-        if (socket === made) socket = null;
+        socket = null;
         events.nodeDisconnected();
         if (!stopped) redial = setTimeout(dial, RECONNECT_MS);
       },
-    });
-    socket = made;
+    };
+    try {
+      return nodeSocket(address.url, reports);
+    } catch (error) {
+      throw new Error(`no connection can be made to '${address.url}': ${error instanceof Error ? error.message : error}`);
+    }
   }
 
   return {

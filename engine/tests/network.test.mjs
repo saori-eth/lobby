@@ -25,6 +25,7 @@ const { HostPrograms } = await import('../systems/HostPrograms.ts');
 const { Network } = await import('../systems/Network.ts');
 const { Ticker } = await import('../systems/Ticker.ts');
 const { createHostWorld } = await import('../createHostWorld.ts');
+const { browserTransport } = await import('../transport/browser.ts');
 const { createBlockFormat } = await import('../host/block.ts');
 const clientModule = await import('../wasm/mv_client_web.js');
 
@@ -729,4 +730,151 @@ test('a page whose seed cannot be read is told so with an event, and nothing els
   assert.deepEqual([network.key, network.identity, transport.started], [undefined, undefined, false]);
   assert.equal(network.stats().node, 'failed to start: Error: the storage is refused');
   world.destroy();
+});
+
+// --- a node that is no use ---
+
+/** Puts `values` in place of the global names they are under until the test is over. */
+function stub(t, values) {
+  for (const [name, value] of Object.entries(values)) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    t.after(() => (before ? Object.defineProperty(globalThis, name, before) : delete globalThis[name]));
+  }
+}
+
+/** How long the close of a `SilentSocket` takes. */
+const SILENT_CLOSE_MS = 40;
+
+/** A WebSocket to a node that takes every connection and never says a word. All that were made are in `made`. */
+class SilentSocket {
+  static OPEN = 1;
+  static made = [];
+  /** Whether the node answers a close. If not, the socket never says that it has closed. */
+  static answersClose = true;
+  OPEN = 1;
+  readyState = 0;
+  bufferedAmount = 0;
+  opened = 0;
+  closes = 0;
+
+  constructor(url) {
+    this.url = url;
+    SilentSocket.made.push(this);
+    setTimeout(() => {
+      this.readyState = 1;
+      this.opened = Date.now();
+      this.onopen?.();
+    }, 1);
+  }
+
+  send() {}
+
+  close() {
+    this.closes += 1;
+    if (this.readyState >= 2) return;
+    this.readyState = 2;
+    if (SilentSocket.answersClose) setTimeout(() => {
+      this.readyState = 3;
+      this.onclose?.();
+    }, SILENT_CLOSE_MS);
+  }
+}
+
+/** A world that is a page's network on the page's own transport, its address ending in `search`. */
+async function page(t, search, options = {}) {
+  const world = new World();
+  // Ended before the names below are taken away again: the transport takes its listener off the window then.
+  t.after(() => world.destroy());
+  stub(t, { location: { search, protocol: 'http:', hostname: '127.0.0.1' }, window: new EventTarget() });
+  const network = world.register('network', Network);
+  const log = record(network, NETWORK_EVENTS);
+  await world.init({ transport: browserTransport(), wasm: WASM, seed: seed(31), ...options });
+  return { world, network, log };
+}
+
+test('a page whose node has an address no WebSocket can be made for says so, with the reason, and goes on looking', async (t) => {
+  let made = 0;
+  const Real = WebSocket;
+  stub(t, { WebSocket: class extends Real { constructor(url) { made += 1; super(url); } } });
+  const { network, log } = await page(t, `?node=${nodeId(0)}@foo://bar`);
+  await until('the address is found to be no use', () => network.stats().node.startsWith('not found'));
+  assert.match(network.stats().node, /^not found \(no connection can be made to 'foo:\/\/bar': .+\)$/);
+  // It looks again by itself, and what it says in between is never that it is connecting.
+  const said = new Set();
+  await until('it has looked again', () => (said.add(network.stats().node), made >= 2));
+  said.add(network.stats().node);
+  assert.equal(said.size, 1, [...said].join(' | '));
+  assert.deepEqual(names(log), ['ready'], 'no node was lost, since none was connected to');
+});
+
+test('a node that accepts the connection and never answers the sign-in is given up, and connected to again with the usual waits', async (t) => {
+  SilentSocket.made = [];
+  stub(t, { WebSocket: SilentSocket });
+  const url = 'ws://127.0.0.1:1';
+  const { network, transport, log, end } = await client(t, { nodes: [{ address: { id: nodeId(0), url } }], n: 0, options: { signInMs: 100 } });
+  await until('it waits for the node', () => network.stats().node === 'signing in');
+  await until('the node is given up', () => heard(log, 'nodeLost').length === 1);
+  const [first] = SilentSocket.made;
+  assert.ok(Date.now() - first.opened >= 95, 'not before the limit');
+  assert.deepEqual(heard(log, 'nodeLost'), [['no answer to the sign-in within 0.1 s', nodeId(0)]]);
+  assert.equal(network.stats().node, 'lost (no answer to the sign-in within 0.1 s)');
+  // An answer that comes while the connection is being closed comes too late: nothing is made of it.
+  first.onmessage({ data: new Uint8Array([1, 2, 3]).buffer });
+  assert.equal(first.readyState, 2);
+  assert.equal(network.stats().node, 'lost (no answer to the sign-in within 0.1 s)');
+
+  // Each connection is lost once and closed once, and the wait before the next grows: 20, 40, 80 ms, each a quarter more or less.
+  await until('it was given up four times', () => heard(log, 'nodeLost').length === 4);
+  const { made } = SilentSocket;
+  assert.deepEqual(made.map((socket) => socket.closes), [1, 1, 1, 1]);
+  assert.deepEqual(transport.connects(), [4]);
+  const gap = (n) => made[n].opened - made[n - 1].opened;
+  assert.ok(gap(3) >= 100 + SILENT_CLOSE_MS + 60 - 5, `the third wait was ${gap(3) - 100 - SILENT_CLOSE_MS} ms`);
+  assert.deepEqual(names(log).filter((name) => name !== 'nodeLost'), ['ready']);
+
+  // A network that has ended gives nothing up any more and connects to nothing.
+  await until('it is connected again', () => network.stats().node === 'signing in');
+  end();
+  const [events, sockets] = [log.length, made.length];
+  await sleep(250);
+  assert.deepEqual([log.length, made.length], [events, sockets]);
+});
+
+test('a page gives up a node that never answers too, says why, and looks for it again', async (t) => {
+  SilentSocket.made = [];
+  SilentSocket.answersClose = false;
+  t.after(() => (SilentSocket.answersClose = true));
+  stub(t, { WebSocket: SilentSocket });
+  const { network, log } = await page(t, `?node=${nodeId(0)}@ws://127.0.0.1:1`, { signInMs: 50 });
+  await until('the node is given up', () => heard(log, 'nodeLost').length === 1);
+  assert.equal(SilentSocket.made[0].readyState, 2, 'the close is never answered either');
+  await sleep(1_000);
+  assert.equal(network.stats().node, 'lost (no answer to the sign-in within 0.05 s)', 'the reason stands until it looks again');
+  // Three seconds for the close that is not answered, and two until the node is looked for again.
+  await until('it is given up again', () => heard(log, 'nodeLost').length === 2);
+  assert.equal(SilentSocket.made.length, 2);
+});
+
+test('a node that signs the client in is not given up when the limit has passed', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const { network, transport, log } = await client(t, { nodes: [node], n: 0, options: { signInMs: 1_000 } });
+  await until('it is signed in', () => network.nodes()[0].ready);
+  await sleep(1_200);
+  assert.deepEqual([heard(log, 'nodeLost'), transport.connects(), network.stats().node], [[], [1], 'signed in']);
+});
+
+test('a connection that opens after the network has left is given no limit on its sign-in, which nobody would clear', async (t) => {
+  SilentSocket.made = [];
+  const real = setTimeout;
+  const waits = [];
+  stub(t, { WebSocket: SilentSocket, setTimeout: (call, ms, ...given) => (waits.push(ms), real(call, ms, ...given)) });
+  const signInMs = 7_654;
+  const { network, end } = await client(t, { nodes: [{ address: { id: nodeId(0), url: 'ws://127.0.0.1:1' } }], n: 0, options: { signInMs } });
+  await until('it connects', () => SilentSocket.made.length === 1);
+  assert.equal(SilentSocket.made[0].opened, 0, 'the connection has not opened yet');
+  void network.leave();
+  await until('the connection has opened', () => SilentSocket.made[0].opened > 0);
+  assert.equal(waits.includes(signInMs), false);
+  end();
 });
