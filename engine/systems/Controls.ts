@@ -1,5 +1,5 @@
 // Desktop and touch controls: the keyboard and mouse, or two thumbs, stand in for a headset. The rig
-// stays on the grid as the eye lifts outdoors and settles inside a block.
+// stays on the grid. Only the hovering humanoid needs extra clearance outdoors.
 //
 // Touch: a stick stays in the lower left corner, where index.html puts it, and does not appear
 // wherever the thumb lands. A finger that lands on it steers, and any other finger turns the view.
@@ -12,6 +12,7 @@
 // alt or meta, and never Escape, which is how the person asks for themselves back (`back`).
 
 import * as THREE from 'three';
+import { useGhost } from '../avatar/avatar';
 import { EYE_HEIGHT } from '../avatar/skeleton';
 import { System } from '../core/System';
 import { KEY_CODES } from '../sandbox/wire';
@@ -21,7 +22,7 @@ export const HEAD_HEIGHT = EYE_HEIGHT;
 const WALK_SPEED = 2.2;
 const GLIDE_SPEED = 8.7;
 const BOOST_SPEED = 21.6;
-const HOVER_HEIGHT = 0.26;
+const HOVER_HEIGHT = useGhost ? 0 : 0.26;
 const CROUCH_SPEED = 1.15;
 const RUN_SPEED = 6;
 const LOOK_SPEED = 0.0022;

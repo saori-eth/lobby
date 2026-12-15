@@ -1,7 +1,7 @@
 // The rig and its eye remain the source of truth for poses, visits and interiors.
 // Only the outside renderer uses the second camera, so orbiting never moves the player.
 import * as THREE from 'three';
-import { Avatar } from '../avatar/avatar';
+import { Avatar, useGhost } from '../avatar/avatar';
 import { System } from '../core/System';
 import { identityTint } from '../lib/tint';
 
@@ -14,7 +14,7 @@ export class Follow extends System {
   /** The second camera, at the end of a boom behind the person's head. */
   readonly #camera = new THREE.PerspectiveCamera();
 
-  /** The boom: from just under the person's head to where the second camera goes. */
+  /** The boom: from near the person's head to where the second camera goes. */
   readonly #ray = new THREE.Ray();
 
   /** How long the boom is, in metres. */
@@ -86,10 +86,12 @@ export class Follow extends System {
 
     const camera = this.#camera;
     const ray = this.#ray;
-    const pitch = THREE.MathUtils.clamp(eye.rotation.x - 0.15, -1.36, 0.38);
+    // Keep the ghost's horizon and eye height level when the view switches
+    // at a doorway. The taller humanoid needs the lower framing.
+    const pitch = useGhost ? eye.rotation.x : THREE.MathUtils.clamp(eye.rotation.x - 0.15, -1.36, 0.38);
     camera.rotation.set(pitch, rig.rotation.y + (this.#reverse ? Math.PI : 0), 0, 'YXZ');
     ray.origin.copy(drive.head.position);
-    ray.origin.y -= 0.23;
+    if (!useGhost) ray.origin.y -= 0.23;
     ray.direction.set(0, 0, 1).applyQuaternion(camera.quaternion);
     const limit = this.#clearance();
     // Pull in immediately, ease back out when the obstruction clears.
