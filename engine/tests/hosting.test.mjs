@@ -1101,14 +1101,16 @@ test('a world of a ticker, a network and the hosting claims, stands, serves and 
 });
 
 test('the sources of the host world import only the engine, need no Node and no page, and run as they are', () => {
-  for (const file of ['systems/Hosting.ts', 'systems/Ticker.ts', 'systems/Network.ts', 'createHostWorld.ts']) {
+  const files = ['systems/Hosting.ts', 'systems/Ticker.ts', 'systems/Network.ts', 'systems/HostPrograms.ts', 'systems/programs/host.ts', 'systems/programs/frames.ts', 'createHostWorld.ts'];
+  for (const file of files) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
     // This is asked of the code, without what the comments say.
     const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
     const imported = [...code.matchAll(/\bfrom\s+'([^']+)'/g)].map(([, from]) => from);
-    assert.ok(imported.length > 0);
+    // The frames' codec stands alone: it imports nothing at all.
+    assert.ok(imported.length > 0 || file === 'systems/programs/frames.ts');
     for (const from of imported) {
-      assert.match(from, /^\.{1,2}\/(core|systems|transport|wasm)\/[A-Za-z_]+$/, `${file} imports ${from}`);
+      assert.match(from, /^\.{1,2}\/((core|systems|transport|wasm|programs)\/)*[A-Za-z_]+$/, `${file} imports ${from}`);
     }
     assert.doesNotMatch(code, /\b(import|require)\s*\(/, `${file} imports at run time`);
     assert.doesNotMatch(

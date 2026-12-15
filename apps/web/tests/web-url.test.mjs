@@ -1,7 +1,8 @@
 // The browser suites of this folder take the page from the server MV_WEB_URL names and from no
 // other (./web-url.mjs): no second name for it, no default, and never another tree's server.
 //
-// Run with `node --test apps/web/tests/web-url.test.mjs`. It starts no browser. It starts one small
+// Run with `NODE_PATH=/path/to/node_modules node --test apps/web/tests/web-url.test.mjs`, where that folder
+// holds Playwright, which the suites it starts load first. It starts no browser. It starts one small
 // server of its own on 127.0.0.1 and a free port, which stands in for a dev server of another tree.
 
 import assert from 'node:assert/strict';

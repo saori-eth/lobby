@@ -18,7 +18,7 @@ mv-host: a block's host. It serves one folder as one block of the world.
 USAGE:
     mv-host run <folder> --node <id>@<ws url> [--node ...] --corner <x,z>
                 [--at <x,z>] [--max-visitors <n>] [--key <file>] [--rtc-bind <address>[:<port>]]
-                [--upload <KiB/s>] [--json] [--control <path>]
+                [--upload <KiB/s>] [--no-host-half] [--json] [--control <path>]
     mv-host validate <folder>
     mv-host --api
     mv-host reload <folder> [--control <path>]
@@ -38,7 +38,10 @@ COMMANDS:
                  corner at --corner and the size block.json gives. A folder is served only
                  once its program's outside was run here and what it drew passed the rule every
                  visitor holds it to; a folder that fails changes nothing, and the last one
-                 that passed stays served. Exits with 0 after Ctrl-C or a terminate signal, 2
+                 that passed stays served. A program with an inside also runs once here, as
+                 its host half, which every visitor's copy of it talks to: it is started
+                 again when the folder changes, on reload, and some time after it failed.
+                 Exits with 0 after Ctrl-C or a terminate signal, 2
                  for a call, a block.json, a key file or a bind address that is not in order,
                  3 when another host with the same key took its place, 4 when the host itself
                  broke.
@@ -74,6 +77,9 @@ OPTIONS:
                              address of one of this machine's interfaces, never every interface at
                              once. Without a port the host takes a free one [default: 127.0.0.1]
     --upload <KiB/s>         The most the host sends of its content, in KiB a second
+    --no-host-half           Run no host half of the program: the block is served and its
+                             outside checked as ever, and the program runs at its visitors
+                             alone, whose copies wait for a host half that never answers
     --json                   Print one JSON object a line instead of text
     --control <path>         The control socket, if it is not at its usual place,
                              $XDG_RUNTIME_DIR/mv-host/<name made from the folder>.sock
@@ -81,9 +87,11 @@ OPTIONS:
     -f                       logs goes on printing events as they happen
 
 A HOST RUNS A STRANGER'S CODE only in a child process that may read no file, open no
-connection and start no program, and whose memory it watches. It can watch that only where
-the system shows a process under /proc, which is Linux: anywhere else no program is run,
-so no folder passes its check and the host serves nothing.
+connection and start no program, and whose memory it watches: once for the check of its
+outside, and for as long as the block is served as its host half. It can watch that only
+where the system shows a process under /proc, which is Linux: anywhere else no program is
+run, so no folder passes its check and the host serves nothing. What the program logs in
+its host half is printed as program-log events: its words, not the host's.
 `;
 
 /** A node of the world: its name as 64 lower-case hex digits, and the address of its WebSocket. */
@@ -118,6 +126,8 @@ export interface RunCall {
   rtcBind: Bind;
   /** `--upload` in bytes a second, or `undefined` if it was not given. */
   uploadBytesPerSecond: number | undefined;
+  /** Whether the host runs the host half of its block's program: true unless `--no-host-half` was given. */
+  hostHalf: boolean;
   json: boolean;
   /** The control socket's path, or `undefined` for the usual one. */
   control: string | undefined;
@@ -463,6 +473,7 @@ function parseRun(sorted: Sorted, machine: Machine): RunCall {
     key: pathOf(sorted, '--key'),
     rtcBind: parseBind(value(sorted, '--rtc-bind') ?? '127.0.0.1', machine),
     uploadBytesPerSecond,
+    hostHalf: !sorted.values.has('--no-host-half'),
     json: sorted.values.has('--json'),
     control: pathOf(sorted, '--control'),
   };
@@ -499,7 +510,7 @@ export function parseArgs(words: string[], machine?: Machine): Call {
     case 'run': {
       const sorted = sort(rest, {
         '--node': 'repeat', '--corner': 'value', '--at': 'value', '--max-visitors': 'value', '--key': 'value',
-        '--rtc-bind': 'value', '--upload': 'value', '--json': 'switch', '--control': 'value',
+        '--rtc-bind': 'value', '--upload': 'value', '--no-host-half': 'switch', '--json': 'switch', '--control': 'value',
       });
       return sorted.help ? { command: 'help' } : parseRun(sorted, machine ?? thisMachine());
     }

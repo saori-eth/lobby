@@ -101,13 +101,18 @@ export function notPassed(verdict: OutsideVerdict): { verdict: string; reason: s
   return undefined;
 }
 
-/** What a host is told of a check that was made: no line and what was drawn, or the one line that says why not. */
+/** What a host is told of a check that was made: no line, what was drawn and whether the program has an inside, or the one line that says why not. */
 export function checkedOf(result: OutsideResult): Checked {
   const { verdict } = result;
   const wrong = notPassed(verdict);
   if (wrong) return { errors: [`${wrong.verdict}: ${wrong.reason}`] };
-  if (verdict.is !== 'drawn') return { errors: [], outside: null };
-  return { errors: [], outside: { vertices: verdict.vertices, triangles: verdict.triangles, ms: result.ms, reach: [...verdict.reach] } };
+  // Whether the program has an inside is its own word, heard in the same run: a host runs the host half only of one that has.
+  if (verdict.is !== 'drawn') return { errors: [], outside: null, inside: result.inside };
+  return {
+    errors: [],
+    outside: { vertices: verdict.vertices, triangles: verdict.triangles, ms: result.ms, reach: [...verdict.reach] },
+    inside: result.inside,
+  };
 }
 
 /** A host's check, and how the host ends it when it stops. */

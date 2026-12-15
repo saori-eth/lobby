@@ -61,3 +61,9 @@ export async function outsideCheck(): Promise<typeof import('../../../engine/san
   engineImports();
   return await import('../../../engine/sandbox/hostside/OutsideCheck.ts');
 }
+
+/** What runs a program's host half in its child process: `engine/sandbox/hostside/HostProgram.ts`, loaded when first asked for. */
+export async function hostProgram(): Promise<typeof import('../../../engine/sandbox/hostside/HostProgram.ts')> {
+  engineImports();
+  return await import('../../../engine/sandbox/hostside/HostProgram.ts');
+}

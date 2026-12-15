@@ -21,6 +21,7 @@ import { NO_NODE, nodeId, startNode } from './node.mjs';
 const { System } = await import('../core/System.ts');
 const { World } = await import('../core/World.ts');
 const { Hosting } = await import('../systems/Hosting.ts');
+const { HostPrograms } = await import('../systems/HostPrograms.ts');
 const { Network } = await import('../systems/Network.ts');
 const { Ticker } = await import('../systems/Ticker.ts');
 const { createHostWorld } = await import('../createHostWorld.ts');
@@ -181,10 +182,10 @@ async function host(t, { hub, nodes, n = 0, files = {}, hosting = {}, options = 
 
 // --- what a world has to give ---
 
-test('a host world is the ticker, the network and the hosting, in that order, and takes no class', () => {
+test('a host world is the ticker, the network, the hosting and the host\'s side of the program, in that order, and takes no class', () => {
   const world = createHostWorld();
-  assert.deepEqual(world.systems.map((system) => system.constructor), [Ticker, Network, Hosting]);
-  assert.deepEqual([world.ticker, world.network, world.hosting], world.systems);
+  assert.deepEqual(world.systems.map((system) => system.constructor), [Ticker, Network, Hosting, HostPrograms]);
+  assert.deepEqual([world.ticker, world.network, world.hosting, world.hostPrograms], world.systems);
   assert.equal(createHostWorld.length, 0);
 });
 

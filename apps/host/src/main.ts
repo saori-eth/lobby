@@ -14,7 +14,7 @@ import { resolve } from 'node:path';
 
 import { USAGE, claimedBox, parseArgs, standingPlace } from './args.ts';
 import type { Call, KeyCall, LogsCall, ReloadCall, RunCall, StatusCall } from './args.ts';
-import { createCheck } from './check.ts';
+import { createCheck, printable } from './check.ts';
 import type { HostCheck } from './check.ts';
 import { ask, controlPlace, realFolder, serveControl } from './control.ts';
 import type { ControlPlace, ControlServer } from './control.ts';
@@ -247,6 +247,7 @@ async function run(call: RunCall, surroundings: Surroundings): Promise<number> {
       identity: keyFile.seeds,
       rtc: { bind: call.rtcBind.address, port: call.rtcBind.port },
       uploadBytesPerSecond: call.uploadBytesPerSecond,
+      hostHalf: call.hostHalf,
       report: (event: HostEvent): void => {
         if (stopping) return;
         if (early) early.push({ event, t: Date.now() });
@@ -414,6 +415,25 @@ async function logs(call: LogsCall, surroundings: Surroundings): Promise<number>
   }
 }
 
+/**
+ * The host half of the program as lines of text. A sentence that quotes the program is written with
+ * every control character as an escape. A host that says nothing of a host half gets no line.
+ */
+function programLines(program: HostStatus['program'] | undefined): string[] {
+  if (program === undefined) return [];
+  if (program.state === 'off') return ['program    off: this host runs no host half'];
+  const { counters, lastEnd } = program;
+  const how =
+    program.state === 'none' ? 'none: nothing in force has an inside to run'
+    : program.state === 'waiting' ? `waiting, starts again in ${Math.ceil((program.retryMs ?? 0) / 1000)} s`
+    : program.state;
+  return [
+    `program    ${how}, epoch ${program.epoch}, ${program.welcomed} welcomed, ${program.inside} inside`,
+    ...(lastEnd === null ? [] : [`last end   epoch ${lastEnd.epoch}, ${printable(lastEnd.why)}: ${printable(lastEnd.message)}`]),
+    `messages   ${counters.framesIn} in, ${counters.framesRefused} refused, ${counters.events} events, ${counters.framesOut} out, ${counters.framesUnsent} unsent, ${counters.welcomes} welcomes`,
+  ];
+}
+
 /** A status as lines of text for a person. */
 function statusLines(now: HostStatus): string[] {
   const { box, maxVisitors, live } = now.block;
@@ -429,6 +449,7 @@ function statusLines(now: HostStatus): string[] {
     `visitors   ${now.visitors.length}, serving ${now.serving}`,
     ...now.visitors.map((peer) => `visitor    ${peer}`),
     `links      ${now.links.open} open, ${now.links.opening} opening`,
+    ...programLines(now.program),
     `counters   ${Object.entries(now.counters).map(([name, value]) => `${name} ${value}`).join(', ')}`,
   ];
   if (now.folderErrors.length > 0) lines.push('folder errors:', ...now.folderErrors.map((line) => `  ${line}`));

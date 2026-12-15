@@ -13,6 +13,12 @@
 // has started, and that goes away when the process is sent SIGUSR2. Its key is on standard error as
 // `visitor <hex>`.
 //
+// With `ENGINE_HOST_VISITOR_SENDS=<name>` as well, the visitor speaks to the program's host half as a
+// visitor's copy of the program does (the frames of `engine/systems/programs/frames.ts`), with no
+// program of its own behind it: it joins for whatever scene the host names, and after every welcome it
+// sends one event of that name. Every frame it is sent is on standard error as `frame <JSON>`, a key in
+// it as hex, and bytes that are no frame as `frame null`.
+//
 // With `ENGINE_HOST_BREAK_MS=<ms>` the transport breaks that long after the host has started: from then
 // on it throws whenever it is asked which `blob` channels were written to, which the network asks at
 // every step it takes. So the next tick of the host's world throws, out of the timer that runs it, and
@@ -49,6 +55,29 @@ async function visit(nodes, [x, z]) {
     nodes,
   });
   console.error(`visitor ${network.key}`);
+  const sends = process.env.ENGINE_HOST_VISITOR_SENDS;
+  /** The timer of a join that is asked again and again, while there is one. */
+  let asking;
+  if (sends) {
+    const frames = await import('../../../../engine/systems/programs/frames.ts');
+    let session = 0;
+    // The host names a scene: a copy of that program would ask to be let in, and ask again until it is.
+    network.on('sceneKnown', (host, scene) => {
+      clearInterval(asking);
+      session += 1;
+      const join = frames.encode({ kind: 'join', session, program: Uint8Array.from(scene.manifest.match(/../g), (pair) => parseInt(pair, 16)) });
+      const ask = () => void network.sendProgram(host, join);
+      asking = setInterval(ask, 200);
+      ask();
+    });
+    network.on('peerProgram', (host, bytes) => {
+      const frame = frames.decode(bytes);
+      console.error(`frame ${JSON.stringify(frame, (name, value) => (value instanceof Uint8Array ? Buffer.from(value).toString('hex') : value))}`);
+      if (frame?.kind !== 'welcome' || frame.session !== session) return;
+      clearInterval(asking);
+      network.sendProgram(host, frames.encode({ kind: 'send', to: 'host', epoch: frame.epoch, name: sends, data: '{"by":"the visitor"}' }));
+    });
+  }
   const pose = new Float32Array(29);
   pose.set([x, 0, z]);
   pose.set([x, 1.6, z], 6);
@@ -56,6 +85,7 @@ async function visit(nodes, [x, z]) {
   const standing = setInterval(() => network.setPose(pose), VISITOR_POSE_MS);
   const leave = () => {
     clearInterval(standing);
+    clearInterval(asking);
     world.destroy();
   };
   process.once('SIGUSR2', leave);

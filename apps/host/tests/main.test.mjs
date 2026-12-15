@@ -79,6 +79,7 @@ test('run hands startHost everything the command line decided', async (t) => {
     at: [7, 7],
     maxVisitors: 16,
     rtc: { bind: '127.0.0.1' },
+    hostHalf: true,
     label: folder,
     check: true,
     seeds: [32, 32],
@@ -93,7 +94,7 @@ test('run hands startHost everything the command line decided', async (t) => {
   const full = start(
     t,
     FAKE_HOST,
-    words('--node', other, '--at', '3.5,4', '--max-visitors', '2', '--rtc-bind', '127.0.0.1:47711', '--upload', '512', '--control', join(top, 'c.sock')),
+    words('--node', other, '--at', '3.5,4', '--max-visitors', '2', '--rtc-bind', '127.0.0.1:47711', '--upload', '512', '--no-host-half', '--control', join(top, 'c.sock')),
     { HOME: top },
   );
   await full.line((line) => line.includes('started'));
@@ -105,6 +106,7 @@ test('run hands startHost everything the command line decided', async (t) => {
     maxVisitors: 2,
     rtc: { bind: '127.0.0.1', port: 47711 },
     uploadBytesPerSecond: 524288,
+    hostHalf: false,
     label: folder,
     check: true,
     seeds: [32, 32],
@@ -329,7 +331,10 @@ test('mv-host --help prints the usage and exits with 0, and a call that is refus
     assert.ok(help.out.includes(`mv-host ${command}`));
   }
   // What a host cannot do without is said where a person looks first.
-  assert.match(help.out, /which is Linux: anywhere else no program is run,\nso no folder passes its check and the host serves nothing\./);
+  assert.match(help.out, /where the system shows a process under \/proc, which is Linux: anywhere else no program is\nrun, so no folder passes its check and the host serves nothing\./);
+  // And that a program runs at the host, how to switch that off, and whose words its lines are.
+  assert.match(help.out, /--no-host-half {11}Run no host half of the program/);
+  assert.match(help.out, /printed as program-log events: its words, not the host's\./);
   assert.equal(help.err, '');
   const none = await run(t, BIN, []);
   assert.deepEqual([none.status, none.out, none.err], [2, '', 'mv-host: no command was given\nmv-host: see mv-host --help']);

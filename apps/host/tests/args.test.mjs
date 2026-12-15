@@ -43,9 +43,18 @@ test('run with only what it needs gets every default', () => {
     key: undefined,
     rtcBind: { address: '127.0.0.1', port: undefined },
     uploadBytesPerSecond: undefined,
+    hostHalf: true,
     json: false,
     control: undefined,
   });
+});
+
+test('a host runs the host half of its program unless it is told not to', () => {
+  assert.equal(run().hostHalf, true);
+  assert.equal(run('--no-host-half').hostHalf, false);
+  refused(['run', 'my-block', '--node', NODE, '--corner', '2,2', '--no-host-half', '--no-host-half'], '--no-host-half is given twice');
+  // It is a flag of `run` alone.
+  refused(['status', 'my-block', '--no-host-half'], 'unknown argument --no-host-half');
 });
 
 test('run reads every flag, in any order, with the folder anywhere', () => {
@@ -65,6 +74,7 @@ test('run reads every flag, in any order, with the folder anywhere', () => {
     key: 'keys/a.key',
     rtcBind: { address: '100.84.1.52', port: 47711 },
     uploadBytesPerSecond: 524288,
+    hostHalf: true,
     json: true,
     control: '/tmp/c.sock',
   });

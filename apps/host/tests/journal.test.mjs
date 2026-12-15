@@ -1,9 +1,10 @@
-// The journal: the events of the plan, how each is written as a line and as JSON, and the last 2000.
+// The journal: the events of the plan, how each is written as a line and as JSON, the last 2000, and the
+// lines of the program, which are kept beside them and push none of them out.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { JOURNAL_LENGTH, Journal, eventJson, eventLine } from '../src/journal.ts';
+import { JOURNAL_LENGTH, Journal, PROGRAM_LINES_KEPT, PROGRAM_TEXT_LENGTH, VISITS_KEPT, cut, eventJson, eventLine } from '../src/journal.ts';
 
 const HEX = (pair) => pair.repeat(32);
 
@@ -30,6 +31,15 @@ const EVERY = [
   [{ event: 'folder-failed', lines: [], inForce: null }, '{"t":1000,"event":"folder-failed","lines":[],"inForce":null}', '1970-01-01T00:00:01.000Z folder-failed lines=[] inForce=null'],
   [{ peer: HEX('cd'), event: 'visitor-joined' }, `{"t":1000,"event":"visitor-joined","peer":"${HEX('cd')}"}`, `1970-01-01T00:00:01.000Z visitor-joined peer=${HEX('cd')}`],
   [{ peer: HEX('cd'), event: 'visitor-left' }, `{"t":1000,"event":"visitor-left","peer":"${HEX('cd')}"}`, `1970-01-01T00:00:01.000Z visitor-left peer=${HEX('cd')}`],
+  [{ ms: 41, manifest: HEX('33'), epoch: 1, event: 'program-started' }, `{"t":1000,"event":"program-started","epoch":1,"manifest":"${HEX('33')}","ms":41}`, `1970-01-01T00:00:01.000Z program-started epoch=1 manifest=${HEX('33')} ms=41`],
+  [{ retryMs: 5000, message: 'a tick was not answered within 2000 ms', why: 'time', epoch: 2, event: 'program-ended' },
+    '{"t":1000,"event":"program-ended","epoch":2,"why":"time","message":"a tick was not answered within 2000 ms","retryMs":5000}',
+    '1970-01-01T00:00:01.000Z program-ended epoch=2 why=time message="a tick was not answered within 2000 ms" retryMs=5000'],
+  [{ event: 'program-ended', epoch: 3, why: 'reloaded', message: 'a reload was asked for', retryMs: null },
+    '{"t":1000,"event":"program-ended","epoch":3,"why":"reloaded","message":"a reload was asked for","retryMs":null}',
+    '1970-01-01T00:00:01.000Z program-ended epoch=3 why=reloaded message="a reload was asked for" retryMs=null'],
+  [{ text: 'the door is open', level: 'log', epoch: 3, event: 'program-log' }, '{"t":1000,"event":"program-log","epoch":3,"level":"log","text":"the door is open"}', '1970-01-01T00:00:01.000Z program-log epoch=3 level=log text="the door is open"'],
+  [{ dropped: 12, text: 'main.js:4:9: no lamp', level: 'error', epoch: 3, event: 'program-log' }, '{"t":1000,"event":"program-log","epoch":3,"level":"error","text":"main.js:4:9: no lamp","dropped":12}', '1970-01-01T00:00:01.000Z program-log epoch=3 level=error text="main.js:4:9: no lamp" dropped=12'],
   [{ signal: 'SIGTERM', reason: 'signal', event: 'stopping' }, '{"t":1000,"event":"stopping","reason":"signal","signal":"SIGTERM"}', '1970-01-01T00:00:01.000Z stopping reason=signal signal=SIGTERM'],
   [{ event: 'stopping', reason: 'retired' }, '{"t":1000,"event":"stopping","reason":"retired"}', '1970-01-01T00:00:01.000Z stopping reason=retired'],
   [{ error: 'a pose is 29 finite numbers', event: 'stopping', reason: 'crashed' }, '{"t":1000,"event":"stopping","reason":"crashed","error":"a pose is 29 finite numbers"}', '1970-01-01T00:00:01.000Z stopping reason=crashed error="a pose is 29 finite numbers"'],
@@ -39,7 +49,7 @@ test('the journal knows exactly the events of the plan', () => {
   const names = [...new Set(EVERY.map(([event]) => event.event))];
   assert.deepEqual(names, [
     'started', 'node-ready', 'node-lost', 'block-live', 'block-refused', 'block-suspended', 'scene-loaded',
-    'folder-failed', 'visitor-joined', 'visitor-left', 'stopping',
+    'folder-failed', 'visitor-joined', 'visitor-left', 'program-started', 'program-ended', 'program-log', 'stopping',
   ]);
   assert.throws(() => new Journal().add({ event: 'retired' }), TypeError);
 });
@@ -111,6 +121,59 @@ test('the events asked for are those from a number on, and of them the last few'
     events: [{ t: 1, event: 'block-live' }, { t: 2, event: 'block-suspended' }],
     next: next + 2,
   });
+});
+
+test('what the program says is kept beside the events of the host: its last 500 lines, which push out none of the host\'s', () => {
+  assert.equal(PROGRAM_LINES_KEPT, 500);
+  const journal = new Journal();
+  const said = (number) => ({ event: 'program-log', epoch: 1, level: 'log', text: String(number) });
+  journal.add({ event: 'block-live' }, 0);
+  for (let number = 1; number <= 3000; number++) journal.add(said(number), number);
+  journal.add({ event: 'block-suspended' }, 3001);
+  journal.add(said(3002), 3002);
+  // Three thousand lines later the host's first event is still there, before the lines that are kept, in the order it all happened.
+  const all = journal.answer();
+  assert.equal(all.next, 3003);
+  assert.equal(all.events.length, 2 + 500);
+  assert.deepEqual(all.events.map((event) => event.t).slice(0, 3), [0, 2502, 2503]);
+  assert.deepEqual(all.events.slice(-3).map((event) => [event.t, event.event]), [[3000, 'program-log'], [3001, 'block-suspended'], [3002, 'program-log']]);
+  // The numbers are those of all events together, so asking from one on gives what came after it, of both kinds.
+  assert.deepEqual(journal.answer({ after: 3000 }).events.map((event) => event.t), [3000, 3001, 3002]);
+  assert.deepEqual(journal.answer({ after: 3002 }).events.map((event) => event.t), [3002]);
+  assert.deepEqual(journal.answer({ n: 2 }).events.map((event) => event.t), [3001, 3002]);
+  assert.deepEqual(journal.answer({ after: 1, n: 0 }), { events: [], next: 3003 });
+  // And the host's own events are held to their own length, whatever the program says meanwhile.
+  for (let number = 0; number < 2500; number++) journal.add({ event: 'node-ready', node: String(number) }, 4000 + number);
+  const later = journal.answer().events;
+  assert.equal(later.filter((event) => event.event !== 'program-log').length, 2000);
+  assert.equal(later.filter((event) => event.event === 'program-log').length, 500);
+});
+
+test('visitors that come and go without end push out only older comings and goings', () => {
+  assert.equal(VISITS_KEPT, 500);
+  const journal = new Journal();
+  journal.add({ event: 'block-live' }, 0);
+  journal.add({ event: 'program-log', epoch: 1, level: 'log', text: 'ready' }, 1);
+  for (let number = 0; number < 5000; number++) journal.add({ event: number % 2 === 0 ? 'visitor-joined' : 'visitor-left', peer: String(number) }, 2 + number);
+  journal.add({ event: 'node-lost', node: 'one', reason: '' }, 5002);
+  const { events, next } = journal.answer();
+  assert.equal(next, 5003);
+  assert.equal(events.length, 3 + 500);
+  assert.deepEqual(events.slice(0, 3).map((event) => [event.t, event.event]), [[0, 'block-live'], [1, 'program-log'], [4502, 'visitor-joined']]);
+  assert.deepEqual(events.slice(-2).map((event) => [event.t, event.event]), [[5001, 'visitor-left'], [5002, 'node-lost']]);
+});
+
+test('a stranger\'s text is cut to its length, and a character of two halves is not cut in the middle', () => {
+  assert.equal(PROGRAM_TEXT_LENGTH, 500);
+  assert.equal(cut('short'), 'short');
+  assert.equal(cut('x'.repeat(500)), 'x'.repeat(500));
+  assert.equal(cut('x'.repeat(501)), `${'x'.repeat(500)}…`);
+  assert.equal(cut(`${'x'.repeat(499)}\u{1f600}!`), `${'x'.repeat(499)}…`);
+  assert.equal(cut(`${'x'.repeat(498)}\u{1f600}!`), `${'x'.repeat(498)}\u{1f600}…`);
+  // A line of a program is one line of the journal whatever it holds, and tells a terminal nothing.
+  const kept = new Journal().add({ event: 'program-log', epoch: 1, level: 'warn', text: 'one\ntwo\u001b[2J\u009b31m' }, 1000);
+  assert.equal(eventLine(kept), '1970-01-01T00:00:01.000Z program-log epoch=1 level=warn text="one\\ntwo\\u001b[2J\\u009b31m"');
+  assert.equal(eventJson(kept), '{"t":1000,"event":"program-log","epoch":1,"level":"warn","text":"one\\ntwo\\u001b[2J\u009b31m"}');
 });
 
 test('whoever listens is told of every event from then on, until it stops listening', () => {

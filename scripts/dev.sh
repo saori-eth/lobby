@@ -27,8 +27,8 @@
 #                 sometimes full and a browser can see what that looks like   [2]
 #   MV_DEV_HOMES  the home blocks: blocks that stay where they are, each served by a host of its
 #                 own that stands still in it. The host is mv-host (apps/host), which serves one
-#                 folder as one block. One line for each, of four words:
-#                     <seed> <folder> <x,z> <x,z>
+#                 folder as one block. One line for each, of four words or five:
+#                     <seed> <folder> <x,z> <x,z> [no-host-half]
 #                 The seed decides the host's identity, so it is the same one, in the same colour,
 #                 every time: the host has the key file of the bot of that seed, written afresh at
 #                 every start into dev-keys under the build directory, readable by this user only.
@@ -38,17 +38,26 @@
 #                 again whenever a file of it changes, with no restart. The first x,z is the corner
 #                 of the block's box with the lowest x and z, in whole metres; the box's size is
 #                 the folder's (block.json). Each box lies in one 64 m cell of the grid, 2 m from
-#                 the cell's edges, and 4 m from every other box. The last word is where the host
-#                 stands, inside its box. The four words are split at blanks, so a folder whose
-#                 path has a blank in it cannot be named. Set it to nothing for no home blocks.
-#                 The default is five, around where the page starts (0,0), each with its door in
-#                 its south wall:
+#                 the cell's edges, and 4 m from every other box. The fourth word is where the
+#                 host stands, inside its box. A program with an inside also runs once at its host,
+#                 as its host half, which every visitor's copy of it talks to. The fifth word,
+#                 no-host-half, has the host run none (mv-host's --no-host-half): it is for a
+#                 program that was not written to run at a host, whose `init` would fail there
+#                 again and again. The words are split at blanks, so a folder whose path has a
+#                 blank in it cannot be named. Set it to nothing for no home blocks.
+#                 The default is six, around where the page starts (0,0). The first five have their
+#                 doors in their south walls and run no host half: their `init` paints on a canvas
+#                 before anything else, and a host has none.
 #                     the street       19 x 24 m, beside the start, so the page visits it at once
 #                     the rave         18 x 24 m, west of the street
 #                     Mulholland       24 x 16 m, west of the rave
 #                     the penthouse    16 x 12 m, east of the street
 #                     the rainforest   20 x 20 m, behind the penthouse; the way to its door is
 #                                      the lane between the street and the penthouse
+#                     the plate        8 x 8 m, six metres south of the start and open towards
+#                                      it, so the page visits it at once too. It is the one home
+#                                      whose host half runs: whoever steps onto the plate in its
+#                                      floor switches its lamp for everybody (dev/blocks/plate)
 #                 A host is started again, by itself and without the node or the bots, when a file
 #                 it is made of changes (apps/host and engine) and when it has exited,
 #                 MV_DEV_HOME_RETRY seconds later; but not when it was retired because another host
@@ -88,11 +97,12 @@ BLOCK_SECONDS="${MV_DEV_BLOCK_SECONDS:-90}"
 MAX_VISITORS="${MV_DEV_MAX_VISITORS:-2}"
 # The street's host stands inside the building behind the izakaya, the others in a far corner of
 # their boxes, where their figures are in nobody's way.
-HOMES="${MV_DEV_HOMES-7001 dev/blocks/street 2,-28 16.5,-8
-7002 dev/blocks/rave -22,-28 -21,-27
-7003 dev/blocks/mulholland -50,-20 -49,-19
-7004 dev/blocks/penthouse 25,-16 40,-15
-7005 dev/blocks/rainforest 25,-40 44,-39}"
+HOMES="${MV_DEV_HOMES-7001 dev/blocks/street 2,-28 16.5,-8 no-host-half
+7002 dev/blocks/rave -22,-28 -21,-27 no-host-half
+7003 dev/blocks/mulholland -50,-20 -49,-19 no-host-half
+7004 dev/blocks/penthouse 25,-16 40,-15 no-host-half
+7005 dev/blocks/rainforest 25,-40 44,-39 no-host-half
+7006 dev/blocks/plate 2,6 9,13}"
 HOME_VISITORS="${MV_DEV_HOME_VISITORS:-32}"
 HOME_RETRY="${MV_DEV_HOME_RETRY:-10}"
 STATS="${MV_DEV_STATS:-30}"
@@ -113,7 +123,7 @@ KEYS="$CARGO_TARGET_DIR/dev-keys"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
 NODE_PID=""
-# The home blocks, one entry each in all three: the four words of its line of MV_DEV_HOMES; its
+# The home blocks, one entry each in all three: the words of its line of MV_DEV_HOMES; its
 # host's pid, or nothing while it does not run; and, while it does not run, the time in seconds
 # since this script began at which it is started again, or nothing for never.
 HOME_LINES=()
@@ -172,31 +182,37 @@ host_changed() {
 }
 
 # Starts mv-host for one home block, in the background: seed, folder, the corner of its box, where
-# the host stands. Its key file is the one of the bot of that seed, which both secrets of it are
-# derived from, and only this user may read it. The host is the process started here, so its pid is
-# $! and what it exits with can be waited for; told to stop, it gives its block up and leaves. It may
-# write no core file: one would hold its secrets.
+# the host stands, and no-host-half or nothing. Its key file is the one of the bot of that seed,
+# which both secrets of it are derived from, and only this user may read it. The host is the process
+# started here, so its pid is $! and what it exits with can be waited for; told to stop, it gives its
+# block up and leaves. It may write no core file: one would hold its secrets.
 start_home() {
-    local seed="$1" dir="$2" corner="$3" at="$4"
+    local seed="$1" dir="$2" corner="$3" at="$4" half="${5:-}"
     local key="$KEYS/$seed.key"
+    local -a more=()
     command -v node >/dev/null || { log "node not found; the home block of seed $seed is not hosted"; return 1; }
+    case "$half" in
+        "") ;;
+        no-host-half) more=(--no-host-half) ;;
+        *) log "the fifth word of a home block's line is no-host-half or nothing, not $half; the home block of seed $seed is not hosted"; return 1 ;;
+    esac
     # The modes are set by name and not left to the umask: a directory with default access rules (an ACL)
     # gives a new file those rules whatever the umask says, and mv-host refuses a key others can read.
     ( umask 077; mkdir -p "$KEYS" && chmod 700 "$KEYS" && : > "$key" && chmod 600 "$key" \
         && "$BIN/mv-bot" key --seed "$seed" > "$key" ) || { log "no key file for the home block of seed $seed"; return 1; }
     ( ulimit -c 0; exec node apps/host/bin/mv-host.mjs run "$dir" --node "$NODE_ID@ws://127.0.0.1:$PORT" \
-        --corner "$corner" --at "$at" --max-visitors "$HOME_VISITORS" --rtc-bind "$RTC_IP" --key "$key" ) &
+        --corner "$corner" --at "$at" --max-visitors "$HOME_VISITORS" --rtc-bind "$RTC_IP" --key "$key" "${more[@]}" ) &
 }
 
 # Starts the host of the home block number $1 of HOME_LINES, and notes its pid. If it cannot be
 # started it is tried again later.
 start_home_at() {
-    local index="$1" seed dir corner at
-    read -r seed dir corner at <<< "${HOME_LINES[$index]}"
-    if start_home "$seed" "$dir" "$corner" "$at"; then
+    local index="$1" seed dir corner at half
+    read -r seed dir corner at half <<< "${HOME_LINES[$index]}"
+    if start_home "$seed" "$dir" "$corner" "$at" "$half"; then
         HOME_PIDS[$index]=$!
         HOME_DUE[$index]=""
-        log "running: a home block's host $! (mv-host), serving $dir from the corner $corner for at most $HOME_VISITORS visitors"
+        log "running: a home block's host $! (mv-host), serving $dir from the corner $corner for at most $HOME_VISITORS visitors${half:+, with no host half}"
     else
         HOME_PIDS[$index]=""
         HOME_DUE[$index]=$((SECONDS + HOME_RETRY))
@@ -261,12 +277,12 @@ start_all() {
     # The home blocks' hosts come first and get a moment to themselves: the ground goes to whoever
     # claims it first, and the bots claim wherever they stand. Each host's seed is its own, so it
     # is the same identity, in the same colour, every time, and none of the bots'.
-    local seed dir corner at
+    local seed dir corner at half
     mkdir -p "$CARGO_TARGET_DIR"
     touch "$HOST_STAMP"
-    while read -r seed dir corner at; do
+    while read -r seed dir corner at half; do
         [ -n "$seed" ] || continue
-        HOME_LINES+=("$seed $dir $corner $at")
+        HOME_LINES+=("$seed $dir $corner $at $half")
         start_home_at "$((${#HOME_LINES[@]} - 1))"
     done <<< "$HOMES"
     [ "${#HOME_LINES[@]}" -eq 0 ] || sleep 2

@@ -3,8 +3,9 @@
 // `mv-host run` reads its flags, loads the key file, makes the folder source, the check, the journal and
 // the control socket, and then calls `startHost` here with all of it. `startHost` makes a host world
 // (`engine/createHostWorld.ts`) of a transport, the client state machine's module, the folder format and
-// what it was handed, turns what the world's systems emit into the events `run` prints, and gives back
-// the few things `run` does with a host that runs. `mv-host key` calls `identify` here.
+// what it was handed, hands the world what runs the program's host half in a child process, turns what
+// the world's systems emit into the events `run` prints, and gives back the few things `run` does with
+// a host that runs. `mv-host key` calls `identify` here.
 //
 // Neither function prints, logs, reports or throws a seed: the seeds go to the state machine and nowhere
 // else, and the engine keeps none of them.
@@ -12,9 +13,10 @@
 import initClient, { ClientOptions, WebClient } from '../../../engine/wasm/mv_client_web.js';
 
 import type { NodeAddress } from './args.ts';
-import { hostWorld } from './engine.ts';
+import { hostProgram, hostWorld } from './engine.ts';
 import { Refusal, messageOf } from './errors.ts';
 import { clientModule, loadFormat } from './format.ts';
+import { cut } from './journal.ts';
 import type { HostEvent, OutsideSaid } from './journal.ts';
 import type { Seeds } from './key.ts';
 import { createTransport } from './transport.ts';
@@ -27,6 +29,19 @@ const CERTIFICATE_WARNING_MS = 3 * 24 * 60 * 60 * 1000;
 const CERTIFICATE_LOOK_MS = 60 * 60 * 1000;
 /** How long after it has said that its certificate runs out a host says so again, in milliseconds: a day. */
 const CERTIFICATE_REPEAT_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How many lines of its program a host writes down: this many a minute in the long run, and at most
+ * `PROGRAM_LINES_AT_ONCE` in one go after it was quiet. The gate around the program lets through twenty a
+ * second, which is for an author who watches a page; a host's journal is read by a person later, and a
+ * program that talks all day is not to fill it or the disk behind it. Lines beyond this are counted and
+ * left out, and the next line that is written down says how many (`dropped` of `program-log`).
+ */
+const PROGRAM_LINES_A_MINUTE = 120;
+const PROGRAM_LINES_AT_ONCE = 40;
+
+/** The three levels a line of a program has, by the number the engine gives each. Anything else is written as a log. */
+const LEVELS = ['log', 'warn', 'error'] as const;
 
 /** What `mv-host run` hands to `startHost`: everything the command line decided. */
 export interface HostOptions {
@@ -59,6 +74,13 @@ export interface HostOptions {
   rtc: { bind: string; port: number | undefined };
   /** The most content the host sends, in bytes a second, or `undefined` for the engine's own limit. */
   uploadBytesPerSecond: number | undefined;
+  /**
+   * Whether the host runs the host half of its block's program, in a child process of its own
+   * (`engine/sandbox/hostside/HostProgram.ts`). `mv-host run` says true unless it was called with
+   * `--no-host-half`. Without it the block is served all the same, no child is started but the check's,
+   * and no visitor's copy of the program is welcomed.
+   */
+  hostHalf?: boolean;
   /**
    * Tells the command line that something happened, at the moment it happens. It is what the journal
    * keeps and `run` prints. Every event of `HostEvent` is reported through it except `started` and
@@ -110,6 +132,32 @@ export interface HostStatus {
   serving: number;
   /** The links to peers: how many are open, and how many are being opened. */
   links: { open: number; opening: number };
+  /**
+   * The host half of the block's program, as `HostPrograms` of the engine says it stands:
+   *
+   * * `state`: `off` (this host runs none: `--no-host-half`), `none` (nothing is in force that has an
+   *   inside), `starting` (a half was started and its `init` has not returned), `running`, or `waiting`
+   *   (the half ended, and the next is started in `retryMs` milliseconds).
+   * * `epoch`: how many halves were started since the host started. The one that runs, or ran last.
+   * * `lastEnd`: why a half last ended: its epoch, the one word of `program-ended` and its sentence, cut
+   *   as there. `null` until one ended.
+   * * `retryMs`: `null` unless `state` is `waiting`.
+   * * `welcomed`: how many visitors' copies of the program talk to the half now. `inside`: how many of
+   *   those stood in the block's box at the last tick, which are the ones the program is told of.
+   * * `counters`, since the host started: `framesIn`, the messages visitors' copies handed over;
+   *   `framesRefused`, those of them that were dropped; `events`, those that reached the half;
+   *   `framesOut`, the messages sent to visitors' copies; `framesUnsent`, those a link did not take;
+   *   `welcomes`, how many times a copy was welcomed.
+   */
+  program: {
+    state: 'off' | 'none' | 'starting' | 'running' | 'waiting';
+    epoch: number;
+    lastEnd: { epoch: number; why: string; message: string } | null;
+    retryMs: number | null;
+    welcomed: number;
+    inside: number;
+    counters: { framesIn: number; framesRefused: number; events: number; framesOut: number; framesUnsent: number; welcomes: number };
+  };
   counters: {
     /** Readings of the folder that were put in force as a new scene. */
     sceneLoads: number;
@@ -165,6 +213,19 @@ function outsideSaid(outside: Outside | null | undefined): OutsideSaid | null {
   return { drawn: true, vertices: outside.vertices, triangles: outside.triangles, ms: outside.ms, reach: outside.reach };
 }
 
+/** How the engine says the host half stands, in the members a host's status has. */
+function programSaid(now: ReturnType<import('../../../engine/systems/HostPrograms.ts').HostPrograms['status']>): HostStatus['program'] {
+  return {
+    state: now.state,
+    epoch: now.epoch,
+    lastEnd: now.lastEnd === undefined ? null : { epoch: now.lastEnd.epoch, why: now.lastEnd.why, message: cut(now.lastEnd.message) },
+    retryMs: now.retryMs ?? null,
+    welcomed: now.welcomed,
+    inside: now.inside,
+    counters: now.counters,
+  };
+}
+
 /**
  * Starts a host: claims the box, serves the folder, and resolves once the world runs, which is before it
  * has signed in anywhere. The host's key and identity are known from then on. It rejects with a `Refusal`
@@ -176,7 +237,12 @@ function outsideSaid(outside: Outside | null | undefined): OutsideSaid | null {
  * a test gives its own.
  */
 export async function startHost(options: HostOptions, makeTransport: MakeTransport = createTransport): Promise<RunningHost> {
-  const [{ createHostWorld }, wasm, format] = await Promise.all([hostWorld(), clientModule(), loadFormat()]);
+  const [{ createHostWorld, HOST_TICK_MS }, wasm, format, half] = await Promise.all([
+    hostWorld(),
+    clientModule(),
+    loadFormat(),
+    options.hostHalf === true ? hostProgram() : undefined,
+  ]);
   let transport: HostTransport;
   try {
     transport = await makeTransport(options.rtc);
@@ -187,7 +253,7 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
   }
 
   const world = createHostWorld();
-  const { network, hosting } = world;
+  const { network, hosting, hostPrograms } = world;
   let retire: () => void = () => {};
   const retired = new Promise<void>((settle) => void (retire = settle));
   // The listeners are on before the world starts, so that nothing it reports is missed.
@@ -208,6 +274,23 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
   hosting.on('folderFailed', (lines, inForce) => {
     options.report({ event: 'folder-failed', lines, inForce: inForce ?? null });
   });
+  hostPrograms.on('built', (epoch, manifest, ms) => options.report({ event: 'program-started', epoch, manifest, ms }));
+  hostPrograms.on('ended', (epoch, why, message, retryMs) => {
+    options.report({ event: 'program-ended', epoch, why, message: cut(message), retryMs: retryMs ?? null });
+  });
+  // The program's own lines: written down at a pace, cut, and marked as its words by the event's name.
+  let lines = PROGRAM_LINES_AT_ONCE;
+  let linesAt = Date.now();
+  let dropped = 0;
+  hostPrograms.on('log', (epoch, level, text) => {
+    const now = Date.now();
+    lines = Math.min(PROGRAM_LINES_AT_ONCE, lines + (Math.max(0, now - linesAt) * PROGRAM_LINES_A_MINUTE) / 60_000);
+    linesAt = now;
+    if (lines < 1) return void (dropped += 1);
+    lines -= 1;
+    options.report({ event: 'program-log', epoch, level: LEVELS[level] ?? 'log', text: cut(text), ...(dropped > 0 ? { dropped } : {}) });
+    dropped = 0;
+  });
 
   try {
     await world.init({
@@ -225,6 +308,11 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
         format,
         ...(options.check === undefined ? {} : { check: options.check }),
       },
+      // A host that runs the host half ticks its world as often as a program is promised its ticks, and
+      // hands the world what starts a half: the child process is made here, where there is Node.
+      ...(half === undefined
+        ? {}
+        : { tickMs: HOST_TICK_MS, hostPrograms: { start: (program, on) => new half.HostProgram(program, on) } }),
     });
   } catch (error) {
     world.destroy();
@@ -270,6 +358,7 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
         visitors: now.visitors,
         serving: network.serving(),
         links: { open: links, opening },
+        program: programSaid(hostPrograms.status()),
         counters: { sceneLoads: now.sceneLoads, sceneLoadFailures: now.sceneLoadFailures, ...network.counters() },
       };
     },
@@ -285,8 +374,8 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
           await hosting.left();
         } catch (error) {
           // A world that throws as it ends has not ended the systems that come after the one that threw,
-          // and may not have stopped the transport: neither a timer, a connection nor a link is left.
-          for (const system of [world.network, world.ticker]) {
+          // and may not have stopped the transport: neither a child, a timer, a connection nor a link is left.
+          for (const system of [world.hostPrograms, world.network, world.ticker]) {
             try {
               system.destroy();
             } catch {

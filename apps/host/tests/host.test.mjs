@@ -126,10 +126,15 @@ test('a host that has signed in nowhere yet says who it is, answers status and r
     visitors: [],
     serving: 0,
     links: { open: 0, opening: 0 },
+    // This host was not told to run a host half.
+    program: {
+      state: 'off', epoch: 0, lastEnd: null, retryMs: null, welcomed: 0, inside: 0,
+      counters: { framesIn: 0, framesRefused: 0, events: 0, framesOut: 0, framesUnsent: 0, welcomes: 0 },
+    },
     counters: { sceneLoads: 0, sceneLoadFailures: first.counters.sceneLoadFailures, scenesSent: 0, blobBytesSent: 0, blobBytesReceived: 0, blobSendsRefused: 0 },
   });
   assert.ok(first.counters.sceneLoadFailures >= 1);
-  assert.deepEqual(Object.keys(first), ['key', 'identity', 'nodes', 'block', 'scene', 'files', 'outside', 'folderErrors', 'visitors', 'serving', 'links', 'counters']);
+  assert.deepEqual(Object.keys(first), ['key', 'identity', 'nodes', 'block', 'scene', 'files', 'outside', 'folderErrors', 'visitors', 'serving', 'links', 'program', 'counters']);
   assert.deepEqual(Object.keys(first.block), ['box', 'maxVisitors', 'live']);
   assert.deepEqual(Object.keys(first.nodes[0]), ['id', 'url', 'ready']);
   // As a line of JSON, a host with no scene has the members, and they say so.
@@ -359,4 +364,65 @@ test('a claim that cannot pass is reported once with its reason and no time to t
   await host.stop();
   assert.deepEqual(made.log.at(-1), ['close']);
   noSeed(JSON.stringify([reported, now]), 'what the host reported or answered');
+});
+
+test('a host writes down what its program says at a pace: what is beyond it is counted, and the next line says how many', async (t) => {
+  const check = createCheck();
+  const { folder, options, reported } = await handed(t, [await nobody()], { check, hostHalf: true });
+  // A program that logs ten lines every tick of its host half: two hundred a second.
+  await writeFile(join(folder, 'main.js'), 'let n = 0;\nexport function init() {}\nexport function frame() {\n  for (let i = 0; i < 10; i += 1) console.log(`line ${(n += 1)}`);\n}\n');
+  await writeFile(join(folder, 'block.json'), '{"size":[10,5,10]}');
+  const host = await startHost(options, () => transport());
+  t.after(async () => {
+    await host.stop();
+    await check.stop();
+  });
+  await until(() => reported.some((event) => event.event === 'program-started'), 15_000);
+  const began = Date.now();
+  await until(() => reported.some((event) => event.event === 'program-log' && event.dropped > 0), 15_000);
+  const seconds = (Date.now() - began) / 1000;
+  const lines = reported.filter((event) => event.event === 'program-log');
+  // Forty at once and two a second from then on, whatever the gate around the program lets through.
+  assert.ok(lines.length >= 40 && lines.length <= 40 + 2 * (seconds + 1) + 1, `${lines.length} lines were written down in ${seconds} s`);
+  assert.deepEqual(Object.keys(lines[0]), ['event', 'epoch', 'level', 'text']);
+  assert.deepEqual(lines[0], { event: 'program-log', epoch: 1, level: 'log', text: 'line 1' });
+  const late = lines.find((event) => event.dropped > 0);
+  assert.deepEqual(Object.keys(late), ['event', 'epoch', 'level', 'text', 'dropped']);
+  assert.ok(Number.isInteger(late.dropped) && late.dropped > 0);
+  assert.equal(host.status().program.state, 'running');
+});
+
+test('a host half that stops answering is ended and said to be, started again after a wait that grows, and gone when the host stops', async (t) => {
+  const check = createCheck();
+  const { folder, options, reported } = await handed(t, [await nobody()], { check, hostHalf: true });
+  // The fifth tick of every host half of this program never returns.
+  await writeFile(join(folder, 'main.js'), 'let n = 0;\nexport function init() {}\nexport function frame() {\n  if ((n += 1) === 5) for (;;) {}\n}\n');
+  await writeFile(join(folder, 'block.json'), '{"size":[10,5,10]}');
+  const host = await startHost(options, () => transport());
+  t.after(async () => {
+    await host.stop();
+    await check.stop();
+  });
+  const named = (name) => reported.filter((event) => event.event === name);
+  await until(() => named('program-ended').length === 1, 20_000);
+  const [first] = named('program-ended');
+  assert.deepEqual(Object.keys(first), ['event', 'epoch', 'why', 'message', 'retryMs']);
+  assert.deepEqual([first.epoch, first.why, first.retryMs], [1, 'time', 1000]);
+  assert.match(first.message, /2000 ms/);
+  const waiting = host.status().program;
+  assert.deepEqual([waiting.state, waiting.epoch, waiting.lastEnd], ['waiting', 1, { epoch: 1, why: 'time', message: first.message }]);
+  assert.ok(waiting.retryMs > 0 && waiting.retryMs <= 1000);
+  // It is started again by itself, fails the same way, and is given longer before the next.
+  await until(() => named('program-ended').length === 2, 20_000);
+  assert.deepEqual(named('program-started').map((event) => [event.epoch, event.manifest]), [[1, host.status().scene], [2, host.status().scene]]);
+  assert.deepEqual([named('program-ended')[1].epoch, named('program-ended')[1].why, named('program-ended')[1].retryMs], [2, 'time', 5000]);
+  // The folder is served all the while.
+  assert.deepEqual([host.status().scene !== null, host.status().folderErrors], [true, []]);
+  // A reload starts it at once, and forgets the failures.
+  await host.reload();
+  await until(() => named('program-started').length === 3, 15_000);
+  assert.equal(host.status().program.epoch, 3);
+  await host.stop();
+  assert.equal(host.status().program.lastEnd.why, 'stopped');
+  noSeed(JSON.stringify(reported), 'what the host reported');
 });

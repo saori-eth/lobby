@@ -242,6 +242,8 @@
       sentAt[sentNext] = at;
       sentBytes[sentNext] = bytes;
       sentNext = (sentNext + 1) % sentAt.length;
+      // Which run of the host half this is for. What waited is for the run it is let out in: what waited for another was forgotten.
+      message.epoch = isHost ? 0 : epoch;
       deps.send(message);
     }
 
@@ -272,7 +274,7 @@
       const json = typeof made === 'string' ? made : '';
       const bytes = bytesOf(json);
       if (bytes > W.MAX_SEND_BYTES) throw new RangeError(`${what}: the data is ${bytes} bytes as JSON, and one message carries ${W.MAX_SEND_BYTES}`);
-      const message = { t: 'send', name, json, to };
+      const message = { t: 'send', name, json, to, epoch: 0 };
       if (!joined || held.length > 0) {
         // Not welcomed yet, or behind messages that still wait: it is held, so that the order stays.
         if (held.length >= W.MAX_HELD_SENDS || heldBytes + bytes > W.MAX_HELD_SEND_BYTES) {

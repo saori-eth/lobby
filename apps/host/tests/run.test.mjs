@@ -10,7 +10,7 @@
 
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { cp, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -85,7 +85,7 @@ test('the command runs a host as the bot\'s tests start it: its events, its stat
   assert.ok(socket.isSocket());
   assert.equal((socket.mode & 0o777).toString(8), '600');
   const first = await status(t, place);
-  assert.deepEqual(Object.keys(first), ['key', 'identity', 'nodes', 'block', 'scene', 'files', 'outside', 'folderErrors', 'visitors', 'serving', 'links', 'counters']);
+  assert.deepEqual(Object.keys(first), ['key', 'identity', 'nodes', 'block', 'scene', 'files', 'outside', 'folderErrors', 'visitors', 'serving', 'links', 'program', 'counters']);
   assert.deepEqual([first.key, first.identity], [started.key, started.identity]);
 
   // It signs in, its block goes live, and the folder is in force once its outside was run and passed.
@@ -122,6 +122,11 @@ test('the command runs a host as the bot\'s tests start it: its events, its stat
     visitors: [visitor],
     serving: 1,
     links: { open: 1, opening: 0 },
+    // The sample folder's program has no inside, so there is nothing for a host half to run.
+    program: {
+      state: 'none', epoch: 0, lastEnd: null, retryMs: null, welcomed: 0, inside: 0,
+      counters: { framesIn: 0, framesRefused: 0, events: 0, framesOut: 0, framesUnsent: 0, welcomes: 0 },
+    },
     counters: {
       sceneLoads: 1, sceneLoadFailures: 0, scenesSent: now.counters.scenesSent, blobBytesSent: now.counters.blobBytesSent,
       blobBytesReceived: now.counters.blobBytesReceived, blobSendsRefused: 0,
@@ -133,6 +138,7 @@ test('the command runs a host as the bot\'s tests start it: its events, its stat
   assert.equal(text.status, 0, text.err);
   assert.ok(text.out.split('\n').includes('visitors   1, serving 1'));
   assert.ok(text.out.split('\n').includes(`visitor    ${visitor}`));
+  assert.ok(text.out.split('\n').includes('program    none: nothing in force has an inside to run, epoch 0, 0 welcomed, 0 inside'), text.out);
 
   // reload: unchanged, then a file that throws as it loads, which leaves the scene in force, then a mended folder.
   const unchanged = await run(t, BIN, ['reload', '--control', place.control]);
@@ -330,6 +336,138 @@ test('a host that is told to stop while its folder is being checked ends the che
   await until(() => !alive(child.pid), 3000);
   assert.equal(await exists(place.control), false);
   for (const seed of seeds) assert.ok(!said(host).includes(seed), 'a seed was printed');
+});
+
+/** A program with an inside: its host half counts the events named `add`, says so, and logs. */
+const COUNTER = `import { world, app } from 'mv';
+export function outside(mesh) {
+  mesh.box(0, 0.5, 0, 1, 1, 1);
+}
+export function init() {
+  if (!world.isHost) return;
+  app.state.count = 0;
+  console.log('the counter is ready');
+  console.warn('x'.repeat(2000));
+  app.on('add', (data, from) => {
+    app.state.count += 1;
+    app.send('added', { count: app.state.count, from, data });
+  });
+}
+`;
+
+test('a host runs the host half of a program with an inside: a visitor\'s event comes back counted, and the half ends with the host', { skip: NOT_BUILT }, async (t) => {
+  const node = await startNode(t);
+  const place = await world(t);
+  for (const name of readdirSync(place.folder)) await rm(join(place.folder, name), { recursive: true });
+  await writeFile(join(place.folder, 'main.js'), COUNTER);
+  await writeFile(join(place.folder, 'block.json'), '{"size":[6,3,6]}');
+  const seeds = ['5a'.repeat(32), 'c3'.repeat(32)];
+  await writeFile(place.key, `root ${seeds[0]}\ndevice ${seeds[1]}\n`, { mode: 0o600 });
+  const host = start(t, ENGINE_HOST, words(place, [node]), { ...place.env, ENGINE_HOST_VISITOR: '28,28', ENGINE_HOST_VISITOR_SENDS: 'add' });
+  const frames = () => host.err.filter((line) => line.startsWith('frame ')).map((line) => JSON.parse(line.slice('frame '.length)));
+
+  // The scene is in force once its outside passed, and then its host half is started: `program-started` says that its `init` has returned.
+  const loaded = await event(host, 'scene-loaded');
+  const begun = await event(host, 'program-started');
+  assert.deepEqual(Object.keys(begun), ['t', 'event', 'epoch', 'manifest', 'ms']);
+  assert.deepEqual([begun.epoch, begun.manifest], [1, loaded.manifest]);
+  assert.ok(begun.ms >= 0 && begun.ms < 10_000, `the half took ${begun.ms} ms to start`);
+  // What the program logged is in the journal as its own words, a long line cut.
+  const logged = await event(host, 'program-log');
+  assert.deepEqual(logged, { t: logged.t, event: 'program-log', epoch: 1, level: 'log', text: 'the counter is ready' });
+  await until(() => events(host).filter((each) => each.event === 'program-log').length >= 2);
+  const long = events(host).filter((each) => each.event === 'program-log')[1];
+  // (The gate around the program cuts a line too, and may cut it shorter.)
+  assert.equal(long.level, 'warn');
+  assert.match(long.text, /^x{100,500}…?$/);
+
+  // It runs in a child of its own, started as the child of a check is: with an empty environment and nothing of the host.
+  const [child, ...more] = checking(host.child.pid);
+  assert.deepEqual(more, []);
+  assert.equal(child.environment, '');
+  for (const secret of [...seeds, place.key, place.folder, place.top]) assert.ok(!child.line.join('\n').includes(secret), 'the child of the host half was started with something of the host');
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  t.after(() => { try { process.kill(child.pid, 'SIGKILL'); } catch { /* It is gone, as it should be. */ } });
+
+  // The visitor's copy is welcomed with the state, told who is there, and its event comes back counted, with its number as the sender.
+  await until(() => frames().some((frame) => frame.kind === 'send'), 15_000);
+  const visitor = host.err.find((line) => line.startsWith('visitor ')).slice('visitor '.length);
+  assert.deepEqual(frames().slice(0, 2), [
+    { kind: 'welcome', session: 1, epoch: 1, you: 1, state: '{"count":0}' },
+    { kind: 'roster', epoch: 1, gone: [], here: [{ number: 1, key: visitor }] },
+  ]);
+  await until(() => frames().some((frame) => frame.kind === 'state'));
+  assert.deepEqual(frames().slice(2).sort((one, other) => one.kind.localeCompare(other.kind)), [
+    { kind: 'send', to: 'visitor', epoch: 1, name: 'added', data: '{"count":1,"from":1,"data":{"by":"the visitor"}}' },
+    { kind: 'state', epoch: 1, rev: 2, patch: '{"set":{"count":1},"del":[]}' },
+  ]);
+  const now = await status(t, place);
+  assert.deepEqual(now.program, {
+    state: 'running', epoch: 1, lastEnd: null, retryMs: null, welcomed: 1, inside: 1,
+    counters: { framesIn: now.program.counters.framesIn, framesRefused: 0, events: 1, framesOut: 4, framesUnsent: 0, welcomes: 1 },
+  });
+  assert.ok(now.program.counters.framesIn >= 2);
+  const text = (await run(t, BIN, ['status', '--control', place.control])).out.split('\n');
+  assert.ok(text.includes('program    running, epoch 1, 1 welcomed, 1 inside'), text.join('\n'));
+  assert.ok(text.includes(`messages   ${now.program.counters.framesIn} in, 0 refused, 1 events, 4 out, 0 unsent, 1 welcomes`), text.join('\n'));
+
+  // A reload, though nothing changed, begins the program again: the old half is gone, the visitor is told, and welcomed to the next epoch without asking.
+  const reloaded = await run(t, BIN, ['reload', '--control', place.control]);
+  assert.deepEqual([reloaded.status, reloaded.out], [0, `unchanged ${loaded.manifest}`]);
+  const ended = await event(host, 'program-ended');
+  assert.deepEqual(ended, { t: ended.t, event: 'program-ended', epoch: 1, why: 'reloaded', message: 'a reload was asked for', retryMs: null });
+  await until(() => events(host).filter((each) => each.event === 'program-started').length === 2, 15_000);
+  assert.equal(events(host).filter((each) => each.event === 'program-started')[1].epoch, 2);
+  await until(() => !alive(child.pid), 3000);
+  await until(() => frames().filter((frame) => frame.kind === 'send').length === 2, 15_000);
+  const second = frames().slice(4);
+  assert.deepEqual(second.slice(0, 3), [
+    { kind: 'roster', epoch: 1, gone: [1], here: [] },
+    { kind: 'welcome', session: 1, epoch: 2, you: 1, state: '{"count":0}' },
+    { kind: 'roster', epoch: 2, gone: [], here: [{ number: 1, key: visitor }] },
+  ]);
+  assert.ok(second.some((frame) => frame.kind === 'send' && frame.data === '{"count":1,"from":1,"data":{"by":"the visitor"}}'));
+  const after = await status(t, place);
+  assert.deepEqual([after.program.state, after.program.epoch, after.program.lastEnd], ['running', 2, { epoch: 1, why: 'reloaded', message: 'a reload was asked for' }]);
+
+  // Told to stop, the host leaves no child behind and nothing that holds the process open.
+  const [next] = checking(host.child.pid);
+  assert.ok(next && next.pid !== child.pid);
+  t.after(() => { try { process.kill(next.pid, 'SIGKILL'); } catch { /* It is gone, as it should be. */ } });
+  host.child.kill('SIGTERM');
+  const left = await host.ended;
+  assert.deepEqual([left.status, left.signal], [0, null], left.err);
+  assert.equal(JSON.parse(host.out.at(-1)).event, 'stopping');
+  assert.ok(!host.err.includes('held open'), 'the host half held the process open after the host had left');
+  await until(() => !alive(next.pid), 3000);
+  // No key of anybody is in an event of the program, and no seed in anything.
+  for (const each of events(host).filter((one) => one.event.startsWith('program-'))) assert.ok(!JSON.stringify(each).includes(visitor));
+  for (const seed of seeds) assert.ok(!said(host).includes(seed), 'a seed was printed');
+});
+
+test('a host that is told to run no host half serves its block and starts no child for the program', { skip: NOT_BUILT }, async (t) => {
+  const node = await startNode(t);
+  const place = await world(t);
+  for (const name of readdirSync(place.folder)) await rm(join(place.folder, name), { recursive: true });
+  await writeFile(join(place.folder, 'main.js'), COUNTER);
+  await writeFile(join(place.folder, 'block.json'), '{"size":[6,3,6]}');
+  const host = start(t, ENGINE_HOST, words(place, [node], '--no-host-half'), { ...place.env, ENGINE_HOST_VISITOR: '28,28', ENGINE_HOST_VISITOR_SENDS: 'add' });
+  await event(host, 'scene-loaded');
+  await event(host, 'visitor-joined');
+  await until(async () => (await status(t, place)).serving === 1, 15_000);
+  // The visitor's copy asks to be let in, and nobody answers.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const now = await status(t, place);
+  assert.deepEqual(now.program, {
+    state: 'off', epoch: 0, lastEnd: null, retryMs: null, welcomed: 0, inside: 0,
+    counters: { framesIn: 0, framesRefused: 0, events: 0, framesOut: 0, framesUnsent: 0, welcomes: 0 },
+  });
+  assert.deepEqual(checking(host.child.pid), []);
+  assert.deepEqual(host.err.filter((line) => line.startsWith('frame ')), []);
+  assert.deepEqual(events(host).filter((each) => each.event.startsWith('program-')), []);
+  assert.ok((await run(t, BIN, ['status', '--control', place.control])).out.split('\n').includes('program    off: this host runs no host half'));
+  host.child.kill('SIGTERM');
+  assert.equal((await host.ended).status, 0);
 });
 
 test('a host of a world of two nodes signs in to both, and a claim another host holds is refused with its reason', { skip: NOT_BUILT }, async (t) => {

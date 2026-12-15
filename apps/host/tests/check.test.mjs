@@ -61,14 +61,16 @@ const gone = (pid) => {
 test('a reading that passes is no line and what was drawn, or the word that nothing is', async () => {
   const check = createCheck();
   const drawn = await check(...reading({ 'main.js': outsideOf('  mesh.box(0, 0.5, 0, 1, 1, 1);') }));
-  assert.deepEqual(Object.keys(drawn), ['errors', 'outside']);
+  // With them, whether the program has an inside, which is whether a host runs its host half.
+  assert.deepEqual(Object.keys(drawn), ['errors', 'outside', 'inside']);
   assert.deepEqual({ ...drawn, outside: { ...drawn.outside, ms: 0 } }, {
     errors: [],
     outside: { vertices: 24, triangles: 12, ms: 0, reach: [4.5, 0, 4.5, 5.5, 1, 5.5] },
+    inside: false,
   });
   assert.ok(Array.isArray(drawn.outside.reach), 'the reach is a plain list, which is written as JSON as it is');
   assert.ok(drawn.outside.ms > 0 && drawn.outside.ms <= 500);
-  assert.deepEqual(await check(...reading({ 'main.js': 'export function init() {}\n' })), { errors: [], outside: null });
+  assert.deepEqual(await check(...reading({ 'main.js': 'export function init() {}\n' })), { errors: [], outside: null, inside: true });
   await check.stop();
 });
 

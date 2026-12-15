@@ -219,7 +219,7 @@ export interface ProgramHooks {
    * (empty: none), a stranger's text that the page never parses. `to` is 0 from a visitor's copy,
    * which speaks to its host alone.
    */
-  sends(list: { name: string; json: string; to: number }[]): void;
+  sends(list: { name: string; json: string; to: number; epoch: number }[]): void;
   /** A change of the shared state. It comes from a host's copy only, so never from a program this page runs for a visit. */
   share(patch: { set: string; del: string[] }): void;
   /**
@@ -718,10 +718,10 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
             if (acts.length > 0) hooked(() => hooks.acts(acts));
           }
           // What the program said to the other end, in the order it said it: each run of sends as one list.
-          let run: { name: string; json: string; to: number }[] = [];
+          let run: { name: string; json: string; to: number; epoch: number }[] = [];
           for (const one of batch.out) {
             if (one.t === 'send') {
-              run.push({ name: one.name, json: one.json, to: one.to });
+              run.push({ name: one.name, json: one.json, to: one.to, epoch: one.epoch });
               continue;
             }
             const sends = run;

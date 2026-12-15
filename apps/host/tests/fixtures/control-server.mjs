@@ -23,6 +23,16 @@ export const STATUS = {
   visitors: ['cd'.repeat(32), 'ef'.repeat(32)],
   serving: 1,
   links: { open: 3, opening: 1 },
+  program: {
+    state: 'waiting',
+    epoch: 4,
+    // A sentence that quotes the program, which may hold anything: here what would clear a terminal.
+    lastEnd: { epoch: 4, why: 'time', message: 'a tick was not answered within 2000 ms\u001b[2J' },
+    retryMs: 4200,
+    welcomed: 0,
+    inside: 0,
+    counters: { framesIn: 120, framesRefused: 3, events: 96, framesOut: 480, framesUnsent: 1, welcomes: 5 },
+  },
   counters: {
     sceneLoads: 1, sceneLoadFailures: 0, scenesSent: 2, blobBytesSent: 4096, blobBytesReceived: 0, blobSendsRefused: 0,
   },

@@ -4,7 +4,7 @@
 // and opens the page as that server serves it: the checks reach into the page through `window.mv`, which
 // only a dev build has (see src/main.ts). The cases that need what a block holds start a host of their
 // own, `mv-host` (apps/host), run with the Node that runs this test, and have it serve a copy of
-// dev/blocks/sample, so that a case can edit the folder.
+// dev/blocks/sample, or of dev/blocks/plate for the case `plate`, so that a case can edit the folder.
 //
 // Cases:
 //   text      A second page sends the first one text message on each channel of their link. Every message is
@@ -31,6 +31,29 @@
 //             of the outside being drawn. The person walks away and back: the outside is drawn again and
 //             no frame is made. Nor is one made after the page is loaded anew.
 //   safemode  With `?safemode` no program runs: no worker, no frame, no mesh, and the panel says why.
+//   plate     The two ends of a block's program talk. A real host serves dev/blocks/plate and runs its
+//             host half, and three pages run their copies of it. Everything is read from what a page
+//             draws (its own mirror of the program's scene: the lamp's light, the ring on the plate,
+//             the small lights above the other people), from its panel, and from what the page says of
+//             the copy's talk (`programs.list()`); the host is asked with `mv-host status`.
+//             Two people stand in the room and each is shown the other. One walks onto the plate with
+//             the keyboard, and both see the lamp come on. A third arrives and finds it on: the whole
+//             state came with the welcome. The host is told to reload: every copy is told offline and
+//             welcomed again with the next epoch, and the lamp is off, since the state belongs to one
+//             run of the host half. Another person switches the lamp on and the process the host half
+//             runs in is killed: every copy is told offline, and the half the host starts in its place
+//             welcomes it with the next epoch and the lamp off. Then the host itself is killed, as a
+//             fault would end it: its block goes, and a page gives up the interior of a block that
+//             went, so the copies end there and the panel says so. The host is started again with the
+//             same key: every page starts a copy anew, which the new host welcomes with its first
+//             epoch. One person walks out of the box: the other two are shown one person fewer, and
+//             so is the host half.
+//             With WebGL 2 a page draws no inside (decision 34), so no copy runs in it and nothing of
+//             the above can be seen: the case then shows only that the outside is drawn, that the page
+//             asks the host half for nothing, and that the host half runs with nobody welcomed.
+//   hidden    A page that gets no frames and only slow timers, as in a tab nobody looks at, while
+//             somebody else goes on switching the lamp: its copy stays welcomed under its number and
+//             drops nothing, and shows the state as it is once the page gets frames again.
 //
 // What the page makes of a program is checked without a node and without a host, case by case, by
 // tests/programs.mjs.
@@ -52,13 +75,15 @@
 //                 repository root.
 //   MV_SHOTS      a directory. If set, the case `geometry` saves pictures there, at two device pixels to a
 //                 CSS pixel: from outside the block, from inside it, and of the mesh in a narrower box.
+//                 The case `plate` saves what one of its people sees of the room with the lamp on, and
+//                 after the reload with the lamp off.
 //   NODE_PATH     must lead to a `playwright` package if Node cannot find one from this directory.
 //   CHROMIUM_ARGS extra Chromium flags, space separated, e.g. --enable-unsafe-webgpu --use-angle=vulkan
 //
 // Exits 0 if every case passes, 1 otherwise.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -160,30 +185,62 @@ const started = [];
 let hostEnded;
 
 /**
- * Starts `mv-host` on a copy of dev/blocks/sample, and gives the copy's directory, which the case may
- * edit: the host watches it. The host claims the box the folder's block.json names, with its corner at
- * CORNER. Its key file, which it makes, and its control socket lie in a directory of their own, which
- * goes when the case ends. Its one UDP socket is bound on 127.0.0.1.
+ * Starts `mv-host` on a copy of a folder of dev/blocks, and gives the copy's directory (`dir`), which
+ * the case may edit: the host watches it. The host claims the box the folder's block.json names, with
+ * its corner at CORNER. Its key file, which it makes, and its control socket lie in a directory of
+ * their own, which goes when the case ends. Its one UDP socket is bound on 127.0.0.1.
+ *
+ * What it gives also asks the host that runs (`ask('status', '--json')` is `mv-host status <dir> --json`
+ * and gives what it printed and what it exited with), kills it as a fault would, with no word to
+ * anybody (`kill`, which resolves when the process is gone), and starts it again on the same folder
+ * with the same key (`start`). `pid` is the process id of the host that runs.
  */
-function startHost(node) {
+function startHostOf(node, folder) {
   check(existsSync(hostBin), `the host is not at ${hostBin}`);
   const dir = mkdtempSync(join(tmpdir(), 'mv-page-test-block-'));
-  cpSync(resolve(root, 'dev/blocks/sample'), dir, { recursive: true });
+  cpSync(resolve(root, 'dev/blocks', folder), dir, { recursive: true });
   const own = mkdtempSync(join(tmpdir(), 'mv-page-test-host-'));
+  const control = join(own, 'control.sock');
   const args = [
     hostBin, 'run', dir, '--node', node, '--corner', CORNER, '--max-visitors', '8',
-    '--key', join(own, 'host.key'), '--rtc-bind', '127.0.0.1', '--control', join(own, 'control.sock'),
+    '--key', join(own, 'host.key'), '--rtc-bind', '127.0.0.1', '--control', control,
   ];
-  const child = spawn(process.execPath, args, { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
-  hostEnded = undefined;
-  child.on('exit', (code, signal) => (hostEnded ??= code ?? signal));
+  let child;
+  // Whether the case has ended. A host that exits after that did not end by itself, and says nothing of the next case.
+  let over = false;
+  const start = () => {
+    const mine = spawn(process.execPath, args, { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
+    child = mine;
+    hostEnded = undefined;
+    mine.on('exit', (code, signal) => {
+      if (mine === child && !over) hostEnded ??= code ?? signal;
+    });
+  };
+  const kill = () => {
+    const mine = child;
+    const gone = new Promise((done) => mine.once('exit', done));
+    // The host that is killed here is no longer the one whose end is a finding.
+    child = undefined;
+    mine.kill('SIGKILL');
+    return gone;
+  };
+  const ask = (...words) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [hostBin, ...words.slice(0, 1), dir, ...words.slice(1), '--control', control], { cwd: root, encoding: 'utf8' });
+    return { status, stdout, stderr };
+  };
+  start();
   started.push(() => {
-    hostEnded = 'the end of the case';
-    child.kill();
+    over = true;
+    child?.kill();
     rmSync(dir, { recursive: true, force: true });
     rmSync(own, { recursive: true, force: true });
   });
-  return dir;
+  return { dir, start, kill, ask, pid: () => child?.pid };
+}
+
+/** Starts `mv-host` on a copy of dev/blocks/sample (`startHostOf`), and gives the copy's directory. */
+function startHost(node) {
+  return startHostOf(node, 'sample').dir;
 }
 
 /** What the authoring kit's own check, run by Node, counts for a block folder: the vertices and triangles of its outside. */
@@ -783,7 +840,294 @@ async function safemode(browser, node) {
   return `all ${seen.filesTotal} files held, no mesh, no worker, no frame, and the panel ends "safe mode"`;
 }
 
-const cases = { text, player, arrivals, geometry, reload, cache, safemode };
+// ---- the two ends of a program ----
+
+// Where things are in the plate's room, in the block's frame (dev/blocks/plate/main.js): the plate is a
+// disc in the floor, and the room's box is 8 m wide and deep around the origin.
+const PLATE = { x: 0, z: -1, radius: 0.7 };
+// How bright the page draws the lamp's light when the program has it fully on, and the least that counts as on here.
+const LAMP_ON = 30;
+const LAMP_LIT = 20;
+
+/** Puts the page's person at a place in the one block's frame: metres from the middle of its floor. */
+function standAt(page, x, z) {
+  return page.evaluate(([x, z]) => {
+    const { blocks, world } = window.mv;
+    const [block] = blocks.list();
+    world.rig.position.set(block.min.x + block.size.x / 2 + x, 0, block.min.z + block.size.z / 2 + z);
+  }, [x, z]);
+}
+
+/**
+ * What a page shows of the plate's room and of its copy's talk with the host half: `lamp` is how bright
+ * the lamp's light is in the page's own mirror of the program's scene (the room's one point light: the
+ * mirror gives a light no name), `ring` whether the ring on the
+ * plate is shown (the program shows it while a host half answers), `people` how many of the small lights
+ * above other people's heads are shown, `panel` the panel's line `program`, and `channel` what the page
+ * says of the copy's talk (`ChannelInfo` in engine/systems/programs/visitor.ts).
+ */
+function roomSeen(page) {
+  return page.evaluate(() => {
+    const { blocks, interiors, programs } = window.mv;
+    const [block] = blocks.list();
+    const scene = block ? interiors.of(block.host)?.scene : undefined;
+    let people = 0;
+    let lamp;
+    scene?.traverse((thing) => {
+      if (thing.name === 'person' && thing.visible) people += 1;
+      if (thing.isPointLight) lamp = thing.intensity;
+    });
+    const program = programs.list()[0];
+    return {
+      interior: interiors.list()[0]?.state,
+      lamp,
+      ring: scene?.getObjectByName('plate ring')?.visible,
+      people,
+      panel: (document.getElementById('hud').textContent.split('\n').find((line) => line.startsWith('program')) ?? '').replace(/^program\s+/, ''),
+      channel: program?.channel,
+      running: program?.running,
+    };
+  });
+}
+
+/** Waits until what a page shows of the room passes `is`, and gives it. `what` says what is waited for, for the message if it does not come. */
+async function roomUntil(one, what, is, within = WAIT_MS) {
+  const end = Date.now() + within;
+  let seen;
+  for (;;) {
+    seen = await roomSeen(one.page);
+    if (is(seen)) return seen;
+    if (Date.now() > end) throw new Error(`${one.name}: ${what}, and the page shows ${JSON.stringify(seen)}`);
+    await new Promise((done) => setTimeout(done, 100));
+  }
+}
+
+/** What the host says of its host half: `program` of `mv-host status --json`. */
+function halfStatus(host) {
+  const { status, stdout, stderr } = host.ask('status', '--json');
+  check(status === 0, `mv-host status ended with ${status}: ${stdout}${stderr}`);
+  return JSON.parse(stdout).program;
+}
+
+/**
+ * The process a host runs its host half in, by its id: the one child of the host that was started with
+ * `--frozen-intrinsics` (engine/sandbox/hostside/HostProgram.ts). The system lists a process's children
+ * under the thread that started them, and the host starts this one from a thread of its own.
+ */
+function halfProcess(hostPid) {
+  const children = readdirSync(`/proc/${hostPid}/task`).flatMap((thread) => readFileSync(`/proc/${hostPid}/task/${thread}/children`, 'utf8').split(' ').filter(Boolean));
+  const found = children.filter((child) => readFileSync(`/proc/${child}/cmdline`, 'utf8').split('\0').includes('--frozen-intrinsics'));
+  check(found.length === 1, `the host ${hostPid} has ${found.length} processes that run a host half, among its children ${children.join(', ')}`);
+  return Number(found[0]);
+}
+
+/** Waits until the host says of its host half what passes `is`, and gives it. */
+async function halfUntil(host, what, is, within = WAIT_MS) {
+  const end = Date.now() + within;
+  let program;
+  for (;;) {
+    program = halfStatus(host);
+    if (is(program)) return program;
+    if (Date.now() > end) throw new Error(`the host: ${what}, and it says ${JSON.stringify(program)}`);
+    await new Promise((done) => setTimeout(done, 200));
+  }
+}
+
+async function plate(browser, node) {
+  const host = startHostOf(node, 'plate');
+  const open = async (name) => ({ name, ...(await openPage(browser, node)) });
+  const ann = await open('ann');
+  const backend = await ann.page.evaluate(() => window.mv.world.backend);
+
+  if (backend !== 'webgpu') {
+    // No inside is drawn, so no copy of the program runs in this page and nothing is asked of the host half.
+    await standBefore(ann.page, 2);
+    await outsideDrawn(ann.page);
+    await standAt(ann.page, PLATE.x, PLATE.z);
+    const half = await halfUntil(host, 'its host half does not run', (program) => program.state === 'running');
+    // Long enough for a copy to have joined, if one ran.
+    await ann.page.waitForTimeout(3000);
+    const seen = await roomSeen(ann.page);
+    const outside = await seenOutside(ann.page);
+    const after = halfStatus(host);
+    check(seen.interior === undefined && seen.channel === undefined && seen.panel === 'none', `with ${backend} the page holds an interior or a copy: ${JSON.stringify(seen)}`);
+    check(outside.program.outside === 'drawn' && outside.program.inside === true, `with ${backend} the program stands as ${JSON.stringify(outside.program)}`);
+    check(after.welcomed === 0 && after.counters.framesIn === 0, `with ${backend} the host half heard from a copy: ${JSON.stringify(after)}`);
+    check(ann.errors.length === 0, `the page threw: ${ann.errors.join('; ')}`);
+    check(ann.complaints.length === 0, `the page's console has errors: ${ann.complaints.join('; ')}`);
+    return `${backend}: the outside is drawn (${outside.drawn.vertices} vertices) and no inside, so no copy runs: the panel's program line is "none", the page stood on the plate and sent nothing, and the host half runs (epoch ${half.epoch}) with nobody welcomed. The lamp, the welcome, the reload, the restart and the people inside cannot be shown without an inside`;
+  }
+
+  const bob = await open('bob');
+  const welcomed = (epoch) => (seen) => seen.interior === 'entered' && seen.channel?.state === 'welcomed' && seen.channel.epoch === epoch && seen.ring === true && new RegExp(`host half answers, epoch ${epoch},`).test(seen.panel);
+  const told = (one, what, is, within) => roomUntil(one, what, is, within);
+
+  // Two people in the room, neither on the plate: ann behind it, and bob by the open side, turned to look at the lamp.
+  for (const one of [ann, bob]) await one.page.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
+  await standAt(ann.page, 0, 1.2);
+  await standAt(bob.page, 2.5, -3);
+  await bob.page.evaluate(() => window.mv.controls.face(Math.PI - 0.45, 0.1));
+  const shoot = async (name) => {
+    if (!shots) return;
+    mkdirSync(shots, { recursive: true });
+    await bob.page.screenshot({ path: join(shots, `plate-${name}.png`) });
+  };
+  for (const one of [ann, bob]) await told(one, 'the copy was not welcomed with epoch 1 inside the room', welcomed(1));
+  const first = await Promise.all([ann, bob].map((one) => told(one, 'the other person in the room is not shown, or the lamp is on before anybody stepped on the plate', (seen) => seen.people === 1 && seen.lamp === 0)));
+  check(first[0].channel.me !== first[1].channel.me && first.every((seen) => seen.channel.me >= 1), `the two go by ${first[0].channel.me} and ${first[1].channel.me}`);
+  const numbers = `ann is ${first[0].channel.me}, bob ${first[1].channel.me}`;
+
+  // Ann walks forward onto the plate, with the keyboard, and stops on it.
+  await ann.page.keyboard.down('KeyW');
+  await ann.page.waitForFunction((z) => {
+    const { blocks, world } = window.mv;
+    const [block] = blocks.list();
+    return world.rig.position.z - (block.min.z + block.size.z / 2) <= z;
+  }, PLATE.z + 0.3, { timeout: WAIT_MS });
+  await ann.page.keyboard.up('KeyW');
+  const lit = await Promise.all([ann, bob].map((one) => told(one, 'the lamp did not come on after ann stepped on the plate', (seen) => seen.lamp > LAMP_LIT)));
+  check(lit[0].channel.up >= 1 && lit[1].channel.up === 0, `ann's copy sent ${lit[0].channel.up} messages up and bob's ${lit[1].channel.up}`);
+  await told(bob, 'the lamp did not come fully on', (seen) => seen.lamp > LAMP_ON - 1);
+  await shoot('on');
+
+  // A third arrives, and finds the lamp on.
+  const cat = await open('cat');
+  await cat.page.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
+  await standAt(cat.page, -2.5, 0);
+  await told(cat, 'the third copy was not welcomed with epoch 1', welcomed(1));
+  const late = await told(cat, 'the third did not find the lamp on', (seen) => seen.lamp > LAMP_LIT && seen.people === 2);
+  check(late.channel.up === 0, `the third copy sent ${late.channel.up} messages up`);
+  const all = [ann, bob, cat];
+  for (const one of [ann, bob]) await told(one, 'the third person in the room is not shown', (seen) => seen.people === 2);
+  const three = await halfUntil(host, 'its host half is not told of three people inside', (program) => program.welcomed === 3 && program.inside === 3);
+  check(three.epoch === 1 && three.counters.framesRefused === 0, `the host half stands as ${JSON.stringify(three)}`);
+
+  // The folder is touched and the host told to read it: the same version, a new run of the host half.
+  const before = await Promise.all(all.map((one) => roomSeen(one.page)));
+  const main = join(host.dir, 'main.js');
+  writeFileSync(main, readFileSync(main));
+  const reloaded = host.ask('reload');
+  check(reloaded.status === 0, `mv-host reload ended with ${reloaded.status}: ${reloaded.stdout}${reloaded.stderr}`);
+  const again = await Promise.all(all.map((one) => told(one, 'the copy was not welcomed with epoch 2 after the reload, or its lamp stayed on', (seen) => welcomed(2)(seen) && seen.lamp < 1)));
+  for (const [at, seen] of again.entries()) {
+    const was = before[at];
+    check(seen.running === was.running, `${all[at].name}: the reload of an unchanged folder started another copy`);
+    check(seen.channel.offlines === was.channel.offlines + 1 && seen.channel.welcomes === was.channel.welcomes + 1, `${all[at].name}: over the reload the copy was told offline ${seen.channel.offlines - was.channel.offlines} times and welcomed ${seen.channel.welcomes - was.channel.welcomes} times`);
+    check(seen.channel.me === was.channel.me, `${all[at].name}: went by ${was.channel.me} before the reload and by ${seen.channel.me} after it, within one visit`);
+  }
+  await shoot('off');
+
+  // Ann steps off the plate and cat onto it: the lamp is on again, for all three.
+  await standAt(ann.page, 0, 1.2);
+  await standAt(cat.page, PLATE.x, PLATE.z);
+  await Promise.all(all.map((one) => told(one, 'the lamp did not come on after cat stepped on the plate', (seen) => seen.lamp > LAMP_LIT)));
+
+  // The process the host half runs in is killed. The host starts another after a moment, which is a new epoch.
+  process.kill(halfProcess(host.pid()), 'SIGKILL');
+  const third = await Promise.all(all.map((one) => told(one, 'the copy was not welcomed with epoch 3 after the host half was killed, or its lamp stayed on', (seen) => welcomed(3)(seen) && seen.lamp < 1)));
+  for (const [at, seen] of third.entries()) {
+    const was = again[at];
+    check(seen.running === was.running && seen.channel.me === was.channel.me, `${all[at].name}: another copy or another number after the host half was killed`);
+    check(seen.channel.offlines === was.channel.offlines + 1 && seen.channel.welcomes === was.channel.welcomes + 1, `${all[at].name}: over the end of the host half the copy was told offline ${seen.channel.offlines - was.channel.offlines} times and welcomed ${seen.channel.welcomes - was.channel.welcomes} times`);
+  }
+  const ended = halfStatus(host).lastEnd;
+  check(ended?.epoch === 2 && ended.why === 'exit', `the host says its host half last ended as ${JSON.stringify(ended)}`);
+
+  // The host is killed, as a fault would end it, with nobody on the plate. Its block goes, and with it
+  // the interior and the copy at every page.
+  await standAt(cat.page, -2.5, 0);
+  await host.kill();
+  // The panel is written twice a second, so it says so a moment later.
+  const lost = await Promise.all(all.map((one) => told(one, 'the page still holds a welcomed copy after its host was killed, or the panel still says that the host half answers', (seen) => seen.channel?.state !== 'welcomed' && !/host half answers/.test(seen.panel))));
+  // It is started again with the same key, so it is the same block: every page starts a copy, and the new host welcomes it.
+  host.start();
+  const back = await Promise.all(all.map((one) => told(one, 'no copy was welcomed by the host that was started again', (seen) => welcomed(1)(seen) && seen.lamp < 1, 2 * WAIT_MS)));
+  check(back.every((seen) => seen.channel.welcomes === 1 && seen.channel.offlines === 0), `after the host came back the copies stand as ${JSON.stringify(back.map((seen) => seen.channel))}`);
+  for (const one of all) await told(one, 'the other two are not shown again after the host came back', (seen) => seen.people === 2);
+
+  // Bob walks out of the box: the others are shown one person fewer, and the host half is told of two.
+  await halfUntil(host, 'its host half is not told of three people inside again', (program) => program.inside === 3);
+  await standAt(bob.page, 2.5, 6);
+  for (const one of [ann, cat]) await told(one, 'bob walked out and is still shown inside', (seen) => seen.people === 1);
+  const two = await halfUntil(host, 'its host half is still told of bob inside', (program) => program.inside === 2);
+  check(two.counters.framesRefused === 0 && two.counters.framesUnsent === 0, `the host half stands as ${JSON.stringify(two)}`);
+
+  const dropped = (seen) => Object.values(seen.channel?.dropped ?? {}).reduce((sum, count) => sum + count, 0);
+  const last = await Promise.all(all.map((one) => roomSeen(one.page)));
+  check(last.every((seen) => dropped(seen) === 0), `frames were dropped at a page: ${JSON.stringify(last.map((seen) => seen.channel?.dropped))}`);
+  for (const one of all) {
+    check(one.errors.length === 0, `${one.name}'s page threw: ${one.errors.join('; ')}`);
+    check(one.complaints.length === 0, `${one.name}'s console has errors: ${one.complaints.join('; ')}`);
+  }
+  return `${backend}: two welcomed with epoch 1 (${numbers}), each shown the other; ann walked onto the plate and both saw the lamp come on (${lit.map((seen) => seen.lamp.toFixed(0)).join(' and ')} of ${LAMP_ON}); a third arrived and found it on; after a reload of the unchanged folder all three were told offline once and welcomed with epoch 2 by the same copies under the same numbers, the lamp off; cat stepped on the plate and all saw the lamp on, the host half's process was killed, and all three were told offline once and welcomed with epoch 3 by the same copies, the lamp off; the host was killed: no page held a welcomed copy any more (the panels said "${[...new Set(lost.map((seen) => seen.panel))].join('" or "')}"), and the host started again welcomed a new copy at all three with its epoch 1, the lamp off; bob walked out: the other two are shown 1 person and the host half is told of ${two.inside} inside; nothing dropped at a page, nothing refused or unsent at the host`;
+}
+
+/** How long the case `hidden` leaves a page without frames, in milliseconds. */
+const HIDDEN_MS = 12_000;
+
+async function hidden(browser, node) {
+  const host = startHostOf(node, 'plate');
+  const open = async (name) => ({ name, ...(await openPage(browser, node)) });
+  const ann = await open('ann');
+  const backend = await ann.page.evaluate(() => window.mv.world.backend);
+  if (backend !== 'webgpu') return `${backend}: no inside is drawn, so there is no copy to leave without frames`;
+  const bob = await open('bob');
+  for (const one of [ann, bob]) await one.page.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
+  await standAt(ann.page, 0, 1.2);
+  await standAt(bob.page, 2.5, -3);
+  for (const one of [ann, bob]) await roomUntil(one, 'the copy was not welcomed, or the other person is not shown', (seen) => seen.channel?.state === 'welcomed' && seen.ring === true && seen.people === 1 && seen.lamp === 0);
+  const before = (await roomSeen(ann.page)).channel;
+
+  // From now on ann's page gets no frames and its timers come once a second at the most: what a browser does to a tab that is not looked at.
+  await ann.page.evaluate(() => {
+    const kept = { frame: window.requestAnimationFrame, timeout: window.setTimeout, held: [] };
+    window.keptFromPage = kept;
+    window.requestAnimationFrame = (callback) => kept.held.push(callback);
+    window.setTimeout = (callback, ms, ...rest) => kept.timeout.call(window, callback, Math.max(1000, ms ?? 0), ...rest);
+    Object.defineProperty(Document.prototype, 'hidden', { get: () => true, configurable: true });
+    Object.defineProperty(Document.prototype, 'visibilityState', { get: () => 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  // Bob switches the lamp again and again meanwhile, an odd number of times, so that it is on in the end.
+  const end = Date.now() + HIDDEN_MS;
+  let steps = 0;
+  while (Date.now() < end || steps % 2 === 0) {
+    await standAt(bob.page, PLATE.x, PLATE.z);
+    await roomUntil(bob, `the lamp did not switch at step ${steps + 1}`, (seen) => (steps % 2 === 0 ? seen.lamp > LAMP_LIT : seen.lamp < 1));
+    await standAt(bob.page, 2.5, -3);
+    await bob.page.waitForTimeout(500);
+    steps += 1;
+  }
+  const during = (await roomSeen(ann.page)).channel;
+  const frames = await ann.page.evaluate(() => window.keptFromPage.held.length);
+  check(frames >= 1, 'the page was not waiting for a frame, so nothing was held back');
+  const lost = (channel) => Object.values(channel.dropped).reduce((sum, count) => sum + count, 0);
+  check(during.state === 'welcomed' && during.me === before.me && during.epoch === before.epoch, `without frames the copy stands as ${JSON.stringify(during)}, and before as ${JSON.stringify(before)}`);
+  check(during.welcomes === before.welcomes && during.offlines === before.offlines && lost(during) === 0, `without frames the copy was welcomed again, told offline or lost a frame: ${JSON.stringify(during)}`);
+  check(during.down >= before.down + steps, `bob switched the lamp ${steps} times, and the page without frames took ${during.down - before.down} messages`);
+  const half = halfStatus(host);
+  check(half.welcomed === 2 && half.counters.welcomes === 2 && half.counters.framesUnsent === 0, `the host half stands as ${JSON.stringify(half)}`);
+
+  // The page is looked at again: the picture is that of the state as it is now.
+  await ann.page.evaluate(() => {
+    const kept = window.keptFromPage;
+    window.requestAnimationFrame = kept.frame;
+    window.setTimeout = kept.timeout;
+    delete Document.prototype.hidden;
+    delete Document.prototype.visibilityState;
+    document.dispatchEvent(new Event('visibilitychange'));
+    for (const callback of kept.held.splice(0)) window.requestAnimationFrame(callback);
+  });
+  const after = await roomUntil(ann, 'the lamp is not on after the page got frames again', (seen) => seen.lamp > LAMP_LIT && seen.ring === true);
+  check(after.channel.me === before.me && after.channel.offlines === 0 && lost(after.channel) === 0, `after it got frames again the copy stands as ${JSON.stringify(after.channel)}`);
+  for (const one of [ann, bob]) {
+    check(one.errors.length === 0, `${one.name}'s page threw: ${one.errors.join('; ')}`);
+    check(one.complaints.length === 0, `${one.name}'s console has errors: ${one.complaints.join('; ')}`);
+  }
+  return `${backend}: for ${HIDDEN_MS / 1000} s a page got no frames and slow timers while somebody else switched the lamp ${steps} times: its copy stayed welcomed as ${before.me}, took ${during.down - before.down} messages and dropped none, and showed the lamp on as soon as it got frames again`;
+}
+
+const cases = { text, player, arrivals, geometry, reload, cache, safemode, plate, hidden };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

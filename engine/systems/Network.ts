@@ -160,6 +160,15 @@ export interface NetworkEvents {
   /** `peer` is no longer a visitor of the block this client hosts. It comes once for each `visitorJoined`, after it. */
   visitorLeft: [peer: string];
   /**
+   * `peer` handed over bytes of the program of the block the two share: a payload the other end gave its
+   * own `sendProgram`, whole and as it was. It comes only while `peer` is joined and the other end of a
+   * visit: the host of a block this client visits, or a visitor of the block this client hosts. What a
+   * peer sends at any other time the state machine drops, and says nothing of. The payloads of one peer
+   * come in the order that peer handed them over. Nothing here reads the bytes; they may be none, and
+   * they are whatever the far machine wrote (see ./programs/frames for what an engine writes).
+   */
+  peerProgram: [peer: string, bytes: Uint8Array];
+  /**
    * What follows is about what is in the blocks this client visits, each named by its host. The state
    * machine fetches a host's scene by itself while the visit lasts and checks every byte.
    *
@@ -240,6 +249,33 @@ export interface NetworkCounters {
   blobBytesReceived: number;
   /** How many messages for a `blob` channel the transport did not take, each of which ended its link. */
   blobSendsRefused: number;
+}
+
+/**
+ * What became of a payload handed to `Network.sendProgram`, in the state machine's own words
+ * (`ProgramSend` in crates/client-core, as crates/client-web spells it):
+ *
+ * - `queued`: it is taken, and goes out now or as soon as the protocol's rates allow, behind everything
+ *   taken for that peer before it. It is lost if the link closes or the visit ends first.
+ * - `not-linked`: the peer may not be sent one now. It is not joined, or it is not the other end of a
+ *   visit, or the text names no peer at all, or the network has not begun or has ended.
+ * - `too-long`: the payload is longer than the protocol carries (16 KiB), whoever it is for.
+ * - `full`: as much waits for that peer as may. Whoever sends tries again later or gives up.
+ *
+ * Only a payload answered `queued` is kept: with any other word nothing of it is held anywhere.
+ */
+export type ProgramSend = 'queued' | 'not-linked' | 'too-long' | 'full';
+
+/** What the network counts of the payloads of programs, each a total since it began. */
+export interface ProgramCounters {
+  /** The payloads handed to `sendProgram` that were answered `queued`, and their bytes together. */
+  sent: number;
+  bytesSent: number;
+  /** The payloads handed to `sendProgram` that were not taken: answered `not-linked`, `too-long` or `full`. */
+  refused: number;
+  /** The payloads that peers handed over (`peerProgram`), and their bytes together. */
+  received: number;
+  bytesReceived: number;
 }
 
 /** One node connection this network keeps up, or knows the node of. */
@@ -327,6 +363,13 @@ export class Network extends System<NetworkEvents> {
   #blobBytesSent = 0;
   #blobBytesReceived = 0;
   #blobSendsRefused = 0;
+
+  /** What `programCounters` gives. */
+  #programsSent = 0;
+  #programBytesSent = 0;
+  #programsRefused = 0;
+  #programsReceived = 0;
+  #programBytesReceived = 0;
 
   /**
    * The peer whose `blob` channel is being handed a message at this moment, and whether the transport
@@ -628,6 +671,45 @@ export class Network extends System<NetworkEvents> {
   }
 
   /**
+   * Hands the state machine `bytes` to send `peer`, named by its key in hex, as bytes of the program of
+   * the block the two share, and says what became of them (`ProgramSend`). The two must be the two ends
+   * of a visit and joined: this client visits the block `peer` hosts, or `peer` visits the block this
+   * client hosts. The same call serves both. Nothing here reads the bytes.
+   *
+   * The state machine keeps to the protocol's rates towards each peer and holds what waits for them
+   * (crates/proto, at `PeerReliable::Program`), so a payload answered `queued` may leave a moment later;
+   * the network's own timer sees to that, and nobody has to call again. What this causes is carried
+   * out, and what the state machine reports meanwhile is emitted, before this returns. It never throws
+   * for what it is handed: before `ready`, and after `leave` or `destroy`, the answer is `not-linked`.
+   */
+  sendProgram(peer: string, bytes: Uint8Array): ProgramSend {
+    if (!this.#ready || this.#left || this.#destroyed) {
+      this.#programsRefused += 1;
+      return 'not-linked';
+    }
+    const answer = this.#client.send_program(peer, bytes, Date.now()) as ProgramSend;
+    if (answer === 'queued') {
+      this.#programsSent += 1;
+      this.#programBytesSent += bytes.length;
+    } else {
+      this.#programsRefused += 1;
+    }
+    this.#pump();
+    return answer;
+  }
+
+  /** What the network has counted of the payloads of programs since it began. */
+  programCounters(): ProgramCounters {
+    return {
+      sent: this.#programsSent,
+      bytesSent: this.#programBytesSent,
+      refused: this.#programsRefused,
+      received: this.#programsReceived,
+      bytesReceived: this.#programBytesReceived,
+    };
+  }
+
+  /**
    * When this device's certificate runs out, in milliseconds since 1970, or undefined while the state
    * machine is not made yet. A certificate does not change while the state machine lives: a page's is
    * good for a day and a host's for thirty, each counted from when the state machine was made. Once it
@@ -920,6 +1002,14 @@ export class Network extends System<NetworkEvents> {
         case 'visitor-left':
           this.emit('visitorLeft', peer);
           break;
+        case 'peer-program': {
+          // The bytes are a copy of the state machine's, so they are whoever hears them's to keep.
+          const bytes = output.bytes;
+          this.#programsReceived += 1;
+          this.#programBytesReceived += bytes.length;
+          this.emit('peerProgram', peer, bytes);
+          break;
+        }
         case 'scene-known':
           this.#sceneKnown(peer);
           break;

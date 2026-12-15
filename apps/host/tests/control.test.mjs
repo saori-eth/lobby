@@ -114,7 +114,7 @@ test('a server in another process answers status, reload and logs, one line for 
 
   // The members of each answer, in the order they are written.
   const [status, reload, logs] = await converse(place.path, ['{"cmd":"status"}', '{"cmd":"reload"}', '{"cmd":"logs","n":0}']);
-  assert.deepEqual(Object.keys(status), ['key', 'identity', 'nodes', 'block', 'scene', 'files', 'outside', 'folderErrors', 'visitors', 'serving', 'links', 'counters']);
+  assert.deepEqual(Object.keys(status), ['key', 'identity', 'nodes', 'block', 'scene', 'files', 'outside', 'folderErrors', 'visitors', 'serving', 'links', 'program', 'counters']);
   assert.deepEqual(Object.keys(status.block), ['box', 'maxVisitors', 'live']);
   assert.deepEqual(Object.keys(status.counters), ['sceneLoads', 'sceneLoadFailures', 'scenesSent', 'blobBytesSent', 'blobBytesReceived', 'blobSendsRefused']);
   assert.deepEqual(Object.keys(reload), ['ok', 'manifest', 'changed']);
@@ -278,6 +278,9 @@ test('mv-host status prints what the host answers, as JSON or as text', async (t
     `visitor    ${'cd'.repeat(32)}`,
     `visitor    ${'ef'.repeat(32)}`,
     'links      3 open, 1 opening',
+    'program    waiting, starts again in 5 s, epoch 4, 0 welcomed, 0 inside',
+    'last end   epoch 4, time: a tick was not answered within 2000 ms\\u001b[2J',
+    'messages   120 in, 3 refused, 96 events, 480 out, 1 unsent, 5 welcomes',
     'counters   sceneLoads 1, sceneLoadFailures 0, scenesSent 2, blobBytesSent 4096, blobBytesReceived 0, blobSendsRefused 0',
   ].join('\n'));
 

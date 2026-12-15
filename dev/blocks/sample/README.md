@@ -35,9 +35,10 @@ The short of the rules:
   file: a symbolic link is not followed, wherever it points.
 
 A block with an inside exports `init`, `enter`, `frame` and `leave` from the same main file as
-well: the five home blocks beside this folder do. Everything a program may rely on (the exports,
-the frame, every drawing call, the inside's scene, every limit, what a failure looks like) is the
-contract, `engine/program.d.ts`.
+well: the five home blocks beside this folder do, and `plate` is the short example of an inside
+whose visitors change something for each other through the program's host half. Everything a
+program may rely on (the exports, the frame, every drawing call, the inside's scene, every limit,
+what a failure looks like) is the contract, `engine/program.d.ts`.
 
 Check the folder's outside before it is served:
 
@@ -47,4 +48,4 @@ It loads the program with Node, calls `outside`, and prints the vertices, the tr
 far the mesh reaches (961 vertices and 712 triangles here), or what is wrong by file and line. It
 is a development check: it runs the folder's code with the rights of whoever runs it, which the
 check a host makes before serving does not. `node --test dev/blocks/tests/dev-blocks.test.mjs`
-holds this folder and the five homes to their counts.
+holds this folder, the five homes and the plate to their counts.

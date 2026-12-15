@@ -10,12 +10,12 @@
 //       961 of 65535 vertices, 712 of 131070 triangles, 14 of 500 ms
 //       reaches 5.9 x 2.95 x 5.9 m of its 6 x 3 x 6 m box
 //     program: 6 files, 5127 bytes; main.js exports outside and init
-//       init, enter, frame and leave were not run: a host has no canvas
+//       this check runs the outside alone: init, enter, frame and leave were not run
 //
 //     outside: none                                                                    status 0
 //       main.js exports no outside: the block has no look from the street
 //     program: 1 file, 310 bytes; main.js exports init
-//       init, enter, frame and leave were not run: a host has no canvas
+//       this check runs the outside alone: init, enter, frame and leave were not run
 //
 //     outside: FAILED while running (not-finite)                                       status 1
 //       parts/lamp.js:4:8: rod(): b must be [x, y, z] with three finite numbers, and is [0, undefined, 0]
@@ -95,7 +95,7 @@ export function report(
     lines.push(`program: ${counted(reading.files.length, 'file')}, ${counted(bytes, 'byte')}; ${main} exports ${exports.join(' and ')}`);
     lines.push(
       result.inside
-        ? '  init, enter, frame and leave were not run: a host has no canvas'
+        ? '  this check runs the outside alone: init, enter, frame and leave were not run'
         : `  ${main} exports no init: the block has no inside`,
     );
   }

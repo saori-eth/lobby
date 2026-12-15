@@ -18,6 +18,13 @@
 // `?pace=0` starts sandboxes for one host without a pause, and `?backoff=3000,6000` starts nothing
 // for three seconds after an outside ran out of time, and for six after the next.
 // tests/programs.mjs says what is driven and what is held.
+//
+// The same page serves tests/channel.mjs, which plays a block's host as well: what a copy of a
+// program says to its host half and hears from it (engine/systems/programs/visitor.ts). For that the
+// played network takes what the page hands `sendProgram`, answers as the test tells it to, and says
+// `peerProgram` with whatever bytes the test writes, from whichever peer (`stage.channel`). No
+// payload is taken for a peer the test has not linked, as the real network takes none for a peer
+// that is not joined, so the cases of tests/programs.mjs meet a host that is not there.
 
 import { World } from 'mv-engine/core/World';
 import { createOutsideCache } from 'mv-engine/outside/cache';
@@ -29,6 +36,8 @@ import { Hud } from 'mv-engine/systems/Hud';
 import { Interiors } from 'mv-engine/systems/Interiors';
 import { Outsides } from 'mv-engine/systems/Outsides';
 import { Programs } from 'mv-engine/systems/Programs';
+import { decode, encode } from 'mv-engine/systems/programs/frames';
+import type { Frame } from 'mv-engine/systems/programs/frames';
 // @ts-expect-error: a module of the engine's tests, written without types.
 import { FakeNetwork } from 'mv-engine/tests/fakes.mjs';
 import initClient, { packProgram } from 'mv-engine/wasm/mv_client_web';
@@ -59,6 +68,21 @@ class PlayedNetwork extends FakeNetwork {
   }
 
   setPose(): void {}
+
+  /** What `sendProgram` answers for a peer. A peer that is not named here is not linked. */
+  answers = new Map<string, 'queued' | 'not-linked' | 'too-long' | 'full'>();
+  /**
+   * Every payload the page handed `sendProgram`, in order: for whom, the bytes, what was answered, when
+   * (in the milliseconds of `performance.now`), and how the interior of that peer's block stood then.
+   */
+  handed: { peer: string; bytes: Uint8Array; answer: string; at: number; interior: string | undefined }[] = [];
+
+  sendProgram(peer: string, bytes: Uint8Array): 'queued' | 'not-linked' | 'too-long' | 'full' {
+    const answer = this.answers.get(peer) ?? 'not-linked';
+    const interior = world.interiors.list().find((one) => one.host === peer)?.state;
+    this.handed.push({ peer, bytes: bytes.slice(), answer, at: performance.now(), interior });
+    return answer;
+  }
 }
 
 const query = new URLSearchParams(location.search);
@@ -104,10 +128,135 @@ new MutationObserver(() => {
   frames.most = Math.max(frames.most, now);
 }).observe(document.documentElement, { childList: true, subtree: true });
 
+const unhex = (text: string): Uint8Array => Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+
+/** A frame as JSON carries it: a hash or a key in hex. */
+type Told = Record<string, unknown>;
+const toldOf = (frame: Frame): Told => {
+  if (frame.kind === 'join') return { ...frame, program: hex(frame.program) };
+  if (frame.kind === 'roster') return { ...frame, here: frame.here.map(({ number, key }) => ({ number, key: hex(key) })) };
+  return { ...frame };
+};
+const frameOf = (told: Told): Frame => {
+  if (told.kind === 'join') return { ...told, program: unhex(told.program as string) } as Frame;
+  if (told.kind === 'roster') return { ...told, here: (told.here as { number: number; key: string }[]).map(({ number, key }) => ({ number, key: unhex(key) })) } as Frame;
+  return told as unknown as Frame;
+};
+
+/**
+ * The host the test plays for tests/channel.mjs: the link to a peer, what the page handed the network
+ * for it, and what the peer hands the page.
+ */
+const channel = {
+  /** A link to `peer` is open and it has proved to act for `identity`: payloads for it are taken from now on. */
+  link(peer: string, identity: string): void {
+    network.answers.set(peer, 'queued');
+    network.say('peerJoined', peer, identity);
+  },
+
+  /** The link to `peer` is gone. */
+  unlink(peer: string): void {
+    network.answers.delete(peer);
+    network.say('peerLeft', peer);
+  },
+
+  /** What the network answers a payload for `peer` from now on, with no word of the link. */
+  answer(peer: string, word: 'queued' | 'not-linked' | 'too-long' | 'full'): void {
+    network.answers.set(peer, word);
+  },
+
+  /**
+   * Every payload the page handed the network from the `from`th on, as the frame it is (null if it is
+   * none), with whom it was for, what was answered, when, and how that peer's interior stood then.
+   */
+  handed(from = 0): { peer: string; frame: Told | null; answer: string; at: number; interior: string | undefined }[] {
+    return network.handed.slice(from).map(({ peer, bytes, answer, at, interior }) => {
+      const frame = decode(bytes);
+      return { peer, frame: frame && toldOf(frame), answer, at, interior };
+    });
+  },
+
+  /** `peer` hands the page a frame. */
+  say(peer: string, frame: Told): void {
+    network.say('peerProgram', peer, encode(frameOf(frame)));
+  },
+
+  /** `peer` hands the page these bytes, whatever they are. */
+  raw(peer: string, bytes: number[]): void {
+    network.say('peerProgram', peer, Uint8Array.from(bytes));
+  },
+
+  /** The bytes of a frame, for a test that changes them. */
+  bytes(frame: Told): number[] {
+    return Array.from(encode(frameOf(frame)));
+  },
+
+  /** A pose of `peer` arrives: its feet at `feet` in the world, its head 1.6 m above them, and its right hand at `hand` if one is given. */
+  pose(peer: string, feet: [number, number, number], hand?: [number, number, number]): void {
+    const pose = new Float32Array(29);
+    pose.set(feet, 0);
+    pose.set([feet[0], feet[1] + 1.6, feet[2], 0, 0, 0, 1], 6);
+    pose.set([0, 0, 0, 0, 0, 0, 0, 1], 13);
+    pose.set(hand ? [1, ...hand, 0, 0, 0, 1] : [0, 0, 0, 0, 0, 0, 0, 1], 21);
+    network.say('peerPose', peer, pose, performance.now(), 125);
+  },
+
+  /**
+   * `peer` hands the page `frame` again and again, `perSecond` times a second for `seconds` (as many
+   * as have come due at every turn of a timer), and the page's pictures are timed meanwhile. Gives how
+   * many frames were handed over, how long that took, and the pictures: how many, their mean and their
+   * longest, in milliseconds.
+   */
+  async flood(peer: string, frame: Told, perSecond: number, seconds: number): Promise<{ sent: number; ms: number; pictures: number; mean: number; longest: number }> {
+    const bytes = encode(frameOf(frame));
+    const pictures: number[] = [];
+    let last = performance.now();
+    let timing = true;
+    const note = (): void => {
+      const now = performance.now();
+      pictures.push(now - last);
+      last = now;
+      if (timing) requestAnimationFrame(note);
+    };
+    requestAnimationFrame(note);
+    const start = performance.now();
+    let sent = 0;
+    await new Promise<void>((done) => {
+      const turn = (): void => {
+        const elapsed = Math.min(seconds * 1000, performance.now() - start);
+        const due = Math.floor((elapsed / 1000) * perSecond);
+        // Each is a payload of its own, as the network hands them over.
+        for (; sent < due; sent += 1) network.say('peerProgram', peer, bytes.slice());
+        if (elapsed >= seconds * 1000) done();
+        else setTimeout(turn, 4);
+      };
+      turn();
+    });
+    const ms = performance.now() - start;
+    timing = false;
+    return { sent, ms, pictures: pictures.length, mean: pictures.reduce((sum, one) => sum + one, 0) / Math.max(1, pictures.length), longest: Math.max(0, ...pictures) };
+  },
+
+  /** The page's pictures over `seconds` with nothing going on: how many, their mean and their longest, in milliseconds. */
+  async calm(seconds: number): Promise<{ pictures: number; mean: number; longest: number }> {
+    const pictures: number[] = [];
+    let last = performance.now();
+    const end = last + seconds * 1000;
+    while (performance.now() < end) {
+      await new Promise(requestAnimationFrame);
+      const now = performance.now();
+      pictures.push(now - last);
+      last = now;
+    }
+    return { pictures: pictures.length, mean: pictures.reduce((sum, one) => sum + one, 0) / Math.max(1, pictures.length), longest: Math.max(0, ...pictures) };
+  },
+};
+
 const stage = {
   world,
   cache,
   frames,
+  channel,
   sample: (): Record<string, string> => ({ ...SAMPLE }),
 
   /** A node lists the block `host` hosts: its corner on the ground and its box. */
@@ -190,6 +339,9 @@ const stage = {
       drawn: mesh ? { vertices: mesh.geometry.getAttribute('position').count, triangles: (mesh.geometry.getIndex()?.count ?? 0) / 3 } : null,
       panel: (document.getElementById('hud')!.textContent ?? '').split('\n').find((line) => line.startsWith('content')) ?? '',
       note: world.programs.note(host),
+      /** The panel's line about the host half of the block the rig stands in, and how many frames of strangers were dropped. */
+      talk: (document.getElementById('hud')!.textContent ?? '').split('\n').find((line) => line.startsWith('program')) ?? '',
+      strangers: world.programs.strangers(),
       frames: { ...frames, at: [...frames.at] },
       inside: document.body.classList.contains('inside'),
     };

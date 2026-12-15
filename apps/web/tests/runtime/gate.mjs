@@ -943,12 +943,14 @@ const joined = (body) => `(async () => { ask('welcome'); await came('welcome'); 
 const JOIN = { plays: { welcome: [['net', WELCOME]] } };
 const HOST = { role: 'host' };
 const VISITOR_PROTOCOL = [
-  ['a send with one field more', `up({ t: 'send', name: 'a', json: '', to: 0, more: 1 })`],
-  ['a send without to', `up({ t: 'send', name: 'a', json: '' })`],
-  ['a send with a field of its own called __proto__', `up(Object.defineProperty({ t: 'send', name: 'a', json: '', to: 0 }, '__proto__', { value: { polluted: 1 }, enumerable: true }))`],
-  ['a send whose fields are its prototype\'s', `up(Object.create({ t: 'send', name: 'a', json: '', to: 0 }))`],
-  ['a send whose name is a String object', `up({ t: 'send', name: new String('a'), json: '', to: 0 })`],
-  ['a send whose name is an array', `up({ t: 'send', name: ['a'], json: '', to: 0 })`],
+  ['a send with one field more', `up({ t: 'send', name: 'a', json: '', to: 0, epoch: 0, more: 1 })`],
+  ['a send without to', `up({ t: 'send', name: 'a', json: '', epoch: 0 })`],
+  ['a send without epoch', `up({ t: 'send', name: 'a', json: '', to: 0 })`],
+  ...['1.5', '-1', '2 ** 32', `'0'`, 'NaN', 'null', '[0]'].map((epoch) => [`a send of epoch ${epoch}`, `send('a', '', 0, ${epoch})`]),
+  ['a send with a field of its own called __proto__', `up(Object.defineProperty({ t: 'send', name: 'a', json: '', to: 0, epoch: 0 }, '__proto__', { value: { polluted: 1 }, enumerable: true }))`],
+  ['a send whose fields are its prototype\'s', `up(Object.create({ t: 'send', name: 'a', json: '', to: 0, epoch: 0 }))`],
+  ['a send whose name is a String object', `up({ t: 'send', name: new String('a'), json: '', to: 0, epoch: 0 })`],
+  ['a send whose name is an array', `up({ t: 'send', name: ['a'], json: '', to: 0, epoch: 0 })`],
   ...['', '1abc', 'a b', 'a'.repeat(33), '\u00e9', 'a\\n', '-a', 'a/b', '__proto__'].map((name) => [`a send called '${name.slice(0, 12)}'`, `send('${name}')`]),
   ...['enter', 'leave', 'state'].map((name) => [`a send called ${name}, which the runtime raises itself`, `send('${name}', '1')`]),
   ['a send whose json is a number', `send('a', 5)`],
@@ -964,6 +966,7 @@ const VISITOR_PROTOCOL = [
 ];
 const HOST_PROTOCOL = [
   ['a send to 2^24 from the host\'s sandbox', `send('a', '', 2 ** 24)`],
+  ['a send of epoch 1 from the host\'s sandbox', `send('a', '', 0, 1)`],
   ['a share with one field more', `up({ t: 'share', set: '{}', del: [], more: 1 })`],
   ['a share without del', `up({ t: 'share', set: '{}' })`],
   ['a share whose set is an object', `share({ a: 1 }, [])`],
@@ -989,9 +992,11 @@ const CHANNEL = [
   ...VISITOR_PROTOCOL.map(([what, code]) => [what, code, PROTOCOL]),
   ...HOST_PROTOCOL.map(([what, code]) => [what, code, PROTOCOL, HOST]),
   // Names at the edge of the rule, and data that is no JSON at all: the gate reads neither.
-  ['names of one letter, of 32 characters, with every other character, and near a lifecycle name', joined(`for (const name of ['a', 'A9_.:-', 'a'.repeat(32), 'Enter', 'states', 'constructor']) send(name, 'this is {{ no JSON'); send('bare'); finish();`), went((out) => out.map((o) => o.name).join() === `a,A9_.:-,${'a'.repeat(32)},Enter,states,constructor,bare` && out[0].json === 'this is {{ no JSON' && out[6].json === '' && out.every((o) => o.t === 'send' && o.to === 0 && Object.keys(o).sort().join() === 'json,name,t,to')), JOIN],
+  ['names of one letter, of 32 characters, with every other character, and near a lifecycle name', joined(`for (const name of ['a', 'A9_.:-', 'a'.repeat(32), 'Enter', 'states', 'constructor']) send(name, 'this is {{ no JSON'); send('bare'); finish();`), went((out) => out.map((o) => o.name).join() === `a,A9_.:-,${'a'.repeat(32)},Enter,states,constructor,bare` && out[0].json === 'this is {{ no JSON' && out[6].json === '' && out.every((o) => o.t === 'send' && o.to === 0 && Object.keys(o).sort().join() === 'epoch,json,name,t,to')), JOIN],
   ['a send before the welcome', `send('a', '1'); finish();`, refused('undelivered', /^a send of 'a' was dropped: this copy's host has not welcomed it/, none)],
   ['a send after the host went away', joined(`send('a', '1'); await wait(50); ask('offline'); await came('offline'); send('b', '2'); finish();`), refused('undelivered', /^a send of 'b' was dropped/, (out, got) => out.length === 1 && out[0].name === 'a' && got.join('|') === `${W}|offline {t}`), { plays: { ...JOIN.plays, offline: [['net', { t: 'offline' }]] } }],
+  ['sends of the run before, of one to come and of the run that is, after the welcome of a second run', joined(`send('a', '1'); await wait(50); ask('again'); await came('welcome', 2); send('b', '2', 0, 1); send('b', '3', 0, 3); send('c', '4', 0, 2); finish();`),
+    refused('undelivered', /^a send of 'b' was dropped: it was meant for another run/, (out) => out.map((o) => `${o.name}${o.epoch}`).join() === 'a1,c2'), { plays: { ...JOIN.plays, again: [['net', { ...WELCOME, epoch: 2 }]] } }],
   // Sizes, in UTF-8 bytes.
   ['4096 and 4097 bytes of data in characters of one byte', sized(`'x'.repeat(4094)`), oneSendOf(4096), JOIN],
   ['4096 and 4097 bytes of data in characters of two bytes', sized(`'${E2}'.repeat(2047)`), oneSendOf(2049), JOIN],

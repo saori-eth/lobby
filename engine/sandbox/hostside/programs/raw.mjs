@@ -23,7 +23,7 @@ function raw(bytes) {
 const line = (message) => raw(`${JSON.stringify(message)}\n`);
 /** Whether this child was started for the check of an outside. A check builds nothing, so there it tells the test that it is as far as it goes with an event called `built`. */
 let checking = false;
-const built = () => line(checking ? { t: 'send', name: 'built', json: '1', to: 0 } : { t: 'built', ms: 1 });
+const built = () => line(checking ? { t: 'send', name: 'built', json: '1', to: 0, epoch: 0 } : { t: 'built', ms: 1 });
 const stay = () => setInterval(() => {}, 1000);
 const forever = (bytes) => { const data = Buffer.from(bytes); for (;;) raw(data); };
 /** What a tick is answered with, if at all. */
@@ -38,11 +38,11 @@ const BEHAVIOURS = {
   // ---- the channel ----
   'answers honestly'() { built(); honest(); },
   'a flood of logs'() { forever(`${JSON.stringify({ t: 'log', level: 0, text: 'flood' })}\n`); },
-  'a flood of sends'() { forever(`${JSON.stringify({ t: 'send', name: 'flood', json: '1', to: 0 })}\n`); },
+  'a flood of sends'() { forever(`${JSON.stringify({ t: 'send', name: 'flood', json: '1', to: 0, epoch: 0 })}\n`); },
   'a flood of shares'() { forever(`${JSON.stringify({ t: 'share', set: '{"a":1}', del: [] })}\n`); },
   'a flood of makes'() { forever(`${JSON.stringify({ t: 'make', items: [] })}\n`); },
   'a flood of lines of 60 KiB'() { forever(`${JSON.stringify({ t: 'log', level: 0, text: 'x'.repeat(60 * 1024) })}\n`); },
-  'a flood after built'() { built(); forever(`${JSON.stringify({ t: 'send', name: 'flood', json: '1', to: 0 })}\n`); },
+  'a flood after built'() { built(); forever(`${JSON.stringify({ t: 'send', name: 'flood', json: '1', to: 0, epoch: 0 })}\n`); },
   'a line of 1 MiB'() { line({ t: 'log', level: 0, text: 'x'.repeat(1024 * 1024) }); built(); honest(); },
   'a line that is no JSON'() { raw('hello\n'); built(); honest(); },
   'a line that is half JSON'() { raw('{"t":"log","level":0,"text":"x"\n'); built(); honest(); },
@@ -53,7 +53,7 @@ const BEHAVIOURS = {
   'no line feed for ever, fast'() { forever('x'.repeat(4096)); },
   'no line feed for ever, slowly'() { setInterval(() => raw('x'), 20); },
   'no line feed for ever, slowly, once built'() { built(); setInterval(() => raw('x'), 20); },
-  'goes on after the end'() { raw('nonsense\n'); forever(`${JSON.stringify({ t: 'send', name: 'after', json: '1', to: 0 })}\n`); },
+  'goes on after the end'() { raw('nonsense\n'); forever(`${JSON.stringify({ t: 'send', name: 'after', json: '1', to: 0, epoch: 0 })}\n`); },
   'a state that carries more than its tick'() { built(); answer = (n) => line({ t: 'state', n, s: {} }); },
   'a state for a tick that was never sent'() { built(); answer = (n) => { line({ t: 'state', n: n + 100000 }); line({ t: 'state', n }); }; },
   'a state whose tick is text'() { built(); answer = (n) => line({ t: 'state', n: String(n) }); },
@@ -183,7 +183,7 @@ const BEHAVIOURS = {
     // Up, as sends of a few results each: one send carries 4096 bytes, and 8192 go in a second.
     const names = Object.keys(results);
     for (let from = 0; from < names.length; from += 10) {
-      line({ t: 'send', name: 'probe', json: JSON.stringify(Object.fromEntries(names.slice(from, from + 10).map((name) => [name, results[name]]))), to: 0 });
+      line({ t: 'send', name: 'probe', json: JSON.stringify(Object.fromEntries(names.slice(from, from + 10).map((name) => [name, results[name]]))), to: 0, epoch: 0 });
       await new Promise((ok) => setTimeout(ok, 350));
     }
     built();
@@ -208,7 +208,7 @@ const BEHAVIOURS = {
   'tells what it was sent'() {
     const { wire, ...start } = seen.lines.find((one) => one.t === 'start');
     const told = { start, wire: Object.keys(wire), others: seen.lines.filter((one) => one.t !== 'start'), texts: Object.keys(seen.texts), files: seen.files };
-    line({ t: 'send', name: 'sent', json: JSON.stringify(told), to: 0 });
+    line({ t: 'send', name: 'sent', json: JSON.stringify(told), to: 0, epoch: 0 });
     stay();
   },
 

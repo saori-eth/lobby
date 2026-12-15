@@ -169,6 +169,37 @@ export interface Checked {
    * and the block has no look from the street. Left out by a check that does not look at it.
    */
   outside?: Outside | null;
+
+  /**
+   * Whether the program has an inside, which is whether its main file exports an `init`: the program's own
+   * word, as the check heard it. A program without one is run nowhere but for its outside, so it has no
+   * host half either. Left out by a check that does not look, and for a reading that does not pass.
+   */
+  inside?: boolean;
+}
+
+/**
+ * The program in force, for whoever runs it at the host: the reading that was last put in force, with the
+ * bytes it was checked as. It is what every visitor is served, file for file.
+ */
+export interface ProgramInForce {
+  /** The scene's name in hex: the name of the manifest the files were packed as. */
+  manifest: string;
+
+  /** The box the block was claimed with, in which the program runs. */
+  box: Box;
+
+  /** The box the program is written for, along x, y and z in whole metres: the width, the height and the depth of `box`. */
+  size: [x: number, y: number, z: number];
+
+  /** The path of the program's main file. */
+  main: string;
+
+  /** Every file of the program by its path, with the bytes that were read, checked and put in force. Nobody changes them. */
+  files: [path: string, bytes: Uint8Array][];
+
+  /** Whether the program has an inside, as the check found it. Undefined if there was no check, or it did not look. */
+  inside: boolean | undefined;
 }
 
 /**
@@ -273,6 +304,16 @@ export interface HostingEvents {
    * reading whose scene is the one in force already is not announced.
    */
   sceneLoaded: [manifest: string, reading: FolderReading, outside: Outside | null | undefined];
+
+  /**
+   * A reading that a reload asked for found the folder to be the scene in force already: `manifest` is
+   * that scene's name in hex. Nothing changes for what the visitors are served. Whoever runs the program
+   * at the host starts it anew, since that is what whoever asked for the reload wants of a program that
+   * runs: a reload begins the program again, whether or not a file changed. A reading nobody asked for
+   * that finds the scene unchanged is announced by nothing, and neither is a reload that changed the
+   * scene, which is a `sceneLoaded`.
+   */
+  sceneReloaded: [manifest: string];
 
   /**
    * A reading of the folder was not put in force. `lines` says why, a line for each reason, and `inForce`
@@ -399,6 +440,8 @@ type Read =
       lines: string[];
       /** What the check found of the outside, if it passed and looked. */
       outside: Outside | null | undefined;
+      /** Whether the check found the program to have an inside, if it passed and looked. */
+      inside: boolean | undefined;
       /** The lines say that the check could not be made, and not what is wrong with the folder. */
       unmade: boolean;
     }
@@ -491,6 +534,9 @@ function messageOf(error: unknown): string {
  *     the person who changed the size starts the host again.
  *   * A reading that loaded and passed is put in force, and `sceneLoaded` is emitted if that changed the
  *     scene. Any other is reported with `folderFailed`, and the scene in force stays.
+ *   * What was put in force is kept as `program()` gives it, bytes and all, for whoever runs the program
+ *     at the host (./HostPrograms.ts). A reload that finds the scene unchanged is told with
+ *     `sceneReloaded`, so that a program that runs can be begun again.
  *   * A reading whose check could not be made is not a folder that failed, though it is reported as one,
  *     with a line that says so. The folder is read and checked again `checkRetryMs` later although it
  *     looks the same, and again after that for as long as the check cannot be made. It is reported once,
@@ -558,6 +604,9 @@ export class Hosting extends System<HostingEvents> {
   /** How many files the scene in force has, and what the check found of its outside. */
   #sceneFiles = 0;
   #outside: Outside | null | undefined;
+
+  /** The program in force: the reading that was last put in force, with its bytes. Undefined while there is none. */
+  #program: ProgramInForce | undefined;
 
   /** The goodbye that `destroy` began. */
   #left: Promise<void> | undefined;
@@ -666,6 +715,15 @@ export class Hosting extends System<HostingEvents> {
   }
 
   /**
+   * The program in force, with the bytes of its files, or undefined while no reading has been put in
+   * force. It is the same object until another reading is put in force, which `sceneLoaded` announces;
+   * a reload that finds the scene unchanged (`sceneReloaded`) leaves it as it is.
+   */
+  program(): ProgramInForce | undefined {
+    return this.#program;
+  }
+
+  /**
    * Ends the hosting: gives the block up, then says goodbye to the network. Reloads that still wait are
    * answered that the host is not running, and a look that runs puts nothing in force any more. The
    * goodbye takes a moment longer than this call: `left` says when it is over.
@@ -735,6 +793,7 @@ export class Hosting extends System<HostingEvents> {
       let lines = reading.errors;
       let unmade = false;
       let outside: Outside | null | undefined;
+      let inside: boolean | undefined;
       if (lines.length === 0 && (reading.manifest === undefined || reading.size === undefined)) lines = [`${format.blockFile}: gave no manifest`];
       if (lines.length === 0) {
         const [, , width, depth, height] = box;
@@ -747,7 +806,10 @@ export class Hosting extends System<HostingEvents> {
         try {
           const checked = await check(reading, bytesOf(reading, files));
           lines = checked.errors;
-          if (lines.length === 0) outside = checked.outside;
+          if (lines.length === 0) {
+            outside = checked.outside;
+            inside = checked.inside;
+          }
         } catch (error) {
           lines = [`the check could not be made: ${messageOf(error)}`];
           unmade = true;
@@ -760,7 +822,7 @@ export class Hosting extends System<HostingEvents> {
       );
       this.#seen = steady ? after : undefined;
       this.#files = reading.files;
-      return steady ? { reading, files, lines, outside, unmade } : undefined;
+      return steady ? { reading, files, lines, outside, inside, unmade } : undefined;
     } catch (error) {
       // A source or a format that keeps its word does not get here. The folder is read again at the next look.
       this.#seen = undefined;
@@ -808,9 +870,12 @@ export class Hosting extends System<HostingEvents> {
 
     const { reading, files } = read;
     const blobs: Uint8Array[] = [];
+    const programFiles: [string, Uint8Array][] = [];
     for (const file of reading.files) {
       const bytes = files.get(file);
-      if (bytes instanceof Uint8Array) blobs.push(bytes);
+      if (!(bytes instanceof Uint8Array)) continue;
+      blobs.push(bytes);
+      programFiles.push([file, bytes]);
     }
     const before = this.#net.ownScene();
     let manifest: string;
@@ -825,8 +890,15 @@ export class Hosting extends System<HostingEvents> {
     this.#sceneFiles = reading.files.length;
     this.#outside = read.outside;
     if (changed) this.#sceneLoads += 1;
-    for (const resolve of this.#takeOwed()) resolve({ ok: true, manifest, changed });
+    // The program in force is the reading that made the scene. A reading that came to the same scene is the
+    // same program, file for file, so what is held stays.
+    if (changed || this.#program === undefined) {
+      this.#program = { manifest, box: this.#options!.box, size: reading.size!, main: reading.main ?? programFiles[0]?.[0] ?? '', files: programFiles, inside: read.inside };
+    }
+    const asked = this.#takeOwed();
+    for (const resolve of asked) resolve({ ok: true, manifest, changed });
     if (changed) this.emit('sceneLoaded', manifest, reading, read.outside);
+    else if (asked.length > 0) this.emit('sceneReloaded', manifest);
   }
 
   /** A reading was not put in force: answers the reloads and, unless it is `repeated`, counts and reports it. */

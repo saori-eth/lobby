@@ -52,7 +52,7 @@ const inst = (id, instances = 4) => { const g = tri(id); g.attrs.instanceMatrix 
 const state = (over = {}) => ({ slots: new Uint32Array(0), m: new Float32Array(0), inst: new Uint32Array(0), im: new Float32Array(0), vis: new Uint32Array(0), uni: new Uint32Array(0), uv: new Float32Array(0), attrs: [], ...over });
 const base = () => make(tri(1), mat(1), obj(1, 0));
 // The channel and actions (the wire's rules 7 and 8).
-const send = (name, json = '', to = 0) => up({ t: 'send', name, json, to });
+const send = (name, json = '', to = 0, epoch = downs.filter((d) => d.t === 'welcome').pop()?.epoch ?? 0) => up({ t: 'send', name, json, to, epoch });
 const share = (set = '{}', del = []) => up({ t: 'share', set, del });
 const act = (id, over = {}) => ({ k: 'act', id, label: 'Use', at: [0, 1, 0], distance: 2, ...over });
 const downs = [];

@@ -399,7 +399,7 @@ export function report(found) {
     lines.push('outside: none. The block is a plain box to everyone who has not stepped in');
   }
   lines.push(`program: ${found.files.length} file${found.files.length === 1 ? '' : 's'}, ${found.bytes} bytes; ${found.main} exports ${found.exports.join(', ') || 'none of outside, init, enter, frame, leave'}`);
-  if (found.exports.includes('init')) lines.push('  init, enter, frame and leave were not run: Node has no canvas. apps/web/scripts/look.mjs shows the inside.');
+  if (found.exports.includes('init')) lines.push('  this check runs the outside alone: init, enter, frame and leave were not run. apps/web/scripts/look.mjs shows the inside.');
   for (const note of found.notes) lines.push(`  note: ${note}`);
   return lines;
 }

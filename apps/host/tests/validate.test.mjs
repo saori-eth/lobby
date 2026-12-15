@@ -72,7 +72,7 @@ test('a program that draws is ok, with its counts, its reach and what its main f
     '  main.js exports no init: the block has no inside',
   ]);
 
-  // With an inside, which a host does not run, and with what the program logged while it drew.
+  // With an inside, which this check does not run, and with what the program logged while it drew.
   const both = await validate(t, {
     'block.json': { size: [10, 4, 10], files: ['main.js', 'parts/lamp.js'] },
     'main.js': "import { lamp } from './parts/lamp.js';\nexport function outside(mesh) {\n  console.log('drawing', 1);\n  console.warn('a\\nb \\u001b[2J');\n  lamp(mesh);\n}\nexport function init() { throw new Error('never run'); }\nexport function frame() { throw new Error('never run'); }\n",
@@ -81,7 +81,7 @@ test('a program that draws is ok, with its counts, its reach and what its main f
   assert.equal(both.status, 0, both.out);
   assert.match(both.lines[3], /^program: 2 files, \d+ bytes; main\.js exports outside and init$/);
   assert.deepEqual(both.lines.slice(4), [
-    '  init, enter, frame and leave were not run: a host has no canvas',
+    '  this check runs the outside alone: init, enter, frame and leave were not run',
     '  log: drawing 1',
     '  warn: a\\nb \\u001b[2J',
   ]);
@@ -93,7 +93,7 @@ test('a program with an inside and no outside is said to draw none, and passes',
     'outside: none',
     '  main.js exports no outside: the block has no look from the street',
     'program: 1 file, 26 bytes; main.js exports init',
-    '  init, enter, frame and leave were not run: a host has no canvas',
+    '  this check runs the outside alone: init, enter, frame and leave were not run',
   ]]);
 });
 
@@ -203,11 +203,11 @@ test('what comes out of the child is printed as what it should be or not at all'
 
   // What a host is told: one line, or what was drawn.
   assert.deepEqual(checkedOf({ verdict: hostile, inside: false, ms: 0, log: [] }), { errors: ['outside: FAILED while running (ended): a\\u001b.js:3: one\\ntwo\\u0007\\u009b31m\\u2028'] });
-  assert.deepEqual(checkedOf({ verdict: { is: 'none' }, inside: true, ms: 3, log: [] }), { errors: [], outside: null });
+  assert.deepEqual(checkedOf({ verdict: { is: 'none' }, inside: true, ms: 3, log: [] }), { errors: [], outside: null, inside: true });
   const reach = new Float32Array([4.5, 0, 4.5, 5.5, 1, 5.5]);
   assert.deepEqual(
     checkedOf({ verdict: { is: 'drawn', vertices: 24, triangles: 12, raw: new Uint8Array(552), reach }, inside: false, ms: 12.5, log: [] }),
-    { errors: [], outside: { vertices: 24, triangles: 12, ms: 12.5, reach: [4.5, 0, 4.5, 5.5, 1, 5.5] } },
+    { errors: [], outside: { vertices: 24, triangles: 12, ms: 12.5, reach: [4.5, 0, 4.5, 5.5, 1, 5.5] }, inside: false },
   );
 
   // The lines of a verdict that ran over the time are whole milliseconds, rounded up, and a log line is printable.

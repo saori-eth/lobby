@@ -396,6 +396,10 @@ export type Up =
  *   visitor's sandbox, where it means the host. From the host's sandbox 0 means every visitor and
  *   1 to `MAX_NUMBER` the one visitor who goes by that number. The gate takes `MAX_SENDS_A_SECOND` and
  *   `MAX_SEND_BYTES_A_SECOND` in any one second, and none from a visitor's sandbox that is not welcomed.
+ *   `epoch` is the epoch of the last `welcome` the runtime of a visitor's copy had taken as it sent
+ *   this, and 0 from the host's sandbox. A welcome may be on its way down while a send is on its way up:
+ *   by this the gate and the page tell what was written for an earlier run of the host half, and
+ *   drop it.
  * - `share`, from the host's sandbox only: a change of the shared state. `set` is the JSON of one
  *   object, the top-level keys that changed with their new values (`{}` for none), at most
  *   `MAX_STATE_BYTES` UTF-8 bytes. `del` is the top-level keys that are gone: at most
@@ -405,7 +409,7 @@ export type Up =
  * What is a breach and what is dropped is written at the top of ./checks.ts.
  */
 export type NetUp =
-  | { t: 'send'; name: string; json: string; to: number }
+  | { t: 'send'; name: string; json: string; to: number; epoch: number }
   | { t: 'share'; set: string; del: string[] };
 
 /**

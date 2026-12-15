@@ -2,7 +2,8 @@
 //
 // The panel is a list of named lines. Any system sets one with `say`, and this one sets the lines about
 // the world as a whole itself, twice a second: how fast it is drawn, where the person is, how the
-// network stands, and what is known of the blocks nearby and of what is in them. The strip above the
+// network stands, what is known of the blocks nearby and of what is in them, and how the program of the
+// block the person stands in gets on with its host. The strip above the
 // world is a summary of some of those lines, which stays in view while the panel is folded away.
 
 import { System } from '../core/System';
@@ -93,7 +94,8 @@ export class Hud extends System {
   /**
    * Counts the tick, and twice a second sets the lines about the world: how many ticks a second there
    * were, where the rig stands and in which cell, and, once the network is ready, how it stands with
-   * the node, its links and its peers, with the blocks nearby and with what is in them. For the line
+   * the node, its links and its peers, with the blocks nearby, with what is in them and with the host
+   * half of the block the person stands in. For the line
    * about blocks it has them take where every visit stands from the network first, since a visit
    * comes to be asked for, and to wait, without the network saying so.
    */
@@ -115,6 +117,7 @@ export class Hud extends System {
       blocks.visits(network.visits());
       this.say('blocks', this.#blocksLine());
       this.say('content', this.#contentLine());
+      this.say('program', this.#programLine());
     }
     this.#frames = 0;
     this.#since = 0;
@@ -168,6 +171,22 @@ export class Hud extends System {
       return `${whose} ${known.files} of ${known.filesTotal} files, ${sizes(bytes, bytesTotal)}${stalled}${note ? `, ${note}` : ''}`;
     });
     return lines.length ? lines.join('\n') : 'none';
+  }
+
+  /**
+   * The panel's line about the program of the block the person stands in, as ./Programs words it:
+   * whether the block's host half answers the copy that runs here, its epoch, and how many messages
+   * went up to it and came down from it:
+   *
+   *     bc945f51's host half answers, epoch 2, 14 up, 31 down
+   *
+   * or `none` while the person stands in no block or no copy of that block's program runs here.
+   * Nothing here is a host's text or its program's.
+   */
+  #programLine(): string {
+    const { blocks, graphics, programs } = this.world;
+    const inside = blocks.at(graphics.rig.position);
+    return (inside && programs.channelNote(inside.host)) || 'none';
   }
 
   /** Keep connection failures and interior loading visible with diagnostics folded away. */

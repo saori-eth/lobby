@@ -8,7 +8,8 @@
 //   rules (../host/block.ts), the rule of meshes (`limits()` of ../wasm/mv_mesh_web) and the mesh
 //   writer's own caps (../sandbox/inside/writer.js). A row the test does not know, and a limit of the
 //   code that has no row, both fail;
-// - the numbers the contract repeats in its sentences;
+// - the numbers the contract repeats in its sentences, those of the host half among them
+//   (../systems/programs/host.ts, ../sandbox/hostside/HostProgram.ts and gate-thread.ts);
 // - `LimitName`, `FailureKind`, `RefusalCode` and `ReportKind`: against the names the code can say;
 // - what 'mv' gives when a program runs: against the object ../sandbox/inside/mv.js builds with
 //   ../sandbox/inside/app.js, which is what a sandbox and the host's check make the module from;
@@ -31,6 +32,8 @@ const CONTRACT = read('../program.d.ts');
 const wire = await import('../sandbox/wire.ts');
 const block = await import('../host/block.ts');
 const check = await import('../sandbox/hostside/OutsideCheck.ts');
+const half = await import('../sandbox/hostside/HostProgram.ts');
+const hosting = await import('../systems/programs/host.ts');
 const mesh = await import('../wasm/mv_mesh_web.js');
 mesh.initSync({ module: readFileSync(new URL('../wasm/mv_mesh_web_bg.wasm', import.meta.url)) });
 const RULE = mesh.limits();
@@ -46,6 +49,7 @@ const TEXTS = {
   mv: read('../sandbox/inside/mv.js'),
   kit: read('../sandbox/kit/tsl.js'),
   child: read('../sandbox/hostside/child.mjs'),
+  thread: read('../sandbox/hostside/gate-thread.ts'),
   place: read('../../crates/mesh/src/place.rs'),
 };
 
@@ -189,7 +193,27 @@ test('the numbers the contract repeats in its sentences are the code\'s', () => 
   said(/at most (\d+) KiB as JSON, under top-level keys of at most (\d+) characters/, A.MAX_STATE_BYTES / 1024, A.MAX_KEY_CHARS);
   said(/within `distance` metres of `at` \(([\d.]+) to (\d+), (\d+) if none is given\)/, ...A.ACT_DISTANCE);
   said(/A label is up to (\d+) characters of one line\. At most (\d+) actions are shown at a time/, A.MAX_ACT_LABEL_CHARS, wire.LIMITS.actions);
-  said(/for a host that never welcomes \((\d+) messages, then it gives false\)/, A.MAX_HELD_SENDS);
+  // What it says of the host half: how often it is called, what ends it, and when it is started again.
+  const seconds = (ms) => ms / 1000;
+  const mebibytes = /const MAX_RESIDENT_BYTES = (\d+) \* 1024 \* 1024;/.exec(TEXTS.thread);
+  assert.ok(mebibytes, 'the gate\'s thread no longer caps a child\'s memory in whole mebibytes');
+  said(/From then on `frame\(f\)` is called (\d+) times a second/, 1000 / hosting.HALF_TICK_MS);
+  said(/and in the host's copy (\d+) times a second for as long as it runs/, 1000 / hosting.HALF_TICK_MS);
+  said(/has not returned after (\d+) seconds, when it has not answered a `frame` within (\d+) seconds/, seconds(half.BUILT_MS), seconds(half.TICK_MS));
+  said(/when its heap passes (\d+) MiB or its whole process (\d+) MiB/, constant(TEXTS.thread, 'HEAP_MEGABYTES'), Number(mebibytes[1]));
+  said(/started again after (\d+) s, then after (\d+) s, then after (\d+) s, and from then on every (\d+) s; one that ran for a minute/, ...hosting.RESTART_MS.map(seconds));
+  assert.equal(hosting.STEADY_MS, 60_000, 'a host half that ran for a minute no longer begins at the first wait again');
+  said(/asks again every two seconds for as long as it takes/);
+  assert.equal(constant(read('../systems/programs/visitor.ts'), 'JOIN_RETRY_MS'), 2000);
+  said(/whose feet are inside the box, at most (\d+), each where their last pose put them/, wire.MAX_PLAYERS);
+  said(/the others inside whom the host has welcomed and the visitor's page draws, at most (\d+),/, wire.MAX_PLAYERS);
+  said(/counts as inside until their feet are ([\d.]+) m beyond the wall/, hosting.BOX_HYSTERESIS_M);
+  assert.equal(hosting.MAX_PLAYERS, wire.MAX_PLAYERS, 'the host and the wall tell a program of different numbers of people');
+  said(/handed at most (\d+) events a second from all visitors together, the visitors taking turns; of one visitor at most (\d+) wait/, hosting.HALF_EVENTS_A_SECOND, hosting.MAX_WAITING_EVENTS);
+  // The one paragraph that gathers the numbers of the talk between the copies.
+  said(/one send carries at most ([\d,]+) bytes of JSON; one copy sends (\d+) times and (\d+) KiB in about a second; a copy that is not welcomed holds (\d+) sends and (\d+) KiB; the shared state is at most (\d+) KiB and goes out (\d+) times a second at the most; a frame tells of at most (\d+) people inside; the host half is called (\d+) times a second, has (\d+) seconds for its `init`, (\d+) seconds to answer a `frame`, (\d+) MiB of heap and (\d+) MiB in all, and is handed at most (\d+) events a second\./,
+    A.MAX_SEND_BYTES, A.MAX_SENDS_A_SECOND, A.MAX_SEND_BYTES_A_SECOND / 1024, A.MAX_HELD_SENDS, A.MAX_HELD_SEND_BYTES / 1024, A.MAX_STATE_BYTES / 1024, 1000 / A.SHARE_GAP_MS,
+    wire.MAX_PLAYERS, 1000 / hosting.HALF_TICK_MS, seconds(half.BUILT_MS), seconds(half.TICK_MS), constant(TEXTS.thread, 'HEAP_MEGABYTES'), Number(mebibytes[1]), hosting.HALF_EVENTS_A_SECOND);
   said(/are sent to the visitors' copies, at most (\d+) times a second/, 1000 / A.SHARE_GAP_MS);
   said(/`name` is a letter and then up to (\d+) letters, digits and `_ \. : -`\./, 31);
   assert.ok(new RegExp(A.EVENT_NAME).test(`a${'b'.repeat(31)}`) && !new RegExp(A.EVENT_NAME).test(`a${'b'.repeat(32)}`), 'the name of an event is no longer 32 characters at most');

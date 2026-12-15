@@ -1,6 +1,7 @@
-// Holds the six development folders to what they are meant to be: each draws the outside it drew
-// before it became one program, stays inside its box, names only plain files, and carries copies of
-// the shared files that are equal to their masters in ../lib.
+// Holds the seven development folders to what they are meant to be: each draws the outside it is
+// known to draw (for the six older ones, the one it drew before it became one program), stays inside
+// its box, names only plain files, and carries copies of the shared files that are equal to their
+// masters in ../lib.
 //
 //   node --test dev/blocks/tests/dev-blocks.test.mjs
 //
@@ -17,9 +18,9 @@ import { checkFolder, readBlock } from '../check-outside.mjs';
 const BLOCKS = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
- * What each folder is: its box, the vertices and triangles of its outside as they were counted
- * before the folders became programs, whether it has an inside, and the files of ../lib it carries
- * a copy of.
+ * What each folder is: its box, the vertices and triangles of its outside (for the six older ones as
+ * they were counted before the folders became programs), whether it has an inside, and the files of
+ * ../lib it carries a copy of.
  */
 const FOLDERS = {
   street: { size: [19, 22, 24], vertices: 7160, triangles: 4096, inside: true, copies: [] },
@@ -28,6 +29,7 @@ const FOLDERS = {
   penthouse: { size: [16, 6, 12], vertices: 11978, triangles: 7352, inside: true, copies: ['sandbox.js', 'sound.js', 'studio.js'] },
   rainforest: { size: [20, 22, 20], vertices: 35324, triangles: 26168, inside: true, copies: ['sandbox.js', 'sound.js', 'studio.js'] },
   sample: { size: [6, 3, 6], vertices: 961, triangles: 712, inside: false, copies: [] },
+  plate: { size: [8, 4, 8], vertices: 415, triangles: 456, inside: true, copies: [] },
 };
 
 /** Every entry under a folder, as its path from the folder, without following a link. */
@@ -38,7 +40,7 @@ function entries(dir, under = '') {
   });
 }
 
-test('the folders under dev/blocks are the six, lib and tests', () => {
+test('the folders under dev/blocks are the seven, lib and tests', () => {
   const folders = readdirSync(BLOCKS, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   assert.deepEqual(folders, [...Object.keys(FOLDERS), 'lib', 'tests'].sort());
 });

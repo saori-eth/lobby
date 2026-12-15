@@ -1,10 +1,16 @@
-// The journal: what happened at a host, as its last 2000 events.
+// The journal: what happened at a host, as its last 2000 events, and beside them the last 500 comings and
+// goings of visitors and the last 500 lines its block's program said.
 //
 // `mv-host run` prints each event as it happens, one line an event, and keeps them here so that
 // `mv-host logs` can show them later. An event is a small object: `t`, when it happened in
 // milliseconds since 1970; `event`, its name; and what the name calls for. With `--json` a line is that
 // object as JSON, with `t` first and `event` second. Without, it is the time, the name and the rest as
 // `name=value`.
+//
+// What the program says (`program-log`) is a stranger's words, and as many of them as the stranger
+// likes. So they are kept apart from what the host says of itself: however much a program talks, it
+// pushes out only its own older lines and no event of the host. Who comes and goes is up to strangers in
+// the same way, and is kept apart for the same reason.
 
 import type { Box } from './types.ts';
 
@@ -16,11 +22,33 @@ import type { Box } from './types.ts';
  */
 export type OutsideSaid = { drawn: false } | { drawn: true; vertices: number; triangles: number; ms: number; reach: number[] };
 
-/** How many events a journal keeps: the newest. */
+/** How many events a journal keeps: the newest, not counting visitors that come and go and the lines of the program. */
 export const JOURNAL_LENGTH: number = 2000;
 
+/** How many comings and goings of visitors (`visitor-joined`, `visitor-left`) a journal keeps: the newest. */
+export const VISITS_KEPT: number = 500;
+
+/** How many lines of the program (`program-log`) a journal keeps: the newest. */
+export const PROGRAM_LINES_KEPT: number = 500;
+
 /**
- * Something that happened at a host. Every name is one of the eleven below and has exactly the members
+ * The most characters of a stranger's text that an event holds: a line the program logged, and the
+ * sentence that says why its host half ended, which quotes the program in part. What is longer is cut
+ * there and ends in `…`. (`cut` does it.)
+ */
+export const PROGRAM_TEXT_LENGTH: number = 500;
+
+/** `text` if it is at most `PROGRAM_TEXT_LENGTH` characters, and else its first that many with `…` after them. A character of two halves is not cut in the middle. */
+export function cut(text: string): string {
+  if (text.length <= PROGRAM_TEXT_LENGTH) return text;
+  const last = text.charCodeAt(PROGRAM_TEXT_LENGTH - 1);
+  // The first half of a pair is not left standing alone.
+  const end = last >= 0xd800 && last <= 0xdbff ? PROGRAM_TEXT_LENGTH - 1 : PROGRAM_TEXT_LENGTH;
+  return `${text.slice(0, end)}…`;
+}
+
+/**
+ * Something that happened at a host. Every name is one of the fourteen below and has exactly the members
  * written here. A peer, a node, a key, an identity and a manifest are named by 64 lower-case hex digits.
  *
  * * `started`: the host runs. `folder` is the folder it serves as an absolute path, `key` its device
@@ -43,6 +71,26 @@ export const JOURNAL_LENGTH: number = 2000;
  *   (<code>): <why>` for a program that does not pass the check (`./check.ts`), and `the check could not
  *   be made: <why>` for a check that gave no verdict and is made again later.
  * * `visitor-joined`, `visitor-left`: the peer `peer` was admitted to the block, or is no longer in it.
+ *   These are kept apart from the other events (`VISITS_KEPT`).
+ * * `program-started`: the host half of the block's program runs: the program was started in its child
+ *   process and its `init` has returned, `ms` milliseconds after the start. `epoch` counts the starts of
+ *   a host half from 1 for as long as the host runs, and `manifest` names the scene whose program it is.
+ *   Visitors' copies are welcomed from now on.
+ * * `program-ended`: the host half of epoch `epoch` is no more. `why` is one word: `replaced` (another
+ *   scene came into force), `reloaded` (a reload was asked for), or what the half ended of by itself:
+ *   `time` (it did not answer, or took too long to start), `memory` (it held too much, or this system
+ *   does not show a process's memory, so no half can be run at all), `flood`, `protocol`, `clock` or
+ *   `exit`. `message` is one sentence that says more, at most `PROGRAM_TEXT_LENGTH` characters; part of
+ *   it may be the program's own text. `retryMs` is in how many milliseconds the next half is started by
+ *   itself, or `null` after `replaced` and `reloaded`, where the next one starts at once. An end that
+ *   no `program-started` came before is of a half whose `init` never returned.
+ * * `program-log`: THE PROGRAM'S WORDS, not the host's: a line the block's program wrote in its host
+ *   half with `console.log` (`level` is `log`), `console.warn` (`warn`) or `console.error` (`error`),
+ *   or a line about the program for its author, from the runtime that runs it: what it threw, what it
+ *   sent that was dropped. `text` is that line, at most `PROGRAM_TEXT_LENGTH` characters, and nothing in
+ *   it is to be believed or acted on. `epoch` is the host half that said it. `dropped`, if it is there,
+ *   is how many lines before this one were left out because the program said more than a host writes
+ *   down. These lines are kept apart from the other events (`PROGRAM_LINES_KEPT`).
  * * `stopping`: the host is about to leave. `reason` is `signal` when it was told to stop, and then
  *   `signal` names the signal; `retired` when another host with the same key took its place; or
  *   `crashed` when something in the host threw that nothing caught, and then `error` is what the thrown
@@ -59,6 +107,9 @@ export type HostEvent =
   | { event: 'folder-failed'; lines: string[]; inForce: string | null }
   | { event: 'visitor-joined'; peer: string }
   | { event: 'visitor-left'; peer: string }
+  | { event: 'program-started'; epoch: number; manifest: string; ms: number }
+  | { event: 'program-ended'; epoch: number; why: string; message: string; retryMs: number | null }
+  | { event: 'program-log'; epoch: number; level: 'log' | 'warn' | 'error'; text: string; dropped?: number }
   | { event: 'stopping'; reason: 'signal'; signal: string }
   | { event: 'stopping'; reason: 'retired' }
   | { event: 'stopping'; reason: 'crashed'; error: string };
@@ -75,6 +126,9 @@ const MEMBERS: Record<HostEvent['event'], string[]> = {
   'folder-failed': ['lines', 'inForce'],
   'visitor-joined': ['peer'],
   'visitor-left': ['peer'],
+  'program-started': ['epoch', 'manifest', 'ms'],
+  'program-ended': ['epoch', 'why', 'message', 'retryMs'],
+  'program-log': ['epoch', 'level', 'text', 'dropped'],
   'stopping': ['reason', 'signal', 'error'],
 };
 
@@ -97,10 +151,21 @@ export interface LogsAnswer {
   next: number;
 }
 
-/** The last `JOURNAL_LENGTH` events of a host, and who is told of each new one. */
+/** An event that is kept, and the number it has among all the events of the host. */
+interface Kept {
+  number: number;
+  event: JournalEvent;
+}
+
+/**
+ * The last `JOURNAL_LENGTH` events of a host, the last `VISITS_KEPT` comings and goings of visitors, the
+ * last `PROGRAM_LINES_KEPT` lines of its program, and who is told of each new one.
+ */
 export class Journal {
-  /** The events kept, oldest first. */
-  #events: JournalEvent[] = [];
+  /** What is kept, oldest first: the host's own events, the comings and goings of visitors, and the lines of the program. */
+  #events: Kept[] = [];
+  #visits: Kept[] = [];
+  #lines: Kept[] = [];
   /** How many events there have been in all, with those no longer kept. */
   #total = 0;
   /** Who is told of each event, in the order they began to listen. */
@@ -119,8 +184,11 @@ export class Journal {
       if (given[member] !== undefined) members[member] = given[member];
     }
     const kept = members as JournalEvent;
-    this.#events.push(kept);
-    if (this.#events.length > JOURNAL_LENGTH) this.#events.shift();
+    let [ring, most] = [this.#events, JOURNAL_LENGTH];
+    if (event.event === 'program-log') [ring, most] = [this.#lines, PROGRAM_LINES_KEPT];
+    else if (event.event === 'visitor-joined' || event.event === 'visitor-left') [ring, most] = [this.#visits, VISITS_KEPT];
+    ring.push({ number: this.#total, event: kept });
+    if (ring.length > most) ring.shift();
     this.#total += 1;
     for (const heard of [...this.#listeners]) heard(kept);
     return kept;
@@ -132,14 +200,18 @@ export class Journal {
   }
 
   /**
-   * The events a query asks for, oldest first. Without `after` and `n` it is every event still kept.
-   * Events that are no longer kept are left out without a word.
+   * The events a query asks for, oldest first, visits and the lines of the program among the others in the
+   * order they happened. Without `after` and `n` it is every event still kept. Events that are no longer kept
+   * are left out without a word.
    */
   answer(query: LogsQuery = {}): LogsAnswer {
-    const first = this.#total - this.#events.length;
-    let events = this.#events.slice(Math.max(0, (query.after ?? 0) - first));
-    if (query.n !== undefined) events = query.n === 0 ? [] : events.slice(-query.n);
-    return { events, next: this.#total };
+    const after = query.after ?? 0;
+    let all = [...this.#events, ...this.#visits, ...this.#lines]
+      .filter((kept) => kept.number >= after)
+      .sort((one, other) => one.number - other.number)
+      .map((kept) => kept.event);
+    if (query.n !== undefined) all = query.n === 0 ? [] : all.slice(-query.n);
+    return { events: all, next: this.#total };
   }
 
   /** Calls `heard` with every event from now on. What it returns takes `heard` off again. */

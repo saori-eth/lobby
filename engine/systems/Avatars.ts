@@ -35,6 +35,8 @@ class Person {
   private readonly left = tracked();
   private readonly right = tracked();
   private readonly drive: Drive = { position: this.position, head: this.head, left: null, right: null };
+  /** Whether `drive` holds a pose: false until the first pose of this person was drawn from. */
+  private posed = false;
 
   constructor(peer: string, identity: string) {
     this.avatar = new Avatar(identityTint(identity), (parseInt(peer.slice(0, 6), 16) || 0) / 1000);
@@ -61,7 +63,13 @@ class Person {
     };
     this.drive.left = hand(this.left, 13);
     this.drive.right = hand(this.right, 21);
+    this.posed = true;
     this.avatar.drive(this.drive, delta, !blocks.at(this.position));
+  }
+
+  /** What the avatar was last driven with, in the world: the very values it is drawn from. Null until a pose has arrived and a tick has drawn from it. */
+  drawn(): Readonly<Drive> | null {
+    return this.posed ? this.drive : null;
   }
 }
 
@@ -122,6 +130,17 @@ export class Avatars extends System {
   play(peer: string, animation: string, seconds = 3): void {
     const found = animations[animation];
     if (found) this.#people.get(peer)?.avatar.play(found, seconds);
+  }
+
+  /**
+   * Where the person at `peer` is drawn in this tick: where they stand, and where their head and their
+   * hands are (a hand that is not tracked is null), all in the world. These are the smoothed values the
+   * avatar itself is driven with, as of this tick's `lateUpdate`, and not the pose as it last arrived.
+   * Null for a peer that has not joined, or has left, or has sent no pose that was drawn from yet. What
+   * is given is the avatar's own and is written over in the next tick: read it and keep nothing of it.
+   */
+  drawn(peer: string): Readonly<Drive> | null {
+    return this.#people.get(peer)?.drawn() ?? null;
   }
 
   /** How many avatars there are. */

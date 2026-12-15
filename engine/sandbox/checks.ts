@@ -48,12 +48,14 @@
 //   Breach: a field missing or one too many; `name` that is no text, does not match `EVENT_NAME` or is
 //   a lifecycle name; `json` that is no text, or holds half of a surrogate pair; `to` that is no whole
 //   number from 0 to `MAX_NUMBER`, or is not 0 from a visitor's sandbox (a visitor's copy speaks to
-//   its host and to nobody else).
+//   its host and to nobody else); `epoch` that is no whole number from 0 to 2^32 - 1, or is not 0 from
+//   the host's sandbox.
 //   Dropped with `limit`: `json` of more than `MAX_SEND_BYTES` bytes; a send that would be one more
 //   than `MAX_SENDS_A_SECOND`, or would make more than `MAX_SEND_BYTES_A_SECOND` bytes, among those
 //   taken in the last second; one more than `MAX_WAITING_OUT` waiting for the page.
 //   Dropped with `undelivered`: a send from a visitor's sandbox that is not welcomed (no `welcome`
-//   passed down yet, or an `offline` since).
+//   passed down yet, or an `offline` since); one whose `epoch` is not that of the last `welcome` passed
+//   down, which the sandbox had not taken yet when it sent this.
 // - `share`.
 //   Breach: any `share` from a visitor's sandbox, whatever it holds; a field missing or one too many;
 //   `set` that is no text, or holds half of a surrogate pair; `del` that is no array; a name in `del`
@@ -425,6 +427,8 @@ interface Host {
   // The channel.
   /** A visitor's sandbox: a `welcome` was passed down and no `offline` since. */
   joined: boolean;
+  /** The epoch of the last `welcome` that was passed down. 0 before the first. */
+  epoch: number;
   /** The sends and shares that passed and wait for the next batch, in the order they came. */
   out: NetUp[];
   /** When the last `MAX_SENDS_A_SECOND` sends were taken and the bytes of each, as a ring: the oldest is at `sendNext`. */
@@ -1363,7 +1367,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     } else if (t === 'outside') {
       takeOutside(h, fields(event.data, 'an outside', ['t', 'mesh', 'failed', 'inside']), at);
     } else if (t === 'send') {
-      takeSend(h, fields(event.data, 'a send', ['t', 'name', 'json', 'to']), at);
+      takeSend(h, fields(event.data, 'a send', ['t', 'name', 'json', 'to', 'epoch']), at);
     } else if (t === 'share') {
       // The role first: a visitor's sandbox that says `share` at all has left the wire, whatever the message holds.
       if (h.role !== 'host') throw breach('a visitor\'s sandbox sent a share: only the host\'s writes the shared state');
@@ -1422,16 +1426,18 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     const json = raw.json;
     const to = whole(raw.to, 'a send\'s to', 0, MAX_NUMBER);
     if (h.role !== 'host' && to !== 0) throw breach('a visitor\'s sandbox named a visitor in a send: its sends go to its host');
+    const epoch = whole(raw.epoch, 'a send\'s epoch', 0, h.role === 'host' ? 0 : 2 ** 32 - 1);
     const bytes = utf8Bytes(json, MAX_SEND_BYTES);
     if (bytes < 0) throw breach('a send\'s json holds half of a surrogate pair');
     if (bytes > MAX_SEND_BYTES) return quietly(h, at, 'limit', `a send of '${name}' was dropped: its data is more than ${MAX_SEND_BYTES} bytes`);
     if (h.role !== 'host' && !h.joined) return quietly(h, at, 'undelivered', `a send of '${name}' was dropped: this copy's host has not welcomed it`);
+    if (h.role !== 'host' && epoch !== h.epoch) return quietly(h, at, 'undelivered', `a send of '${name}' was dropped: it was meant for another run of the host's program than the one that runs`);
     // Among the sends taken in the last second: the ring holds the last `MAX_SENDS_A_SECOND`, so a full second of them at most.
     let taken = 0;
     for (let n = 0; n < h.sendAt.length; n += 1) if (at - h.sendAt[n] < 1000) taken += h.sendBytes[n];
     if (at - h.sendAt[h.sendNext] < 1000) return quietly(h, at, 'limit', `a send of '${name}' was dropped: more than ${MAX_SENDS_A_SECOND} sends in a second`);
     if (taken + bytes > MAX_SEND_BYTES_A_SECOND) return quietly(h, at, 'limit', `a send of '${name}' was dropped: more than ${MAX_SEND_BYTES_A_SECOND} bytes of sends in a second`);
-    if (!outgoing(h, at, { t: 'send', name, json, to })) return;
+    if (!outgoing(h, at, { t: 'send', name, json, to, epoch })) return;
     h.sendAt[h.sendNext] = at;
     h.sendBytes[h.sendNext] = bytes;
     h.sendNext = (h.sendNext + 1) % h.sendAt.length;
@@ -1501,6 +1507,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       if (!isWhole(d.epoch, 1, 2 ** 32 - 1)) return refused('undelivered', 'its epoch is none');
       if (!sized(d.state, MAX_STATE_BYTES, 'state')) return;
       h.joined = true;
+      h.epoch = d.epoch;
       return down(h, { t: 'welcome', me: d.me, epoch: d.epoch, state: d.state });
     }
     if (d.t === 'patch') {
@@ -1693,7 +1700,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       items: [], waiting: new Map(), reorder: false, states: [], stateBytes: 0, stale: false, built: false, builtTaken: false,
       logs: [], fails: [], reports: [], dirty: false, sent: false, told: 0, untold: 0, logSecond: -1, logCount: 0, logsDropped: 0,
       inside: false, ticks: [], tickAt: -Infinity,
-      joined: false, out: [], sendAt: new Float64Array(MAX_SENDS_A_SECOND).fill(-Infinity), sendBytes: new Float64Array(MAX_SENDS_A_SECOND), sendNext: 0,
+      joined: false, epoch: 0, out: [], sendAt: new Float64Array(MAX_SENDS_A_SECOND).fill(-Infinity), sendBytes: new Float64Array(MAX_SENDS_A_SECOND), sendNext: 0,
       shareCount: SHARE_BUCKET, shareBytes: SHARE_BYTES_BUCKET, shareAt: now(),
       actAt: new Float64Array(MAX_ACTS_A_SECOND).fill(-Infinity), actNext: 0, quietAt: -Infinity, quiet: 0,
       // The clock of the outside starts as `start` goes down, a few lines below.

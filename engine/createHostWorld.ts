@@ -1,21 +1,33 @@
-// A host world: the world of a client that draws nothing and hosts one block. It is made of three
-// systems, the ticker that drives it, the network, and the hosting that claims the block and serves its
-// folder. Nothing here needs a page or Node: the transport, the folder and the keys all come in with the
-// options, so the same world can be made wherever those can be given. Beside ./createBrowserWorld this is
-// the one file that imports systems' classes.
+// A host world: the world of a client that draws nothing and hosts one block. It is made of four
+// systems, the ticker that drives it, the network, the hosting that claims the block and serves its
+// folder, and the host's side of the block's program, which runs the program's host half and is what it
+// and the visitors' copies talk through. Nothing here needs a page or Node: the transport, the folder,
+// the keys and what starts a host half all come in with the options, so the same world can be made
+// wherever those can be given. Beside ./createBrowserWorld this is the one file that imports systems'
+// classes.
 
 import { World } from './core/World';
 import type { WorldOptions } from './core/World';
 import { Hosting } from './systems/Hosting';
 import type { HostingOptions } from './systems/Hosting';
+import { HostPrograms } from './systems/HostPrograms';
 import { Network } from './systems/Network';
 import { Ticker } from './systems/Ticker';
 import type { NodeAddress, Transport } from './transport/types';
 
 /**
- * What `init` of a host world is given: the options of its three systems, with those a host cannot do
- * without made required. `hosting` is read by `Hosting` and `tickMs`, of `WorldOptions`, by the `Ticker`;
- * everything else is the network's, and is described where the network declares it.
+ * How often a host world is to be ticked for a program's host half to get the twenty ticks a second it is
+ * promised, in milliseconds: the `tickMs` a host hands its world. A world ticked more slowly runs the same,
+ * and its program's host half is ticked as often as the world is.
+ */
+export { HALF_TICK_MS as HOST_TICK_MS } from './systems/programs/host';
+
+/**
+ * What `init` of a host world is given: the options of its four systems, with those a host cannot do
+ * without made required. `hosting` is read by `Hosting`, `hostPrograms` by `HostPrograms` and `tickMs`, of
+ * `WorldOptions`, by the `Ticker`; everything else is the network's, and is described where the network
+ * declares it. A host that leaves `hostPrograms` out, or gives it nothing to start a host half with,
+ * serves its block with no host half: the program then runs at its visitors alone.
  */
 export interface HostWorldOptions extends WorldOptions {
   /**
@@ -49,12 +61,14 @@ export interface HostWorldOptions extends WorldOptions {
  * The order of the systems is part of the promise. The ticker comes first, so its first tick is waited for
  * only once everything has started. The network comes before the hosting, so that in a tick the hosting
  * finds what the network heard in that tick, and so that, when the world ends, the hosting gives its block
- * up and says goodbye while the network is still whole.
+ * up and says goodbye while the network is still whole. The host's side of the program comes last: it
+ * listens to both, and when the world ends it stops the program's host half before the block is given up.
  */
 export function createHostWorld(): World {
   const world = new World();
   world.register('ticker', Ticker);
   world.register('network', Network);
   world.register('hosting', Hosting);
+  world.register('hostPrograms', HostPrograms);
   return world;
 }

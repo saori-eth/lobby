@@ -85,7 +85,7 @@
 //   up    { "t": "state", "n": number }                     the answer to tick `n`
 //   up    { "t": "log", "level": 0 | 1 | 2, "text": string }
 //   up    { "t": "fail", "kind": string, "message": string, "file"?: string, "line"?: number, "column"?: number }
-//   up    { "t": "send", "name": string, "json": string, "to": number }
+//   up    { "t": "send", "name": string, "json": string, "to": number, "epoch": 0 }
 //   up    { "t": "share", "set": string, "del": string[] }
 //   up    { "t": "ready" }                                  a check: everything but the program is prepared
 //   up    { "t": "mesh", "more": boolean, "data": "<base64>" }

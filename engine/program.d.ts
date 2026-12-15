@@ -20,6 +20,10 @@
  *
  * A program may have either half or both. One with neither is a failure (`no-program`).
  *
+ * A program with an inside runs in more than one place: once at every visitor, where it draws, and
+ * once at the block's host, where it draws nothing and is what the visitors' copies talk to. THE
+ * OTHER END OF THE BLOCK says how the copies speak, and what the one at the host is given.
+ *
  * THE FOLDER AND block.json
  *
  * A folder holds a file named block.json and the files it names:
@@ -106,11 +110,16 @@
  *
  * At the host, the folder is checked before it is served and again whenever a file of it changes:
  * the files are loaded and `outside` is called, as in steps 2 and 3, in a process with no rights,
- * and the mesh is held to the same rule a visitor holds it to. `init`, `enter`, `frame` and
- * `leave` are NOT run at the host, which has no canvas. If the check fails, the host keeps serving
- * the last version that passed and says what is wrong (`mv-host status <folder>`). An inside is
- * checked by looking at it in a browser: `apps/web/scripts/look.mjs <folder>` of the world's
- * repository runs the program behind the wall, steps in and takes pictures.
+ * and the mesh is held to the same rule a visitor holds it to. If the check fails, the host keeps
+ * serving the last version that passed and says what is wrong (`mv-host status <folder>`). The
+ * check calls `outside` and nothing else of the program, and so does `mv-host validate`.
+ *
+ * A version that passed and has an `init` is then run at the host once more, for as long as it is
+ * served, as the program's HOST HALF: there `init` and `frame` ARE called, with no canvas and
+ * nothing to draw with (THE OTHER END OF THE BLOCK). So nobody has looked at an inside before it is
+ * served. Its author looks at it in a browser: `apps/web/scripts/look.mjs <folder>` of the world's
+ * repository runs the program behind the wall, steps in and takes pictures. It runs the folder
+ * with no host, so the copy it shows is one that nobody welcomes.
  *
  * A change to any file, or to `size`, is a new version of the program. A visitor who is there
  * sees the old outside until the new one is drawn, and the inside starts again.
@@ -139,7 +148,8 @@
  * - CODE AT THE TOP LEVEL of the main file and of everything it imports runs before `outside`, on
  *   the same clock, at every visitor and at the host. Keep it to tables and definitions. Canvases,
  *   the textures drawn on them, geometries and sounds are made in `init`, not at the top level: a
- *   canvas made at the top level fails the host's check, which has none.
+ *   canvas made at the top level fails the host's check, which has none. And they are made in a
+ *   visitor's copy only, after `if (world.isHost) return ...`: the host half has no canvas either.
  * - The time from the start of loading the files to the finished mesh is limited: 4,000 ms at a
  *   visitor and 500 ms at the host. That is plenty: drawing 35,000 vertices takes about 10 ms on
  *   a desktop. A mesh that is not finished in time is the failure `clock`, and the sandbox is
@@ -221,19 +231,89 @@
  * THE OTHER END OF THE BLOCK
  *
  * A block's program is written to run as several copies of one text: one at every visitor, in the
- * visitor's sandbox, and one at the block's host. The copies share nothing but what goes through
- * `app` of 'mv'. `world` of 'mv' says which copy this is and who is inside the box, and `action`
- * offers the visitor something to do. All of it is described under `world`, `app` and `action`
- * below, and is there in every copy.
+ * visitor's sandbox, and one at the block's host, the HOST HALF. The copies share nothing but what
+ * goes through `app` of 'mv'. `world` of 'mv' says which copy this is and who is inside the box, and
+ * `action` offers the visitor something to do. All of it is described under `world`, `app` and
+ * `action` below, and is there in every copy.
  *
- * TODAY NO HOST RUNS ITS COPY, and a page tells a program of nobody but its own visitor. So in every
- * copy that runs today `world.isHost` is false, `world.me` is 0, `world.players()` holds at most
- * the local visitor, `app.state` stays `{}`, no event arrives, `app.send` holds what it is given
- * for a host that never welcomes (32 messages, then it gives false), and an action is declared
- * without any prompt being shown for it. A program written against this part runs, and plays alone.
+ * The host half. A host that serves a version whose main file exports `init` runs the program once
+ * more, in a process of its own that may read no file and reach no network, for as long as that
+ * version is served:
  *
- * The host's check of a folder runs the files and `outside` as a visitor's copy does: `world.isHost`
- * is false there too.
+ * - The files are loaded as at a visitor (code at the top level runs), then `init(block)` is
+ *   called and awaited, with `block` being
+ *   `{ size, seed, limits: {}, backend: 'none', immersive: false }`. From then on `frame(f)` is
+ *   called 20 times a second with `f` being `{ time, delta, me: null, others }`, where `others`
+ *   is everyone inside the box. `outside`, `enter` and `leave` are never called there.
+ * - `world.isHost` is true and `world.me` is 0. `app.state` is this copy's to write, `app.on` hears
+ *   what the visitors' copies send, and `app.send` and `app.sendTo` answer them.
+ * - Nothing is drawn, and there is nothing to draw with: no `OffscreenCanvas`, no sound, no visitor
+ *   in front of it. `scene` is there and nobody looks at it; `flush`, `world.set`, `audio` and
+ *   `action` do nothing. ONE TEXT SERVES BOTH ENDS BY BRANCHING: an `init` that begins with
+ *   `if (world.isHost) return hostHalf();` and a `frame` that begins with `if (world.isHost)
+ *   return;` keep everything that draws away from the host. An `init` that makes a canvas at the
+ *   host throws there ("OffscreenCanvas is not defined"), and the block has no host half.
+ * - JavaScript's own objects are frozen there: a program that adds to `Object.prototype` or
+ *   replaces a method of `Array` fails at the host, though it runs at a visitor. `eval` and
+ *   `new Function` are refused. `WebAssembly` compiles from bytes only.
+ * - A throw in `frame` or in a handler of `app.on` is a line of the log, and the calls go on. A
+ *   host half is ENDED when its files do not load, when its `init` throws or has not returned after
+ *   60 seconds, when it has not answered a `frame` within 2 seconds (a loop that does not end),
+ *   when its heap passes 256 MiB or its whole process 512 MiB, and when it says more than a program
+ *   may. It is then started again after 1 s, then after 5 s, then after 30 s, and from then on
+ *   every 300 s; one that ran for a minute begins at 1 s again. A new version of the folder, or
+ *   `mv-host reload <folder>`, starts it at once.
+ * - `mv-host status <folder>` says how the host half stands (`program running, epoch 3, 2 welcomed,
+ *   1 inside`) and why it last ended, and `mv-host logs <folder>` shows what it wrote with
+ *   `console.log` as `program-log` lines.
+ *
+ * How a visitor's copy and the host half meet. When a visitor's copy has returned from `init` and
+ * its picture is ready, which is usually before the visitor has stepped in, the page asks the
+ * block's host to WELCOME it, and asks again every two seconds for as long as it takes. The welcome
+ * brings the number this visitor goes by (`world.me`) and the whole shared state (`app.state`, and
+ * a `state` event). Until then `world.me` is 0, `app.state` is `{}`, and what the copy sends is
+ * held for the welcome (`app.send` says how much). `init` never waits for a welcome.
+ *
+ * THERE MAY BE NO OTHER END, and an inside has to stand without it:
+ *
+ * - A host may run no host half at all (`mv-host run --no-host-half`), and has none while its
+ *   program's `init` fails there. Then no copy is ever welcomed: each plays alone, and nothing says
+ *   so but `world.me`, which stays 0.
+ * - A visitor whose browser draws no inside (WebGL 2) runs no copy, and the host half never hears
+ *   of them: they are not in `others` however far into the box they walk.
+ * - Every start of the host half is a new run with an EMPTY STATE: what the old run held in its
+ *   variables and in `app.state` is gone. A host half starts again when the folder changes, on a
+ *   reload, and after it was ended; nothing is kept on disk for it, and it has no disk. The
+ *   visitors' copies run on: each has `world.me` 0 until the new run welcomes it, which brings the
+ *   new state whole (a `state` event names the keys that differ). No event says that the host half
+ *   went away. What a copy sent to a run that has ended is dropped, also when it was on its way.
+ * - When the host itself goes, its block goes, and the visitors' copies are closed with it. A host
+ *   that comes back is a new block to them: new copies, new numbers, an empty state.
+ *
+ * Who is who. A program never learns a name or a key. A visitor is a NUMBER, given by the host for
+ * one visit: whole, from 1 up, and not given twice for as long as the host runs. A visit lasts while
+ * the visitor stays near the block, through every restart of the host half; walking away (12 m)
+ * and coming back is a new visit and a new number. The `from` of an event is the number of the
+ * visit its message came in on, which the host knows from the link and no sender can choose.
+ *
+ * Who is inside. The host half is told, in every `frame`, of every welcomed visitor whose feet are
+ * inside the box, at most 64, each where their last pose put them (a visitor at the box sends its
+ * host eight poses a second; nothing is smoothed). Somebody who was inside counts as inside until
+ * their feet are 0.3 m beyond the wall, and is told to be at the wall until then. A visitor's copy is told, in every `frame` while
+ * its own visitor is inside, of the others inside whom the host has welcomed and the visitor's page
+ * draws, at most 64, as smoothly as the page draws them. `app.on('enter')` and `app.on('leave')`
+ * are raised from the difference between two frames, at both ends.
+ *
+ * The host half is the one place that sees every visitor's events in one order, so what has to be
+ * the same for everybody is decided there and put in `app.state`: a visitor's copy sends what its
+ * visitor did, and draws what the state says. What a visitor's copy sends is a claim: a visitor can
+ * change the copy on their machine, so a host half checks what matters (where the sender stands, from
+ * `frame.others`) and believes nothing but `from`. The host half is handed at most 320 events a second
+ * from all visitors together, the visitors taking turns; of one visitor at most 64 wait, and more
+ * are dropped. An action is declared without any prompt being shown for it today.
+ *
+ * The host's check of a folder runs the files and `outside` as a visitor's copy that nobody has
+ * welcomed: `world.isHost` is false there, `world.me` is 0 and `app.state` is `{}`.
  *
  * WHAT 'three/tsl' IS
  *
@@ -280,8 +360,10 @@
  * program that uses one fails with "... is not defined": `fetch`, `XMLHttpRequest`, `WebSocket`,
  * `EventSource`, `WebTransport`, `RTCPeerConnection`, `indexedDB`, `caches`, `BroadcastChannel`,
  * `Worker`, `SharedWorker`, `importScripts`, `postMessage`, the video, audio and image coders,
- * `navigator.gpu`, `document` and `window`. Where the host runs `outside` and the top level of
- * the files, there is less still: the language and the three modules, and no `OffscreenCanvas`.
+ * `navigator.gpu`, `document` and `window`. Where the host runs a program, for the check of its
+ * outside and as its host half, there is less still: the language with its own objects frozen, the
+ * three modules, timers, `TextEncoder`, `TextDecoder`, `crypto.getRandomValues`, `performance.now()`
+ * and `structuredClone`, and no `OffscreenCanvas` and no `navigator`.
  *
  * LIMITS (all of them)
  *
@@ -330,6 +412,13 @@
  * And of what a program says: 600 messages a second across the wall (a program that sends more is
  * ended), of which 20 lines of the log, each cut at 500 characters; 60 seconds for `init`.
  *
+ * And of what the copies say to each other (THE OTHER END OF THE BLOCK; `app` below says what
+ * happens at each): one send carries at most 4,096 bytes of JSON; one copy sends 20 times and
+ * 8 KiB in about a second; a copy that is not welcomed holds 32 sends and 16 KiB; the shared state
+ * is at most 12 KiB and goes out 8 times a second at the most; a frame tells of at most 64 people
+ * inside; the host half is called 20 times a second, has 60 seconds for its `init`, 2 seconds to
+ * answer a `frame`, 256 MiB of heap and 512 MiB in all, and is handed at most 320 events a second.
+ *
  * WHAT A FAILURE LOOKS LIKE
  *
  * `mv-host validate <folder>` prints one of three things and ends with status 0, 1 or 2 (2: the
@@ -340,7 +429,7 @@
  *       24928 of 65535 vertices, 19984 of 131070 triangles, 35 of 500 ms
  *       reaches 17.98 x 7.6 x 23.98 m of its 18 x 8 x 24 m box
  *     program: 5 files, 20184 bytes; main.js exports outside and init
- *       init, enter, frame and leave were not run: a host has no canvas
+ *       this check runs the outside alone: init, enter, frame and leave were not run
  *
  *     outside: FAILED while running (not-finite)
  *       main.js:3:8: rod(): b must be [x, y, z] with three finite numbers, and is [0, NaN, 0]
@@ -398,6 +487,7 @@
  *     // What a visitor is in once they have stepped through the wall. Everything is made here, not at the top level.
  *     let globe, hum, voice;
  *     export function init(block) {
+ *       if (world.isHost) return;                                                 // the host's copy draws nothing, and this block needs no host half
  *       const [w, , d] = block.size;
  *       scene.background = new THREE.Color(0x05070c);
  *       const floor = new THREE.Mesh(new THREE.BoxGeometry(w, 0.1, d), new THREE.MeshStandardMaterial({ color: 0x1c2733, roughness: 0.9 }));
@@ -422,6 +512,7 @@
  *     }
  *
  *     export function frame(f) {
+ *       if (world.isHost) return;                                                 // called at the host too, where there is no globe
  *       globe.rotation.y = f.time * 0.5;                                          // f.time: seconds since the program started
  *     }
  *
@@ -430,6 +521,43 @@
  *     }
  *
  * Then: `mv-host validate <folder>` for the outside, and a look in a browser for the inside.
+ *
+ * The lantern is the same for everybody and needs nothing from its host. A block whose visitors
+ * change something for each other has a host half that does more than return. The shortest whole
+ * example is `dev/blocks/plate` of the world's repository, a room with a lamp that whoever steps on
+ * a plate in the floor switches for everyone. Its two ends, in short:
+ *
+ *     let steps = [];                                                             // the steps that were told and not seen yet
+ *     function hostHalf() {                                                       // the host's copy: it decides
+ *       app.state = { on: false, toggles: 0, by: 0 };
+ *       app.on('toggle', (_data, from) => steps.push({ from, left: 0.5 }));       // from: the number of the visitor whose copy sent it
+ *     }
+ *     function hostFrame(f) {                                                     // an event is a claim: is its sender at the plate?
+ *       steps = steps.filter((step) => {
+ *         const who = f.others.find((other) => other.id === step.from);
+ *         if (who && Math.hypot(who.position[0] - PLATE.x, who.position[2] - PLATE.z) < PLATE.radius + 1) {
+ *           app.state.on = !app.state.on;
+ *           app.state.toggles += 1;
+ *           app.state.by = step.from;
+ *           return false;
+ *         }
+ *         return (step.left -= f.delta) > 0;                                      // half a second for a pose to bear it out, then it is let go
+ *       });
+ *     }
+ *
+ *     export function init(block) {
+ *       if (world.isHost) return hostHalf();
+ *       // ... the room, the lamp and its light are made here, in a visitor's copy ...
+ *       app.on('state', () => { wanted = app.state.on ? 1 : 0; });                // every copy lights the lamp from the state
+ *     }
+ *
+ *     export function frame(f) {
+ *       if (world.isHost) return hostFrame(f);
+ *       const on = Math.hypot(f.me.position[0] - PLATE.x, f.me.position[2] - PLATE.z) < PLATE.radius;
+ *       if (on && !standing && world.me !== 0) app.send('toggle');                // once for each step onto the plate, while the host answers
+ *       standing = on;
+ *       // ... the lamp fades towards `wanted` ...
+ *     }
  *
  * THE TYPES
  *
@@ -594,49 +722,53 @@ declare module 'mv' {
     | 'materials' | 'nodes' | 'nodeCost' | 'materialTextures' | 'frameBytes' | 'programBytes' | 'soundSeconds' | 'voices'
     | 'actions' | 'outsideMs';
 
-  /** What `init` is told of the block and of the visitor's machine. It is frozen. */
+  /** What `init` is told of the block and of the machine this copy runs on. It is frozen. */
   export interface Block {
     /** The sides of the block's box along x, y and z, in metres. */
     readonly size: Vec3;
-    /** What the visitor's page will hold and draw for this block. A weaker machine may be given smaller numbers than the table's. */
+    /** What the visitor's page will hold and draw for this block. A weaker machine may be given smaller numbers than the table's. In the host's copy, which draws nothing, it is `{}`. */
     readonly limits: Readonly<Record<LimitName, number>>;
-    /** What the visitor's page draws with. An inside is only started on 'webgpu' today. */
-    readonly backend: 'webgpu' | 'webgl2';
+    /** What the visitor's page draws with. An inside is only started on 'webgpu' today. 'none' in the host's copy. */
+    readonly backend: 'webgpu' | 'webgl2' | 'none';
     /** Whether the visitor is in a headset. Always false today. */
     readonly immersive: boolean;
-    /** 32 bytes of chance that are new for every start, for an inside that should differ from visit to visit. The inside may also use Math.random(). */
+    /** 32 bytes of chance that are new for every start of this copy, for an inside that should differ from visit to visit. The copies do not share them. The inside may also use Math.random(). */
     readonly seed: Uint8Array;
   }
 
   /**
-   * What `frame` is called with, once for each picture while the visitor is inside. Everything is in
-   * the block's frame. The object and the arrays in it are used again for the next call: copy what
-   * you keep.
+   * What `frame` is called with: in a visitor's copy once for each picture while the visitor is
+   * inside, and in the host's copy 20 times a second for as long as it runs. Everything is in the
+   * block's frame. The object and the arrays in it are used again for the next call: copy what you
+   * keep.
    */
   export interface Frame {
     /** The moment this picture will be shown, in seconds since the program started. */
     readonly time: number;
     /** Seconds since the picture before, at most 0.1. */
     readonly delta: number;
-    /** The visitor, who is inside the box. */
-    readonly me: {
+    /** The visitor, who is inside the box. Null in the host's copy, which has no visitor. */
+    readonly me: null | {
       /** Where their feet are. */
       readonly position: Vec3;
       /** How fast they move, in metres a second. */
       readonly velocity: Vec3;
       /** Their head: where it is, and how it is turned as a quaternion [x, y, z, w]. */
       readonly head: { readonly position: Vec3; readonly rotation: readonly [x: number, y: number, z: number, w: number] };
-      /** Their hands, left and right. Both are null today. */
+      /** Their hands, left and right. Both are null today: no page tracks hands yet. */
       readonly hands: readonly [null, null];
       /** Where they look from and which way: the head's place and its forward direction. */
       readonly ray: { readonly origin: Vec3; readonly direction: Vec3 };
       /** Whether they stand on the ground. */
       readonly grounded: boolean;
     };
-    /** The other people inside the box: the very objects `world.players()` gives after the local visitor. Always empty today. */
+    /**
+     * The other people inside the box. In a visitor's copy: those the block's host has welcomed and
+     * this visitor's page draws, the very objects `world.players()` gives after the local visitor;
+     * nobody in a copy that was never welcomed. In the host's copy: every welcomed visitor inside
+     * the box, the very objects `world.players()` gives. At most 64.
+     */
     readonly others: readonly Player[];
-    /** What happened since the last frame. Always empty today. */
-    readonly events: readonly unknown[];
   }
 
   /** What a main file exports under the names `init`, `enter`, `frame` and `leave`. */
@@ -717,17 +849,19 @@ declare module 'mv' {
   export const world: {
     /** Changes the settings named and leaves the others. In the host's copy, which draws nothing, it does nothing. */
     set(settings: WorldSettings): void;
-    /** True in the host's copy of the program and false in a visitor's. It never changes. Always false today (see THE OTHER END OF THE BLOCK). */
+    /** True in the host's copy of the program, its host half, and false in a visitor's. It never changes. False too while the host checks the program's outside. */
     readonly isHost: boolean;
     /**
      * The number this copy's visitor goes by. 0 in the host's copy, and in a visitor's until its
-     * host has welcomed it and again when the host is gone. Always 0 today.
+     * host has welcomed it and again when the host half is gone, until the next welcome. A copy
+     * whose host runs no host half stays at 0.
      */
     readonly me: number;
     /**
      * Everyone inside the box that this copy knows of, as a new list. In a visitor's copy the local
      * visitor is the first, with `world.me` as `id`, and the others are the objects of
-     * `frame.others`. A visitor's copy knows of nobody while its own visitor is outside the box.
+     * `frame.others`. A visitor's copy knows of nobody while its own visitor is outside the box. In
+     * the host's copy it is everyone of `frame.others`.
      */
     players(): Player[];
   };
@@ -750,6 +884,11 @@ declare module 'mv' {
      * In a visitor's copy it is a frozen copy of what the host last sent, `{}` until the host has
      * welcomed this copy. Writing to it throws. Every change gives `app.state` a NEW object, so
      * read it again when the `state` event comes. `init` never waits for it.
+     *
+     * The state belongs to ONE RUN of the host's copy and is kept nowhere else. A host half that is
+     * started again (a new version of the folder, a reload, after it was ended) starts from what its
+     * `init` writes, and welcomes every visitor's copy again with that. Between the end of one run
+     * and the welcome of the next, a visitor's copy keeps the last state it was sent.
      */
     state: Record<string, unknown>;
     /**
@@ -761,11 +900,13 @@ declare module 'mv' {
      * data that is too large throw.
      *
      * A visitor's copy that its host has not welcomed yet holds up to 32 messages and 16 KiB, and
-     * sends them in order once it is welcomed; one more gives false. Nothing says whether a message
-     * arrived: whoever needs an answer asks again.
+     * sends them in order once it is welcomed; one more gives false. What is held when the host half
+     * goes away is dropped. The host's copy sends to the visitors it has welcomed at that moment,
+     * and to nobody if there are none. Nothing says whether a message arrived: whoever needs an
+     * answer asks again.
      */
     send(name: string, data?: unknown): boolean;
-    /** The host's copy only: sends an event to the copy of the one visitor who goes by `id`. In a visitor's copy it throws. */
+    /** The host's copy only: sends an event to the copy of the one visitor who goes by `id`, if it is welcomed now, and to nobody otherwise. In a visitor's copy it throws. */
     sendTo(id: number, name: string, data?: unknown): boolean;
     /**
      * Calls `fn(data, from)` for every event of that name. `from` is the number of the visitor
@@ -775,7 +916,8 @@ declare module 'mv' {
      * Three names are raised by the runtime itself and can never be sent: 'enter' `fn(id)` when
      * someone else is inside the box who was not at the frame before, 'leave' `fn(id)` when someone
      * who was is not any more, and 'state' `fn(keys)` in a visitor's copy with the top-level keys of
-     * `app.state` that changed. The local visitor's own coming and going are the program's exported
+     * `app.state` that changed, and once for every welcome with the keys that differ from what the
+     * copy had (perhaps none). The local visitor's own coming and going are the program's exported
      * `enter` and `leave`.
      */
     on(name: string, fn: (data: any, from: number) => void): void;
