@@ -17,6 +17,13 @@
 // A program that never finishes its `init` would keep its sandbox running for as long as the page
 // waits for it, and the seam has no call that gives a waiting program up. So the wait has an end:
 // after START_SECONDS without `built` the sandbox is closed and `create` fails.
+//
+// A program whose `init` has returned can keep the page waiting as well: a timer of its own that
+// changes its lights, the kind of its fog, its environment or its things faster than the page gets
+// its picture ready sets that work back, or adds to it, for ever (the warm pass in ./scene). That
+// wait has an end too, counted in the work done and not in seconds, since a slow GPU and a tab that
+// gets no frames are not the program's doing: once the scene says the program is restless, the
+// sandbox is closed and `create` fails.
 
 import * as THREE from 'three/webgpu';
 import type { Interior, InteriorHost, Program } from '../interior';
@@ -57,8 +64,10 @@ let told = false;
 let pumping = false;
 
 /**
- * The next frame of the page. A hidden tab gets no frames, so a timer stands in after a while: a
- * program is got ready also while the tab is not looked at.
+ * The next frame of the page. A hidden tab gets no frames, so a timer stands in after a while: what a
+ * program sends is taken and made into things also while the tab is not looked at. Its picture is got
+ * ready when the tab has frames again, since three draws a scene once for each of them (see the warm
+ * pass in ./scene).
  */
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
@@ -127,7 +136,8 @@ export interface SandboxedProgram extends Program {
  * kept by the first and the crash guard keeps its mark by the second. `create` resolves once the
  * program's `init` has returned, everything it sent is made and has been through the warm pass. It
  * fails, with an Error that says why, when `init` throws, when the guard skips the owner for now, when
- * the sandbox is ended for cause, and when `init` has not returned after a minute.
+ * the sandbox is ended for cause, when `init` has not returned after a minute, and when the program
+ * goes on changing what it shows so that its picture is never ready (`restless` in ./scene).
  */
 export function sandboxedProgram(files: ProgramFiles, host: string, owner: string, size: [number, number, number]): SandboxedProgram {
   const [sizeX, sizeY, sizeZ] = size;
@@ -301,7 +311,11 @@ export function sandboxedProgram(files: ProgramFiles, host: string, owner: strin
             fail(new Error(`its program failed as it started: ${line(failed.message)}`));
             return;
           }
-          if (batch.built) built = true;
+          if (batch.built && !built) {
+            built = true;
+            // From here on the picture is to come to rest (see `restless`).
+            scene.started();
+          }
           const said = failed ? `failed: ${line(failed.message)}` : batch.logs.length > 0 ? line(batch.logs[batch.logs.length - 1].text) : '';
           if (!ready) page.report(said || (built ? 'getting the picture ready' : `modelling, ${batch.held.objects} things`));
         },
@@ -332,6 +346,8 @@ export function sandboxedProgram(files: ProgramFiles, host: string, owner: strin
             page.report('ready');
             settle?.resolve(interior);
             settle = null;
+          } else if (!ready && scene.restless) {
+            fail(new Error('its picture was never ready: its program keeps changing its lights, its fog, its environment or its things'));
           }
         },
       });

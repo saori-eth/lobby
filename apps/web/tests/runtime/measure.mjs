@@ -4,8 +4,12 @@
 //   - from the page's address being asked for until the interior is ready, and the same from the
 //     moment the page's own script started the program;
 //   - the page's frames WHILE the program is being made (the page draws its outside meanwhile): how
-//     many, the usual gap, the longest, how many above 33 ms. The modelling runs in the sandbox's
-//     worker; what is left on the page's thread is making what arrives and the warm pass;
+//     many, the usual gap, the longest, how many above 33 ms and how long those were in all, how many
+//     above 50 ms and above 20 ms. The modelling runs in the sandbox's worker; what is left on the
+//     page's thread is making what arrives and the warm pass. The same again for the frames from the
+//     first things the program sent, which leaves out the page's own start. A gap is the time from one
+//     frame's start to the next: a frame whose work took 22 ms shows as 22 and then 11, and the screen
+//     showed one picture for two of its refreshes, so the frames above 20 ms are counted too;
 //   - the frames of the first two seconds after stepping in, the first of them by itself;
 //   - the steady frames inside, from the first view, and how long one picture takes from the page's
 //     call until the GPU has done it (on WebGL 2 the page waits for the GPU inside the frame to
@@ -36,9 +40,11 @@ const thousands = (n) => Math.round(n).toLocaleString('en-US');
 
 const summary = (gaps) => {
   const sorted = [...gaps].sort((a, b) => a - b);
-  return { count: sorted.length, median: sorted[sorted.length >> 1] ?? 0, longest: sorted[sorted.length - 1] ?? 0, over33: sorted.filter((gap) => gap > 33).length };
+  const over33 = sorted.filter((gap) => gap > 33);
+  return { count: sorted.length, median: sorted[sorted.length >> 1] ?? 0, longest: sorted[sorted.length - 1] ?? 0, over33: over33.length, sum33: Math.round(over33.reduce((sum, gap) => sum + gap, 0)), over50: sorted.filter((gap) => gap > 50).length, over20: sorted.filter((gap) => gap > 20).length };
 };
 const said = (f) => `${f.count} frames, usually ${f.median} ms apart, longest ${f.longest} ms, ${f.over33} above 33 ms`;
+const more = (f) => `those above 33 ms took ${thousands(f.sum33)} ms in all; ${f.over50} above 50 ms, ${f.over20} above 20 ms`;
 
 const browser = await chromium.launch({
   args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
@@ -72,7 +78,15 @@ try {
     const all = await page.evaluate(() => window.check.gaps());
     const making = summary(all.filter(([at], i) => i > 0 && at <= stats.readyMs).map(([, gap]) => gap));
     console.log(`   the page's frames while the program was made: ${said(making)}`);
+    console.log(`      ${more(making)}`);
     console.log(`      those above 33 ms, as [when, ms]: ${JSON.stringify(all.filter(([at, gap], i) => i > 0 && at <= stats.readyMs && gap > 33))}`);
+    // From the first things the program sent: what the page says then begins with "modelling".
+    const began = (await page.evaluate(() => window.check.reports)).find(([, text]) => text.startsWith('modelling'))?.[0];
+    if (began !== undefined) {
+      const sent = summary(all.filter(([at]) => at > began && at <= stats.readyMs).map(([, gap]) => gap));
+      console.log(`   of those, from the first things the program sent (${thousands(began)} ms) until it was ready: ${said(sent)}`);
+      console.log(`      ${more(sent)}`);
+    }
 
     // Stepping in.
     await page.evaluate(() => (document.getElementById('say').style.visibility = 'hidden'));

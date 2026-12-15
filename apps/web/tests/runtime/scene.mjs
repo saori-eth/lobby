@@ -6,19 +6,48 @@
 // rest of the runtime. The test writes no file under the dev server's root: a file that changes there
 // has the server reload every page it serves, the dev world's too.
 //
+// One part is not of the scene alone: `restless` runs whole programs behind the wall on the check page
+// (runtime-check.html), since what is checked there is what src/runtime/program.ts does with a scene
+// that never becomes warm. The programs are texts in this file: the test answers the page's request
+// for the text of tests/runtime/programs/calm/main.js with one of them.
+//
 // What it checks:
-//   warm      warmStep admits at most one material a frame, leaves the renderer as it found it after
-//             every step, and ends with everything admitted.
-//   first     the first pictures after enter(): how long each took, beside the first picture of the same
-//             scene drawn with nothing got ready (printed; judged only as "not above 50 ms").
+//   warm      warmStep admits at most one material a frame and has three build at most one shader of
+//             the scene's materials a frame (one material, in one kind of picture: the scene, the
+//             mirror's picture, the shadow maps); asks for the pipelines of the scene's materials in
+//             the background and waits for none; leaves the renderer as it found it after every step;
+//             and ends with everything admitted.
+//   first     the first pictures after enter() build nothing of the scene and ask for no pipeline of
+//             it: what is made then is the last steps for the screen, three builds at the most. How
+//             long each took, beside the first picture of the same scene drawn with nothing got ready
+//             (printed; judged only as "not above 50 ms").
 //   state     the renderer after leave() is what it was before enter().
 //   picture   four views drawn through the scene are the pictures a plain three setup draws that leaves
 //             tone mapping and sRGB to the renderer: the largest and the mean difference of a channel.
 //   mirror    with only the road and three bright things, from twelve places of a moving camera: the pixel
 //             where the mirror image of each thing lies has that thing's colour, so the mirror shows the
 //             scene the right way up and the right way round.
-//   later     things and lights added later are warmed one a frame outside, and join one a frame inside;
-//             textures go to the GPU ahead of their material, eight million texels a frame.
+//   later     things and lights added later are warmed a unit a frame outside, and join one a frame
+//             inside; textures go to the GPU ahead of their material, eight million texels a frame at
+//             the most; a mirror that comes after everything else was warmed has the others built for
+//             its picture one a frame, and the first picture inside builds nothing then either.
+//   layouts   one material on twenty-four things whose geometries each have an attribute of another
+//             name, which is twenty-four shaders for each kind of picture: no step builds more than one.
+//   hurry     a program that sends another final colour before every step has it built once, not every
+//             step, and the scene is warm meanwhile; once it leaves the final colour alone the last one
+//             is built, and the pictures inside build nothing. One sent in a hurry a single time is
+//             waited for.
+//   restless  while a program changes its lights before every step no step builds more than one
+//             shader, and the scene is not warm; left alone it becomes warm and was never restless.
+//             Through the wall: a program that goes on changing its lights, the kind of its fog or
+//             its environment with a timer after `init` returned does not stay "starting": `create`
+//             fails and says why, and its sandbox is gone. One that changes its lights a few times
+//             and then stops becomes ready.
+//   gone      a scene disposed while pipelines are still compiling in the background says nothing: no
+//             error, no warning, no promise left rejected.
+//   refused   a pipeline the GPU refuses in the background is said by three, once; the scene becomes
+//             warm all the same, nothing is thrown and no promise is left rejected, and the pictures
+//             inside do not ask for it again.
 //   limits    a second mirror at another height, glows beyond the most, sceneColor outside the final colour.
 //   sound     a voice is heard between enter() and leave() only.
 //
@@ -55,11 +84,16 @@ const inside = (p) => p && p[0] >= 2 && p[0] < WIDTH - 2 && p[1] >= 2 && p[1] < 
 
 const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'] });
 try {
+  /** What each page said that it should not have: errors, warnings, and what it threw or left rejected. */
+  const said = new Map();
   const open = async (query) => {
     const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 1 });
-    page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') console.log(`  [page ${m.type()}] ${m.text().slice(0, 300)}`); });
+    const problems = [];
+    said.set(page, problems);
+    page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') { problems.push(m.text().slice(0, 300)); console.log(`  [page ${m.type()}] ${m.text().slice(0, 300)}`); } });
     await page.route(/\/src\/runtime\/materials\.ts/, (route) => route.fulfill({ contentType: 'text/javascript', body: STANDIN }));
-    page.on('pageerror', (e) => console.log(`  [page threw] ${String(e).slice(0, 400)}`));
+    // A promise that is rejected and never handled comes here too.
+    page.on('pageerror', (e) => { problems.push(String(e).slice(0, 300)); console.log(`  [page threw] ${String(e).slice(0, 400)}`); });
     await page.goto(`${BASE}tests/runtime/scene.html?${query}`);
     await page.waitForFunction(() => window.t?.ready === true, null, { timeout: 60000 });
     return page;
@@ -73,6 +107,8 @@ try {
   console.log(`     warm pass: ${warm.steps} steps, ${warm.totalMs} ms in all, longest ${warm.longestMs} ms; steps (ms): ${warm.list.join(' ')}`);
   check('warm: ends warm with every material admitted', warm.warm && warm.visible === warm.of, `${warm.visible} of ${warm.of}`);
   check('warm: at most one material a step', warm.mostAdmitted <= 1, `most ${warm.mostAdmitted}`);
+  check('warm: a step builds for at most one material in one kind of picture, and one shader of it', warm.mostUnits <= 1 && warm.mostBuilds <= 1 && warm.units >= warm.of, `${warm.units} units for ${warm.of} materials in ${warm.steps} steps, the most in one step ${warm.mostUnits}${warm.crowded.length ? `: ${warm.crowded.join(', ')}` : ''}; ${warm.builds} shaders, the most in one step ${warm.mostBuilds}`);
+  check('warm: the pipelines of the scene’s materials are asked for in the background, none is waited for', warm.background > 0 && warm.waited === 0, `${warm.background} in the background, ${warm.waited} waited for`);
   check('warm: the renderer is as it was after every step', warm.stateKept);
   check('warm: the renderer is as it was before', JSON.stringify(await page.evaluate(() => window.t.state())) === JSON.stringify(before));
 
@@ -80,6 +116,12 @@ try {
   const frames = await page.evaluate(async () => { window.t.enter(); return window.t.frames(6); });
   console.log(`     pictures after enter(), call/done ms: ${frames.map((f) => `${f.call}/${f.done}`).join('  ')}`);
   check('first: the first picture after the warm pass is not a long frame', frames[0].done < 50, `${frames[0].done} ms (later ones about ${frames.at(-1).done} ms)`);
+  {
+    const sum = (key) => frames.reduce((a, f) => a + f[key], 0), others = frames.flatMap((f) => f.others);
+    check('first: the pictures after the warm pass build nothing of the scene and ask for no pipeline of it', sum('builds') === 0 && sum('waited') === 0 && sum('background') === 0, `${sum('builds')} builds, ${sum('waited') + sum('background')} pipelines`);
+    // The last steps are drawn to the screen for the first time, and three sets the glow's two quads up again with them.
+    check('first: what the first picture makes is the last steps for the screen, three builds at the most, and nothing after it', frames[0].others.length <= 3 && frames.slice(1).every((f) => f.others.length === 0 && f.builds === 0), `the first picture asked for ${frames[0].others.join(', ') || 'nothing'}; later ones for ${others.length - frames[0].others.length} more`);
+  }
   const entered = await page.evaluate(() => window.t.state());
   check('state: inside, shadow maps are on and nothing else changed', entered.shadows === true && JSON.stringify({ ...entered, shadows: before.shadows, shadowType: before.shadowType }) === JSON.stringify(before), JSON.stringify(entered));
 
@@ -143,7 +185,129 @@ try {
   const joined = await page.evaluate(async () => { window.t.addThing(1); window.t.addThing(2); window.t.addThing(3); return window.t.frames(5); });
   check('later: three new materials inside join one a picture', joined.map((f) => f.of - f.visible).join('') === '21000', `still hidden after each picture: ${joined.map((f) => f.of - f.visible).join(' ')}; call/done ms ${joined.map((f) => `${f.call}/${f.done}`).join('  ')}`);
   const big = await page.evaluate(async () => { window.t.leave(); window.t.addTextured(2048, -3); const w = await window.t.warm(); return w; });
-  check('later: a material with three textures of 2048 x 2048 (12.6 million texels) waits two steps for them', big.warm && big.admits.startsWith('001'), `admitted by step: ${big.admits}; steps (ms): ${big.list.join(' ')}`);
+  {
+    // Two of these textures are more than a frame's texels, so each goes in a step of its own; the material joins with the last one, or in the step after it if that one took the frame's share of time.
+    const first = big.handed.indexOf('1'), joined = big.admits.indexOf('1');
+    check('later: a material with three textures of 2048 x 2048 (12.6 million texels) waits two steps for them', big.warm && first >= 0 && big.handed.slice(first, first + 3) === '111' && !/[^0]/.test(big.handed.slice(first + 3)) && (joined === first + 2 || joined === first + 3), `textures handed over by step: ${big.handed}; admitted by step: ${big.admits}; steps (ms): ${big.list.join(' ')}`);
+  }
+
+  // ---------- a mirror that comes later ----------
+  {
+    const late = await open('mode=runtime');
+    const without = await late.evaluate(async () => { window.t.add(false); return window.t.warm(); });
+    const withRoad = await late.evaluate(async () => { window.t.addRoad(); return window.t.warm(); });
+    check('later: a mirror that comes after everything else was warmed has every material built for its picture, one a step', without.warm && withRoad.warm && withRoad.mostUnits <= 1 && withRoad.units >= withRoad.of - 1 && withRoad.waited === 0, `before the road ${without.units} units in ${without.steps} steps; with it ${withRoad.units} more units in ${withRoad.steps} steps, the most in one step ${withRoad.mostUnits}, longest step ${withRoad.longestMs} ms`);
+    const inside = await late.evaluate(async () => { window.t.enter(); return window.t.frames(3); });
+    check('later: the first pictures after that build nothing of the scene', inside.every((f) => f.builds === 0 && f.waited === 0 && f.background === 0), `builds by picture: ${inside.map((f) => f.builds).join(' ')}; call/done ms ${inside.map((f) => `${f.call}/${f.done}`).join('  ')}`);
+    await late.close();
+  }
+
+  // ---------- one material on things of many layouts, and a final colour sent in a hurry ----------
+  {
+    const many = await open('mode=runtime');
+    const LAYOUTS = 24;
+    const first = await many.evaluate(async (n) => { window.t.add(); window.t.scene.started(); const base = await window.t.warm(); window.t.addLayouts(n); return { base, layouts: await window.t.warm() }; }, LAYOUTS);
+    const { base, layouts } = first;
+    check('layouts: one material on things of twenty-four layouts is built one shader a step', base.warm && layouts.warm && layouts.mostBuilds <= 1 && layouts.builds >= LAYOUTS && layouts.waited === 0 && layouts.visible === layouts.of,
+      `${layouts.builds} shaders in ${layouts.steps} steps, the most in one step ${layouts.mostBuilds}; longest step ${layouts.longestMs} ms`);
+
+    // The scene's own final colour was sent seconds ago, so the first other one is built at once; the rest come in a hurry.
+    // Then ninety steps with none: after a second of them the last one sent is built, which is one chain of shaders.
+    const hurried = await many.evaluate(() => window.t.run(90, 'post'));
+    const calmed = await many.evaluate(() => window.t.run(90));
+    const chain = calmed.otherBuilds;
+    check('hurry: a final colour sent anew before every step is built once, and the scene is warm meanwhile', chain >= 1 && hurried.otherBuilds <= chain && hurried.builds === 0 && hurried.warmSteps >= 60 && !hurried.restless,
+      `${hurried.otherBuilds} shaders of the final colour in ${hurried.steps} steps (one chain is ${chain}), the most in one step ${hurried.mostOtherBuilds}; warm after ${hurried.warmSteps} of them`);
+    check('hurry: left alone, the last final colour sent is built, once', calmed.warm && chain >= 1 && calmed.mostOtherBuilds === chain && calmed.builds === 0, `${chain} shaders in the ${calmed.steps} steps after, all in one step: ${calmed.mostOtherBuilds === chain}; warm at the end: ${calmed.warm}`);
+    // Two more, a step apart: the first comes after a rest and is built at once, the second in a hurry, a single time. The scene waits for that one.
+    const once = await many.evaluate(async () => { const two = await window.t.run(2, 'post'); const rest = await window.t.warm(); return { soon: two.warmSteps, first: two.otherBuilds, second: rest.otherBuilds, warm: rest.warm, steps: rest.steps }; });
+    check('hurry: a final colour sent in a hurry a single time is waited for, and built before the scene is warm', once.soon === 0 && once.first === chain && once.second === chain && once.warm, `the first built at once (${once.first} shaders); not warm until the second was built ${once.steps} steps later (${once.second} shaders)`);
+    const inside = await many.evaluate(async () => { window.t.enter(); return window.t.frames(3); });
+    check('layouts, hurry: the first pictures inside build nothing of the scene, and no final colour', inside.every((f) => f.builds === 0 && f.waited === 0 && f.background === 0) && inside[0].otherBuilds <= 3 && inside.slice(1).every((f) => f.otherBuilds === 0),
+      `shaders of the scene by picture: ${inside.map((f) => f.builds).join(' ')}; of other things: ${inside.map((f) => f.otherBuilds).join(' ')}; call/done ms ${inside.map((f) => `${f.call}/${f.done}`).join('  ')}`);
+
+    // ---------- lights that change for ever ----------
+    const turning = await many.evaluate(async () => { window.t.leave(); await window.t.warm(); window.t.scene.started(); return window.t.run(60, 'lights'); });
+    const still = await many.evaluate(() => window.t.warm());
+    check('restless: while the lights change before every step, no step builds more than one shader and the scene is not warm; left alone it becomes warm', turning.mostBuilds <= 1 && turning.mostUnits <= 1 && turning.warmSteps === 0 && !turning.restless && still.warm && !still.restless && still.mostBuilds <= 1,
+      `changing: most shaders in a step ${turning.mostBuilds}, warm after ${turning.warmSteps} of ${turning.steps} steps; then warm after ${still.steps} steps`);
+    await many.close();
+  }
+
+  // ---------- programs that never let their picture be ready, through the wall ----------
+  {
+    // Twenty lit things, and what `after` does once `init` has returned. A program gets no frame() while nobody is inside, so these use timers.
+    const program = (after) => `import * as THREE from 'three';
+import { scene, world, flush } from 'mv';
+let n = 0, lamp = null;
+export function init() {
+  world.set({ toneMapping: 'none' });
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x404040, 2));
+  const box = new THREE.BoxGeometry(0.5, 0.5, 0.5);
+  for (let i = 0; i < 20; i++) { const m = new THREE.Mesh(box, new THREE.MeshStandardMaterial({ color: i * 0x0c0c0c })); m.position.set(i % 5 - 2, 1 + Math.floor(i / 5), 0); scene.add(m); }
+  const env = new THREE.Scene();
+  env.background = new THREE.Color(0x334455);
+  env.add(new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshBasicMaterial({ color: 0xffffff })));
+  env.children[0].position.set(0, 5, 0);
+  const lights = () => { if (lamp) scene.remove(lamp); lamp = new THREE.PointLight(0xffffff, 5); lamp.position.set(0, 4, 0); scene.add(lamp); };
+  const fog = () => { scene.fog = n % 3 === 0 ? null : n % 3 === 1 ? new THREE.Fog(0x202020, 1, 50) : new THREE.FogExp2(0x202020, 0.01); };
+  const environment = () => { world.set({ environment: env }); };
+  ${after}
+}
+export function frame() {}
+`;
+    const PROGRAMS = {
+      'lights for ever': program('setInterval(() => { n++; lights(); flush(); }, 16);'),
+      'fog for ever': program('setInterval(() => { n++; fog(); flush(); }, 16);'),
+      'environment for ever': program('setInterval(() => { n++; environment(); flush(); }, 16);'),
+      'lights six times': program('const t = setInterval(() => { n++; lights(); flush(); if (n === 6) clearInterval(t); }, 150);'),
+    };
+    const through = async (text) => {
+      const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 1 });
+      const unhandled = [];
+      page.on('pageerror', (e) => unhandled.push(String(e).slice(0, 200)));
+      await page.route(/\/tests\/runtime\/programs\/calm\/main\.js\?/, (route) => route.fulfill({ contentType: 'text/javascript', body: `export default ${JSON.stringify(text)}` }));
+      await page.goto(`${BASE}runtime-check.html?test=calm&outside`);
+      await page.waitForFunction(() => window.check !== undefined, null, { timeout: 60000 });
+      // A restless program is given up after about twenty seconds of frames.
+      const ended = await page.waitForFunction(() => window.check.state !== 'starting', null, { timeout: 90000 }).then(() => true, () => false);
+      // A closed sandbox's frame goes a little later (tests/runtime/wall.mjs gives it five seconds too).
+      await page.waitForFunction(() => window.check.state !== 'failed' || window.check.sandboxes() === 0, null, { timeout: 5000 }).catch(() => {});
+      const got = await page.evaluate(() => ({ state: window.check.state, last: window.check.reports.at(-1), sandboxes: window.check.sandboxes() }));
+      await page.close();
+      return { ended, unhandled, ...got };
+    };
+    const names = Object.keys(PROGRAMS);
+    const results = await Promise.all(names.map((name) => through(PROGRAMS[name])));
+    names.forEach((name, i) => {
+      const r = results[i], said = `${r.state} after ${r.last?.[0]} ms: ${String(r.last?.[1]).slice(0, 120)}; sandboxes left ${r.sandboxes}${r.unhandled.length ? `; the page threw ${r.unhandled.join(' / ')}` : ''}`;
+      if (name.endsWith('for ever')) check(`restless: a program that changes its ${name} after init does not stay starting: create fails and says why, and the sandbox is gone`, r.ended && r.state === 'failed' && /never ready/.test(String(r.last?.[1])) && r.sandboxes === 0 && r.unhandled.length === 0, said);
+      else check(`restless: a program that changes its ${name} and then stops becomes ready`, r.ended && r.state === 'ready' && r.unhandled.length === 0, said);
+    });
+  }
+
+  // ---------- gone while compiling ----------
+  {
+    const gone = await open('mode=runtime');
+    const was = await gone.evaluate(() => window.t.state());
+    // After the environment's step, eight steps admit eight units: their pipelines are out when the scene goes.
+    const out = await gone.evaluate(async () => { window.t.add(); const s = await window.t.steps(10); window.t.dispose(); return s; });
+    await new Promise((done) => setTimeout(done, 1500));
+    const still = await gone.evaluate(() => window.t.state());
+    check('gone: a scene disposed while its pipelines compile says nothing, and the renderer is what it was', out.background > 0 && !out.warm && said.get(gone).length === 0 && JSON.stringify(still) === JSON.stringify(was), `${out.background} pipelines asked for in the background before it went; the page said ${said.get(gone).length ? said.get(gone).join(' / ') : 'nothing'}`);
+    await gone.close();
+  }
+
+  // ---------- a pipeline the GPU refuses ----------
+  {
+    const bad = await open('mode=runtime');
+    const got = await bad.evaluate(async () => { window.t.add(); window.t.refuse(6); const warm = await window.t.warm(); window.t.enter(); return { warm, frames: await window.t.frames(3) }; });
+    const told = said.get(bad);
+    check('refused: a pipeline the GPU refuses is said by three and nothing else is; the scene becomes warm, and the pictures inside ask for no pipeline of it',
+      got.warm.warm && got.warm.visible === got.warm.of && told.length >= 1 && told.every((line) => line.includes('ender pipeline creation failed')) && got.frames.every((f) => f.builds === 0 && f.waited === 0 && f.background === 0),
+      `warm after ${got.warm.steps} steps, ${got.warm.visible} of ${got.warm.of} admitted; the page said: ${told.join(' / ') || 'nothing'}`);
+    await bad.close();
+  }
 
   // ---------- limits ----------
   const limits = await page.evaluate(async () => {

@@ -133,6 +133,21 @@ if (mode === 'plain') {
 } else {
   // As ../../src/world.ts sets the page's renderer up.
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+  // What three makes, for the test to count. Every shader it builds from nodes: for which thing's own
+  // material, and for which kind of picture (the shadow maps are drawn with a material of three's in
+  // place of the thing's; any other kind is told by what it is drawn into). Every pipeline it asks the
+  // GPU for: waited for or in the background, and its label, which ends in the id of its material.
+  // Every texture the scene hands over ahead of its material. `refuse` counts down to the pipeline of one of
+  // the scene's materials, asked for in the background, that the test has the GPU refuse.
+  const built = [], pipelines = [];
+  let handed = 0, refuse = 0, ofTheScene = () => false;
+  renderer.debug.onNodeBuilderCreated = (_builder, renderObject) => built.push({ material: renderObject.object.material, kind: renderObject.material.isShadowPassMaterial ? 'shadows' : renderObject.context.stateKey });
+  for (const name of ['createRenderPipeline', 'createRenderPipelineAsync']) {
+    const real = GPUDevice.prototype[name];
+    GPUDevice.prototype[name] = function (descriptor) { pipelines.push({ background: name === 'createRenderPipelineAsync', label: String(descriptor.label ?? '') }); if (name === 'createRenderPipelineAsync' && refuse > 0 && ofTheScene(String(descriptor.label ?? '')) && (refuse -= 1) === 0) return Promise.reject(new DOMException('refused by the test', 'OperationError')); return real.call(this, descriptor); };
+  }
+  const initTexture = renderer.initTexture.bind(renderer);
+  renderer.initTexture = (texture) => { handed += 1; return initTexture(texture); };
   await renderer.init();
   // The test answers the scene's request for ./materials with a stand-in (see scene.mjs).
   const { createInteriorScene } = await import('../../src/runtime/scene.ts');
@@ -154,7 +169,48 @@ if (mode === 'plain') {
   const rgb = (c) => [c.r, c.g, c.b];
   const world = (over = {}) => ({ k: 'world', tone: 'aces', fog: [2, FOG.r, FOG.g, FOG.b, 0.02, 0], background: rgb(BACKGROUND), envBackground: rgb(ENV_BACKGROUND), backgroundNode: null, env: 1, post: [{ o: 'standin', s: 'street' }], ...over, num: { exposure: 1, environmentIntensity: 0.4, envBlur: 0.03, shadows: 1, vignette: 0.55, grain: 0, ...over.num } });
   // A material the scene has not taken yet is not admitted yet either.
+  ofTheScene = (label) => made.materials.some((m) => label.endsWith(`_${m.id}`));
   const visible = () => made.materials.filter((m) => m.visible && !fresh.includes(m)).length;
+  /** Of what three built since `from`: the units (a material of the scene's, in one kind of picture), and how many builds were of other things (the last steps, the environment). */
+  const builtSince = (from) => {
+    const mine = built.slice(from).filter((b) => made.materials.includes(b.material));
+    return { units: [...new Set(mine.map((b) => `${b.material.id} in ${b.kind}`))], builds: mine.length, otherBuilds: built.length - from - mine.length };
+  };
+  /** Of the pipelines asked for since `from`: those of the scene's materials and of the shadow maps, by whether the frame waited for them, and the labels of the rest. */
+  const askedSince = (from) => {
+    const ids = new Set(made.materials.map((m) => String(m.id)));
+    const mine = (p) => p.label.includes('ShadowMaterial') || ids.has(p.label.slice(p.label.lastIndexOf('_') + 1));
+    const all = pipelines.slice(from);
+    return { waited: all.filter((p) => mine(p) && !p.background).length, background: all.filter((p) => mine(p) && p.background).length, others: all.filter((p) => !mine(p)).map((p) => p.label.replace('renderPipeline_', '')) };
+  };
+
+  /** One step of the warm pass in the next frame, and what it cost and made. */
+  const step = async () => {
+    await nextFrame();
+    const before = visible(), state = JSON.stringify(readState(renderer)), b0 = built.length, p0 = pipelines.length, h0 = handed, t0 = performance.now();
+    scene.warmStep(camera);
+    const ms = performance.now() - t0;
+    return { ms: +ms.toFixed(1), admitted: visible() - before, stateKept: JSON.stringify(readState(renderer)) === state, ...builtSince(b0), ...askedSince(p0), handed: handed - h0, warm: scene.warm };
+  };
+  /** What a run of steps came to. */
+  const summed = (steps) => {
+    const sum = (key) => steps.reduce((a, s) => a + s[key], 0);
+    return {
+      steps: steps.length, warm: scene.warm, restless: scene.restless, mostAdmitted: Math.max(...steps.map((s) => s.admitted)), longestMs: Math.max(...steps.map((s) => s.ms)), totalMs: +sum('ms').toFixed(1), stateKept: steps.every((s) => s.stateKept), visible: visible(), of: made.materials.length, list: steps.map((s) => s.ms), admits: steps.map((s) => s.admitted).join(''),
+      // What each step built: the most units in one step, the units in all, and a step that did more than one.
+      mostUnits: Math.max(...steps.map((s) => s.units.length)), units: sum('builds') === 0 ? 0 : new Set(steps.flatMap((s) => s.units)).size, crowded: steps.find((s) => s.units.length > 1)?.units ?? [],
+      // The shaders three built of the scene's materials: in all, and the most in one step. And those of other things (the last steps, the environment).
+      builds: sum('builds'), mostBuilds: Math.max(...steps.map((s) => s.builds)), otherBuilds: sum('otherBuilds'), mostOtherBuilds: Math.max(...steps.map((s) => s.otherBuilds)),
+      waited: sum('waited'), background: sum('background'),
+      // Textures handed over by step.
+      handed: steps.map((s) => s.handed).join(''),
+      // After how many of the steps the scene said it was warm.
+      warmSteps: steps.filter((s) => s.warm).length,
+    };
+  };
+  let tables = 0;
+  /** A light that comes and goes. */
+  const turned = new THREE.PointLight(0xff8040, 10, 8, 2); turned.position.set(-2, 2, 2);
 
   window.t = {
     mode, reports, scene, mirror, made, renderer, camera,
@@ -176,15 +232,35 @@ if (mode === 'plain') {
       place(camera, view);
       const steps = [];
       for (let i = 0; i < most; i++) {
-        await nextFrame();
-        const before = visible(), state = JSON.stringify(readState(renderer)), t0 = performance.now();
-        scene.warmStep(camera);
-        const ms = performance.now() - t0;
-        steps.push({ ms: +ms.toFixed(1), admitted: visible() - before, stateKept: JSON.stringify(readState(renderer)) === state });
+        steps.push(await step());
         if (scene.warm) break;
       }
-      return { steps: steps.length, warm: scene.warm, mostAdmitted: Math.max(...steps.map((s) => s.admitted)), longestMs: Math.max(...steps.map((s) => s.ms)), totalMs: +steps.reduce((a, s) => a + s.ms, 0).toFixed(1), stateKept: steps.every((s) => s.stateKept), visible: visible(), of: made.materials.length, list: steps.map((s) => s.ms), admits: steps.map((s) => s.admitted).join('') };
+      return summed(steps);
     },
+    /** Runs `n` steps of the warm pass, a frame each, however far that gets. */
+    async steps(n, view = 'front') {
+      place(camera, view);
+      for (let i = 0; i < n; i++) { await nextFrame(); scene.warmStep(camera); }
+      return { warm: scene.warm, ...askedSince(0) };
+    },
+    /**
+     * Runs `n` steps of the warm pass, a frame each, as `steps` does, and says what they came to as
+     * `warm` does. With `change`, the program changes something before every step, as one with a
+     * timer of its own would: 'post' sends another table for the final colour (the same glow, and a
+     * table like no other before), 'lights' has a light come or go.
+     */
+    async run(n, change = null, view = 'front') {
+      place(camera, view);
+      const steps = [];
+      for (let i = 0; i < n; i++) {
+        if (change === 'post') scene.other(world({ post: [{ o: 'standin', s: 'street', n: (tables += 1) }] }));
+        if (change === 'lights') { if (turned.parent) mirror.root.remove(turned); else mirror.root.add(turned); mirror.lightsVersion += 1; }
+        steps.push(await step());
+      }
+      return summed(steps);
+    },
+    /** The GPU refuses the `n`th pipeline of a material of the scene that is asked for in the background from now on. */
+    refuse(n) { refuse = n; },
     enter() { scene.enter(); },
     leave() { scene.leave(); },
     /** Draws `n` pictures, one an animation frame, and says how long each took: the call, and until the GPU had done it. */
@@ -193,11 +269,11 @@ if (mode === 'plain') {
       const out = [];
       for (let i = 0; i < n; i++) {
         await nextFrame();
-        const t0 = performance.now();
+        const b0 = built.length, p0 = pipelines.length, t0 = performance.now();
         scene.render(camera);
         const call = performance.now() - t0;
         await gpuDone();
-        out.push({ call: +call.toFixed(1), done: +(performance.now() - t0).toFixed(1), visible: visible(), of: made.materials.length });
+        out.push({ call: +call.toFixed(1), done: +(performance.now() - t0).toFixed(1), visible: visible(), of: made.materials.length, ...builtSince(b0), ...askedSince(p0) });
       }
       return out;
     },
@@ -210,9 +286,22 @@ if (mode === 'plain') {
     addLight() { const light = new THREE.PointLight(0x80ff80, 20, 10, 2); light.position.set(2, 2, 2); mirror.root.add(light); mirror.lightsVersion += 1; },
     /** One more thing with a material of its own, as a program adds one later. */
     addThing(x) { const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.4 }); material.colorNode = vec3(0.9, 0.9, 0.1).mul(sin(positionWorld.x.mul(11 + x)).mul(0.5).add(0.5)); const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.7, 0.7), material); mesh.position.set(x, 0.4, 2); mesh.castShadow = mesh.receiveShadow = true; mirror.root.add(mesh); fresh.push(material); made.materials.push(material); },
+    /**
+     * ONE more material, on `n` things whose geometries each have an attribute of a name no other has:
+     * three builds a shader for each of them. They cast and receive shadows.
+     */
+    addLayouts(n) {
+      const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.5 }); material.colorNode = vec3(0.2, 0.8, 0.9).mul(sin(positionWorld.z.mul(5)).mul(0.5).add(0.5));
+      for (let i = 0; i < n; i++) {
+        const geometry = new THREE.BoxGeometry(0.3, 0.3, 0.3); geometry.setAttribute(`own${i}`, new THREE.BufferAttribute(new Float32Array(geometry.attributes.position.count), 1));
+        const mesh = new THREE.Mesh(geometry, material); mesh.position.set((i % 8) * 0.5 - 2, 0.3 + Math.floor(i / 8) * 0.5, 4); mesh.castShadow = mesh.receiveShadow = true; mirror.root.add(mesh); made.things.push(mesh);
+      }
+      fresh.push(material); made.materials.push(material);
+    },
     /** A new thing whose one material reads three textures of `side` x `side` texels. */
     addTextured(side, x) { const tex = () => { const t = new THREE.DataTexture(new Uint8Array(side * side * 4).fill(180), side, side); t.needsUpdate = true; return t; }; const material = new THREE.MeshStandardNodeMaterial({ map: tex(), roughnessMap: tex(), emissiveMap: tex() }); const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material); mesh.position.set(x, 1, 3); mirror.root.add(mesh); fresh.push(material); made.materials.push(material); },
-    dispose() { scene.dispose(); },
+    /** As src/runtime/program.ts frees an interior: the scene, then everything the mirror made. */
+    dispose() { scene.dispose(); for (const material of made.materials) material.dispose(); for (const thing of made.things) thing.geometry?.dispose(); },
   };
 }
 window.t.ready = true;
