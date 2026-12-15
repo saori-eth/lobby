@@ -2,7 +2,7 @@
 // rig. The other particles drift down a wake with its own momentum.
 import * as THREE from 'three/webgpu';
 import {
-  Fn, If, attribute, cameraProjectionMatrix, cos, cross, dot, float, fract, mix, modelViewMatrix,
+  Fn, If, attribute, cameraProjectionMatrix, cross, dot, float, fract, mix, modelViewMatrix,
   oneMinus, positionGeometry, select, sin, smoothstep, userData, varyingProperty, vec3, vec4,
 } from 'three/tsl';
 import { SIDES, type Rig } from './skeleton';
@@ -28,16 +28,22 @@ function particles() {
     style.push(size * radius, light * power, r > 0.986 ? 0.78 : random() * 0.175, angle());
   }
 
-  for (let i = 0; i < 2300; i++) {
-    const y = random() * 2 - 1;
-    const r = (0.193 + 0.054 * (1 - random() ** 3)) * Math.sqrt(1 - y * y);
+  // An open hood. The crown leans back and the sides continue down into
+  // the shoulders, with no closed underside to pick out a separate ball.
+  for (let i = 0; i < 1650; i++) {
+    const y = 0.21 - random() * 0.44;
+    const cap = Math.max(0, y / 0.21);
+    const skirt = Math.max(0, -y / 0.23);
+    const r = (0.66 + 0.34 * (1 - random() ** 2)) * Math.sqrt(1 - cap ** 1.7);
     const a = angle();
-    emit(HEAD, r * Math.sin(a), y * 0.252, r * Math.cos(a), 1, 1.04 + y * 0.34);
+    const width = 0.166 - 0.018 * Math.sin(skirt * Math.PI) + 0.014 * skirt ** 2;
+    const back = 0.058 * cap ** 2 + 0.035 * skirt;
+    emit(HEAD, width * r * Math.sin(a), y, back + 0.16 * r * Math.cos(a), 0.91, 1.02 * (1 - skirt ** 2));
   }
   for (const side of SIDES) {
     for (let i = 0; i < 56; i++) {
       const a = angle(), r = Math.sqrt(random());
-      emit(EYES, side * 0.081 + r * Math.cos(a) * 0.016, r * Math.sin(a) * 0.043, -0.234, 0.59);
+      emit(EYES, side * 0.059 + r * Math.cos(a) * 0.013, r * Math.sin(a) * 0.035, -0.151, 0.51);
     }
     for (let i = 0; i < 360; i++) {
       const y = random() * 2 - 1, a = angle();
@@ -45,10 +51,14 @@ function particles() {
       emit(side < 0 ? LEFT : RIGHT, Math.cos(a) * r, y * 0.129, Math.sin(a) * r, 0.93, 1.52);
     }
   }
-  // A plume seed stores age, spiral arm and distance from its centre.
-  for (let i = 0; i < 4600; i++) {
-    const arm = Math.floor(random() * 6) * Math.PI * 2 / 6;
-    emit(PLUME, random(), arm + (random() - 0.5) * 0.26, 0.64 + (random() - 0.5) * (i % 3 === 0 ? 1.35 : 0.28), 1.22, 1.17);
+  // Store age, position across the cape and depth within its folds. Motes
+  // keep their place across the width as they drift from shoulder to hem.
+  for (let i = 0; i < 5250; i++) {
+    // Gather a little more light along the ridges of the fabric.
+    const x = random() * 2 - 1;
+    const across = x - 0.053 * Math.sin(x * Math.PI * 4);
+    const depth = (random() * 2 - 1) * Math.sqrt(1 - across * across);
+    emit(PLUME, random(), across, depth, 1.18, 0.98);
   }
   for (let i = 0; i < 130; i++) emit(HEART, random(), angle(), random(), 1.2);
 
@@ -93,7 +103,11 @@ material.vertexNode = Fn(() => {
     const drift = sin(source.yzx.mul(18).add(t.mul(2)).add(phase.mul(0.17))).mul(0.012)
       .add(sin(source.xyz.mul(6).add(phase).add(t)).mul(0.007));
     const local = source.xyz.add(vec3(0, 0.04, 0)).add(select(kind.equal(EYES), drift.mul(0.11), drift));
-    p.assign(head.mul(vec4(local, 1)).xyz);
+    // Let the lower edge follow the pull of the cape when banking.
+    const join = smoothstep(0, 0.23, source.y.negate());
+    const collar = head.mul(vec4(0, 0, 0, 1)).xyz.add(local)
+      .add(vector('nearWake').mul(vec3(0.37, 0, 0.37)));
+    p.assign(mix(head.mul(vec4(local, 1)).xyz, collar, join));
     If(kind.equal(EYES), () => {
       alpha.assign(smoothstep(0.15, 0.72, dot(toward, front)).mul(3.2));
       white.assign(1);
@@ -102,30 +116,40 @@ material.vertexNode = Fn(() => {
     const hand = select(kind.equal(LEFT), vector('left'), vector('right'));
     p.assign(hand.add(source.xyz).add(sin(source.zxy.mul(23).add(phase).add(t.mul(3))).mul(0.019)));
   }).Else(() => {
-    // Each mote travels along the curve, fades to nothing, then respawns
-    // under the face. Offset the spiral arms to split the wake into eddies.
     const heart = kind.equal(HEART);
-    const age = fract(source.x.add(t.mul(phase.mul(0.016).add(0.48))));
-    const u = select(heart, float(0.166), age);
+    const age = fract(source.x.add(t.mul(phase.mul(0.011).add(0.29))));
+    const u = select(heart, float(0.17), age);
     const v = oneMinus(u);
     const direction = vector('nearWake').mul(v.pow2().mul(3)).add(vector('midWake').mul(u.mul(v).mul(3)))
       .add(vector('farWake').mul(u.pow2()));
     const path = direction.mul(u);
-    const a = source.y.add(u.mul(6.9)).sub(t.mul(1.6)).add(sin(u.mul(13).sub(t.mul(3)).add(source.y)).mul(0.65));
-    const swirl = vec3(cos(a), sin(a.mul(2)).mul(0.49), sin(a));
-    const wave = u.mul(10).sub(t.mul(2.7));
-    const curl = vec3(sin(wave), cos(wave.mul(1.5)).mul(0.46), cos(wave)).mul(u.mul(0.21));
-    const width = source.z.mul(0.21).add(u.mul(0.025)).add(sin(wave.add(source.y)).mul(0.053));
-    const scatter = sin(vec3(phase, source.y, phase.mul(3)).add(t.mul(2.3))).mul(u.pow2().mul(0.082).add(0.014));
-    // Rotate the stream's cross section from down toward the wake.
-    // Otherwise a sideways dash would flatten all the curls together.
+
+    // A travelling wave lifts a whole row together. Give the two edges
+    // different delays and let the free end move more than the shoulders.
+    const x = source.y;
+    const edge = x.pow2();
+    const loose = u.mul(0.55).add(u.pow2().mul(0.45));
+    const wave = u.mul(8.4).sub(t.mul(1.85)).add(x.mul(0.72)).add(edge.mul(0.48));
+    const billow = sin(wave).mul(loose).mul(0.25);
+    const sway = sin(u.mul(7.4).sub(t.mul(1.56))).mul(loose).mul(0.17);
+    const folds = sin(x.mul(12.57).add(wave.mul(0.42))).mul(u.mul(0.052).add(0.024));
+    const width = smoothstep(0.06, 0.33, u).mul(0.075).add(0.137).add(loose.mul(0.107));
+    const depth = source.z.mul(oneMinus(u.mul(0.6))).mul(0.15);
+    const fringe = sin(phase.add(t.mul(1.6))).mul(u.pow2().mul(0.053).add(0.009));
+    const hem = sin(x.mul(8).add(wave)).mul(0.12).add(edge.mul(0.14)).mul(loose);
+    const cape = vec3(x.mul(width).add(sway).add(fringe),
+      hem.add(fringe),
+      depth.add(edge.mul(0.11).mul(smoothstep(0, 0.17, u))).add(billow).add(folds).add(fringe));
+
+    // Turn the cross section with the wake so a dash can lift the cape
+    // all the way to horizontal without losing its depth.
     const axis = direction.normalize();
     const turn = cross(vec3(0, -1, 0), axis);
-    const eddy = curl.add(swirl.mul(width)).add(scatter);
-    const bend = cross(turn, eddy);
-    const wake = eddy.add(bend).add(cross(turn, bend).div(oneMinus(axis.y)));
-    p.assign(head.mul(vec4(0, 0, 0, 1)).xyz.add(path).add(select(heart, swirl.mul(source.z.mul(0.05)), wake)));
-    alpha.assign(select(heart, float(1), smoothstep(0.04, 0.17, u).mul(oneMinus(smoothstep(0.35, 1, u)))));
+    const bend = cross(turn, cape);
+    const wake = cape.add(bend).add(cross(turn, bend).div(oneMinus(axis.y)));
+    const spark = sin(vec3(phase, source.y, source.z.mul(6)).add(t)).mul(0.029);
+    p.assign(head.mul(vec4(0, 0, 0, 1)).xyz.add(path).add(select(heart, spark, wake)));
+    alpha.assign(select(heart, float(1), smoothstep(0, 0.11, u).mul(oneMinus(smoothstep(0.39, 1, u)))));
     white.assign(select(heart, float(0.65), white));
   });
   const view = modelViewMatrix.mul(vec4(p, 1));
