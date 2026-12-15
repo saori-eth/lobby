@@ -83,9 +83,9 @@ fn a_blocked_writer_does_not_delay_others_or_lose_coordination() {
 #[test]
 fn quotas_bound_both_ends_and_the_node_and_refill_after_a_second() {
     for (limits, id, to_index) in [
-        (RelayLimits { peer: 256, ..RelayLimits::default() }, 1, 2),
-        (RelayLimits { peer: 256, ..RelayLimits::default() }, 3, 1),
-        (RelayLimits { total: 256, ..RelayLimits::default() }, 3, 1),
+        (RelayLimits { peer: 256, peer_queue: 256, ..RelayLimits::default() }, 1, 2),
+        (RelayLimits { peer: 256, peer_queue: 256, ..RelayLimits::default() }, 3, 1),
+        (RelayLimits { total: 256, total_queue: 256, ..RelayLimits::default() }, 3, 1),
         (RelayLimits { peer_blob: 256, ..RelayLimits::default() }, 1, 2),
         (RelayLimits { total_blob: 256, ..RelayLimits::default() }, 3, 1),
     ] {
@@ -117,7 +117,8 @@ fn quotas_bound_both_ends_and_the_node_and_refill_after_a_second() {
 
 #[test]
 fn queued_bytes_remain_bounded_across_refills_and_departure_purges_them() {
-    let (mut n, [a, b, _]) = world(RelayLimits { peer: 512, total: 512, ..RelayLimits::default() });
+    let (mut n, [a, b, _]) =
+        world(RelayLimits { peer: 512, total: 512, peer_queue: 512, total_queue: 512, ..RelayLimits::default() });
     put(&mut n, 1, b, Blob, 0);
     put(&mut n, 2, a, Control, 0);
     n.tick(NOW + 1000);
@@ -188,7 +189,10 @@ fn blocked_recipient_expires_without_stopping_another_link() {
     let (mut n, [_, b, c]) = world(RelayLimits::default());
     put(&mut n, 1, b, Blob, 0);
     assert!(n.poll_output_when(|_| false).is_none());
-    n.tick(NOW + 1001);
+    // A phone that changes cells stands still for seconds and reads on.
+    n.tick(NOW + 4500);
+    assert!(n.poll_output_when(|_| false).is_none());
+    n.tick(NOW + 5001);
     assert_eq!(drain(&mut n).len(), 2);
     put(&mut n, 1, c, Control, 0);
     assert_eq!(sent(&mut n), [(3, Control, 0)]);
@@ -405,8 +409,10 @@ fn malformed_handshakes_cost_only_the_sender_and_close_bypasses_limits() {
 
 #[test]
 fn at_memory_capacity_the_heaviest_pair_yields() {
-    for limits in [RelayLimits { peer: 1024, ..Default::default() }, RelayLimits { total: 1024, ..Default::default() }]
-    {
+    for limits in [
+        RelayLimits { peer_queue: 1024, ..Default::default() },
+        RelayLimits { total_queue: 1024, ..Default::default() },
+    ] {
         let (mut n, [a, b, _]) = world(limits);
         for i in 0..4 {
             put(&mut n, 1, b, Control, i);
@@ -468,4 +474,144 @@ fn a_slow_writer_serves_reserved_traffic_before_bulk_control() {
     put(&mut n, 3, b, Pose, 0);
     put(&mut n, 3, b, Control, 0);
     assert_eq!(sent(&mut n), [(2, Control, 0), (2, Pose, 0), (2, Control, 0), (2, Control, 1), (2, Control, 2)]);
+}
+
+// Device 1 hosts and device 0 downloads as the real client does, in a 64 KiB window. Attackers
+// each keep up a steady flood to one of the two. Returns chunks, poses and cuts of the honest link.
+fn flooded_download(attackers: usize, class: RelayClass, size: usize, victim: usize) -> (u64, u32, u32) {
+    let (mut n, devs) = crowd(2 + attackers as u8, |i| i as f32);
+    let to = key(&devs[victim]);
+    allow(&mut n, &devs[0], &devs[1]);
+    for attacker in &devs[2..] {
+        allow(&mut n, &devs[victim], attacker);
+    }
+    let cost = size as u64 + 128;
+    let mut waiting = vec![0u64; attackers];
+    let (mut sent, mut chunks, mut poses, mut cuts) = (0, 0, 0, 0);
+    for t in 0..10_000 {
+        n.tick(NOW + t);
+        if t % 1000 == 999 {
+            for i in 0..devs.len() {
+                announce(&mut n, i as u64 + 1, [i as f32, 0., 0.], NOW + t);
+            }
+        }
+        for (a, waiting) in waiting.iter_mut().enumerate() {
+            // 200 KiB/s stays below what the node calls excess.
+            if t % (cost * 1000).div_ceil(200 * 1024) == 0 && *waiting + cost < 60 * 1024 {
+                *waiting += cost;
+                let frame = RelayFrame { class, sequence: 0, ciphertext: vec![4; size] };
+                n.received(ConnId(a as u64 + 3), ClientToNode::Relay { to, frame }, NOW + t);
+            }
+        }
+        if t % 85 == 0 && sent - chunks < 4 {
+            big(&mut n, 2, key(&devs[0]), Blob, sent);
+            sent += 1;
+        }
+        if t % 125 == 0 {
+            put(&mut n, 2, key(&devs[0]), Pose, t);
+        }
+        for output in drain(&mut n) {
+            cuts += u32::from(busy_for(&output, 1, key(&devs[1])));
+            let NodeOutput::Send { message: NodeToClient::Relay { from, frame }, .. } = output else { continue };
+            match devs.iter().position(|d| key(d) == from).unwrap() {
+                1 if frame.class == Blob => chunks += 1,
+                1 => poses += 1,
+                a => waiting[a - 2] -= cost,
+            }
+        }
+    }
+    (chunks, poses, cuts)
+}
+
+#[test]
+fn flooding_either_end_leaves_a_download_its_share() {
+    for victim in [0, 1] {
+        // A quarter of 448 KiB/s, or of 256 for downloads, in 16 KiB chunks over 10 s.
+        for (class, size, share) in [(Control, 1000, 70), (Control, 16384, 70), (Blob, 1900, 40)] {
+            let (chunks, poses, cuts) = flooded_download(3, class, size, victim);
+            assert!(chunks * 10 >= share * 9, "{class:?} of {size} at {victim}: {chunks} chunks");
+            assert_eq!((poses, cuts), (80, 0), "{class:?} of {size} at {victim}");
+        }
+    }
+    // Many light links together hold far more than any one of them.
+    for class in [Control, Blob] {
+        let (chunks, poses, cuts) = flooded_download(16, class, 1900, 0);
+        assert!(chunks >= 8, "{class:?}: {chunks} chunks");
+        assert_eq!((poses, cuts), (80, 0), "{class:?}");
+    }
+}
+
+#[test]
+fn a_visitor_may_fill_a_window_from_every_neighbour() {
+    let (mut n, devs) = crowd(33, |i| i as f32 / 10.);
+    for host in &devs[1..] {
+        allow(&mut n, &devs[0], host);
+    }
+    for host in 2..=33 {
+        for sequence in 0..4 {
+            big(&mut n, host, key(&devs[0]), Blob, sequence);
+        }
+    }
+    let mut chunks = 0;
+    for t in 0..10_000 {
+        n.tick(NOW + t);
+        if t % 1000 == 999 {
+            for i in 0..devs.len() {
+                announce(&mut n, i as u64 + 1, [i as f32 / 10., 0., 0.], NOW + t);
+            }
+        }
+        for output in drain(&mut n) {
+            match output {
+                NodeOutput::Send { message: NodeToClient::Relay { .. }, .. } => chunks += 1,
+                NodeOutput::Send { message: NodeToClient::RelayBusy { .. }, .. } => panic!("cut a paced link"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(chunks, 32 * 4);
+}
+
+#[test]
+fn control_from_many_links_alternates_with_poses() {
+    let (mut n, [_, b, _]) = world(RelayLimits::default());
+    for sequence in 0..3 {
+        put(&mut n, 1, b, Control, sequence);
+    }
+    put(&mut n, 3, b, Pose, 0);
+    put(&mut n, 1, b, Pose, 1);
+    assert_eq!(sent(&mut n), [(2, Control, 0), (2, Pose, 0), (2, Control, 1), (2, Pose, 1), (2, Control, 2)]);
+}
+
+// The node cannot tell a made-up request from a real one.
+#[test]
+fn requests_from_neighbours_leave_room_for_ones_own_handshakes() {
+    let (mut n, mut devs) = crowd(32, |i| i as f32 / 10.);
+    devs.sort_by_key(key);
+    let ids: std::collections::BTreeMap<_, _> = n.sessions.iter().map(|(p, s)| (*p, s.conn)).collect();
+    let (victim, friend) = (&devs[30], &devs[31]);
+    for t in 0..3000 {
+        n.tick(NOW + t);
+        if t % 1000 == 999 {
+            for &conn in ids.values() {
+                announce(&mut n, conn.0, [conn.0 as f32 / 10., 0., 0.], NOW + t);
+            }
+            drain(&mut n);
+        }
+        if t % 20 == 0 {
+            for attacker in &devs[..30] {
+                let mut made_up = signal(friend, victim, 1, [RELAY_PREFIX, &[1, 1], &[0; 32]].concat());
+                made_up.signature.0.0[..8].copy_from_slice(&t.to_le_bytes());
+                n.received(ids[&key(attacker)], ClientToNode::Signal { to: key(victim), signal: made_up }, NOW + t);
+            }
+            drain(&mut n);
+        }
+        if t % 500 == 499 {
+            let request = signal(victim, friend, NOW + t, [RELAY_PREFIX, &[1, 1], &[0; 32]].concat());
+            let reply = [RELAY_PREFIX, &[1, 2], &request.signature.0.0, &[0; 48]].concat();
+            let reply = signal(friend, victim, NOW + t, reply);
+            n.received(ids[&key(victim)], ClientToNode::Signal { to: key(friend), signal: request }, NOW + t);
+            n.received(ids[&key(friend)], ClientToNode::Signal { to: key(victim), signal: reply }, NOW + t);
+            assert_eq!(drain(&mut n).len(), 2, "at {t}");
+        }
+    }
 }

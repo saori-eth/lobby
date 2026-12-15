@@ -8,7 +8,9 @@ await world.init({
   // The page's own I/O to the node and the peers, and the person this browser remembers being. Who that
   // is is read as the network begins: in a browser that refuses its storage the network fails to start
   // and says so in the panel, and the world is drawn all the same.
-  transport: browserTransport(),
+  // `?hideip` in the address keeps this machine's address from the peers: no direct connection is
+  // tried, and every link goes through a node (see docs/relay.md).
+  transport: browserTransport({ hideIp: new URLSearchParams(location.search).has('hideip') }),
   seed: browserSeed,
   // `?safemode` in the address has nobody's program run at all: every block is its plain box, which
   // is the way back in when somebody's code takes the page down. A block's program comes from the

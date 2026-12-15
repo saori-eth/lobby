@@ -31,6 +31,8 @@
 //             of the outside being drawn. The person walks away and back: the outside is drawn again and
 //             no frame is made. Nor is one made after the page is loaded anew.
 //   safemode  With `?safemode` no program runs: no worker, no frame, no mesh, and the panel says why.
+//   hideip    Two pages, one with `?hideip`. They are linked over the node, and that page never makes a
+//             peer connection, also not when direct links are due to be tried again.
 //   plate     The two ends of a block's program talk. A real host serves dev/blocks/plate and runs its
 //             host half, and three pages run their copies of it. Everything is read from what a page
 //             draws (its own mirror of the program's scene: the lamp's light, the ring on the plate,
@@ -283,6 +285,13 @@ function reachIn() {
     return post.call(this, message, ...rest);
   };
   window.__links = [];
+  window.__connections = 0;
+  window.RTCPeerConnection = class extends RTCPeerConnection {
+    constructor(...args) {
+      super(...args);
+      window.__connections++;
+    }
+  };
   const make = RTCPeerConnection.prototype.createDataChannel;
   RTCPeerConnection.prototype.createDataChannel = function (label, options) {
     const channel = make.call(this, label, options);
@@ -874,6 +883,24 @@ async function safemode(browser, node) {
   check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
   check(complaints.length === 0, `the page's console has errors: ${complaints.join('; ')}`);
   return `all ${seen.filesTotal} files held, no mesh, no worker, no frame, and the panel ends "safe mode"`;
+}
+
+async function hideip(browser, node) {
+  const one = await openPage(browser, node, { query: 'hideip' });
+  const two = await openPage(browser, node);
+  for (const { page } of [one, two]) {
+    await page.waitForFunction(() => window.mv.engine.network.stats().links === 1, null, { timeout: WAIT_MS });
+  }
+  // Long enough for a direct connection to be tried again, were one ever to be.
+  await one.page.waitForTimeout(16_000);
+  const made = await one.page.evaluate(() => window.__connections);
+  const other = await two.page.evaluate(() => window.__connections);
+  const links = await one.page.evaluate(() => window.mv.engine.network.stats().links);
+  check(made === 0, `with ?hideip the page made ${made} peer connections`);
+  check(other > 0, 'the page without it never tried to connect directly, so the check shows nothing');
+  check(links === 1, 'the link over the node did not last');
+  for (const { errors } of [one, two]) check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
+  return `linked over the node with 0 peer connections, where the other page made ${other}`;
 }
 
 // ---- the two ends of a program ----
@@ -1521,7 +1548,7 @@ async function endings(browser, node) {
   return `ms until free: ${took.join(', ')}; seen by another ${seen.past.toFixed(2)} m past a wall and ${(-seen.top).toFixed(2)} m under the roof in ${seen.frames} frames`;
 }
 
-const cases = { text, player, arrivals, geometry, reload, cache, safemode, plate, hidden, steer, endings };
+const cases = { text, player, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

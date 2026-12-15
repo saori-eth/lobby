@@ -18,11 +18,23 @@ pub struct RelayLimits {
     pub peer_blob: u32,
     /// Download subset per node per second.
     pub total_blob: u32,
+    /// Bytes held per peer, both directions. Not a rate. Every link a peer may
+    /// have must fit its whole upload window here, or honest links cut each other.
+    pub peer_queue: u32,
+    /// Bytes held per node.
+    pub total_queue: u32,
 }
 
 impl Default for RelayLimits {
     fn default() -> Self {
-        Self { peer: 512 * 1024, total: 16 * 1024 * 1024, peer_blob: 256 * 1024, total_blob: 8 * 1024 * 1024 }
+        Self {
+            peer: 512 * 1024,
+            total: 16 * 1024 * 1024,
+            peer_blob: 256 * 1024,
+            total_blob: 8 * 1024 * 1024,
+            peer_queue: 4 * 1024 * 1024,
+            total_queue: 64 * 1024 * 1024,
+        }
     }
 }
 
@@ -42,6 +54,24 @@ impl Bucket {
     }
 }
 
+// How long a writer may stand still before the largest pair waiting for it gives way.
+const BLOCKED_MS: u64 = 5000;
+// A waiting frame keeps its claim on a peer's credit only while the scheduler
+// still tries it, which it does every 2 ms.
+const CLAIM_MS: u64 = 100;
+
+// The frame whose turn it is at one peer, short of nothing but that peer's
+// credit. Others may pass only with credit beyond what it needs, or small
+// frames would spend every bit of credit before a chunk could ever be paid.
+#[derive(Clone, Copy)]
+struct Claim {
+    other: PeerKey,
+    start: u64,
+    cost: u64,
+    blob: bool,
+    at: u64,
+}
+
 #[derive(Default, Clone, Copy)]
 pub(super) struct Quota {
     bytes: Bucket,
@@ -51,7 +81,12 @@ pub(super) struct Quota {
     pose_input: Bucket,
     blobs: Bucket,
     signals: Bucket,
+    signals_in: Bucket,
     queued: u64,
+    // Fair queueing by bytes among this peer's links, whatever class they use.
+    // A link that was idle starts here and cannot save up turns.
+    turn: u64,
+    claim: Option<Claim>,
 }
 
 impl Quota {
@@ -96,9 +131,18 @@ struct Queue {
     control: VecDeque<Stream>,
     poses: VecDeque<Stream>,
     blobs: VecDeque<Stream>,
+    pose_next: bool,
 }
 
 impl Queue {
+    fn take(&mut self, class: RelayClass, i: usize) -> Option<(PeerKey, RelayFrame)> {
+        let lane = self.lane(class);
+        let Stream { from, head, mut tail } = lane.remove(i)?;
+        if let Some(next) = tail.pop_front() {
+            lane.push_back(Stream { from, head: next, tail });
+        }
+        Some((from, head))
+    }
     fn lane(&mut self, class: RelayClass) -> &mut VecDeque<Stream> {
         match class {
             RelayClass::Control => &mut self.control,
@@ -121,6 +165,8 @@ pub(super) struct Relay {
     blocked: BTreeMap<PeerKey, u64>,
     queues: BTreeMap<PeerKey, Queue>,
     ready: VecDeque<PeerKey>,
+    // The last frame tried was refused because the whole node is out of credit.
+    node_short: bool,
     pub(super) retry: Option<u64>,
 }
 
@@ -130,6 +176,9 @@ struct Route {
     accepted: bool,
     expected: Option<(u8, [u8; 64])>,
     setup: Bucket,
+    requests: Bucket,
+    // Ordinary bytes forwarded, as each end counts them. In key order.
+    served: [u64; 2],
     pose_input: Bucket,
     control: Bucket,
     poses: Bucket,
@@ -144,7 +193,8 @@ fn pair(a: PeerKey, b: PeerKey) -> (PeerKey, PeerKey) {
 impl Relay {
     pub(super) fn remember(&mut self, peer: PeerKey, mut quota: Quota, now: u64) {
         quota.queued = 0;
-        if quota.bytes.debt == 0 && quota.signals.debt == 0 && quota.pose_input.debt == 0 {
+        quota.claim = None;
+        if [quota.bytes, quota.signals, quota.signals_in, quota.pose_input].iter().all(|b| b.debt == 0) {
             return;
         }
         self.recent.insert(peer, (now, quota));
@@ -200,11 +250,19 @@ impl Node {
             return false;
         }
         let Some(setup) = route.setup.charged(self.now_ms, 16, 1) else { return false };
-        let Some(inbound) = self.sessions[&to].quota.signals.charged(self.now_ms, 256, 1) else { return false };
+        // Anybody can make up a request, the node does not check signatures. Keep
+        // them from using up what the recipient needs to set up its own links.
+        let mut requests = route.requests;
+        if matches!(kind, Some(Request(_))) {
+            let Some(next) = requests.charged(self.now_ms, 4, 1) else { return false };
+            requests = next;
+        }
+        let Some(inbound) = self.sessions[&to].quota.signals_in.charged(self.now_ms, 256, 1) else { return false };
         let Some(total) = self.relay.total.signals.charged(self.now_ms, 16384, 1) else { return false };
-        self.sessions.get_mut(&to).unwrap().quota.signals = inbound;
+        self.sessions.get_mut(&to).unwrap().quota.signals_in = inbound;
         self.relay.total.signals = total;
         route.setup = setup;
+        route.requests = requests;
         let signature = signal.signature.0.0;
         match kind {
             Some(Request(tag)) => {
@@ -239,8 +297,12 @@ impl Node {
         if self.relay.retry.is_none_or(|t| t > now) {
             return;
         }
-        let expired: Vec<_> =
-            self.relay.blocked.iter().filter_map(|(&p, &at)| (now.saturating_sub(at) >= 1000).then_some(p)).collect();
+        let expired: Vec<_> = self
+            .relay
+            .blocked
+            .iter()
+            .filter_map(|(&p, &at)| (now.saturating_sub(at) >= BLOCKED_MS).then_some(p))
+            .collect();
         for to in expired {
             self.relay.blocked.remove(&to);
             // One bulky stream must not take all the other links with it.
@@ -266,7 +328,8 @@ impl Node {
     // held for lack of credit backpressures just that sender via the blob ACK.
     fn spend(&mut self, from: PeerKey, to: PeerKey, class: RelayClass, cost: u64, reserved_only: bool) -> bool {
         let limits = self.config.relay;
-        let route = self.relay.routes.get_mut(&pair(from, to)).unwrap();
+        let key = pair(from, to);
+        let route = self.relay.routes.get_mut(&key).unwrap();
         let now = self.now_ms;
         let reserve = match class {
             RelayClass::Control => route.control.charged(now, 8192, cost),
@@ -285,9 +348,52 @@ impl Node {
             let q = quota.reserve(now, rate, download, cost, blob, ordinary)?;
             if ordinary && route.excess_until > now { q.excess(now, (rate, download), cost, blob) } else { Some(q) }
         };
-        let peer = |p| charge(self.sessions[&p].quota, limits.peer, limits.peer_blob);
-        let (Some(a), Some(b)) = (peer(from), peer(to)) else { return false };
-        let Some(total) = charge(self.relay.total, limits.total, limits.total_blob) else { return false };
+        let mut paid = [None, None];
+        let mut short = [false; 2];
+        let mut passed_over = false;
+        for (i, (p, other)) in [(from, to), (to, from)].into_iter().enumerate() {
+            let quota = self.sessions[&p].quota;
+            let end = usize::from(p == key.1);
+            let start = route.served[end].max(quota.turn);
+            let claim = quota.claim.filter(|c| c.other != other && now.saturating_sub(c.at) <= CLAIM_MS);
+            let Some(mut q) = charge(quota, limits.peer, limits.peer_blob) else {
+                let credit = |q: Quota| q.reserve(now, limits.peer, limits.peer_blob, cost, blob, ordinary);
+                short[i] = credit(quota).is_none() && claim.is_none_or(|c| c.start > start);
+                passed_over |= !short[i];
+                continue;
+            };
+            if ordinary {
+                if let Some(c) = claim.filter(|c| c.start < start)
+                    && q.reserve(now, limits.peer, limits.peer_blob, c.cost, blob && c.blob, true).is_none()
+                {
+                    passed_over = true;
+                    continue;
+                }
+                // Time stands still for a frame that waits, so it keeps its place.
+                q.turn = claim.map_or(start, |c| c.start.min(start)).max(quota.turn);
+                if quota.claim.is_some_and(|c| c.other == other) {
+                    q.claim = None;
+                }
+            }
+            paid[i] = Some((q, end, start + cost));
+        }
+        let [Some(a), Some(b)] = paid else {
+            for (i, (p, other)) in [(from, to), (to, from)].into_iter().enumerate() {
+                let start = route.served[usize::from(p == key.1)];
+                let quota = &mut self.sessions.get_mut(&p).unwrap().quota;
+                if ordinary && short[i] && !passed_over {
+                    quota.claim = Some(Claim { other, start: start.max(quota.turn), cost, blob, at: now });
+                } else if quota.claim.is_some_and(|c| c.other == other) {
+                    quota.claim = None;
+                }
+            }
+            return false;
+        };
+        let Some(total) = charge(self.relay.total, limits.total, limits.total_blob) else {
+            let quota = self.relay.total.reserve(now, limits.total, limits.total_blob, cost, blob, ordinary);
+            self.relay.node_short = quota.is_none();
+            return false;
+        };
         if let Some(bucket) = reserve {
             if class == RelayClass::Pose {
                 route.poses = bucket;
@@ -296,8 +402,12 @@ impl Node {
             }
         }
         route.rate = pair_rate;
-        self.sessions.get_mut(&from).unwrap().quota = a;
-        self.sessions.get_mut(&to).unwrap().quota = b;
+        for (p, (quota, end, served)) in [(from, a), (to, b)] {
+            self.sessions.get_mut(&p).unwrap().quota = quota;
+            if ordinary {
+                route.served[end] = served;
+            }
+        }
         self.relay.total = total;
         true
     }
@@ -310,10 +420,10 @@ impl Node {
         let route = &self.relay.routes[&key];
         let heavy = class == RelayClass::Blob || cost > 8192;
         let cap = |limit: u32| u64::from(if heavy && limit >= 65536 { limit - limit / 8 } else { limit });
-        let local = cap(limits.peer);
-        let global = cap(limits.total);
+        let local = cap(limits.peer_queue);
+        let global = cap(limits.total_queue);
         if route.queued + cost > 128 * 1024
-            || cost > local.min(global)
+            || cost > local.min(global).min(cap(limits.peer.min(limits.total)))
             || (class == RelayClass::Blob && cost > u64::from(limits.peer_blob.min(limits.total_blob)))
         {
             return false;
@@ -422,18 +532,36 @@ impl Node {
     fn next_packet(&mut self, to: PeerKey, q: &mut Queue) -> Option<(PeerKey, RelayFrame)> {
         use RelayClass::*;
         // A slow writer may only get one turn every few hundred ms. Give
-        // reserved traffic priority even if bulky control data is waiting.
-        for (class, reserved_only) in [(Control, true), (Pose, true), (Control, false), (Pose, false), (Blob, false)] {
-            let lane = q.lane(class);
-            let Some(i) = lane.iter().position(|s| self.spend(s.from, to, class, cost_of(&s.head), reserved_only))
-            else {
-                continue;
-            };
-            let Stream { from, head, mut tail } = lane.remove(i)?;
-            if let Some(next) = tail.pop_front() {
-                lane.push_back(Stream { from, head: next, tail });
+        // reserved traffic priority even if bulky control data is waiting, and
+        // alternate, so control from many links cannot hold back all movement.
+        for class in if q.pose_next { [Pose, Control] } else { [Control, Pose] } {
+            let waiting = q.lane(class).iter().position(|s| self.spend(s.from, to, class, cost_of(&s.head), true));
+            if let Some(i) = waiting {
+                q.pose_next = class == Control;
+                return q.take(class, i);
             }
-            return Some((from, head));
+        }
+        // Share the rest by bytes. A link cannot get more by calling its
+        // traffic control, only choose what goes first within its share.
+        let quota = &self.sessions[&to].quota;
+        let mut waiting = vec![];
+        for class in [Control, Pose, Blob] {
+            for (i, s) in q.lane(class).iter().enumerate() {
+                let key = pair(s.from, to);
+                let start = self.relay.routes[&key].served[usize::from(to == key.1)].max(quota.turn);
+                waiting.push((start, class, i, s.from, cost_of(&s.head)));
+            }
+        }
+        waiting.sort_by_key(|&(start, class, i, ..)| (start, class as u8, i));
+        self.relay.node_short = false;
+        for (_, class, i, from, cost) in waiting {
+            if self.spend(from, to, class, cost, false) {
+                return q.take(class, i);
+            }
+            // Nobody else waiting here may pass a frame that only the node holds up.
+            if self.relay.node_short {
+                break;
+            }
         }
         None
     }
@@ -484,6 +612,9 @@ impl Node {
     }
     fn purge_relay(&mut self, a: PeerKey, b: PeerKey) {
         for (from, to) in [(a, b), (b, a)] {
+            if let Some(session) = self.sessions.get_mut(&to) {
+                session.quota.claim.take_if(|c| c.other == from);
+            }
             let Some(q) = self.relay.queues.get_mut(&to) else { continue };
             let mut bytes = 0;
             for queue in [&mut q.control, &mut q.poses, &mut q.blobs] {

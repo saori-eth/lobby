@@ -171,7 +171,8 @@ function cases() {
       await until('each link signalled the translated port', () => visitors.every((v) =>
         net.sent(host, v, 'candidate').some(({ message }) => message.candidate.includes('127.0.0.1 ' + mapping + ' typ srflx'))));
       assert.ok(transactions.size >= visitors.length);
-      assert.equal(host.transport.links().open, visitors.length);
+      // `net.link` counts whoever opened at the host first for each of the four.
+      await until('all four are open at the host', () => host.transport.links().open === visitors.length);
       assert.equal(udpSockets(process.pid).length, visitors.length + 2);
     } finally {
       proxy.close();
