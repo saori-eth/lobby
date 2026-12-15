@@ -333,8 +333,8 @@ pub struct NodeSlot(pub u16);
 pub struct ClientConfig {
     /// How long a link may take, counted from [`ClientOutput::OpenLink`], to open and deliver a
     /// valid [`PeerReliable::Hello`]. After that the client gives the attempt up. On the side that
-    /// takes the offer, the time to open is counted again from each signal the offering side
-    /// sends before the link has opened. A value of 0 is treated as 1.
+    /// takes the offer, the time to open is counted again, once, from the first signal the offering
+    /// side sends before the link has opened. A value of 0 is treated as 1.
     pub link_timeout_ms: u32,
     /// How long to wait after a link fails before opening it again, if the peer is still
     /// introduced. A value of 0 is treated as 1.
@@ -876,6 +876,9 @@ enum Link {
     Connecting {
         /// When to give the attempt up.
         deadline_ms: u64,
+        /// A signal of the peer has put `deadline_ms` off, which one attempt allows once: see
+        /// `Client::accept_signal`.
+        put_off: bool,
         /// The transport said the link is open, and our `Hello` is sent.
         opened: bool,
         /// The identity a valid `Hello` from the peer proved.
@@ -2204,6 +2207,12 @@ impl Client {
     /// attempt is under way now, whenever this side's began, so this side's attempt gets its whole
     /// timeout from here. Otherwise an offer that arrives just before this side would give up is
     /// cut short, both sides retry in step, and the next offer arrives just as late.
+    ///
+    /// Only the first such signal of an attempt does that. Were every signal to give the attempt
+    /// its whole timeout again, a peer that signals now and then and never opens the link would
+    /// keep the attempt, and what the transport holds for it, for as long as it liked. So a link
+    /// that does not open is given up at most one [`ClientConfig::link_timeout_ms`] after the
+    /// first signal of its attempt, whatever arrives after it.
     fn accept_signal(&mut self, from: PeerKey, signal: Signal, now_ms: u64) {
         if signal.payload.len() > MAX_SIGNAL_PAYLOAD_LEN {
             return;
@@ -2221,10 +2230,11 @@ impl Client {
                 return;
             }
             entry.open(from, &self.key, &self.timing, now_ms, &mut self.outputs);
-        } else if let Link::Connecting { deadline_ms, opened: false, .. } = &mut entry.link
+        } else if let Link::Connecting { deadline_ms, put_off: put_off @ false, opened: false, .. } = &mut entry.link
             && is_initiator(&from, &self.key)
         {
             *deadline_ms = (*deadline_ms).max(now_ms.saturating_add(self.timing.link_timeout_ms));
+            *put_off = true;
         }
         self.outputs.push_back(ClientOutput::Signal { peer: from, payload: signal.payload });
     }
@@ -2339,6 +2349,7 @@ impl Peer {
     fn open(&mut self, key: PeerKey, me: &PeerKey, timing: &Timing, now_ms: u64, out: &mut VecDeque<ClientOutput>) {
         self.link = Link::Connecting {
             deadline_ms: now_ms.saturating_add(timing.link_timeout_ms),
+            put_off: false,
             opened: false,
             proven: None,
         };

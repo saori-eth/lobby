@@ -1,16 +1,16 @@
-// A sign: a board on a short post. The entity's params are the word on the board ("sample").
+// A sign: a board on a short post, in a box of `size`, with `word` written on the board.
 //
-// scene.json turns this entity an eighth of a turn and draws it at half size. A module is told
-// neither. It is handed its box before the scale (entity.size is the declared size divided by
-// the scale), and the box does not turn with the entity, so the sign is made to fit the box at
-// any turn: a little narrower than the box's shorter side, which is the widest a thing can be
-// and still turn inside the box.
+// main.js turns the sign an eighth of a turn and draws it at half size, with mesh.push() and
+// mesh.pushScale() around its call. A drawing function is told neither: whatever it writes is moved,
+// turned and scaled by the pushes that are open. So the sign is made to fit its box at any turn: a
+// little narrower than the box's shorter side, which is the widest a thing can be and still turn
+// inside the box.
 //
 // There are no textures, so the word is made of small lit squares.
 
 // Letters three squares wide and five high. A digit is one row, from the top: 4 is the left
-// square, 2 the middle one, 1 the right one. Tables like this belong at the top level, which
-// runs once.
+// square, 2 the middle one, 1 the right one. Tables like this belong at the top level of a file,
+// which runs once when the program is loaded.
 const FONT = {
   A: '25755', B: '65656', C: '34443', D: '65556', E: '74647', F: '74644', G: '34553', H: '55755', I: '72227',
   J: '11152', K: '55655', L: '44447', M: '57755', N: '75555', O: '25552', P: '65644', Q: '25573', R: '65655',
@@ -18,9 +18,9 @@ const FONT = {
   0: '75557', 1: '26227', 2: '61247', 3: '61216', 4: '55711', 5: '74616', 6: '34757', 7: '71222', 8: '75757', 9: '75716',
 };
 
-export function build(mesh, entity) {
-  const word = String(entity.params ?? '').toUpperCase();
-  const [w, h, d] = entity.size;
+export function sign(mesh, size, word) {
+  word = String(word ?? '').toUpperCase();
+  const [w, h, d] = size;
   const width = Math.min(w, d) * 0.95;
   const height = Math.min(width * 0.3, h / 2);
   const post = h - height - 0.02;

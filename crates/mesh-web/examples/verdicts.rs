@@ -7,10 +7,14 @@
 //! node crates/mesh-web/tests/same-as-native.mjs engine/wasm verdicts.json
 //! ```
 //!
+//! The cases are, first, one by name for a mesh inside its box and for each rule a mesh can
+//! break, and then a few thousand small meshes at the edges of their boxes with damage of every
+//! kind. A named case that does not get the verdict its name says ends this program with a
+//! panic, so the document never holds a case that is not what it says.
+//!
 //! Every float crosses as its bits, so that printing and reading a number cannot change it.
 
-use mv_mesh::{Block, Limits, RawMesh, build_key, handed_size, place};
-use mv_proto::Entity;
+use mv_mesh::{Limits, RawMesh, place};
 
 /// How many small meshes with random damage are among the cases.
 const DAMAGED_CASES: usize = 3_000;
@@ -36,12 +40,17 @@ impl Dice {
     }
 }
 
-/// One mesh and the entity it is placed for.
+/// One mesh, the box it is placed in and whose limits it is checked with.
 struct Case {
+    /// What the case is and the verdict it must get: `ok` or a refusal's code. Empty for the
+    /// damaged cases, which get whatever they get.
+    name: &'static str,
+    expect: &'static str,
     vertices: u32,
     triangles: u32,
     bytes: Vec<u8>,
-    entity: Entity,
+    size: [u16; 3],
+    host: bool,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -56,16 +65,16 @@ fn text(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn entity(position: [f32; 3], rotation: [f32; 4], scale: f32, size: [f32; 3]) -> Entity {
-    Entity { id: 0, blueprint: 0, position, rotation, scale, size, params: Vec::new() }
-}
-
-/// A mesh of vertices scattered within `reach` of a point twice `reach` above the origin, with
-/// normals in every direction, and triangles between them.
-fn scatter(dice: &mut Dice, vertices: usize, triangles: usize, reach: f32) -> Vec<u8> {
+/// A mesh of vertices scattered in a box of this size around the middle of the floor, as far
+/// out as `reach` of the way to each face, with normals in every direction, and triangles
+/// between them.
+fn scatter(dice: &mut Dice, vertices: usize, triangles: usize, size: [u16; 3], reach: f32) -> Vec<u8> {
+    let [x, y, z] = size.map(f32::from);
     let mut bytes = Vec::new();
     for _ in 0..vertices {
-        for value in [dice.unit() * reach, (dice.unit() + 2.0) * reach, dice.unit() * reach] {
+        for value in
+            [dice.unit() * reach * x / 2.0, (dice.unit() * reach + 1.0) * y / 2.0, dice.unit() * reach * z / 2.0]
+        {
             bytes.extend(value.to_le_bytes());
         }
     }
@@ -79,40 +88,135 @@ fn scatter(dice: &mut Dice, vertices: usize, triangles: usize, reach: f32) -> Ve
     bytes
 }
 
+/// A mesh of one triangle with these corners, matte, facing up.
+fn triangle(corners: [[f32; 3]; 3]) -> Vec<u8> {
+    let mut bytes: Vec<u8> = corners.iter().flatten().flat_map(|value| value.to_le_bytes()).collect();
+    bytes.extend([0, 127, 0, 0].repeat(3));
+    bytes.extend([200, 150, 100, 128].repeat(3));
+    bytes.extend([0u16, 1, 2].iter().flat_map(|index| index.to_le_bytes()));
+    bytes
+}
+
 fn cases(dice: &mut Dice) -> Vec<Case> {
-    let mut cases = Vec::new();
-    // Turned most of the way round and tilted a little, and not quite of unit length.
-    let turned = [0.05, 0.7, -0.03, 0.71];
-    // A mesh at both caps in an entity that is turned and scaled: every vertex goes through
-    // the whole of the arithmetic.
-    cases.push(Case {
-        vertices: 65_535,
-        triangles: 131_070,
-        bytes: scatter(dice, 65_535, 131_070, 1.0),
-        entity: entity([30.0, 2.0, 31.0], turned, 1.7, [7.0, 7.0, 7.0]),
-    });
-    // The same shape of mesh in a box it sticks out of.
-    cases.push(Case {
-        vertices: 500,
-        triangles: 300,
-        bytes: scatter(dice, 500, 300, 1.0),
-        entity: entity([30.0, 2.0, 31.0], turned, 1.7, [3.0, 3.0, 3.0]),
-    });
+    let home = [4, 3, 4];
+    let inside = [[-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 2.0, 1.0]];
+    let named = |name, expect, vertices, triangles, bytes, size, host| Case {
+        name,
+        expect,
+        vertices,
+        triangles,
+        bytes,
+        size,
+        host,
+    };
+    let mut cases = vec![
+        named("one triangle inside a box of 4 by 3 by 4 m", "ok", 3, 1, triangle(inside), home, false),
+        named("the same at the host", "ok", 3, 1, triangle(inside), home, true),
+        named("a mesh of nothing", "ok", 0, 0, Vec::new(), home, false),
+        // A mesh at both caps in the largest home there is: every vertex goes through the whole
+        // of the arithmetic, with a middle that is half a metre off the grid.
+        named(
+            "a mesh at both caps inside a box of 19 by 22 by 24 m",
+            "ok",
+            65_535,
+            131_070,
+            scatter(dice, 65_535, 131_070, [19, 22, 24], 0.999),
+            [19, 22, 24],
+            true,
+        ),
+        named("more vertices than a mesh has", "mesh-vertices", 65_536, 1, Vec::new(), home, false),
+        named("more triangles than a mesh has", "mesh-triangles", 3, 131_071, triangle(inside), home, false),
+        named("a buffer one byte short", "mesh-length", 3, 1, triangle(inside)[..65].to_vec(), home, false),
+        named(
+            "a vertex that is nowhere",
+            "mesh-not-finite",
+            3,
+            1,
+            triangle([inside[0], [f32::NAN, 0.0, 0.0], inside[2]]),
+            home,
+            false,
+        ),
+        named(
+            "a surface that is the look of a person",
+            "mesh-kind",
+            3,
+            1,
+            {
+                let mut bytes = triangle(inside);
+                bytes[12 * 3 + 4 + 3] = 2;
+                bytes
+            },
+            home,
+            false,
+        ),
+        named(
+            "a triangle that names a fourth vertex",
+            "mesh-index",
+            3,
+            1,
+            {
+                let mut bytes = triangle(inside);
+                bytes[20 * 3 + 4] = 3;
+                bytes
+            },
+            home,
+            false,
+        ),
+        named(
+            "a corner one centimetre outside the box",
+            "mesh-outside",
+            3,
+            1,
+            triangle([inside[0], [2.01, 0.0, -1.0], inside[2]]),
+            home,
+            false,
+        ),
+        named(
+            "a mesh that sticks out of its box on every side",
+            "mesh-outside",
+            500,
+            300,
+            scatter(dice, 500, 300, home, 1.3),
+            home,
+            false,
+        ),
+        // 0.8 mm out is within a visitor's slack and beyond a host's.
+        named(
+            "a corner 0.8 mm outside, at a visitor",
+            "ok",
+            3,
+            1,
+            triangle([inside[0], [2.0008, 0.0, -1.0], inside[2]]),
+            home,
+            false,
+        ),
+        named(
+            "a corner 0.8 mm outside, at the host",
+            "mesh-outside",
+            3,
+            1,
+            triangle([inside[0], [2.0008, 0.0, -1.0], inside[2]]),
+            home,
+            true,
+        ),
+    ];
     // Small meshes at the edge of their boxes, with damage of every kind.
-    for _ in 0..DAMAGED_CASES {
-        // Half of them are turned about the upright axis alone and stay in their boxes. The
-        // others are tilted too, and mostly stick out.
-        let upright = dice.below(2) == 0;
-        let rotation = [dice.unit(), dice.unit(), dice.unit(), dice.unit()];
-        let rotation = if upright { [0.0, rotation[1], 0.0, rotation[3]] } else { rotation };
-        let scale = 0.25 + dice.unit().abs() * 3.0;
-        let size = [1.0 + dice.unit().abs() * 5.0, 1.0 + dice.unit().abs() * 5.0, 1.0 + dice.unit().abs() * 5.0];
-        let entity = entity([30.0 + dice.unit(), 2.0, 30.0 + dice.unit()], rotation, scale, size);
+    for round in 0..DAMAGED_CASES {
+        let size = [1 + dice.below(60) as u16, 1 + dice.below(64) as u16, 1 + dice.below(60) as u16];
         let (count, faces) = (1 + dice.below(20) as usize, dice.below(20) as usize);
-        // A third of them reach about as far as the smallest box does, so that some vertices
-        // land near its faces, on either side.
-        let reach = if dice.below(3) == 0 { 0.36 } else { 0.2 } / scale;
-        let mut bytes = scatter(dice, count, faces, reach);
+        let mut bytes = scatter(dice, count, faces, size, 0.9);
+        // A third of them have a vertex moved to within two millimetres of a face of the box, on
+        // either side of it: within both slacks, between them, and beyond both.
+        if dice.below(3) == 0 {
+            let (vertex, axis) = (dice.below(count as u64) as usize, dice.below(3) as usize);
+            let face = match (axis, dice.below(2) == 0) {
+                (1, true) => 0.0,
+                (1, false) => f32::from(size[1]),
+                (_, low) => f32::from(size[axis]) / 2.0 * if low { -1.0 } else { 1.0 },
+            };
+            let at = 12 * vertex + 4 * axis;
+            bytes[at..at + 4].copy_from_slice(&(face + dice.unit() * 0.002).to_le_bytes());
+        }
         let (mut vertices, mut triangles) = (count as u32, faces as u32);
         match dice.below(16) {
             0 => bytes.truncate(dice.below(bytes.len() as u64) as usize),
@@ -126,84 +230,53 @@ fn cases(dice: &mut Dice) -> Vec<Case> {
             }
             _ => {}
         }
-        cases.push(Case { vertices, triangles, bytes, entity });
+        cases.push(Case { name: "", expect: "", vertices, triangles, bytes, size, host: round % 2 == 0 });
     }
     cases
 }
 
 fn main() {
-    let limits = Limits::visitor();
     let mut dice = Dice(0x0123_4567_89AB_CDEF);
     let mut out = String::from("{\n");
 
-    // Build keys, and the size they are taken over.
-    let mut keys = Vec::new();
-    for round in 0..50 {
-        let module = [0; 32].map(|_: u8| dice.roll() as u8);
-        let assets: Vec<[u8; 32]> = (0..round % 5).map(|_| [0; 32].map(|_: u8| dice.roll() as u8)).collect();
-        let params: Vec<u8> = (0..dice.below(40)).map(|_| dice.roll() as u8).collect();
-        let (size, scale) = ([dice.unit().abs() * 9.0, dice.unit().abs() * 9.0, 3.0], dice.unit().abs() * 4.0);
-        let handed = handed_size(size, scale);
-        keys.push(format!(
-            "{{\"module\":{},\"assets\":{},\"params\":{},\"size\":{},\"scale\":{},\"handed\":{},\"key\":{}}}",
-            text(&hex(&module)),
-            list(assets.iter().map(|asset| text(&hex(asset)))),
-            text(&hex(&params)),
-            list(size.map(f32::to_bits)),
-            scale.to_bits(),
-            list(handed.map(f32::to_bits)),
-            text(&hex(&build_key(&module, &assets, &params, handed))),
-        ));
-    }
-    out += &format!("\"keys\":[\n{}\n],\n", keys.join(",\n"));
+    out += &format!(
+        "\"limits\":{{\"maxMeshVertices\":{},\"maxMeshTriangles\":{},\"maxMeshLen\":{},\"hostOutsideMs\":{},\
+         \"visitorOutsideMs\":{},\"hostBoxSlackM\":{},\"visitorBoxSlackM\":{}}},\n",
+        mv_mesh::MAX_MESH_VERTICES,
+        mv_mesh::MAX_MESH_TRIANGLES,
+        mv_mesh::MAX_MESH_LEN,
+        mv_mesh::HOST_OUTSIDE_MS,
+        mv_mesh::VISITOR_OUTSIDE_MS,
+        mv_mesh::HOST_BOX_SLACK_M.to_bits(),
+        mv_mesh::VISITOR_BOX_SLACK_M.to_bits(),
+    );
 
-    // Verdicts. The passing meshes also go into one block, which is merged now and then.
-    let mut block = Block::new(limits);
-    let (mut verdicts, mut merges) = (Vec::new(), Vec::new());
-    for (number, case) in cases(&mut dice).iter().enumerate() {
+    let mut verdicts = Vec::new();
+    for case in cases(&mut dice) {
         let raw = RawMesh { vertices: case.vertices, triangles: case.triangles, bytes: &case.bytes };
-        let result = place(raw, &case.entity, &limits);
-        let e = &case.entity;
-        let floats = [&e.position[..], &e.rotation[..], &[e.scale][..], &e.size[..]].concat();
+        let limits = if case.host { Limits::host() } else { Limits::visitor() };
+        let result = place(raw, case.size, &limits);
+        let got = result.as_ref().map_or_else(|refusal| refusal.code(), |_| "ok");
+        assert!(case.expect.is_empty() || case.expect == got, "{}: {got} and not {}", case.name, case.expect);
         let answer = match &result {
-            Ok(placed) => format!("\"placed\":{}", text(&hex(placed.bytes()))),
+            Ok(placed) => format!(
+                "\"placed\":{},\"reach\":{}",
+                text(&hex(placed.bytes())),
+                list(placed.reach().iter().flatten().map(|float| float.to_bits()))
+            ),
             Err(refusal) => format!("\"code\":{},\"message\":{}", text(refusal.code()), text(&refusal.to_string())),
         };
         verdicts.push(format!(
-            "{{\"vertices\":{},\"triangles\":{},\"bytes\":{},\"entity\":{},{answer}}}",
+            "{{\"name\":{},\"expect\":{},\"vertices\":{},\"triangles\":{},\"bytes\":{},\"size\":{},\"host\":{},{answer}}}",
+            text(case.name),
+            text(case.expect),
             case.vertices,
             case.triangles,
             text(&hex(&case.bytes)),
-            list(floats.iter().map(|float| float.to_bits())),
+            list(case.size),
+            case.host,
         ));
-        // The same steps `same-as-native.mjs` takes with the block it holds: a mesh that passed
-        // is put under an id that sometimes repeats, every seventh case removes an id, and every
-        // fortieth merges.
-        let id = (number % 90) as u32;
-        if let Ok(placed) = result {
-            block.put(id, placed);
-        }
-        if number % 7 == 0 {
-            block.remove((number % 13) as u32);
-        }
-        if number % 40 == 0 {
-            let merged = block.merge();
-            let chunks = merged.chunks.iter().map(|chunk| {
-                let bytes = chunk.bytes.as_ref().map_or("null".to_owned(), |bytes| text(&hex(bytes)));
-                format!(
-                    "{{\"index\":{},\"vertices\":{},\"triangles\":{},\"bytes\":{bytes}}}",
-                    chunk.index, chunk.vertices, chunk.triangles
-                )
-            });
-            merges.push(format!(
-                "{{\"after\":{number},\"over\":{},\"again\":{},\"chunks\":{}}}",
-                list(&merged.over),
-                list(&merged.again),
-                list(chunks)
-            ));
-        }
     }
-    out += &format!("\"verdicts\":[\n{}\n],\n", verdicts.join(",\n"));
-    out += &format!("\"merges\":[\n{}\n]\n}}", merges.join(",\n"));
+    out += &format!("\"verdicts\":[\n{}\n]\n}}", verdicts.join(",\n"));
     println!("{out}");
 }

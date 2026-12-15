@@ -23,8 +23,10 @@
 //! closed for breaking the rules of the `blob` channel) goes back. So the two always agree on who
 //! is joined and what is visited, and the page hears of content only through outputs: a scene is
 //! known, how much of it has arrived, it is refused or gone (see the table on [`Output`]). The
-//! page then asks for the scene itself with [`WebClient::scene`] and for a blob's bytes with
-//! [`WebClient::blob`].
+//! page then asks for the scene itself with [`WebClient::scene`], which is one program: the box
+//! it is written for, its files by their paths and the blob of each. A blob's bytes it asks for
+//! with [`WebClient::blob`]. Once `scene-complete` has come the client holds every file, and
+//! the page can run the program.
 //!
 //! What is left to the page is the `blob` channel of each link, which it only moves bytes on:
 //!
@@ -69,10 +71,12 @@
 //!   ([`WebClient::set_world`]). A node keeps a claim for as long as the client announces, and
 //!   the client announces once it has a pose ([`WebClient::set_pose`]): a host needs one,
 //!   wherever its avatar is.
-//! * **The scene.** [`WebClient::set_scene`] puts a manifest and its blobs in force as what is
-//!   in the block, and [`WebClient::clear_scene`] takes them out. The scene does not depend on
-//!   the claim: it can be set before the block is live, and it stays in force while the claim is
-//!   suspended and after it is released.
+//! * **The scene.** [`pack_program`] makes the manifest of a program from its files, and
+//!   [`WebClient::set_scene`] puts that manifest and its blobs in force as what is in the block.
+//!   [`WebClient::clear_scene`] takes them out. The scene does not depend on the claim: it can
+//!   be set before the block is live, and it stays in force while the claim is suspended and
+//!   after it is released. A manifest declares the box its program is written for, and a host
+//!   claims a block of exactly that box.
 //! * **Visitors.** `visitor-joined` and `visitor-left` say who they are as the node admits them
 //!   and lets them go, and [`WebClient::visitors`] lists them. The client names the scene in
 //!   force to each visitor once its link is joined, and to all of them when the scene changes,
@@ -129,23 +133,6 @@
 //! | 14..17, 17..21 | left hand position and rotation |
 //! | 21 | 1 if the right hand is tracked, else 0 |
 //! | 22..25, 25..29 | right hand position and rotation |
-//!
-//! # An entity as numbers
-//!
-//! An entity of a [`Scene`] crosses as 17 floats ([`ENTITY_FLOATS`]), in metres in the frame of
-//! its block (see `mv_proto::Entity`: the origin is the corner of the block's box with the
-//! lowest x and z, on the ground):
-//!
-//! | Index | Meaning |
-//! |---|---|
-//! | 0..3 | position |
-//! | 3..7 | rotation `[x, y, z, w]` |
-//! | 7 | scale |
-//! | 8..11 | the sides of its box along x, y and z |
-//! | 11..14, 14..17 | the lowest and the highest corner of its box (`mv_proto::Entity::bounds`) |
-//!
-//! The box is given as its corners too, so that the rule for where it stands (on the position,
-//! not around it) is `mv-proto`'s here as everywhere.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -155,22 +142,23 @@ use mv_client_core::{
 use mv_content::{Content, ContentConfig, ContentEvent, ContentOutput, Progress};
 use mv_proto::mv_identity::{Bytes32, DevicePublicKey, RootKey};
 use mv_proto::{
-    BlobRef, BlockBounds, ClaimRefusal, Entity, MAX_PROGRAM_PAYLOAD_LEN, Manifest, Message, NodeId, NodeToClient,
-    PeerDatagram, PeerKey, PeerReliable, Pose, Transform, VisitRefusal,
+    BlobRef, BlockBounds, ClaimRefusal, MAX_BLOB_LEN, MAX_PROGRAM_FILES, MAX_PROGRAM_PAYLOAD_LEN, Manifest,
+    ManifestError, Message, NodeId, NodeToClient, PeerDatagram, PeerKey, PeerReliable, Pose, ProgramFile, Transform,
+    VisitRefusal,
 };
 use wasm_bindgen::prelude::*;
 
 /// How many floats a pose crosses as. See the crate docs for the layout.
 pub const POSE_FLOATS: usize = 29;
 
-/// How many floats an entity of a [`Scene`] crosses as. See the crate docs for the layout.
-pub const ENTITY_FLOATS: usize = 17;
-
 /// The most bytes of blobs a tab holds for one block (`ContentConfig::scene_budget_bytes`): a
 /// scene whose blobs add up to more is refused before any of them is fetched. It is twice the
 /// largest blob. A tab cannot give memory back once this module has grown into it, and a phone
 /// closes a tab that takes much, so a tab holds less for a block than `mv-content` would by
-/// itself.
+/// itself. A valid manifest lists at most `mv_proto::MAX_PROGRAM_LEN` bytes of blobs, which is
+/// half of this, so no scene is refused for this budget as it stands: it is a second bound,
+/// and the one that counts for a client that is made with less
+/// ([`ClientOptions::set_scene_budget_bytes`]).
 ///
 /// The budgets count the bytes of blobs. They bound the tab's memory only if a blob takes no
 /// more memory than its bytes, also while it arrives: `mv-content` has to make room for a blob
@@ -182,9 +170,10 @@ pub const SCENE_BUDGET_BYTES: u64 = 32 * 1024 * 1024;
 
 /// How many bytes of blobs a tab keeps beyond the scenes of the blocks it visits
 /// (`ContentConfig::cache_budget_bytes`), for the reason given on [`SCENE_BUDGET_BYTES`]. With
-/// the four blocks a client visits at once (`ClientConfig::max_visits`), the blobs the scenes
-/// list and the cache take at most 192 MiB, and the four manifests at most
-/// `mv_proto::MAX_MANIFEST_LEN` each besides.
+/// the four blocks a client visits at once (`ClientConfig::max_visits`), the two budgets allow
+/// the blobs the scenes list and the cache 192 MiB together. The scenes of four valid manifests
+/// take at most 64 MiB of that (`mv_proto::MAX_PROGRAM_LEN` each), which with the cache is 128
+/// MiB, and the four manifests at most `mv_proto::MAX_MANIFEST_LEN` each besides.
 pub const CACHE_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
 
 /// How long the device certificate of a tab is valid, counted from when its client is made: one
@@ -349,8 +338,8 @@ impl ClientOptions {
 /// | `peer-program` | `peer`, `bytes` | hand the bytes to the program of the block it shares with `peer`: they are a payload the other end gave [`WebClient::send_program`] |
 /// | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
 /// | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
-/// | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes, and [`WebClient::entities_ready`] may have changed; `text` is the blob's name in hex |
-/// | `scene-complete` | `peer` | know every blob of that scene has arrived |
+/// | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes; `text` is the blob's name in hex |
+/// | `scene-complete` | `peer` | know every blob of that scene has arrived, so every file of its program is held |
 /// | `scene-refused` | `peer`, `text` | show nothing of the block `peer` hosts, also not what was shown; `text` says why in a sentence |
 /// | `scene-stalled` | `peer` | know the host has delivered nothing for a while; what is shown stands and the client goes on by itself |
 /// | `scene-gone` | `peer` | remove what was shown of the block `peer` hosts: the visit is over, the link closed, or the host says the block is empty |
@@ -519,77 +508,196 @@ impl Output {
 }
 
 /// What is in a block this client visits, as its host's manifest declares it
-/// (`mv_proto::Manifest`). [`WebClient::scene`] makes one, as things stood when it was asked.
+/// (`mv_proto::Manifest`): one program. [`WebClient::scene`] makes one.
 ///
-/// The lists that name a place in another list count from 0, as the manifest does.
+/// A scene says which files the program has and which blob holds each. Whether the client holds
+/// a blob yet is what [`WebClient::blob`] says, and the `scene-complete` output says that it
+/// holds them all.
 #[wasm_bindgen]
 pub struct Scene {
     name: BlobRef,
     manifest: Manifest,
-    ready: Vec<u8>,
 }
 
 #[wasm_bindgen]
 impl Scene {
-    /// The manifest's name in hex. Another manifest is another scene.
+    /// The manifest's name in hex. Another manifest is another scene, and the same name is the
+    /// same program for the same box, whoever hosts it.
     #[wasm_bindgen(getter)]
     pub fn manifest(&self) -> String {
         hex(&self.name.hash)
     }
 
-    /// The name in hex of every blob the scene is made of, in the manifest's order.
-    /// [`WebClient::blob`] gives the bytes of one that has arrived.
+    /// The box the program is written for, as three whole numbers of metres: its sides along x,
+    /// y (up) and z. A host claims a block of exactly this box, and a page shows nothing of the
+    /// program while the block's box, as `block-seen` gave it, is another.
+    #[wasm_bindgen(getter)]
+    pub fn size(&self) -> Vec<u16> {
+        self.manifest.size.to_vec()
+    }
+
+    /// The path of the file that is run. It is one of [`Scene::paths`].
+    #[wasm_bindgen(getter)]
+    pub fn main(&self) -> String {
+        self.manifest.main_path().to_owned()
+    }
+
+    /// The path of every file of the program, in the manifest's order, which is ascending by
+    /// the bytes of the paths. No path is there twice.
+    #[wasm_bindgen(getter)]
+    pub fn paths(&self) -> Vec<String> {
+        self.manifest.files.iter().map(|file| file.path.clone()).collect()
+    }
+
+    /// The name in hex of the blob that holds each file, one for each of [`Scene::paths`] in
+    /// that order. Two files with the same bytes have the same blob. [`WebClient::blob`] gives
+    /// the bytes of one that has arrived.
+    #[wasm_bindgen(getter)]
+    pub fn file_blobs(&self) -> Vec<String> {
+        let blob = |file: &ProgramFile| self.manifest.blobs.get(usize::from(file.blob)).map(|blob| hex(&blob.hash));
+        self.manifest.files.iter().map(|file| blob(file).unwrap_or_default()).collect()
+    }
+
+    /// The name in hex of every blob the scene is made of, each once, in the manifest's order.
+    /// Every one of them is the blob of at least one file.
     #[wasm_bindgen(getter)]
     pub fn blobs(&self) -> Vec<String> {
         self.manifest.blobs.iter().map(|blob| hex(&blob.hash)).collect()
     }
+}
 
-    /// How many blueprints the scene has.
+/// A program packed for publishing: what [`pack_program`] made of its files.
+#[wasm_bindgen]
+pub struct Packed {
+    manifest: Vec<u8>,
+    name: BlobRef,
+    blobs: Vec<BlobRef>,
+    blob_of: Vec<u16>,
+}
+
+#[wasm_bindgen]
+impl Packed {
+    /// The encoded manifest, the bytes `mv_proto::Manifest::encode` gives:
+    /// [`WebClient::set_scene`] takes them. The bytes are a copy that is the caller's own.
     #[wasm_bindgen(getter)]
-    pub fn blueprint_count(&self) -> usize {
-        self.manifest.blueprints.len()
+    pub fn manifest(&self) -> Vec<u8> {
+        self.manifest.clone()
     }
 
-    /// The blobs of the blueprint at place `blueprint`, each as its place in [`Scene::blobs`]:
-    /// first the one that draws it, then the ones its code may read. Nothing if the scene has no
-    /// such blueprint.
-    pub fn blueprint_blobs(&self, blueprint: usize) -> Option<Vec<u16>> {
-        let blueprint = self.manifest.blueprints.get(blueprint)?;
-        Some(std::iter::once(blueprint.render).chain(blueprint.assets.iter().copied()).collect())
-    }
-
-    /// The id of every entity, in the manifest's order, which is ascending. The other lists of
-    /// entities keep this order.
+    /// The manifest's name in hex: what [`WebClient::set_scene`] returns for it, and what
+    /// [`Scene::manifest`] is at a visitor.
     #[wasm_bindgen(getter)]
-    pub fn entity_ids(&self) -> Vec<u32> {
-        self.manifest.entities.iter().map(|entity| entity.id).collect()
+    pub fn name(&self) -> String {
+        hex(&self.name.hash)
     }
 
-    /// The blueprint of every entity, as its place among the scene's blueprints.
+    /// The name in hex of every blob the manifest lists, each once, in the manifest's order.
     #[wasm_bindgen(getter)]
-    pub fn entity_blueprints(&self) -> Vec<u16> {
-        self.manifest.entities.iter().map(|entity| entity.blueprint).collect()
+    pub fn blobs(&self) -> Vec<String> {
+        self.blobs.iter().map(|blob| hex(&blob.hash)).collect()
     }
 
-    /// Where every entity stands and how large it is: [`ENTITY_FLOATS`] numbers for each, one
-    /// entity after the other. See the crate docs for the layout.
+    /// For each path [`pack_program`] was given, in the order it was given them, the blob that
+    /// holds that file, as its place in [`Packed::blobs`] counted from 0. Two files with the
+    /// same bytes have the same place.
     #[wasm_bindgen(getter)]
-    pub fn entity_floats(&self) -> Vec<f32> {
-        self.manifest.entities.iter().flat_map(entity_to_floats).collect()
+    pub fn blob_of(&self) -> Vec<u16> {
+        self.blob_of.clone()
     }
+}
 
-    /// The bytes the manifest carries for the code of the entity at place `entity`. Nothing if
-    /// the scene has no such entity.
-    pub fn entity_params(&self, entity: usize) -> Option<Vec<u8>> {
-        self.manifest.entities.get(entity).map(|entity| entity.params.clone())
-    }
+/// Makes the manifest of a program from its files (`mv_proto::Manifest`).
+///
+/// `size` is the box the program is written for, three whole numbers of metres along x, y (up)
+/// and z. `paths` names the files and `files` holds their bytes, one for each path in the same
+/// order, and `main` is the path of the file that is run, which is one of `paths`.
+///
+/// The files may be given in any order: the manifest lists them in the order of the bytes of
+/// their paths, and lists each blob once, in the order of the first file that names it. So one
+/// set of files gives one manifest and one name, whatever order it was read in.
+///
+/// It fails with a sentence that says what is wrong, and names the path where one file is at
+/// fault: `size` is not three numbers or not a box a block can have, there are not as many
+/// paths as files, there is no file or more than `mv_proto::MAX_PROGRAM_FILES`, a path is one
+/// `mv_proto::program_path_allowed` refuses or is given twice, `main` is none of the paths, a
+/// file is empty or longer than a blob can be, the files are more than
+/// `mv_proto::MAX_PROGRAM_LEN` bytes together, or the manifest is longer than
+/// `mv_proto::MAX_MANIFEST_LEN`.
+#[wasm_bindgen(js_name = packProgram)]
+pub fn pack_program(
+    size: &[u16],
+    main: &str,
+    paths: Vec<String>,
+    files: Vec<js_sys::Uint8Array>,
+) -> Result<Packed, JsError> {
+    // Before the bytes are copied out of JavaScript: a caller that hands over far too many files
+    // is refused for their number.
+    countable(paths.len(), files.len()).map_err(|error| JsError::new(&error))?;
+    let files: Vec<Vec<u8>> = files.iter().map(js_sys::Uint8Array::to_vec).collect();
+    pack(size, main, &paths, &files).map_err(|error| JsError::new(&error))
+}
 
-    /// For every entity, 1 if every blob of its blueprint had arrived when the scene was asked
-    /// for and 0 if not. [`WebClient::entities_ready`] gives the same as things stand later.
-    #[wasm_bindgen(getter)]
-    pub fn entities_ready(&self) -> Vec<u8> {
-        self.ready.clone()
+/// Whether this many paths and files can be a program: as many of one as of the other, and a
+/// number a program may have.
+fn countable(paths: usize, files: usize) -> Result<(), String> {
+    if paths != files {
+        return Err(format!("there are {paths} paths and {files} files, and each file has one path"));
     }
+    if paths == 0 || paths > MAX_PROGRAM_FILES {
+        return Err(ManifestError::FileCount.to_string());
+    }
+    Ok(())
+}
+
+/// [`pack_program`], with the files as bytes of this module's own and the error as the sentence
+/// it is.
+fn pack(size: &[u16], main: &str, paths: &[String], files: &[Vec<u8>]) -> Result<Packed, String> {
+    let size: [u16; 3] = size.try_into().map_err(|_| "a size is 3 whole numbers")?;
+    countable(paths.len(), files.len())?;
+    let Some(main) = paths.iter().position(|path| path == main) else {
+        return Err(format!("{main}: the main file is not one of the files"));
+    };
+
+    // The files in the manifest's order. The order of `str` is the order of its bytes.
+    let mut order: Vec<usize> = (0..paths.len()).collect();
+    order.sort_by(|a, b| paths[*a].cmp(&paths[*b]));
+    let mut blobs: Vec<BlobRef> = Vec::new();
+    let mut blob_of = vec![0u16; paths.len()];
+    let mut listed = Vec::with_capacity(paths.len());
+    for &given in &order {
+        let bytes = &files[given];
+        // No bytes or too many are no blob. The reference says so by its length, and the
+        // manifest's own check refuses it below.
+        let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        let blob = BlobRef::of(bytes).unwrap_or(BlobRef { hash: [0; 32], len });
+        let place = blobs.iter().position(|known| *known == blob).unwrap_or_else(|| {
+            blobs.push(blob);
+            blobs.len() - 1
+        });
+        // At most `MAX_PROGRAM_FILES` blobs, so every place fits.
+        blob_of[given] = place as u16;
+        listed.push(ProgramFile { path: paths[given].clone(), blob: place as u16 });
+    }
+    let main = order.iter().position(|given| *given == main).unwrap_or_default() as u16;
+
+    let manifest = Manifest { size, blobs, files: listed, main };
+    // A fault of one file is told with the file's path. The manifest names a file by its place
+    // in its own order, which the caller did not choose.
+    let encoded = manifest.encode().map_err(|error| {
+        let path = |file: usize| manifest.files.get(file).map_or("", |file| file.path.as_str());
+        match error {
+            ManifestError::FilePath { file } => format!("{:?}: no file of a program can have this path", path(file)),
+            ManifestError::FileOrder { file } => format!("{}: the path is given twice", path(file)),
+            ManifestError::BlobLen { blob } => {
+                let file = manifest.files.iter().position(|file| usize::from(file.blob) == blob).unwrap_or_default();
+                let len = manifest.blobs.get(blob).map_or(0, |blob| blob.len);
+                format!("{}: the file has {len} bytes, and a file of a program has 1 to {MAX_BLOB_LEN}", path(file))
+            }
+            other => other.to_string(),
+        }
+    })?;
+    let name = BlobRef::of(&encoded).ok_or("the manifest is no blob")?;
+    Ok(Packed { manifest: encoded, name, blobs: manifest.blobs, blob_of })
 }
 
 /// A client, in a browser tab or as the host of a block. See the crate docs for how the page
@@ -811,15 +919,7 @@ impl WebClient {
     /// that host told of.
     pub fn scene(&self, host: &str) -> Option<Scene> {
         let (name, manifest) = self.scenes.get(&peer_key(host)?)?;
-        Some(Scene { name: *name, manifest: manifest.clone(), ready: entities_ready(manifest, &self.content) })
-    }
-
-    /// For every entity of the scene of the block `host` hosts, in the order of
-    /// [`Scene::entity_ids`], 1 if the client holds every blob of its blueprint and 0 if not.
-    /// Nothing where [`WebClient::scene`] gives nothing. It can change with every `blob-ready`.
-    pub fn entities_ready(&self, host: &str) -> Option<Vec<u8>> {
-        let (_, manifest) = self.scenes.get(&peer_key(host)?)?;
-        Some(entities_ready(manifest, &self.content))
+        Some(Scene { name: *name, manifest: manifest.clone() })
     }
 
     /// The bytes of the blob with this name in hex, if the client holds it whole and checked. A
@@ -903,10 +1003,11 @@ impl WebClient {
     }
 
     /// Puts a scene in force for the block the client hosts, in place of the one before.
-    /// `manifest` is the encoded manifest, the bytes `mv_proto::Manifest::encode` gives, and
-    /// `blobs` the bytes of the blobs it lists, in any order. A blob of the scene in force need
-    /// not be given again. Returns the manifest's name in hex, which is what
-    /// [`WebClient::own_scene`] gives from then on.
+    /// `manifest` is the encoded manifest, the bytes `mv_proto::Manifest::encode` gives and
+    /// [`Packed::manifest`] holds, and `blobs` the bytes of the blobs it lists, in any order: the
+    /// files of the program, where files with the same bytes may be given once or each time. A
+    /// blob of the scene in force need not be given again. Returns the manifest's name in hex,
+    /// which is what [`WebClient::own_scene`] gives from then on.
     ///
     /// Every visitor whose link is joined is sent the new scene's name, and from then on the
     /// client serves the manifest and the blobs it lists, and nothing else: poll the outputs
@@ -1142,32 +1243,6 @@ impl WebClient {
     }
 }
 
-/// For every entity of the manifest, in its order, 1 if the content machine holds every blob of
-/// its blueprint (the one that draws it and the ones its code may read) and 0 if not.
-fn entities_ready(manifest: &Manifest, content: &Content) -> Vec<u8> {
-    let held = |place: &u16| manifest.blobs.get(usize::from(*place)).is_some_and(|blob| content.has_blob(blob));
-    let blueprints: Vec<bool> = manifest
-        .blueprints
-        .iter()
-        .map(|blueprint| held(&blueprint.render) && blueprint.assets.iter().all(held))
-        .collect();
-    let ready = |entity: &Entity| blueprints.get(usize::from(entity.blueprint)).copied().unwrap_or(false);
-    manifest.entities.iter().map(|entity| u8::from(ready(entity))).collect()
-}
-
-/// An entity as [`ENTITY_FLOATS`] numbers. See the crate docs for the layout.
-fn entity_to_floats(entity: &Entity) -> [f32; ENTITY_FLOATS] {
-    let [low, high] = entity.bounds();
-    let mut floats = [0.0; ENTITY_FLOATS];
-    floats[0..3].copy_from_slice(&entity.position);
-    floats[3..7].copy_from_slice(&entity.rotation);
-    floats[7] = entity.scale;
-    floats[8..11].copy_from_slice(&entity.size);
-    floats[11..14].copy_from_slice(&low);
-    floats[14..17].copy_from_slice(&high);
-    floats
-}
-
 /// A scene's progress as the four numbers of [`Output::progress`].
 fn progress_numbers(progress: Progress) -> Vec<f64> {
     vec![f64::from(progress.blobs), f64::from(progress.blobs_total), progress.bytes as f64, progress.bytes_total as f64]
@@ -1385,7 +1460,7 @@ mod tests {
     use mv_client_core::PROGRAM_QUEUE_MESSAGES;
     use mv_proto::mv_identity::DeviceIdentity;
     use mv_proto::{
-        BLOB_CHUNK_LEN, Block, Blueprint, CELL_SIZE_M, ClientToNode, MAX_BLOB_LEN, PeerBlob, PeerUpdate, SessionParams,
+        BLOB_CHUNK_LEN, Block, CELL_SIZE_M, ClientToNode, MAX_PROGRAM_LEN, PeerBlob, PeerUpdate, SessionParams,
         cell_owner,
     };
 
@@ -1768,7 +1843,7 @@ mod tests {
     fn a_visitor_that_joins_is_sent_the_scene_and_served_its_manifest_and_blobs() {
         let mut client = live_host(5);
         let (small, large) = two_blobs();
-        let encoded = three_entities(&small, &large).encode().expect("the manifest is valid");
+        let encoded = three_files(&small, &large).encode().expect("the manifest is valid");
         let scene = name(&encoded);
         assert_eq!(client.put_scene(&encoded, vec![large.clone(), small.clone()], T), Ok(hex(&scene.hash)));
         assert!(client.poll().is_none(), "there is nobody to tell yet");
@@ -1805,7 +1880,7 @@ mod tests {
 
         // A new scene is named to the visitor at once, and so is a block that is emptied, which
         // is not counted as a scene sent.
-        let fewer = Manifest { blobs: vec![name(&small)], blueprints: vec![], entities: vec![] };
+        let fewer = Manifest::numbered(vec![name(&small)]);
         let fewer = fewer.encode().expect("the manifest is valid");
         assert_eq!(client.put_scene(&fewer, vec![], T), Ok(hex(&name(&fewer).hash)));
         assert_eq!(scenes_named(&outputs(&mut client)), [Some(name(&fewer))]);
@@ -1821,7 +1896,7 @@ mod tests {
     fn a_visitor_that_leaves_is_reported_and_served_no_more_and_a_release_reports_every_visitor_left() {
         let mut client = live_host(5);
         let (small, large) = two_blobs();
-        let encoded = three_entities(&small, &large).encode().expect("the manifest is valid");
+        let encoded = three_files(&small, &large).encode().expect("the manifest is valid");
         let scene = name(&encoded);
         client.put_scene(&encoded, vec![small, large], T).expect("the scene is whole");
         let visitor = device(7).key.public();
@@ -1882,7 +1957,7 @@ mod tests {
         let mut client = host_client();
         assert_eq!(client.own_scene(), None);
         let (small, large) = two_blobs();
-        let manifest = three_entities(&small, &large);
+        let manifest = three_files(&small, &large);
         let encoded = manifest.encode().expect("the manifest is valid");
 
         // Bytes that are no manifest, a blob too few and a blob too many each fail with a
@@ -1909,10 +1984,10 @@ mod tests {
         assert_eq!(client.held(&scene), Some(&encoded[..]));
 
         // A scene that lists blobs of the one in force need not be given them again.
-        let emptied = Manifest { entities: vec![], ..manifest }.encode().expect("the manifest is valid");
-        let next = hex(&name(&emptied).hash);
+        let resized = Manifest { size: [8, 4, 8], ..manifest }.encode().expect("the manifest is valid");
+        let next = hex(&name(&resized).hash);
         assert_ne!(next, scene);
-        assert_eq!(client.put_scene(&emptied, vec![], T), Ok(next.clone()));
+        assert_eq!(client.put_scene(&resized, vec![], T), Ok(next.clone()));
         assert_eq!(client.own_scene(), Some(next));
 
         client.clear_scene(T);
@@ -2012,7 +2087,7 @@ mod tests {
         // tab's client of another identity that the node has admitted as a visitor.
         let (mut host, mut tab) = host_and_tab();
         let (small, large) = two_blobs();
-        let encoded = three_entities(&small, &large).encode().expect("the manifest is valid");
+        let encoded = three_files(&small, &large).encode().expect("the manifest is valid");
         let scene = host.put_scene(&encoded, vec![small.clone(), large.clone()], T).expect("the scene is whole");
         let (host_hex, tab_hex) = (host.key(), tab.key());
 
@@ -2040,7 +2115,6 @@ mod tests {
         assert_eq!(host.scenes_sent(), 1.0);
         assert_eq!(host.visitors(), [tab_hex]);
         assert_eq!(tab.scene(&host_hex).expect("the scene is known").manifest(), scene);
-        assert_eq!(tab.entities_ready(&host_hex), Some(vec![1, 1, 1]));
         assert_eq!(tab.held(&hex(&name(&small).hash)), Some(&small[..]));
         assert_eq!(tab.held(&hex(&name(&large).hash)), Some(&large[..]));
     }
@@ -2343,7 +2417,12 @@ mod tests {
     /// A client that is a visitor of the block device [`HOST`] hosts and has joined its link,
     /// with no outputs pending, and that host's key in hex.
     fn visitor() -> (WebClient, String) {
-        let mut client = web_client();
+        visitor_with(&ClientOptions::new())
+    }
+
+    /// The same, of a client made with these options.
+    fn visitor_with(options: &ClientOptions) -> (WebClient, String) {
+        let mut client = WebClient::with_options(&[1; 32], &[2; 32], options, T).expect("both seeds are 32 bytes");
         sign_in(&mut client, 1);
         let near = block(HOST, [10, 10]);
         let host = peer_hex(&near);
@@ -2374,37 +2453,16 @@ mod tests {
         (bytes(1, 100), bytes(2, 2 * BLOB_CHUNK_LEN + 7_000))
     }
 
-    /// A scene of those two blobs, the small one first. Entity 3 is drawn by the small blob
-    /// alone. Entity 8 is drawn by the large one, whose code may read the small one, and entity
-    /// 9 the other way round.
-    fn three_entities(small: &[u8], large: &[u8]) -> Manifest {
-        let plain = Entity {
-            id: 3,
-            blueprint: 0,
-            position: [2.0, 0.0, 3.0],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            scale: 1.0,
-            size: [1.0, 2.0, 1.0],
-            params: vec![],
-        };
-        let turned = Entity {
-            id: 8,
-            blueprint: 1,
-            position: [10.0, 0.5, 4.0],
-            rotation: [0.0, 0.6, 0.0, 0.8],
-            scale: 2.0,
-            size: [4.0, 1.0, 2.0],
-            params: vec![9, 9],
-        };
-        let last = Entity { id: 9, blueprint: 2, ..plain.clone() };
+    /// A scene of those two blobs, the small one first: a program of three files for a box of 6
+    /// by 3 by 6 m. Its main file and a copy of it are the small blob, and a file between them
+    /// is the large one.
+    fn three_files(small: &[u8], large: &[u8]) -> Manifest {
+        let file = |path: &str, blob| ProgramFile { path: path.to_owned(), blob };
         Manifest {
+            size: [6, 3, 6],
             blobs: vec![name(small), name(large)],
-            blueprints: vec![
-                Blueprint { render: 0, assets: vec![] },
-                Blueprint { render: 1, assets: vec![0] },
-                Blueprint { render: 0, assets: vec![1] },
-            ],
-            entities: vec![plain, turned, last],
+            files: vec![file("main.js", 0), file("parts/big.bin", 1), file("parts/copy.js", 0)],
+            main: 0,
         }
     }
 
@@ -2504,7 +2562,7 @@ mod tests {
     fn a_scene_the_host_names_is_fetched_checked_and_offered_to_the_page() {
         let (mut client, host) = visitor();
         let (small, large) = two_blobs();
-        let manifest = three_entities(&small, &large);
+        let manifest = three_files(&small, &large);
         // At this rate the host sends the small blob and the start of the large one at once, and
         // the rest of the large one a second later.
         let mut serving = Host::new(&client, &host, 16 * 1024);
@@ -2515,26 +2573,16 @@ mod tests {
         assert_eq!(first[0], ("scene-known", host.clone(), hex(&scene.hash)));
         assert!(first.contains(&("blob-ready", host.clone(), hex(&name(&small).hash))), "{first:?}");
         assert!(!first.iter().any(|(kind, ..)| *kind == "scene-complete"), "{first:?}");
-        // The page is offered the scene as the manifest has it. Only the entity whose blueprint
-        // needs the small blob alone is ready: the others each wait for the large one, be it to
-        // draw them or for their code to read.
+        // The page is offered the scene as the manifest has it, whole from the start: the box,
+        // the main file, and every file with its blob, also those whose blob has not arrived.
         let offered = client.scene(&host).expect("the scene is known");
+        let (small_name, large_name) = (hex(&name(&small).hash), hex(&name(&large).hash));
         assert_eq!(offered.manifest(), hex(&scene.hash));
-        assert_eq!(offered.blobs(), [hex(&name(&small).hash), hex(&name(&large).hash)]);
-        assert_eq!(offered.blueprint_count(), 3);
-        assert_eq!(offered.blueprint_blobs(0), Some(vec![0]));
-        assert_eq!(offered.blueprint_blobs(1), Some(vec![1, 0]));
-        assert_eq!(offered.blueprint_blobs(2), Some(vec![0, 1]));
-        assert_eq!(offered.blueprint_blobs(3), None);
-        assert_eq!(offered.entity_ids(), [3, 8, 9]);
-        assert_eq!(offered.entity_blueprints(), [0, 1, 2]);
-        let floats: Vec<f32> = manifest.entities.iter().flat_map(entity_to_floats).collect();
-        assert_eq!(offered.entity_floats(), floats);
-        assert_eq!(offered.entity_params(1), Some(vec![9, 9]));
-        assert_eq!(offered.entity_params(2), Some(vec![]));
-        assert_eq!(offered.entity_params(3), None);
-        assert_eq!(offered.entities_ready(), [1, 0, 0]);
-        assert_eq!(client.entities_ready(&host), Some(vec![1, 0, 0]));
+        assert_eq!(offered.size(), [6, 3, 6]);
+        assert_eq!(offered.main(), "main.js");
+        assert_eq!(offered.paths(), ["main.js", "parts/big.bin", "parts/copy.js"]);
+        assert_eq!(offered.file_blobs(), [small_name.clone(), large_name.clone(), small_name.clone()]);
+        assert_eq!(offered.blobs(), [small_name, large_name]);
         assert_eq!(client.held(&hex(&name(&small).hash)), Some(&small[..]));
         assert_eq!(client.held(&hex(&name(&large).hash)), None, "a blob is offered whole or not at all");
 
@@ -2544,16 +2592,15 @@ mod tests {
         }
         assert!(rest.contains(&("blob-ready", host.clone(), hex(&name(&large).hash))), "{rest:?}");
         assert_eq!(rest.last(), Some(&("scene-complete", host.clone(), String::new())));
-        assert_eq!(client.entities_ready(&host), Some(vec![1, 1, 1]));
         assert_eq!(client.held(&hex(&name(&large).hash)), Some(&large[..]));
-        assert_eq!(client.scene(&host).expect("the scene stands").entities_ready(), [1, 1, 1]);
+        assert_eq!(client.scene(&host).expect("the scene stands").manifest(), hex(&scene.hash));
     }
 
     #[test]
     fn the_progress_of_a_scene_is_its_blobs_and_bytes_held_and_in_all() {
         let (mut client, host) = visitor();
         let (small, large) = two_blobs();
-        let known = manifest_delivered(&mut client, &host, &three_entities(&small, &large));
+        let known = manifest_delivered(&mut client, &host, &three_files(&small, &large));
         let progress: Vec<Progress> = known.iter().filter_map(|output| output.progress).collect();
         let bytes_total = (small.len() + large.len()) as u64;
         assert_eq!(progress, [Progress { blobs: 0, blobs_total: 2, bytes: 0, bytes_total }]);
@@ -2571,7 +2618,7 @@ mod tests {
     fn a_corrupted_chunk_closes_the_link_and_nothing_of_its_blob_is_offered() {
         let (mut client, host) = visitor();
         let (small, large) = two_blobs();
-        let manifest = three_entities(&small, &large);
+        let manifest = three_files(&small, &large);
         let mut serving = Host::new(&client, &host, 1024 * 1024);
         serving.content.set_scene(&manifest, vec![small.clone(), large.clone()], T as u64).expect("the host holds it");
 
@@ -2590,7 +2637,6 @@ mod tests {
         assert_eq!(kinds[closed..], ["close-link", "peer-left", "scene-gone"]);
         assert!(!kinds.contains(&"scene-complete"));
         assert!(client.scene(&host).is_none());
-        assert_eq!(client.entities_ready(&host), None);
         assert_eq!(client.held(&hex(&name(&large).hash)), None);
         // What passed its check before that is kept.
         assert_eq!(client.held(&hex(&name(&small).hash)), Some(&small[..]));
@@ -2622,7 +2668,7 @@ mod tests {
     fn the_client_asks_for_blobs_only_while_the_page_reports_the_queue_at_or_under_the_mark() {
         let (mut client, host) = visitor();
         let (small, large) = two_blobs();
-        let manifest = three_entities(&small, &large);
+        let manifest = three_files(&small, &large);
         let encoded = manifest.encode().expect("the manifest is valid");
         let mark = WebClient::blob_low_mark();
         assert_eq!(mark, ContentConfig::default().backlog_high_bytes);
@@ -2651,18 +2697,17 @@ mod tests {
 
     #[test]
     fn a_scene_that_is_refused_says_why_and_offers_nothing() {
-        let (mut client, host) = visitor();
-        // Three blobs of the largest size are more than a tab holds for one block. They are
-        // only named: a scene is refused before any of its blobs is asked for.
-        let blobs: Vec<BlobRef> = (0..3).map(|n| BlobRef { hash: [n; 32], len: MAX_BLOB_LEN }).collect();
-        let manifest = Manifest { blobs, blueprints: vec![], entities: vec![] };
+        // No valid manifest lists more than a tab holds for one block, so this client is made to
+        // hold less: one mebibyte. Three blobs of half of that are more. They are only named: a
+        // scene is refused before any of its blobs is asked for.
+        let mut options = ClientOptions::new();
+        options.set_scene_budget_bytes(1024.0 * 1024.0);
+        let (mut client, host) = visitor_with(&options);
+        let blobs: Vec<BlobRef> = (0..3).map(|n| BlobRef { hash: [n; 32], len: 512 * 1024 }).collect();
+        let manifest = Manifest::numbered(blobs);
         let refused = manifest_delivered(&mut client, &host, &manifest);
         let seen: Vec<(&str, &str)> = refused.iter().map(|output| (output.kind, output.text.as_str())).collect();
-        let why = format!(
-            "the scene's blobs are {} bytes, over the budget of {SCENE_BUDGET_BYTES}",
-            3 * u64::from(MAX_BLOB_LEN)
-        );
-        assert_eq!(seen, [("scene-refused", why.as_str())]);
+        assert_eq!(seen, [("scene-refused", "the scene's blobs are 1572864 bytes, over the budget of 1048576")]);
         assert!(client.scene(&host).is_none());
 
         // A manifest that cannot be is refused without a question asked, and a refusal takes
@@ -2672,7 +2717,7 @@ mod tests {
         let seen: Vec<(&str, &str)> = refused.iter().map(|output| (output.kind, output.text.as_str())).collect();
         assert_eq!(seen, [("scene-refused", "a manifest cannot be 0 bytes long")]);
         let (small, large) = two_blobs();
-        let encoded = three_entities(&small, &large).encode().expect("the manifest is valid");
+        let encoded = three_files(&small, &large).encode().expect("the manifest is valid");
         named(&mut client, &host, Some(name(&encoded)), T);
         assert_eq!(blob_messages(&outputs(&mut client)), [PeerBlob::Get { id: 1, blob: name(&encoded), first: 0 }]);
 
@@ -2683,14 +2728,13 @@ mod tests {
         named(&mut client, &host, Some(BlobRef { hash: [7; 32], len: 0 }), T);
         assert!(outputs(&mut client).iter().any(|output| output.kind == "scene-refused"));
         assert!(client.scene(&host).is_none());
-        assert_eq!(client.entities_ready(&host), None);
     }
 
     #[test]
     fn a_visit_that_ends_takes_the_scene_from_the_page_and_a_host_that_empties_its_block_does_too() {
         let (mut client, host) = visitor();
         let (small, large) = two_blobs();
-        let manifest = three_entities(&small, &large);
+        let manifest = three_files(&small, &large);
         let known = manifest_delivered(&mut client, &host, &manifest);
         assert_eq!(known[0].kind, "scene-known");
         assert!(client.scene(&host).is_some());
@@ -2709,14 +2753,13 @@ mod tests {
         let kinds: Vec<&str> = events(&mut client).iter().map(|(kind, ..)| *kind).collect();
         assert!(kinds.contains(&"visit-over") && kinds.contains(&"scene-gone"), "{kinds:?}");
         assert!(client.scene(&host).is_none());
-        assert_eq!(client.entities_ready(&host), None);
     }
 
     #[test]
     fn a_link_that_closes_takes_the_scene_with_it_and_the_link_after_it_starts_afresh() {
         let (mut client, host) = visitor();
         let (small, large) = two_blobs();
-        let manifest = three_entities(&small, &large);
+        let manifest = three_files(&small, &large);
         assert_eq!(manifest_delivered(&mut client, &host, &manifest)[0].kind, "scene-known");
 
         client.link_closed(&host, T);
@@ -2770,7 +2813,7 @@ mod tests {
         let large = bytes(2, 12 * BLOB_CHUNK_LEN);
         let peer = device(HOST).key.public();
         let now = T as u64;
-        client.content.set_scene(&three_entities(&small, &large), vec![small, large.clone()], now).expect("it is held");
+        client.content.set_scene(&three_files(&small, &large), vec![small, large.clone()], now).expect("it is held");
         client.content.peer_joined(peer, now);
         client.content.visitor_joined(peer, now);
         client.content.blob_received(peer, &PeerBlob::GetHashes { id: 0, blob: name(&large) }.encode(), now);
@@ -2807,7 +2850,7 @@ mod tests {
         let large = bytes(2, 12 * BLOB_CHUNK_LEN);
         let peer = device(HOST).key.public();
         let now = T as u64;
-        client.content.set_scene(&three_entities(&small, &large), vec![small, large.clone()], now).expect("it is held");
+        client.content.set_scene(&three_files(&small, &large), vec![small, large.clone()], now).expect("it is held");
         client.content.peer_joined(peer, now);
         client.content.visitor_joined(peer, now);
         client.content.blob_received(peer, &PeerBlob::GetHashes { id: 0, blob: name(&large) }.encode(), now);
@@ -2831,12 +2874,15 @@ mod tests {
             config,
             ContentConfig { scene_budget_bytes: SCENE_BUDGET_BYTES, cache_budget_bytes: CACHE_BUDGET_BYTES, ..default }
         );
-        // The numbers the two constants' docs give: twice the largest blob for a block, less
-        // than `mv-content` holds by itself, and 192 MiB with the blocks a client visits at once.
+        // The numbers the two constants' docs give: twice the largest blob for a block, which is
+        // twice what a valid manifest lists, less than `mv-content` holds by itself, and 192 MiB
+        // with the blocks a client visits at once, of which valid scenes and the cache take 128.
         assert_eq!(SCENE_BUDGET_BYTES, 2 * u64::from(MAX_BLOB_LEN));
+        assert_eq!(SCENE_BUDGET_BYTES, 2 * MAX_PROGRAM_LEN);
         assert!(SCENE_BUDGET_BYTES < default.scene_budget_bytes && CACHE_BUDGET_BYTES < default.cache_budget_bytes);
         let visited = ClientConfig::default().max_visits as u64;
         assert_eq!(visited * SCENE_BUDGET_BYTES + CACHE_BUDGET_BYTES, 192 * 1024 * 1024);
+        assert_eq!(visited * MAX_PROGRAM_LEN + CACHE_BUDGET_BYTES, 128 * 1024 * 1024);
     }
 
     // ---- how much memory a fetched blob takes ----
@@ -2898,11 +2944,7 @@ mod tests {
         for len in [MAX_BLOB_LEN as usize / 2 + 1, MAX_BLOB_LEN as usize] {
             let (mut client, host) = visitor();
             let blob = bytes(3, len);
-            let manifest = Manifest {
-                blobs: vec![name(&blob)],
-                blueprints: vec![Blueprint { render: 0, assets: vec![] }],
-                entities: vec![],
-            };
+            let manifest = Manifest::numbered(vec![name(&blob)]);
             let mut serving = Host::new(&client, &host, 64 * 1024 * 1024);
             serving.content.set_scene(&manifest, vec![blob], T as u64).expect("the host holds it");
 
@@ -2926,18 +2968,139 @@ mod tests {
         }
     }
 
+    /// The files of a small program, in an order that is not the manifest's: four paths, of
+    /// which two hold the same bytes.
+    fn folder() -> (Vec<String>, Vec<Vec<u8>>) {
+        let paths = ["scene.js", "main.js", "lib/kit.js", "lib/copy.js"].map(String::from).to_vec();
+        (paths, vec![bytes(4, 900), bytes(5, 300), bytes(6, 40_000), bytes(4, 900)])
+    }
+
     #[test]
-    fn an_entity_crosses_as_its_place_its_size_and_the_corners_of_its_box() {
-        let (small, large) = two_blobs();
-        let entity = &three_entities(&small, &large).entities[1];
-        let floats = entity_to_floats(entity);
-        assert_eq!(floats[0..3], [10.0, 0.5, 4.0]);
-        assert_eq!(floats[3..7], [0.0, 0.6, 0.0, 0.8]);
-        assert_eq!(floats[7], 2.0);
-        assert_eq!(floats[8..11], [4.0, 1.0, 2.0]);
-        // The box stands on the position: half its width to either side, all its height above.
-        assert_eq!(floats[11..14], [8.0, 0.5, 3.0]);
-        assert_eq!(floats[14..17], [12.0, 1.5, 5.0]);
+    fn a_program_is_packed_into_one_manifest_whatever_order_its_files_are_given_in() {
+        let (paths, files) = folder();
+        let packed = pack(&[19, 22, 24], "main.js", &paths, &files).expect("the program is one");
+
+        // The manifest lists the files by their paths' bytes, and each blob once, in the order of
+        // the first file that names it.
+        let manifest = Manifest::decode(&packed.manifest()).expect("it is a manifest");
+        let listed: Vec<(&str, u16)> = manifest.files.iter().map(|file| (file.path.as_str(), file.blob)).collect();
+        assert_eq!(listed, [("lib/copy.js", 0), ("lib/kit.js", 1), ("main.js", 2), ("scene.js", 0)]);
+        assert_eq!(manifest.blobs, [name(&files[3]), name(&files[2]), name(&files[1])]);
+        assert_eq!((manifest.size, manifest.main_path()), ([19, 22, 24], "main.js"));
+        assert_eq!(packed.name(), hex(&name(&packed.manifest()).hash));
+        assert_eq!(packed.blobs(), manifest.blobs.iter().map(|blob| hex(&blob.hash)).collect::<Vec<_>>());
+        // Each path as it was given has its blob, and the two files of the same bytes share one.
+        assert_eq!(packed.blob_of(), [0, 2, 1, 0]);
+
+        // Given in another order, the files are the same manifest, and only `blob_of` follows.
+        let turned: Vec<usize> = vec![2, 0, 3, 1];
+        let again = pack(
+            &[19, 22, 24],
+            "main.js",
+            &turned.iter().map(|at| paths[*at].clone()).collect::<Vec<_>>(),
+            &turned.iter().map(|at| files[*at].clone()).collect::<Vec<_>>(),
+        );
+        let again = again.expect("the program is one");
+        assert_eq!((again.manifest(), again.name()), (packed.manifest(), packed.name()));
+        assert_eq!(again.blob_of(), [1, 0, 0, 2]);
+
+        // Another box, another main file or another byte is another manifest.
+        let other = |size: &[u16], main: &str, files: &[Vec<u8>]| pack(size, main, &paths, files).expect("one").name();
+        assert_ne!(other(&[19, 22, 23], "main.js", &files), packed.name());
+        assert_ne!(other(&[19, 22, 24], "scene.js", &files), packed.name());
+        let mut edited = files.clone();
+        edited[1][0] ^= 1;
+        assert_ne!(other(&[19, 22, 24], "main.js", &edited), packed.name());
+    }
+
+    #[test]
+    fn what_is_packed_is_what_a_host_puts_in_force_and_a_visitor_is_offered() {
+        let (paths, files) = folder();
+        let packed = pack(&[6, 3, 6], "main.js", &paths, &files).expect("the program is one");
+        // The host hands over every file, also the one whose bytes it has given already.
+        let mut host = host_client();
+        assert_eq!(host.put_scene(&packed.manifest(), files.clone(), T), Ok(packed.name()));
+        for (file, place) in files.iter().zip(packed.blob_of()) {
+            assert_eq!(host.held(&packed.blobs()[usize::from(place)]), Some(&file[..]));
+        }
+
+        let (mut client, visited) = visitor();
+        let manifest = Manifest::decode(&packed.manifest()).expect("it is a manifest");
+        assert_eq!(manifest_delivered(&mut client, &visited, &manifest)[0].kind, "scene-known");
+        let offered = client.scene(&visited).expect("the scene is known");
+        assert_eq!(offered.manifest(), packed.name());
+        assert_eq!(offered.blobs(), packed.blobs());
+        assert_eq!((offered.size(), offered.main()), (vec![6, 3, 6], "main.js".to_owned()));
+        // Each file the host packed is a path of the scene, with the blob the host was told.
+        let (offered_paths, offered_blobs) = (offered.paths(), offered.file_blobs());
+        for (path, place) in paths.iter().zip(packed.blob_of()) {
+            let at = offered_paths.iter().position(|offered| offered == path).expect("the path is in the scene");
+            assert_eq!(offered_blobs[at], packed.blobs()[usize::from(place)]);
+        }
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_packed_is_refused_with_what_is_wrong_and_the_path_at_fault() {
+        let (paths, files) = folder();
+        let refused = |size: &[u16], main: &str, paths: &[&str], files: &[Vec<u8>]| {
+            let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+            pack(size, main, &paths, files).err().expect("it is refused")
+        };
+        let given: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let one = |path: &'static str| refused(&[6, 3, 6], path, &[path], &files[..1]);
+
+        // The box.
+        assert_eq!(refused(&[6, 3], "main.js", &given, &files), "a size is 3 whole numbers");
+        assert_eq!(refused(&[6, 3, 6, 1], "main.js", &given, &files), "a size is 3 whole numbers");
+        for size in [[0, 3, 6], [6, 0, 6], [6, 3, 0], [61, 3, 6], [6, 65, 6]] {
+            assert_eq!(refused(&size, "main.js", &given, &files), ManifestError::Size.to_string(), "{size:?}");
+        }
+        // How many files there are.
+        assert_eq!(
+            refused(&[6, 3, 6], "main.js", &given[..3], &files),
+            "there are 3 paths and 4 files, and each file has one path"
+        );
+        assert_eq!(refused(&[6, 3, 6], "main.js", &[], &[]), "a program has at least 1 file and at most 1024");
+        let many: Vec<String> = (0..=MAX_PROGRAM_FILES).map(|place| format!("{place}.js")).collect();
+        let too_many = pack(&[6, 3, 6], "0.js", &many, &vec![vec![1]; many.len()]).err();
+        assert_eq!(too_many.as_deref(), Some("a program has at least 1 file and at most 1024"));
+        assert!(pack(&[6, 3, 6], "0.js", &many[..MAX_PROGRAM_FILES], &vec![vec![1]; MAX_PROGRAM_FILES]).is_ok());
+        // The paths.
+        assert_eq!(one("../main.js"), "\"../main.js\": no file of a program can have this path");
+        assert_eq!(one("lib//a.js"), "\"lib//a.js\": no file of a program can have this path");
+        assert_eq!(one("a\nb"), "\"a\\nb\": no file of a program can have this path");
+        assert_eq!(one(""), "\"\": no file of a program can have this path");
+        assert_eq!(
+            refused(&[6, 3, 6], "main.js", &["main.js", "a.js", "main.js"], &files[..3]),
+            "main.js: the path is given twice"
+        );
+        assert_eq!(refused(&[6, 3, 6], "Main.js", &given, &files), "Main.js: the main file is not one of the files");
+        // The bytes.
+        let mut empty = files.clone();
+        empty[2].clear();
+        assert_eq!(
+            refused(&[6, 3, 6], "main.js", &given, &empty),
+            "lib/kit.js: the file has 0 bytes, and a file of a program has 1 to 16777216"
+        );
+        let mut long = files.clone();
+        long[0] = vec![7; MAX_BLOB_LEN as usize + 1];
+        assert_eq!(
+            refused(&[6, 3, 6], "main.js", &given[..3], &long[..3]),
+            "scene.js: the file has 16777217 bytes, and a file of a program has 1 to 16777216"
+        );
+        long[0].pop();
+        assert_eq!(
+            refused(&[6, 3, 6], "main.js", &given[..3], &long[..3]),
+            format!("the program is {} bytes, over the limit of 16777216", MAX_PROGRAM_LEN + 40_300)
+        );
+        // The manifest's own length: as many files as a program may have, with the longest paths.
+        let long_paths: Vec<String> = (0..MAX_PROGRAM_FILES).map(|place| format!("{place:0128}")).collect();
+        let error =
+            pack(&[6, 3, 6], &long_paths[0], &long_paths, &vec![vec![1]; MAX_PROGRAM_FILES]).err().expect("too long");
+        assert!(
+            error.starts_with("the manifest is ") && error.ends_with(" bytes, over the limit of 131072"),
+            "{error}"
+        );
     }
 
     #[test]

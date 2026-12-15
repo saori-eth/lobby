@@ -14,14 +14,17 @@ A peer-to-peer world: light nodes introduce people to each other, and their clie
 | `crates/sim` | Many clients and nodes in one process on a simulated network. |
 | `crates/ws` | WebSocket links between clients and nodes. |
 | `crates/rtc` | WebRTC data-channel links between peers. |
-| `crates/client-web` | `client-core` compiled to WASM for the browser. |
+| `crates/content` | A block's content as a state machine with no I/O: the host's side, which serves a manifest and its blobs, and the visitor's, which fetches them and checks every byte. |
+| `crates/mesh` | The rule the mesh of a block's outside is held to, the same at a host and at a visitor. |
+| `crates/client-web` | `client-core` and `content` compiled to WASM, for the browser and for a block's host. |
+| `crates/mesh-web` | `mesh` compiled to WASM, for whoever takes a mesh from a program. |
 | `apps/node` | The node server. |
-| `apps/bot` | A headless client, alone or as a swarm. |
+| `apps/bot` | A headless client, alone or as a swarm. A hosting bot claims a block with nothing in it; it serves no folder. |
 | `apps/host` | `mv-host`, a block's host for Node: it serves one folder as one block. It runs the engine's host world, with no build step. |
-| `apps/web` | The browser client: the page, its two check pages and their tests. What the page runs is in `engine`. |
-| `engine` | What the page and a block's host run, as the workspace package `mv-engine` (imported by path): it does the I/O (WebSocket, WebRTC, three.js) around the WASM client. `systems` holds the parts of the world, `sandbox` what runs a block's program behind the wall, `avatar` the shared skeleton, the mesh writer, the base humanoid and the animations; `wasm` is generated (not in git). |
+| `apps/web` | The browser client: the page, the author's check page and their tests. What the page runs is in `engine`. |
+| `engine` | What the page and a block's host run, as the workspace package `mv-engine` (imported by path): it does the I/O (WebSocket, WebRTC, three.js) around the WASM client. `systems` holds the parts of the world, `sandbox` what runs a block's program behind the wall (`sandbox/hostside` is the wall at a host: a child process with no rights), `outside` what a visitor draws and remembers of a block's outside, `host` the format of a block's folder, `avatar` the shared skeleton, the mesh writer, the base humanoid and the animations; `program.d.ts` is the contract a block's program is written against; `wasm` is generated (not in git). |
 | `scripts/` | The development world: `dev.sh` and the user service that runs it. |
-| `dev/blocks` | What the development world shows: the sample block the bots serve and the five home blocks. |
+| `dev/blocks` | Block folders: the five home blocks of the development world and the sample, the example to copy. |
 | `ref/` | Reference codebases (not in git). Read the matching one before designing a piece. |
 
 The two `-core` crates hold all protocol behaviour and never touch a socket or a clock. The simulator and the real binaries are thin drivers around the same code, which is what lets thousands of clients be tested deterministically in one process.
@@ -31,41 +34,56 @@ The two `-core` crates hold all protocol behaviour and never touch a socket or a
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-scripts/build-wasm.sh                              # the client's WASM, for the page and the host, into engine/wasm
+scripts/build-wasm.sh                              # the client and the mesh rule as WASM, for the page and the host, into engine/wasm
 (cd apps/web && pnpm install && pnpm exec tsc --noEmit -p . && pnpm exec tsc --noEmit -p ../host/tsconfig.json)   # the page with a browser's types, the host without
-node --test engine/core/World.test.mjs 'engine/tests/*.test.mjs' 'engine/transport/*.test.mjs'
+node --test engine/core/World.test.mjs 'engine/tests/*.test.mjs' 'engine/transport/*.test.mjs' 'engine/sandbox/hostside/*.test.mjs'
 (cd apps/host && node --test 'tests/*.test.mjs')
-cargo test -p mv-bot --test node_host -- --ignored # a Node host judged by the bot's tests
-MV_HOST=node node apps/web/tests/page.mjs geometry reload safemode   # the page against a Node host
+node --test dev/blocks/tests/dev-blocks.test.mjs   # the six block folders
+node --test apps/web/tests/web-url.test.mjs        # the browser suites take their page from MV_WEB_URL alone
+cargo test -p mv-bot --test node_host -- --ignored # the host judged by the bot's tests
+node apps/web/tests/page.mjs                       # the page in a browser, against a node and a host of its own
 ```
 
-The WASM build needs `rustup target add wasm32-unknown-unknown` and `cargo install wasm-bindgen-cli --version 0.2.130 --locked`. The host needs Node 26, which runs its TypeScript as it is. The tests in Node start a node and bots of their own on loopback and need them built (`cargo build -p mv-node -p mv-bot`; `MV_NODE` and `MV_BOT`, or `CARGO_TARGET_DIR`, say where); `apps/web/tests/page.mjs` lists what it needs at its top.
+The WASM build needs `rustup target add wasm32-unknown-unknown` and `cargo install wasm-bindgen-cli --version 0.2.130 --locked`. The host needs Node 26, which runs its TypeScript as it is. The tests in Node start a node and bots of their own on loopback and need them built (`cargo build -p mv-node -p mv-bot`; `MV_NODE` and `MV_BOT`, or `CARGO_TARGET_DIR`, say where): a test that needs the node fails where there is none, and is skipped only with `MV_NO_NODE=1`; `apps/web/tests/page.mjs` lists what it needs at its top, and so do `apps/web/tests/programs.mjs` (what the page makes of a program, with no node and no host) and the wall's tests in `apps/web/tests/runtime`. Those suites, `page.mjs` apart, start no server: they want a dev server of this very tree named in `MV_WEB_URL` (`cd apps/web && MV_DEV_WEB_PORT=<port> pnpm exec vite`, then `MV_WEB_URL=http://127.0.0.1:<port>/`), have no default, and refuse a server that serves another tree, the dev world's among them.
 
 ## Hosting a block
 
-A block is a folder with a `scene.json` and the files it names. `mv-host` claims a box of ground at a node and serves the folder in it for as long as it runs:
+A block is a folder: `block.json` and the JavaScript files of one program.
 
-```bash
-cargo build --release -p mv-bot && scripts/build-wasm.sh   # once: the check of a folder, and the client's WASM
-node apps/host/bin/mv-host.mjs run ./my-block \
-    --node <node id, 64 hex digits>@<ws url> --box <x,z,width,depth,height> \
-    --check target/release/mv-bot --rtc-bind <an address of this machine that visitors can reach>
+```json
+{ "size": [6, 3, 6], "main": "main.js", "files": ["main.js", "parts/lamp.js"] }
 ```
 
+`size` is the block's box in whole metres along x, y (up) and z, at most 60 x 64 x 60, and is needed. `main` is `main.js` if left out; `files` is the main file alone if left out. Only `block.json` and the files it names are read, and a link is never followed. The main file may export `outside(mesh, block)`, which draws what the block looks like from the street as one mesh, and `init`, `enter`, `frame` and `leave` for the inside. `mv-host --api` prints everything a program may do (`engine/program.d.ts`), and `dev/blocks/sample` is the example to copy.
+
+Check the folder, then serve it:
+
+```bash
+scripts/build-wasm.sh                                # once: the client and the mesh rule as WASM
+node apps/host/bin/mv-host.mjs validate ./my-block
+node apps/host/bin/mv-host.mjs run ./my-block --node <node id, 64 hex digits>@<ws url> --corner <x,z> \
+    --rtc-bind <an address of this machine that visitors can reach>
+```
+
+`validate` exits with 0 if the folder would be served, 1 if its program fails or its outside is refused, 2 if the folder cannot be read (each line names its file), and 4 if the check could not be made on this machine.
+
+- **Where the block is.** `--corner` is the corner of the box with the lowest x and z; the box is the corner and the folder's size, and must lie 2 m inside one 64 m cell. The host stands in its block as a figure, in the middle of its box unless `--at <x,z>` says otherwise.
 - **Who it is.** The first run makes the key file `~/.config/metaverse/host.key` (or the one `--key` names), which only its user may read. It holds the identity's root seed and a device seed, so the host is the same identity and the same device every time, and a host that is started again takes its block over at once. `mv-host key` prints the identity and the device key, never a seed. A second host with the same key file takes the place of the first, which exits with status 3.
-- **Where it listens.** Links to visitors go over one UDP socket, bound to the one address `--rtc-bind` names, `127.0.0.1` unless told otherwise, and never to every interface at once. It listens on no TCP port: it connects out to the node.
-- **What it serves.** It reads the folder again whenever a file of it changes, builds it with `mv-bot validate` and serves it only if every entity builds; otherwise the last good scene stays. `--no-check` serves a folder without building it.
+- **Where it listens.** Links to visitors go over one UDP socket, bound to the one address `--rtc-bind` names, `127.0.0.1` unless told otherwise (which serves this machine only), and never to every interface at once. It listens on no TCP port: it connects out to the node.
+- **What it serves.** Edit the files while it runs: the host reads the folder again, runs the program's `outside` and serves the new version only if it passes. An edit that fails changes nothing: the last version that passed stays served, and `mv-host status ./my-block` says what is wrong. The check is built in and cannot be skipped. `init`, `enter`, `frame` and `leave` are not run at the host, which has no canvas: `apps/web/scripts/look.mjs <folder>` shows the inside in a headless browser. To change the block's size, stop the host and start it again.
 - **Asking it.** `mv-host status <folder>`, `mv-host logs <folder>` and `mv-host reload <folder>` ask the host that runs for that folder, over a socket only its user can reach. `reload` reads the folder now and exits with 0 if it is in force, 1 if not, 3 if no host runs. `mv-host --help` lists everything.
-- **Where it stands.** The host stands in its block as a figure, at the place `--at <x,z>` names, which must lie in the box.
 - **Stopping it.** Ctrl-C or a terminate signal: it gives its block up, says goodbye and exits with 0. A host that broke says so as its last event and exits with 4.
+- **Linux only.** Before a host serves a folder it runs the program's `outside` once, as a stranger's code: in a child process that may read no file, open no connection and start no program, and whose memory the host watches through `/proc`. Where there is no `/proc` (macOS, Windows) no program is run at all, so no folder passes its check and the host serves nothing; `mv-host validate` exits with 4 there.
+
+What a visitor does with a block: its browser fetches the program's files from the host, runs `outside` in a sandbox and draws the mesh, and remembers the mesh for that version of the program, so that it need not run the same version for its outside again. What it remembers stays in that browser, for 30 days after it was last used; `?forget` in the page's address empties it. Stepping into the box hands the picture over to the program's inside.
 
 ## The development world
 
-A user service keeps one node, twelve bots (five of them hosting a block, which they pack up and place again somewhere else every minute or two) and the web client's dev server running on this machine. A few seconds after any Rust source file changes it rebuilds everything, restarts the node and bots, and the open page reloads with the new WASM; a change to the page's own files reloads it at once. A build that fails leaves the previous build running.
+A user service keeps one node, the five home blocks' hosts, twelve bots (five of them hosting an empty block, which they pack up and place again somewhere else every minute or two) and the web client's dev server running on this machine. A few seconds after any Rust source file changes it rebuilds everything, restarts the node, the bots and the hosts, and the open page reloads with the new WASM; a change to the page's own files reloads it at once. A build that fails leaves the previous build running.
 
 The web client is at `http://127.0.0.1:7701`: open it and you are standing among the bots and their blocks. Walk up to a block and you become a visitor of it, unless it is full: each of the bots' blocks serves two visitors here, so that a full one is easy to find. It signs in to the node on port 7700 of whatever host served the page, or to the one named by `?node=<id>@<ws url>`.
 
-Five home blocks stand around where the page starts and stay where they are, each served by a host of its own (`MV_DEV_HOMES` in `scripts/dev.sh`): the street beside the start, the rave and Mulholland west of it, the penthouse east of it and the rainforest behind the penthouse. The penthouse's host is `mv-host` in Node, and the other four are bots (`MV_DEV_NODE_HOMES` lists the seeds of the homes hosted from Node); it is asked with `node apps/host/bin/mv-host.mjs status dev/blocks/penthouse`, and the script starts it again when it exits or when a file it is made of changes. Walking into one hands the picture over to the block's program, which draws the inside in place of the world. A program runs in a sandbox, the worker of a hidden sandboxed frame behind a gate that checks every message, and the page mirrors its scene and draws it; the page never runs a block's code as its own. The programs are the folders under `dev/blocks`, read from this repository through the dev server.
+Five home blocks stand around where the page starts and stay where they are, each served by an `mv-host` of its own (`MV_DEV_HOMES` in `scripts/dev.sh`): the street beside the start, the rave and Mulholland west of it, the penthouse east of it and the rainforest behind the penthouse. Each host serves its folder under `dev/blocks` and reads it again when a file of it changes; it is asked with, for example, `node apps/host/bin/mv-host.mjs status dev/blocks/penthouse`, and the script starts it again when it exits or when a file it is made of changes (`apps/host` and `engine`). What a home looks like from the street is its program's `outside`, which the page fetches from the host, runs and draws when it comes near. Walking into one hands the picture over to the block's program, which draws the inside in place of the world. A program runs in a sandbox, the worker of a hidden sandboxed frame behind a gate that checks every message, and the page mirrors its scene and draws it; the page never runs a block's code as its own, and it takes a block's program from the block's host and from nowhere else. `?safemode` in the page's address runs nobody's program and shows every block as its plain box.
 
 ```bash
 journalctl --user -u metaverse-dev -f          # follow the log (a counter line every 30 s)

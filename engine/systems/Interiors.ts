@@ -11,14 +11,14 @@
 // what the page draws is its own mirror of the program's scene: three objects the page made itself
 // (../sandbox/program).
 //
-// `Interior` is the seam. This file knows how the page gets an interior ready, when it steps in and
-// out, and how a frame of it is drawn. It does not know how a program is run or how its scene is
-// mirrored: the world's option `programs` says which block has a program and how it is got (see
-// apps/web/src/dev-program.ts), and what stands behind `Interior` is always that mirror.
+// `Interior` is the seam. This file knows how the page keeps an interior, when it steps in and out,
+// and how a frame of it is drawn. It does not know how a program is run or how its scene is mirrored,
+// nor which block has a program worth running: ./Programs decides that, for the programs the blocks'
+// hosts serve, and hands each one here (`hold`) as something that makes an `Interior`. What stands
+// behind `Interior` is always that mirror.
 
 import * as THREE from 'three/webgpu';
 import { System } from '../core/System';
-import type { WorldOptions } from '../core/World';
 import type { BlockInfo } from './Blocks';
 
 /**
@@ -74,10 +74,19 @@ export interface Program {
   create(host: InteriorHost): Promise<Interior>;
 }
 
-/** How a block's program is got. */
-export interface ProgramSource {
-  /** `block` is the block the program is for: it runs for the block's host, its owner and its box. */
-  load(block: BlockInfo): Promise<Program>;
+/**
+ * What `Interiors.hold` is handed for a block: the block's program as something that makes its
+ * interior, by whoever runs programs (./Programs).
+ */
+export interface InteriorSource {
+  /**
+   * Starts the program, with `host` to draw with, as `Program.create` does. It answers with the
+   * interior once that is ready to be drawn, or with null if the program has no inside, which is no
+   * mistake: the block is then held no longer, and nothing is said of it. It fails when the program does.
+   */
+  create(host: InteriorHost): Promise<Interior | null>;
+  /** Gives up a `create` that has not answered yet, and ends what it started. */
+  stop(): void;
 }
 
 /** Where an interior stands: `create` runs, it waits to be stepped into, it is what is drawn, or it failed. */
@@ -158,10 +167,20 @@ function writeState(renderer: THREE.WebGPURenderer, state: RendererState): strin
   return changed;
 }
 
+/**
+ * The most interiors that are kept although their blocks are not visited any more. The ones that
+ * were left longest ago go first. A program behind the wall holds a frame, a worker and whatever
+ * memory it took, and a walk along a street would otherwise leave one behind at every door for
+ * `LINGER_SECONDS`.
+ */
+const MAX_LINGERING = 2;
+
 /** One block's interior and how the page stands with it. */
 interface Held {
   host: string;
   owner: string;
+  /** What makes the interior, and what gives it up while it is still being made. */
+  source: InteriorSource;
   state: InteriorState;
   report: string;
   /** Set once `create` has answered. */
@@ -192,17 +211,21 @@ export interface InteriorsEvents {
    * the interior the visitor is in or the one being got ready, before any other.
    */
   said: [text: string];
+  /**
+   * The interior of the block `host` hosts is held no longer, for whatever cause: it was asked to be
+   * dropped, its block went or changed hands, it was not visited for too long, or its program has no
+   * inside. Its program has been ended. It comes once for each `hold`.
+   */
+  dropped: [host: string];
 }
 
 /**
- * The interiors as a system: it keeps the interior of every visited block that has a program, which
- * `options.programs` says, and in every tick's `postLateUpdate`, when everything else of the tick is
- * done, draws the one the visitor is inside in place of the world.
+ * The interiors as a system: it keeps the interior of every block it was handed a program for
+ * (`hold`), for as long as the block is visited and a while longer, and in every tick's
+ * `postLateUpdate`, when everything else of the tick is done, draws the one the visitor is inside in
+ * place of the world.
  */
 export class Interiors extends System<InteriorsEvents> {
-  /** Says whether a block has a program and how it is got: `options.programs` from `init` on, and until then no block has one. */
-  #source: (block: BlockInfo) => ProgramSource | undefined = () => undefined;
-
   /** The interior of every block that has one, by the block's host. */
   readonly #held = new Map<string, Held>();
 
@@ -215,11 +238,6 @@ export class Interiors extends System<InteriorsEvents> {
   /** Scratch of `#place`: what takes the world's frame to an interior's, and the scale `decompose` hands back, which nothing reads. */
   readonly #toInterior = new THREE.Matrix4();
   readonly #scale = new THREE.Vector3();
-
-  /** Keeps the world's option `programs`: without it no block has a program. */
-  init(options: WorldOptions): void {
-    this.#source = options.programs ?? (() => undefined);
-  }
 
   /** Begins to listen for the window changing its size, which every held interior is then given. */
   start(): void {
@@ -237,10 +255,44 @@ export class Interiors extends System<InteriorsEvents> {
     return this.#held.get(host)?.interior;
   }
 
+  /** Whether an interior is held for the block `host` hosts, in whatever state. */
+  holds(host: string): boolean {
+    return this.#held.has(host);
+  }
+
   /**
-   * Starts the interior of a block that is newly visited, steps in and out with the rig, gives up what
-   * has not been visited for a while, and draws the interior the visitor is inside, if there is one and
-   * it is ready. Whether it drew is what the page is told: the body has the class `inside` exactly
+   * Begins to hold the interior of `block`, which `source` makes: it is `starting` until `create` has
+   * answered. An interior that is held for the same host is dropped first. Whoever calls this has
+   * decided that the block's program is to run now, and for a renderer that can draw an interior.
+   */
+  hold(block: BlockInfo, source: InteriorSource): void {
+    const held = this.#held.get(block.host);
+    if (held) this.#drop(held);
+    this.#begin(block, source);
+  }
+
+  /** Gives up the interior of the block `host` hosts, if one is held, and ends its program. Emits `dropped`. */
+  drop(host: string): void {
+    const held = this.#held.get(host);
+    if (held) this.#drop(held);
+  }
+
+  /**
+   * The block of this owner has a program with an inside, and the renderer cannot draw it: the WebGL 2
+   * it falls back to draws the world (decision 34), and no interior yet. The panel says so while no
+   * interior is held, and the world stays.
+   */
+  undrawn(owner: string): void {
+    const text = `${whose(owner)} is not drawn with WebGL 2`;
+    if (this.#undrawn === text) return;
+    this.#undrawn = text;
+    this.#tell();
+  }
+
+  /**
+   * Steps in and out with the rig, gives up what has not been visited for a while, and draws the
+   * interior the visitor is inside, if there is one and it is ready. Whether it drew is what the page
+   * is told: the body has the class `inside` exactly
    * then, and `graphics.covered` is set to it, so that the world is not drawn over the interior.
    * Everything else of the tick goes on inside as it does outside.
    */
@@ -272,12 +324,13 @@ export class Interiors extends System<InteriorsEvents> {
     this.#tell();
   }
 
-  /** Begins to hold the interior of `block`, whose program `from` gets: it is `starting` until `create` has answered. */
-  #begin(block: BlockInfo, from: ProgramSource): void {
+  /** Begins to hold the interior of `block`, which `source` makes: it is `starting` until `create` has answered. */
+  #begin(block: BlockInfo, source: InteriorSource): void {
     const { renderer } = this.world.graphics;
     const one: Held = {
       host: block.host,
       owner: block.owner,
+      source,
       state: 'starting',
       report: '',
       interior: undefined,
@@ -300,12 +353,13 @@ export class Interiors extends System<InteriorsEvents> {
         this.#tell();
       },
     };
-    from
-      .load(block)
-      .then((program) => program.create(host))
+    // A source that throws in place of answering has failed like one whose answer fails.
+    new Promise<Interior | null>((made) => made(source.create(host)))
       .then(
         (interior) => {
-          if (!one.wanted) return interior.dispose();
+          if (!one.wanted) return interior?.dispose();
+          // No inside: the block is its outside alone, and there is nothing to hold or to say.
+          if (!interior) return this.#drop(one);
           one.interior = interior;
           interior.resize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
           one.state = 'ready';
@@ -319,18 +373,22 @@ export class Interiors extends System<InteriorsEvents> {
     this.#tell();
   }
 
-  /** Gives an interior up, for good. */
+  /** Gives an interior up, for good, and ends its program: one that is still being made is given up by its source. Emits `dropped`. */
   #drop(one: Held): void {
+    if (this.#held.get(one.host) !== one) return;
     this.#held.delete(one.host);
     if (one.state === 'entered') this.#stepOut(one);
+    const starting = one.state === 'starting';
     one.wanted = false;
     try {
+      if (starting) one.source.stop();
       one.interior?.dispose();
     } catch (error) {
       console.error(`the interior of ${whose(one.owner)} block failed as it was disposed of`, error);
     }
     one.interior = undefined;
     this.#tell();
+    this.emit('dropped', one.host);
   }
 
   #stepIn(one: Held): void {
@@ -434,18 +492,6 @@ export class Interiors extends System<InteriorsEvents> {
   #draw(time: number, delta: number): boolean {
     const held = this.#held;
     const near = new Map(this.world.blocks.list().map((block) => [block.host, block]));
-    for (const block of near.values()) {
-      if (held.has(block.host) || block.visit !== 'visiting') continue;
-      const from = this.#source(block);
-      if (!from) continue;
-      // The WebGL 2 the renderer falls back to draws the world (decision 34). An interior is not drawn
-      // with it yet: the panel says so and the world stays.
-      if (this.world.graphics.backend === 'webgpu') this.#begin(block, from);
-      else if (!this.#undrawn) {
-        this.#undrawn = `${whose(block.owner)} is not drawn with WebGL 2`;
-        this.#tell();
-      }
-    }
 
     let entered: Held | undefined;
     let enteredBlock: BlockInfo | undefined;
@@ -464,6 +510,9 @@ export class Interiors extends System<InteriorsEvents> {
       if (one.unvisited > LINGER_SECONDS) this.#drop(one);
       else if (one.state === 'entered') [entered, enteredBlock] = [one, block];
     }
+    // Of those that only linger, no more than a few are kept: the ones left longest ago go.
+    const lingering = [...held.values()].filter((one) => one.unvisited > 0).sort((a, b) => a.unvisited - b.unvisited);
+    for (const one of lingering.slice(MAX_LINGERING)) this.#drop(one);
     if (!entered || !enteredBlock) return false;
 
     // The picture before is still being drawn: it stays on the canvas, and the world is not drawn over it.
@@ -498,12 +547,5 @@ export class Interiors extends System<InteriorsEvents> {
 declare module '../core/World' {
   interface Systems {
     interiors: Interiors;
-  }
-  interface WorldOptions {
-    /**
-     * Says how the program of a block is got, if the block has one. A block it answers nothing for has
-     * no interior, and left out, no block has one.
-     */
-    programs?: (block: BlockInfo) => ProgramSource | undefined;
   }
 }

@@ -110,11 +110,11 @@ test('a server in another process answers status, reload and logs, one line for 
   assert.deepEqual(await ask(place.path, { cmd: 'reload' }), { ok: true, manifest: '44'.repeat(32), changed: false });
   const later = await ask(place.path, { cmd: 'logs', after: 3 });
   assert.equal(later.next, 5);
-  assert.deepEqual(later.events.map(({ t, ...rest }) => rest), Array(2).fill({ event: 'scene-loaded', manifest: '44'.repeat(32), entities: 7, files: 5 }));
+  assert.deepEqual(later.events.map(({ t, ...rest }) => rest), Array(2).fill({ event: 'scene-loaded', manifest: '44'.repeat(32), files: 5, outside: { drawn: false } }));
 
   // The members of each answer, in the order they are written.
   const [status, reload, logs] = await converse(place.path, ['{"cmd":"status"}', '{"cmd":"reload"}', '{"cmd":"logs","n":0}']);
-  assert.deepEqual(Object.keys(status), ['key', 'identity', 'nodes', 'block', 'scene', 'folderErrors', 'visitors', 'serving', 'links', 'counters']);
+  assert.deepEqual(Object.keys(status), ['key', 'identity', 'nodes', 'block', 'scene', 'files', 'outside', 'folderErrors', 'visitors', 'serving', 'links', 'counters']);
   assert.deepEqual(Object.keys(status.block), ['box', 'maxVisitors', 'live']);
   assert.deepEqual(Object.keys(status.counters), ['sceneLoads', 'sceneLoadFailures', 'scenesSent', 'blobBytesSent', 'blobBytesReceived', 'blobSendsRefused']);
   assert.deepEqual(Object.keys(reload), ['ok', 'manifest', 'changed']);
@@ -272,7 +272,8 @@ test('mv-host status prints what the host answers, as JSON or as text', async (t
     `identity   ${'22'.repeat(32)}`,
     `node       ${'ab'.repeat(32)} ws://127.0.0.1:7700 ready`,
     'block      2,2,10,10,10, at most 16 visitors, live',
-    `scene      ${'33'.repeat(32)}`,
+    `scene      ${'33'.repeat(32)}, 6 files`,
+    'outside    961 vertices, 712 triangles, 14 ms',
     'visitors   2, serving 1',
     `visitor    ${'cd'.repeat(32)}`,
     `visitor    ${'ef'.repeat(32)}`,
@@ -300,7 +301,7 @@ test('mv-host reload prints what is wrong and exits with 1 when the folder is no
   const ended = await run(t, BIN, ['reload', folder], env);
   assert.equal(ended.status, 1);
   assert.equal(ended.out, [
-    'entity 3 (parts/lamp.js): FAILED while running (threw): parts/lamp.js:3:13: no',
+    'outside: FAILED while running (threw): parts/lamp.js:3:13: no',
     `not loaded, in force: ${'33'.repeat(32)}`,
   ].join('\n'));
   assert.equal(ended.err, '');

@@ -5,9 +5,9 @@
 // and its policy (default-src 'none') allows no connection of any kind; the worker it starts from a
 // blob: URL takes that policy over. That policy is the wall: nothing in here is.
 //
-// No content code ever runs in this document. That matters more than it did for blueprints: from a
-// frame's DOCUMENT a navigation and WebRTC do reach the network whatever the policy says, and the
-// document shares the page's thread. From its worker nothing reaches out.
+// No content code ever runs in this document. That matters: from a frame's DOCUMENT a navigation and
+// WebRTC do reach the network whatever the policy says, and the document shares the page's thread.
+// From its worker nothing reaches out.
 //
 // The script starts the worker and passes on the few messages of the start and the end:
 //

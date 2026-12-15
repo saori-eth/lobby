@@ -7,8 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { BOT_BIN } from '../../../engine/tests/node.mjs';
-
 /** The command `mv-host` as a script. */
 export const BIN = fileURLToPath(new URL('../bin/mv-host.mjs', import.meta.url));
 /** `main` with a host that needs no engine: see the file. */
@@ -17,12 +15,6 @@ export const FAKE_HOST = fileURLToPath(new URL('./fixtures/fake-host.mjs', impor
 export const CONTROL_SERVER = fileURLToPath(new URL('./fixtures/control-server.mjs', import.meta.url));
 /** The repository's sample block folder. */
 export const SAMPLE = fileURLToPath(new URL('../../../dev/blocks/sample', import.meta.url));
-/**
- * The built `mv-bot` the check is tested against: the one `MV_BOT` names, or the release build and then
- * the debug build under `CARGO_TARGET_DIR` and then under `target` of the repository. If none is built
- * it is where the release build would be, so that a test that is skipped for it can say where it looked.
- */
-export const BOT = BOT_BIN ?? fileURLToPath(new URL('../../../target/release/mv-bot', import.meta.url));
 
 /** A new empty folder under the system's temp folder, removed when the test `t` is over. */
 export async function tempDir(t, name = 'mv-host-test-') {

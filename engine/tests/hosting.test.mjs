@@ -4,7 +4,7 @@
 // folder format, the check and the network are the stand-ins of ./fakes.mjs, and the world is ticked by
 // hand, at whatever time a test names.
 //
-// The first six tests are those of the watch this replaces (apps/bot/src/watch.rs), one for one. One rule
+// The first six tests are those of the folder watch this system took the place of, one for one. One rule
 // is not the watch's any more: a reading during which a file changed is put in force by nobody, where the
 // watch handed it on and read again.
 
@@ -13,7 +13,7 @@ import './resolve-ts.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { FakeFolder, FakeNetwork, deferred, fakeFormat, nameOf, sceneOf } from './fakes.mjs';
+import { FakeFolder, FakeNetwork, deferred, fakeFormat, nameOf, blockOf } from './fakes.mjs';
 
 // Imported only now, so that the hook of ./resolve-ts.mjs is there for what these import in turn.
 const { System } = await import('../core/System.ts');
@@ -28,8 +28,8 @@ const POLL = 1000;
 const BOX = [10, -20, 16, 12, 8];
 const BOUNDS = Int32Array.of(...BOX, 8);
 
-/** A folder with one entity, whose module is `pillar.js`. */
-const ONE_PILLAR = { 'scene.json': sceneOf(['pillar.js']), 'pillar.js': '// a pillar' };
+/** A folder whose block file names one file, `pillar.js`. */
+const ONE_PILLAR = { 'block.json': blockOf(['pillar.js']), 'pillar.js': '// a pillar' };
 
 /** Everything that was begun with promises that are already settled has run once this is done. */
 const settled = () => new Promise((resolve) => setImmediate(resolve));
@@ -70,14 +70,14 @@ test('a folder is read at the first look and again only when a file it names has
     files: { ...ONE_PILLAR, 'notes.txt': 'nothing names this file' },
   });
   await tick(T);
-  assert.deepEqual(folder.reads(), ['scene.json', 'pillar.js']);
+  assert.deepEqual(folder.reads(), ['block.json', 'pillar.js']);
   assert.deepEqual(network.served(), ['// a pillar']);
 
   // Nothing changed: looking again reads nothing, however often.
   for (const seconds of [1, 2, 3]) {
     folder.forget();
     await tick(T + POLL * seconds);
-    assert.deepEqual(folder.looks(), ['scene.json', 'pillar.js']);
+    assert.deepEqual(folder.looks(), ['block.json', 'pillar.js']);
     assert.deepEqual(folder.reads(), []);
   }
   // A file the scene does not name is not the folder's content.
@@ -85,20 +85,20 @@ test('a folder is read at the first look and again only when a file it names has
   await tick(T + POLL * 4);
   assert.deepEqual(folder.reads(), []);
 
-  // A module that changes is read at the next look, and not before one is due.
+  // A file that changes is read at the next look, and not before one is due.
   folder.write('pillar.js', '// a taller pillar');
   folder.forget();
   await tick(T + POLL * 4 + 999);
   assert.deepEqual(folder.log, [], 'the folder was looked at before a look was due');
   await tick(T + POLL * 5);
-  assert.deepEqual(folder.reads(), ['scene.json', 'pillar.js']);
+  assert.deepEqual(folder.reads(), ['block.json', 'pillar.js']);
   assert.deepEqual(network.served(), ['// a taller pillar']);
   folder.forget();
   await tick(T + POLL * 6);
   assert.deepEqual(folder.reads(), []);
 
-  // So is the scene file.
-  folder.write('scene.json', sceneOf(['pillar.js'], { position: [2, 0, 2] }));
+  // So is the block file.
+  folder.write('block.json', blockOf(['pillar.js'], { position: [2, 0, 2] }));
   await tick(T + POLL * 7);
   assert.equal(network.calls('setScene').length, 3);
   assert.equal(heard(events, 'sceneLoaded').length, 3);
@@ -119,10 +119,10 @@ test('a file written while the folder is read is read again at the next look', a
   await tick(T + POLL);
   assert.equal(network.calls('setScene').length, 1);
 
-  // An editor saves the scene file, which now names a module it did not name before, and then that module.
-  // The host reads the folder in between: the module is half written when it is read, and whole before the
+  // An editor saves the block file, which now names a file it did not name before, and then that file.
+  // The host reads the folder in between: the file is half written when it is read, and whole before the
   // host has looked at the folder again.
-  folder.write('scene.json', sceneOf(['column.js']));
+  folder.write('block.json', blockOf(['column.js']));
   folder.write('column.js', '// half a col');
   writeDuringTheReading('column.js', '// a column, whole');
   await tick(T + POLL * 2);
@@ -137,7 +137,7 @@ test('a file written while the folder is read is read again at the next look', a
   await tick(T + POLL * 4);
   assert.deepEqual(folder.reads(), [], 'a reading nothing was written during is not repeated');
 
-  // The same for a file the reading before named already, and for the scene file itself.
+  // The same for a file the reading before named already, and for the block file itself.
   folder.write('column.js', '// half a tal');
   writeDuringTheReading('column.js', '// a taller column');
   await tick(T + POLL * 5);
@@ -148,15 +148,15 @@ test('a file written while the folder is read is read again at the next look', a
   await tick(T + POLL * 7);
   assert.deepEqual(folder.reads(), []);
 
-  folder.write('scene.json', '{"entities": [');
-  writeDuringTheReading('scene.json', sceneOf(['column.js']));
+  folder.write('block.json', '{"parts": [');
+  writeDuringTheReading('block.json', blockOf(['column.js']));
   folder.forget();
   await tick(T + POLL * 8);
-  assert.deepEqual(folder.reads(), ['scene.json']);
-  assert.deepEqual(heard(events, 'folderFailed'), [], 'half a scene file was reported as the folder failing');
+  assert.deepEqual(folder.reads(), ['block.json']);
+  assert.deepEqual(heard(events, 'folderFailed'), [], 'half a block file was reported as the folder failing');
   folder.forget();
   await tick(T + POLL * 9);
-  assert.deepEqual(folder.reads(), ['scene.json', 'column.js']);
+  assert.deepEqual(folder.reads(), ['block.json', 'column.js']);
   assert.deepEqual(network.served(), ['// a taller column']);
   folder.forget();
   await tick(T + POLL * 10);
@@ -166,7 +166,7 @@ test('a file written while the folder is read is read again at the next look', a
 
 test('a link replaced by the file it pointed to is noticed though time and length are the same', async () => {
   const { folder, network, events, tick } = await host({
-    files: { 'scene.json': sceneOf(['pillar.js']), 'real.js': '// a pillar' },
+    files: { 'block.json': blockOf(['pillar.js']), 'real.js': '// a pillar' },
   });
   folder.put('pillar.js', { kind: 'link' });
   await tick(T);
@@ -193,7 +193,7 @@ test('a look runs beside the ticks, which go on while the folder is read', async
   let gate = deferred();
   folder.held = gate.promise;
   await tick(T);
-  assert.deepEqual(folder.reads(), ['scene.json'], 'a look runs');
+  assert.deepEqual(folder.reads(), ['block.json'], 'a look runs');
   assert.equal(network.served(), undefined);
   // The world is not held with it: it ticks, the pose goes out, and a look that would be due is not started
   // beside the one that runs.
@@ -210,7 +210,7 @@ test('a look runs beside the ticks, which go on while the folder is read', async
   // The look took longer than the time between two, so the next one is due as soon as it is over.
   folder.forget();
   await tick(T + POLL * 5 + 1);
-  assert.deepEqual(folder.looks(), ['scene.json', 'pillar.js']);
+  assert.deepEqual(folder.looks(), ['block.json', 'pillar.js']);
   assert.deepEqual(folder.reads(), [], 'a look that finds nothing changed reads nothing');
 
   // A look that is over in time: the next is due a second after it began, not after it ended.
@@ -228,50 +228,50 @@ test('a look runs beside the ticks, which go on while the folder is read', async
   await tick(began + POLL - 1);
   assert.deepEqual(folder.log, [], 'a look before one is due is not started');
   await tick(began + POLL);
-  assert.deepEqual(folder.looks(), ['scene.json', 'pillar.js']);
+  assert.deepEqual(folder.looks(), ['block.json', 'pillar.js']);
 });
 
 test('a folder that loads is served only if it passes the check', async () => {
-  const BUILDS = 'export function build(mesh) { mesh.box(0, 0.5, 0, 1, 1, 1); }';
-  const BUILDS_TALLER = 'export function build(mesh) { mesh.box(0, 0.5, 0, 0.5, 1, 0.5); }';
-  const REACHES_OUT = 'export function build(mesh) { mesh.box(0, 1, 0, 1, 2, 1); }';
-  let folder;
+  const DRAWS = 'export function outside(mesh) { mesh.box(0, 0.5, 0, 1, 1, 1); }';
+  const DRAWS_LOWER = 'export function outside(mesh) { mesh.box(0, 0.25, 0, 1, 0.5, 1); }';
+  const REACHES_OUT = 'export function outside(mesh) { mesh.box(0, 9, 0, 1, 2, 1); }';
+  const FAILED = 'outside: FAILED while running (threw): pillar.js:1:1: nothing here draws';
+  const REFUSED = 'outside: REFUSED after building (mesh-outside): vertex 2 is 2.0000 m beyond the high face';
   let checks = 0;
-  // The check reads the folder for itself, as the real one does.
-  const check = async () => {
+  // The check goes by the bytes it is handed, as the real one does.
+  const check = async (_reading, files) => {
     checks += 1;
-    const module = folder.text('pillar.js');
-    if (!module.includes('export function build')) return ['entity 1 (pillar.js): FAILED while running (no-build)'];
-    if (module === REACHES_OUT) return ['entity 1 (pillar.js): REFUSED after building (mesh-outside)'];
-    return [];
+    const program = new TextDecoder().decode(files.get('pillar.js'));
+    if (!program.includes('export function outside')) return { errors: [FAILED] };
+    if (program === REACHES_OUT) return { errors: [REFUSED] };
+    return { errors: [] };
   };
-  const made = await host({ files: { ...ONE_PILLAR, 'pillar.js': BUILDS }, options: { check } });
-  const { network, hosting, events, tick } = made;
-  folder = made.folder;
+  const { folder, network, hosting, events, tick } = await host({ files: { ...ONE_PILLAR, 'pillar.js': DRAWS }, options: { check } });
   await tick(T);
-  assert.deepEqual(network.served(), [BUILDS]);
+  assert.deepEqual(network.served(), [DRAWS]);
   const first = network.ownScene();
 
-  // The module is a file like any other, and no module: the folder loads and is not served.
+  // The file loads as a file and fails as a program: the folder loads and is not served.
   folder.write('pillar.js', '// a pillar, later');
   await tick(T + POLL);
-  assert.deepEqual(heard(events, 'folderFailed'), [[['entity 1 (pillar.js): FAILED while running (no-build)'], first]]);
+  assert.deepEqual(heard(events, 'folderFailed'), [[[FAILED], first]]);
   assert.equal(network.ownScene(), first, 'the scene in force did not stay');
-  assert.deepEqual(network.served(), [BUILDS]);
+  assert.deepEqual(network.served(), [DRAWS]);
   // The same state of the folder is not checked, and its failure not told, again.
   await tick(T + POLL * 2);
   assert.equal(checks, 2);
   assert.equal(heard(events, 'folderFailed').length, 1);
 
-  // A module that draws outside its entity's box is built and then refused.
+  // A program that draws outside the block's box is run and then refused.
   folder.write('pillar.js', REACHES_OUT);
   await tick(T + POLL * 3);
-  assert.deepEqual(heard(events, 'folderFailed')[1], [['entity 1 (pillar.js): REFUSED after building (mesh-outside)'], first]);
-  assert.deepEqual(hosting.status().folderErrors, ['entity 1 (pillar.js): REFUSED after building (mesh-outside)']);
+  assert.deepEqual(heard(events, 'folderFailed')[1], [[REFUSED], first]);
+  assert.deepEqual(hosting.status().folderErrors, [REFUSED]);
+  assert.deepEqual(network.served(), [DRAWS], 'the last good scene did not stay through a failing edit');
 
-  folder.write('pillar.js', BUILDS_TALLER);
+  folder.write('pillar.js', DRAWS_LOWER);
   await tick(T + POLL * 4);
-  assert.deepEqual(network.served(), [BUILDS_TALLER]);
+  assert.deepEqual(network.served(), [DRAWS_LOWER]);
   assert.deepEqual(hosting.status().folderErrors, []);
   assert.equal(heard(events, 'sceneLoaded').length, 2);
   assert.equal(checks, 4);
@@ -280,32 +280,32 @@ test('a folder that loads is served only if it passes the check', async () => {
 test('a folder that fails to load is read again only once it has changed', async () => {
   const { folder, network, hosting, events, tick } = await host();
 
-  // No scene file at all.
+  // No block file at all.
   await tick(T);
-  assert.deepEqual(events, [['folderFailed', ['scene.json: cannot be used (not-found)'], undefined]]);
+  assert.deepEqual(events, [['folderFailed', ['block.json: cannot be used (not-found)'], undefined]]);
   folder.forget();
   await tick(T + POLL);
   assert.deepEqual(folder.reads(), []);
   assert.equal(events.length, 1, 'the same failure was reported twice');
 
-  // A scene file that names a module that is not there.
-  folder.write('scene.json', sceneOf(['pillar.js']));
+  // A block file that names a file that is not there.
+  folder.write('block.json', blockOf(['pillar.js']));
   await tick(T + POLL * 2);
   assert.deepEqual(events[1], ['folderFailed', ['pillar.js: cannot be used (not-found)'], undefined]);
   folder.forget();
   await tick(T + POLL * 3);
-  assert.deepEqual(folder.looks(), ['scene.json', 'pillar.js'], 'the missing file is not watched for');
+  assert.deepEqual(folder.looks(), ['block.json', 'pillar.js'], 'the missing file is not watched for');
   assert.deepEqual(folder.reads(), []);
   assert.equal(events.length, 2);
 
-  // The module appears, and the missing file was watched for.
+  // The file appears, and the missing file was watched for.
   folder.write('pillar.js', '// a pillar');
   await tick(T + POLL * 4);
   assert.deepEqual(network.served(), ['// a pillar']);
   const scene = network.ownScene();
   assert.equal(events[2][0], 'sceneLoaded');
 
-  // And when the module goes again the folder fails again, once, and the scene stays.
+  // And when the file goes again the folder fails again, once, and the scene stays.
   folder.remove('pillar.js');
   await tick(T + POLL * 5);
   assert.deepEqual(events[3], ['folderFailed', ['pillar.js: cannot be used (not-found)'], scene]);
@@ -323,7 +323,7 @@ test('1. on start the box is claimed, and the first look is due at the first tic
   assert.deepEqual(folder.log, [], 'the folder was looked at before a tick');
   assert.deepEqual(hosting.status().block, { box: BOX, maxVisitors: 8, live: false });
   await tick(T);
-  assert.deepEqual(folder.reads(), ['scene.json', 'pillar.js']);
+  assert.deepEqual(folder.reads(), ['block.json', 'pillar.js']);
   network.say('blockLive', BOUNDS);
   assert.deepEqual(hosting.status().block, { box: BOX, maxVisitors: 8, live: true });
   network.say('blockSuspended');
@@ -364,12 +364,12 @@ test('2. the next look is due pollMs after the last began, and pollMs is 1000 un
   await quick.tick(T + 249);
   assert.deepEqual(quick.folder.log, []);
   await quick.tick(T + 250);
-  assert.deepEqual(quick.folder.looks(), ['scene.json', 'pillar.js']);
+  assert.deepEqual(quick.folder.looks(), ['block.json', 'pillar.js']);
   quick.folder.forget();
   await quick.tick(T + 499);
   assert.deepEqual(quick.folder.log, []);
   await quick.tick(T + 500);
-  assert.deepEqual(quick.folder.looks(), ['scene.json', 'pillar.js']);
+  assert.deepEqual(quick.folder.looks(), ['block.json', 'pillar.js']);
 
   const usual = await host({ files: ONE_PILLAR });
   await usual.tick(T);
@@ -377,50 +377,50 @@ test('2. the next look is due pollMs after the last began, and pollMs is 1000 un
   await usual.tick(T + 999);
   assert.deepEqual(usual.folder.log, []);
   await usual.tick(T + 1000);
-  assert.deepEqual(usual.folder.looks(), ['scene.json', 'pillar.js']);
+  assert.deepEqual(usual.folder.looks(), ['block.json', 'pillar.js']);
 });
 
-test('3. a look looks at the scene file and the files the last reading named, and reads nothing if none changed', async () => {
+test('3. a look looks at the block file and the files the last reading named, and reads nothing if none changed', async () => {
   const { folder, network, tick } = await host({
-    files: { 'scene.json': sceneOf(['b.js', 'a.js']), 'a.js': '// a', 'b.js': '// b', 'c.js': '// c' },
+    files: { 'block.json': blockOf(['b.js', 'a.js']), 'a.js': '// a', 'b.js': '// b', 'c.js': '// c' },
   });
   await tick(T);
   folder.forget();
   await tick(T + POLL);
-  assert.deepEqual(folder.log, [['look', 'scene.json'], ['look', 'a.js'], ['look', 'b.js']]);
+  assert.deepEqual(folder.log, [['look', 'block.json'], ['look', 'a.js'], ['look', 'b.js']]);
 
-  // The scene file names another file: that one is watched from then on, and the one it names no longer is not.
-  folder.write('scene.json', sceneOf(['c.js', 'a.js']));
+  // The block file names another file: that one is watched from then on, and the one it names no longer is not.
+  folder.write('block.json', blockOf(['c.js', 'a.js']));
   await tick(T + POLL * 2);
   assert.deepEqual(network.served(), ['// a', '// c']);
   folder.write('b.js', '// b, changed');
   folder.forget();
   await tick(T + POLL * 3);
-  assert.deepEqual(folder.log, [['look', 'scene.json'], ['look', 'a.js'], ['look', 'c.js']]);
+  assert.deepEqual(folder.log, [['look', 'block.json'], ['look', 'a.js'], ['look', 'c.js']]);
 });
 
-test('4. a reading reads the scene file, asks for the names, reads each file, and has them loaded', async () => {
+test('4. a reading reads the block file, asks for the names, reads each file, and has them loaded', async () => {
   const { folder, format, tick } = await host({
-    files: { 'scene.json': sceneOf(['b.js', 'a.js']), 'a.js': '// a', 'b.js': '// b' },
-    options: { check: async () => (folder.log.push(['check']), []) },
+    files: { 'block.json': blockOf(['b.js', 'a.js']), 'a.js': '// a', 'b.js': '// b' },
+    options: { check: async () => (folder.log.push(['check']), { errors: [] }) },
   });
   await tick(T);
   assert.deepEqual(folder.log, [
-    ['read', 'scene.json', format.sceneFileLimit],
+    ['read', 'block.json', format.blockFileLimit],
     ['names'],
     ['read', 'a.js', format.fileLimit],
     ['read', 'b.js', format.fileLimit],
-    ['load', ['scene.json', 'a.js', 'b.js']],
+    ['load', ['block.json', 'a.js', 'b.js']],
     ['check'],
-    ['look', 'scene.json'],
+    ['look', 'block.json'],
     ['look', 'a.js'],
     ['look', 'b.js'],
   ]);
 });
 
-test('4. a file that cannot be used reaches the format as why, and a scene file that cannot is loaded alone', async () => {
+test('4. a file that cannot be used reaches the format as why, and a block file that cannot is loaded alone', async () => {
   const long = await host({
-    files: { 'scene.json': sceneOf(['big.js', 'pipe.js']), 'big.js': 'x'.repeat(31) },
+    files: { 'block.json': blockOf(['big.js', 'pipe.js']), 'big.js': 'x'.repeat(31) },
     limits: { fileLimit: 30 },
   });
   long.folder.put('pipe.js', { kind: 'not-a-file' });
@@ -429,36 +429,135 @@ test('4. a file that cannot be used reaches the format as why, and a scene file 
     ['folderFailed', ['big.js: is 31 bytes long', 'pipe.js: cannot be used (not-a-file)'], undefined],
   ]);
 
-  // The scene file has a limit of its own.
-  const scene = await host({ files: ONE_PILLAR, limits: { sceneFileLimit: 10 } });
+  // The block file has a limit of its own.
+  const scene = await host({ files: ONE_PILLAR, limits: { blockFileLimit: 10 } });
   await scene.tick(T);
   assert.deepEqual(scene.folder.log, [
-    ['read', 'scene.json', 10],
-    ['load', ['scene.json']],
-    ['look', 'scene.json'],
+    ['read', 'block.json', 10],
+    ['load', ['block.json']],
+    ['look', 'block.json'],
   ]);
   assert.deepEqual(scene.events, [
-    ['folderFailed', [`scene.json: is ${ONE_PILLAR['scene.json'].length} bytes long`], undefined],
+    ['folderFailed', [`block.json: is ${ONE_PILLAR['block.json'].length} bytes long`], undefined],
   ]);
 });
 
-test('5. the check is run on a reading that loaded, with the reading, and on no other', async () => {
+test('5. the check is run on a reading that loaded, with the reading and the bytes that were read, and on no other', async () => {
   const checked = [];
   const { folder, events, tick } = await host({
-    files: { 'scene.json': sceneOf(['pillar.js']) },
-    options: { check: async (reading) => (checked.push(reading), []) },
+    files: { 'block.json': blockOf(['pillar.js', 'glow.txt']), 'glow.txt': 'amber' },
+    options: { check: async (reading, files) => (checked.push([reading, files]), { errors: [] }) },
   });
   await tick(T);
   assert.equal(checked.length, 0, 'a folder that did not load was checked');
   folder.write('pillar.js', '// a pillar');
   await tick(T + POLL);
   assert.equal(checked.length, 1);
-  const [[manifest, reading]] = heard(events, 'sceneLoaded');
-  assert.equal(checked[0], reading);
+  const [[manifest, reading, outside]] = heard(events, 'sceneLoaded');
+  assert.equal(checked[0][0], reading);
   assert.deepEqual(
-    { files: reading.files, errors: reading.errors, name: reading.name, entities: reading.entities },
-    { files: ['pillar.js'], errors: [], name: manifest, entities: 1 },
+    { files: reading.files, errors: reading.errors, name: reading.name, size: reading.size, main: reading.main },
+    { files: ['glow.txt', 'pillar.js'], errors: [], name: manifest, size: [16, 8, 12], main: 'glow.txt' },
   );
+  // The bytes are those of the files the reading names, and the block file is not among them.
+  assert.deepEqual(
+    [...checked[0][1]].map(([path, bytes]) => [path, new TextDecoder().decode(bytes)]),
+    [['glow.txt', 'amber'], ['pillar.js', '// a pillar']],
+  );
+  assert.equal(outside, undefined, 'a check that says nothing of the outside was given one');
+});
+
+test('5. what the check found of the outside is told with the scene and shown for as long as that scene is in force', async () => {
+  const DRAWN = { vertices: 961, triangles: 712, ms: 14, reach: [0, 0, 0, 16, 5.5, 12] };
+  /** What the next checks answer. */
+  const answers = [{ errors: [], outside: DRAWN }, { errors: ['outside: FAILED while running (threw): pillar.js:1:1: no'], outside: DRAWN }, { errors: [], outside: null }];
+  const { folder, hosting, events, tick } = await host({ files: ONE_PILLAR, options: { check: async () => answers.shift() } });
+  assert.deepEqual([hosting.status().files, 'outside' in hosting.status()], [0, false], 'a host with no scene shows an outside');
+  await tick(T);
+  assert.deepEqual(heard(events, 'sceneLoaded')[0][2], DRAWN);
+  assert.deepEqual([hosting.status().files, hosting.status().outside], [1, DRAWN]);
+
+  // A reading that fails changes nothing of what is shown of the scene in force.
+  folder.write('pillar.js', '// broken');
+  await tick(T + POLL);
+  assert.deepEqual([hosting.status().files, hosting.status().outside], [1, DRAWN]);
+  assert.equal(hosting.status().folderErrors.length, 1);
+
+  // A program that draws no outside has none, which is not the same as not having been looked at.
+  folder.write('block.json', blockOf(['pillar.js', 'glow.txt']));
+  folder.write('glow.txt', 'amber');
+  await tick(T + POLL * 2);
+  assert.equal(heard(events, 'sceneLoaded')[1][2], null);
+  assert.deepEqual([hosting.status().files, hosting.status().outside], [2, null]);
+});
+
+test('5. a reading whose size is not the box that was claimed is not checked or served, and the last good scene stays', async () => {
+  let checks = 0;
+  const { folder, network, hosting, events, tick } = await host({
+    files: ONE_PILLAR,
+    options: { check: async () => ((checks += 1), { errors: [] }) },
+  });
+  await tick(T);
+  const scene = network.ownScene();
+  assert.equal(checks, 1);
+
+  // The box is [10, -20, 16, 12, 8]: 16 wide, 12 deep and 8 high, so the size it goes with is [16, 8, 12].
+  const line =
+    'block.json: its size is now [16, 9, 12], and this host claimed the ground for [16, 8, 12] when it started: ' +
+    'stop the host and start it again to host the block in its new size';
+  folder.write('block.json', blockOf(['pillar.js'], {}, [16, 9, 12]));
+  folder.write('pillar.js', '// a taller pillar');
+  await tick(T + POLL);
+  assert.deepEqual(heard(events, 'folderFailed'), [[[line], scene]]);
+  assert.equal(checks, 1, 'a reading of another size was checked');
+  assert.equal(network.ownScene(), scene);
+  assert.deepEqual(network.served(), ['// a pillar']);
+  assert.deepEqual(network.calls('claim'), [[BOX, 8]], 'the box was claimed anew while the host runs');
+  assert.deepEqual(await hosting.reload(), { ok: false, errors: [line], inForce: scene });
+
+  // Width and depth are not taken for one another.
+  folder.write('block.json', blockOf(['pillar.js'], {}, [12, 8, 16]));
+  await tick(T + POLL * 2);
+  assert.match(heard(events, 'folderFailed').at(-1)[0][0], /^block\.json: its size is now \[12, 8, 16\]/);
+
+  // The size it was claimed for is served again as soon as the block file says it again.
+  folder.write('block.json', blockOf(['pillar.js'], {}, [16, 8, 12]));
+  await tick(T + POLL * 3);
+  assert.deepEqual(network.served(), ['// a taller pillar']);
+  assert.deepEqual(hosting.status().folderErrors, []);
+});
+
+test('4. the files are read until they are more bytes together than a folder may be, and the rest are not read', async () => {
+  const { folder, events, tick } = await host({
+    files: {
+      'block.json': blockOf(['a.js', 'b.js', 'c.js', 'd.js']),
+      'a.js': 'a'.repeat(40),
+      'b.js': 'b'.repeat(61),
+      'c.js': 'c'.repeat(5),
+      'd.js': 'd'.repeat(5),
+    },
+    limits: { totalLimit: 100 },
+  });
+  await tick(T);
+  // 40 bytes are within the budget and 101 are not: nothing after the file that crossed it is opened.
+  assert.deepEqual(folder.reads(), ['block.json', 'a.js', 'b.js']);
+  assert.deepEqual(events, [['folderFailed', ['c.js: cannot be used (not-read)', 'd.js: cannot be used (not-read)'], undefined]]);
+
+  // The files that were not read are watched all the same, and a folder that fits is served.
+  folder.forget();
+  await tick(T + POLL);
+  assert.deepEqual(folder.looks(), ['block.json', 'a.js', 'b.js', 'c.js', 'd.js']);
+  assert.deepEqual(folder.reads(), []);
+  folder.write('b.js', 'b'.repeat(50));
+  await tick(T + POLL * 2);
+  assert.equal(events.at(-1)[0], 'sceneLoaded');
+  // A folder whose files are exactly the budget together is read whole.
+  folder.write('b.js', 'b'.repeat(60));
+  folder.write('c.js', '');
+  folder.write('d.js', '');
+  folder.forget();
+  await tick(T + POLL * 3);
+  assert.deepEqual(folder.reads(), ['block.json', 'a.js', 'b.js', 'c.js', 'd.js']);
 });
 
 test('5. a check that could not be made is no verdict: it is told once, and made again after 5 s and then every 30 s', async () => {
@@ -472,7 +571,7 @@ test('5. a check that could not be made is no verdict: it is told once, and made
         checks += 1;
         const reason = reasons.shift();
         if (reason !== undefined) throw new Error(reason);
-        return [];
+        return { errors: [] };
       },
     },
   });
@@ -513,7 +612,7 @@ test('5. after a check that could not be made, a changed folder is checked at th
       check: async () => {
         checks += 1;
         if (broken) throw new Error('no such program');
-        return ['pillar.js: too tall'];
+        return { errors: ['pillar.js: too tall'] };
       },
     },
   });
@@ -547,9 +646,9 @@ test('6. a file that changes while the folder is checked puts nothing in force, 
   let checks = 0;
   const check = async () => {
     checks += 1;
-    // The first check passes what it was given, while an editor saves the module again under it.
+    // The first check passes what it was given, while an editor saves the file again under it.
     if (checks === 1) folder.write('pillar.js', '// saved under the check');
-    return [];
+    return { errors: [] };
   };
   const made = await host({ files: ONE_PILLAR, options: { check } });
   const { network, events, tick } = made;
@@ -561,7 +660,7 @@ test('6. a file that changes while the folder is checked puts nothing in force, 
 
   folder.forget();
   await tick(T + POLL);
-  assert.deepEqual(folder.reads(), ['scene.json', 'pillar.js']);
+  assert.deepEqual(folder.reads(), ['block.json', 'pillar.js']);
   assert.equal(checks, 2);
   assert.deepEqual(network.served(), ['// saved under the check']);
   folder.forget();
@@ -578,6 +677,7 @@ test('7. a reading that fails keeps the scene in force, and is counted and shown
     folder: 'fake:block',
     block: { box: BOX, maxVisitors: 8, live: false },
     scene,
+    files: 1,
     folderErrors: [],
     visitors: ['aa', 'bb'],
     sceneLoads: 1,
@@ -626,11 +726,11 @@ test('7. a folder that cannot be read at all is told once, and read again at eve
 test('8. a reading that passes is put in force with the manifest and the bytes of every file', async () => {
   const { network, events, tick } = await host({
     files: {
-      'scene.json': JSON.stringify({
-        entities: [
-          { id: 2, module: 'parts/lamp.js', assets: ['parts/glow.txt'] },
-          { id: 1, module: 'pillar.js' },
-          { id: 3, module: 'pillar.js' },
+      'block.json': JSON.stringify({
+        parts: [
+          { id: 2, file: 'parts/lamp.js', assets: ['parts/glow.txt'] },
+          { id: 1, file: 'pillar.js' },
+          { id: 3, file: 'pillar.js' },
         ],
       }),
       'pillar.js': '// a pillar',
@@ -652,13 +752,13 @@ test('8. sceneLoaded is emitted only when the scene in force is another', async 
   const scene = network.ownScene();
   assert.equal(heard(events, 'sceneLoaded').length, 1);
 
-  // The module is saved again as it was: the folder is read and put in force, and it is the same scene.
+  // The file is saved again as it was: the folder is read and put in force, and it is the same scene.
   folder.write('pillar.js', '// a pillar');
   await tick(T + POLL);
   assert.equal(network.calls('setScene').length, 2);
   // A manifest holds no file names, so a file under another name is the same scene too.
   folder.write('column.js', '// a pillar');
-  folder.write('scene.json', sceneOf(['column.js']));
+  folder.write('block.json', blockOf(['column.js']));
   await tick(T + POLL * 2);
   assert.equal(network.calls('setScene').length, 3);
   assert.equal(network.ownScene(), scene);
@@ -740,7 +840,7 @@ test('reload reads the folder now, changed or not, and gives what became of the 
 
   folder.forget();
   assert.deepEqual(await hosting.reload(), { ok: true, manifest: scene, changed: false });
-  assert.deepEqual(folder.reads(), ['scene.json', 'pillar.js'], 'a folder that looks unchanged was not read');
+  assert.deepEqual(folder.reads(), ['block.json', 'pillar.js'], 'a folder that looks unchanged was not read');
   assert.equal(heard(events, 'sceneLoaded').length, 1);
 
   folder.write('pillar.js', '// a taller pillar');
@@ -751,7 +851,7 @@ test('reload reads the folder now, changed or not, and gives what became of the 
 
 test('reload of a folder that fails gives its errors and the scene that stays, each time it is asked', async () => {
   const empty = await host();
-  assert.deepEqual(await empty.hosting.reload(), { ok: false, errors: ['scene.json: cannot be used (not-found)'] });
+  assert.deepEqual(await empty.hosting.reload(), { ok: false, errors: ['block.json: cannot be used (not-found)'] });
 
   const { folder, network, hosting, events } = await host({ files: ONE_PILLAR });
   await hosting.reload();
@@ -770,18 +870,18 @@ test('reload while a look runs is answered by a reading that began after it was 
   const gate = deferred();
   folder.held = gate.promise;
   await tick(T);
-  assert.deepEqual(folder.reads(), ['scene.json']);
+  assert.deepEqual(folder.reads(), ['block.json']);
   let outcome;
   hosting.reload().then((given) => (outcome = given));
   const second = hosting.reload();
   await settled();
   assert.equal(outcome, undefined);
-  assert.deepEqual(folder.reads(), ['scene.json'], 'a second reading was begun beside the one that runs');
+  assert.deepEqual(folder.reads(), ['block.json'], 'a second reading was begun beside the one that runs');
 
   folder.held = undefined;
   gate.resolve();
   await settled();
-  assert.deepEqual(folder.reads(), ['scene.json', 'pillar.js', 'scene.json', 'pillar.js']);
+  assert.deepEqual(folder.reads(), ['block.json', 'pillar.js', 'block.json', 'pillar.js']);
   // The look that ran put the scene in force, so the reading the reloads waited for found it there.
   assert.deepEqual(outcome, { ok: true, manifest: network.ownScene(), changed: false });
   assert.deepEqual(await second, outcome);
@@ -858,7 +958,7 @@ test('10. a look that runs when the world ends puts nothing in force, and waitin
   await settled();
   assert.deepEqual(network.calls('setScene'), []);
   assert.deepEqual(events, []);
-  assert.deepEqual(folder.reads(), ['scene.json', 'pillar.js'], 'another reading was begun after the end');
+  assert.deepEqual(folder.reads(), ['block.json', 'pillar.js'], 'another reading was begun after the end');
 });
 
 test('10. a goodbye that fails still ends', async () => {

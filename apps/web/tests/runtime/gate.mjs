@@ -14,6 +14,33 @@
 //   fold      What comes between two frames is handed on as one batch in which later values win.
 //   flood     10,000 messages every 16 ms end the sandbox and leave the page's frames where they
 //             were; so do 500 heavy states a second, which is no flood by the wire.
+//   channel   What a program says to the other end of its block, and what comes back (the wire's rule
+//             7). A table of sends and shares from a visitor's and from the host's sandbox: the wrong
+//             shape, the wrong role, a name against the rule, a lifecycle name, data and state one byte
+//             over in characters of two, three and four bytes, each rate at its edge and one over.
+//             And of what the page passes down (welcome, patch, event, offline): each of the wrong
+//             shape, for the wrong role, before the welcome or one byte over is not passed. The JSON
+//             is never read. While the page takes no batch at most 64 sends wait.
+//   actions   What a program offers the visitor to do (rule 8): shape, role, a label of control,
+//             direction and zero-width characters made one line of 40 that steers nothing, a place
+//             outside the box or of no number brought in, the limit; a trigger is passed down only for
+//             an action that is there, while the visitor is inside, five times a second.
+//   outside   The outside of a block (rule 9). A table of answers of the outside phase: the wrong
+//             shape, counts out of range, a buffer of the wrong length, of shared memory or one that
+//             can be resized, a second answer, one nobody asked for, none within the clock and one
+//             after it (ended for 'clock'), and meshes the rule refuses (reported up and down as
+//             outside-refused, the refusal handed to the page). A failure of the phase comes in the
+//             answer, in the sandbox's words: handed on as text, a breach if it is no failure or
+//             comes with a mesh. An honest one: the raw and the placed mesh are handed over, both
+//             moved (also from a rule that answers with the bytes it was handed), after a failure
+//             that was said before. Limits that name no time for the outside give it none. A word
+//             of the sandbox a host had before is not taken for the one it has now. And a mesh the
+//             page kept, placed again by the same rule: honest, refused, and no mesh at all.
+//   replay    A gate whose rule loads late keeps what it is sent meanwhile, but for the page's
+//             frames, and takes it in the order it came, before anything that comes later. One whose
+//             rule does not load fails shut, and so does one whose rule neither loads nor fails.
+//   churn     500 messages a second of sends, shares and makes of 32 actions leave the page's frames
+//             where they were, and hand on no more than the rates allow.
 //   ticks     Only the entered sandbox is ticked; a slow one never has more than two unanswered.
 //   frame     A second window message ends the sandbox; a sandbox that never answers 'stop' is
 //             removed; an honest one leaves no mark.
@@ -22,21 +49,46 @@
 //             crashed, a third skips that host.
 //   cost      What the checks cost on the gate's thread (printed, not judged).
 //   real      One small program through engine/sandbox/host.ts as the page will use it: the real
-//             worker script, the real gate, the real table of operations (gate-real.html).
+//             worker script, the real gate, the real table of operations (gate-real.html). And a
+//             host's copy that sends and changes the shared state at every frame: the runtime inside
+//             holds it to the pace, and the gate finds nothing to drop.
+//
+//   seams     One program through engine/sandbox/program.ts with every real part (gate-seams.html):
+//             what it sends and the actions it declares come through the hooks, whole and in order;
+//             a welcome, events, the people inside (held to the box) and a trigger reach it; what the
+//             other end may not say does not; nothing an honest program does is reported.
+//
+//   alone     The three calls of engine/sandbox/program.ts that reach a block's outside, with every
+//             real part (gate-seams.html): `runOutside` gives the raw and the placed mesh, never runs
+//             init, never rejects whatever the program does, and closes its sandbox on the answer;
+//             `place` holds a kept mesh to the same rule and starts no sandbox; `sandboxedProgram`
+//             with the phase asked for tells `onOutside` before `create` settles, and fails with
+//             NoInside for a program that has no init. A failure says who found it: a program that
+//             throws the page's own words is heard as the program. A failure that is not the
+//             outside's stops the inside whether the outside was asked for or not. `onOutside` is
+//             told once also for a program that is given up (`stop`) and for an owner the crash
+//             guard skips.
+//
+//   stuck     A gate that says nothing, with every real part (gate-seams.html, and a request that
+//             is never answered): the file of the gate's rule, and then the gate's own script.
+//             `runOutside`, `place` and `create` all settle, by the gate's giving up or by the
+//             page's own clocks, every frame goes, and the next start gets a new gate. It takes
+//             about 16 seconds: the times it waits out are the real ones.
 //
 //   NODE_PATH=/path/to/node_modules node apps/web/tests/runtime/gate.mjs [case ...]
 //
-// Environment: MV_WEB_URL (the dev server, default http://127.0.0.1:7701/), MV_DEBUG (print the page's console).
+// Environment: MV_WEB_URL (the dev server of this tree, which must run: ../web-url.mjs), MV_DEBUG (print the page's console).
 // Exits 0 if every case passes, 1 otherwise.
 
 import { createSocket } from 'node:dgram';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import { webUrl } from '../web-url.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 
-const PAGE = `${process.env.MV_WEB_URL ?? 'http://127.0.0.1:7701/'}tests/runtime/gate.html`;
+const PAGE = `${await webUrl()}tests/runtime/gate.html`;
 const WAIT_MS = 30_000;
 /** engine/sandbox/checks.ts THING_BYTES. */
 const THING = 1024;
@@ -58,16 +110,42 @@ async function open(context) {
 }
 
 let serial = 0;
-/** Runs one program in a sandbox of its own and gives what the main thread saw of it. */
-async function run(page, runtime, code, { enter = false, keep = false } = {}) {
+/**
+ * Runs one program in a sandbox of its own and gives what the main thread saw of it. `plays` is what the test does as the page when the program
+ * asks for it by a word (`ask` in gate-page.ts): a list of steps for each word, each ['net', message]
+ * (a message of the channel, as if it came from the other end), ['act', id] (the visitor used an
+ * action), ['enter'], ['leave'], ['wait', ms] or ['pause', whether] (the page's frames).
+ * `run` is what the sandbox is started for ({ outside, init }; without it for its inside alone, as
+ * before there was an outside) and `size` its box. What the gate said of its outside comes back as `outside`.
+ */
+async function run(page, runtime, code, { enter = false, keep = false, plays, run, size } = {}) {
   const host = `host-${(serial += 1)}`;
-  const opened = await page.evaluate(([runtime, host, code]) => window.mvt.open(runtime, host, `owner-of-${host}`, code), [runtime, host, code]);
+  const opened = await page.evaluate(([runtime, host, code, size, run]) => window.mvt.open(runtime, host, `owner-of-${host}`, code, size ?? undefined, run ?? undefined), [runtime, host, code, size ?? null, run ?? null]);
   check(opened, `${host} was not opened`);
   if (enter) await page.evaluate(([runtime, host]) => window.mvt.enter(runtime, host), [runtime, host]);
-  await page.waitForFunction((host) => window.mvt.over(host), host, { timeout: WAIT_MS });
+  if (plays) {
+    const until = Date.now() + WAIT_MS;
+    for (let answered = 0; ;) {
+      const { asks, over } = await page.evaluate((host) => ({ asks: window.mvt.asks(host), over: window.mvt.over(host) }), host);
+      for (const what of asks.slice(answered)) {
+        check(plays[what], `${host} asked for '${what}', which its case does not play`);
+        for (const [step, value] of plays[what]) {
+          if (step === 'wait') await page.waitForTimeout(value);
+          else if (step === 'pause') await page.evaluate(([runtime, paused]) => window.mvt.pause(runtime, paused), [runtime, value]);
+          else if (step === 'net' || step === 'act') await page.evaluate(([step, runtime, host, value]) => window.mvt[step](runtime, host, value), [step, runtime, host, value]);
+          else await page.evaluate(([step, runtime, host]) => window.mvt[step](runtime, host), [step, runtime, host]);
+        }
+      }
+      answered = asks.length;
+      if (over) break;
+      check(Date.now() < until, `${host} was not over in ${WAIT_MS} ms`);
+      await page.waitForTimeout(15);
+    }
+  } else await page.waitForFunction((host) => window.mvt.over(host), host, { timeout: WAIT_MS });
   const events = await page.evaluate((host) => window.mvt.events(host), host);
+  const outside = await page.evaluate((host) => window.mvt.outsides(host), host);
   if (!keep) await page.evaluate(([runtime, host]) => window.mvt.close(runtime, host), [runtime, host]);
-  return { host, ...events };
+  return { host, ...events, outside };
 }
 
 const items = (events) => events.batches.flatMap((batch) => batch.items);
@@ -408,7 +486,7 @@ async function account(page) {
 
 // ---- limits ----
 
-const SMALL = { objects: 4, lights: 2, triangles: 100, instances: 10, bytes: 100_000, textureSide: 64, shadowLights: 1, shadowSide: 512, materials: 3, nodes: 4, nodeCost: 6, materialTextures: 2, frameBytes: 1024, soundSeconds: 2, voices: 1, programBytes: 100_000 };
+const SMALL = { objects: 4, lights: 2, triangles: 100, instances: 10, bytes: 100_000, textureSide: 64, shadowLights: 1, shadowSide: 512, materials: 3, nodes: 4, nodeCost: 6, materialTextures: 2, frameBytes: 1024, soundSeconds: 2, voices: 1, actions: 2, programBytes: 100_000 };
 const refusedMagenta = (events) => dropped('material-refused')(events) ?? (last(made(events, 'mat', 2))?.colors.color.join() === '1,0,1' ? null : 'the material was not made plain magenta');
 const LIMITED = [
   ['objects (a slot at the limit)', `base(); make(obj(2, 4)); done()`, dropped('limit', 'obj', 2)],
@@ -429,6 +507,7 @@ const LIMITED = [
   ['frameBytes', `base(); make(obj(2, 1), obj(3, 2), obj(4, 3)); up({ t: 'state', n: 0, s: state({ slots: new Uint32Array(20).fill(0), m: new Float32Array(320) }) }); done()`, noState('limit')],
   ['soundSeconds', `make(sound(1, 8000), sound(2, 9000)); done()`, dropped('limit', 'sound', 2)],
   ['voices', `make(sound(1), voice(1), voice(2)); done()`, dropped('limit', 'voice', 2)],
+  ['actions', `make(act(1), act(2), act(3)); done()`, dropped('limit', 'act', 3)],
 ];
 
 async function limits(page) {
@@ -664,7 +743,7 @@ async function network(page) {
     check(heard.length === 1, `the server did not hear the page's own request: ${heard}`);
     heard.length = 0;
     const stored = () => page.evaluate(async () => ({
-      local: Object.keys(localStorage).filter((key) => !key.startsWith('mv.runtime-guard.') && !key.startsWith('mv.blueprint-guard.')),
+      local: Object.keys(localStorage).filter((key) => !key.startsWith('mv.runtime-guard.')),
       session: sessionStorage.length, cookie: document.cookie, databases: (await indexedDB.databases()).length, caches: (await caches.keys()).length,
     }));
     const before = JSON.stringify(await stored());
@@ -802,17 +881,1033 @@ async function real() {
     check(seen.built && seen.items.includes('obj') && seen.items.includes('light') && seen.items.includes('mat'), `the scene did not arrive: ${JSON.stringify(seen)}`);
     check(seen.reports.length === 0, `an honest program was reported: ${JSON.stringify(seen.reports)}`);
     check(seen.moved > 30, `the box turns every tick and ${seen.moved} states that move something arrived in a second and a half`);
+    // Its outside: drawn by the real writer, placed by the real rule, from wall to wall of a box of 10 by 4 by 10 in the corner's frame.
+    const [drawn, ...others] = seen.outsides;
+    check(drawn && others.length === 0 && drawn.refused === null && drawn.inside === true && drawn.vertices > 24 && drawn.rawBytes === 20 * drawn.vertices + 6 * drawn.triangles && drawn.placedBytes === drawn.rawBytes, `the program's outside was to be placed once: ${JSON.stringify(seen.outsides)}`);
+    const near = (a, b) => Math.abs(a - b) < 0.002;
+    check(near(drawn.lowest[0], 0) && near(drawn.lowest[1], 0) && near(drawn.lowest[2], 0) && near(drawn.highest[0], 10) && drawn.highest[1] > 0.5 && drawn.highest[1] <= 4.001 && near(drawn.highest[2], 10), `the placed mesh was to fill the floor of the box in its corner's frame: ${JSON.stringify([drawn.lowest, drawn.highest])}`);
     await page.evaluate(() => window.real.close());
     await page.waitForFunction(() => window.real.frames() === 0, null, { timeout: WAIT_MS });
-    return `a program of the real runtime came through the real gate: items ${seen.items.join(', ')}; ${seen.moved} states moved something and ${seen.uniforms} set a uniform; the account says ${JSON.stringify(seen.held)}`;
+    // A host's copy that says more than the wire lets through: the runtime inside keeps the pace, and the gate drops nothing of it.
+    check(await page.evaluate(() => window.real.openTalk()), 'the talking program was not opened');
+    await page.waitForFunction(() => window.real.talked().built || window.real.talked().ended || window.real.talked().fails.length > 0, null, { timeout: WAIT_MS });
+    await page.evaluate(() => window.real.enterTalk());
+    await page.waitForTimeout(2000);
+    await page.evaluate(() => window.real.netTalk({ t: 'event', name: 'hit', from: 7, json: '{"x":1}' }));
+    await page.waitForTimeout(2500);
+    const talked = await page.evaluate(() => window.real.talked());
+    check(talked.ended === null && talked.fails.length === 0, `the talking program was ended or failed: ${JSON.stringify([talked.ended, talked.fails])}`);
+    check(talked.reports.length === 0, `the gate dropped what the runtime inside let through: ${JSON.stringify(talked.reports)}`);
+    const most = (list) => Math.max(0, ...list.map((one) => list.filter((other) => other.at >= one.at && other.at < one.at + 1000).length));
+    const said = talked.out.filter((one) => one.t === 'send' && one.name === 'tick');
+    const shared = talked.out.filter((one) => one.t === 'share');
+    const span = (list) => (last(list).at - list[0].at) / 1000;
+    // Twenty in 1.1 seconds inside, which the page sees as batches, a frame apart at the most.
+    check(said.length >= 60 && most(said) <= 21 && said.every((one, at) => at === 0 || Number(one.json) >= Number(said[at - 1].json)), `of three sends a frame ${said.length} were handed on in 4.5 s, ${most(said)} in one second`);
+    const sharedBytes = shared.reduce((sum, one) => sum + one.bytes, 0) - last(shared).bytes;
+    check(shared.length >= 6 && most(shared) <= 9 && sharedBytes <= 6144 * span(shared) + 700 && shared.every((one, at) => at === 0 || one.n > shared[at - 1].n), `of a state changed at every frame ${shared.length} patches were handed on, ${most(shared)} in one second, ${sharedBytes} bytes in ${span(shared).toFixed(2)} s`);
+    const acks = talked.out.filter((one) => one.t === 'send' && one.name === 'ack');
+    check(acks.length === 1 && acks[0].to === 7 && acks[0].json === '{"x":1}', `an event from visitor 7 was to be answered to visitor 7: ${JSON.stringify(acks)}`);
+    await page.evaluate(() => window.real.closeTalk());
+    await page.waitForFunction(() => window.real.frames() === 0, null, { timeout: WAIT_MS });
+    return `a program of the real runtime came through the real gate: its outside of ${drawn.vertices} vertices and ${drawn.triangles} triangles was placed; items ${seen.items.join(', ')}; ${seen.moved} states moved something and ${seen.uniforms} set a uniform; the account says ${JSON.stringify(seen.held)}. A host's copy that sends three times and changes its state at every frame: ${said.length} sends (${most(said)} in a second at the most) and ${shared.length} patches (${sharedBytes} bytes in ${span(shared).toFixed(2)} s) were handed on in 4.5 s, and the gate dropped none`;
   } finally {
     await page.context().close().catch(() => {});
   }
 }
 
+// ---- channel, actions, churn: what the wire's rules 7 and 8 add ----
+
+const outs = (events) => events.batches.flatMap((batch) => batch.out);
+const gots = (events) => JSON.parse((logs(events).find((line) => line.startsWith('got ')) ?? 'got []').slice(4));
+const short = (value) => JSON.stringify(value).slice(0, 400);
+/** The sandbox goes on, nothing is reported, and what was handed on for the other end (`out`) and what came down (`got`) are as `fine` says. */
+const went = (fine) => (events) => {
+  if (events.ended) return `it was ended: ${JSON.stringify(events.ended)}`;
+  if (reports(events).length > 0) return `it was reported: ${short(reports(events))}`;
+  return fine(outs(events), gots(events), events) ? null : `out ${short(outs(events).map((o) => ({ ...o, json: o.json?.slice(0, 20), set: o.set?.slice(0, 20) })))}, came down ${short(gots(events))}`;
+};
+/** The sandbox goes on, one report of this kind whose message matches goes up and the same kind goes down, and `fine` as above. */
+const refused = (kind, pattern, fine) => (events) => {
+  if (events.ended) return `it was ended: ${JSON.stringify(events.ended)}`;
+  const told = reports(events);
+  if (told.length !== 1 || told[0].kind !== kind || !pattern.test(told[0].message)) return `one report of kind ${kind} like ${pattern} was to come: ${short(told)}`;
+  if (downs(events).join() !== `${kind}:0`) return `one report of kind ${kind} was to go down: ${short(downs(events))}`;
+  return fine(outs(events), gots(events), events) ? null : `out ${short(outs(events).map((o) => ({ ...o, json: o.json?.slice(0, 20), set: o.set?.slice(0, 20) })))}, came down ${short(gots(events))}`;
+};
+const none = (out, got) => out.length === 0 && got.length === 0;
+
+const WELCOME = { t: 'welcome', me: 5, epoch: 1, state: '{"a":1}' };
+/** A visitor's program that asks to be welcomed, waits for it and goes on. */
+const joined = (body) => `(async () => { ask('welcome'); await came('welcome'); ${body} })()`;
+const JOIN = { plays: { welcome: [['net', WELCOME]] } };
+const HOST = { role: 'host' };
+const VISITOR_PROTOCOL = [
+  ['a send with one field more', `up({ t: 'send', name: 'a', json: '', to: 0, more: 1 })`],
+  ['a send without to', `up({ t: 'send', name: 'a', json: '' })`],
+  ['a send with a field of its own called __proto__', `up(Object.defineProperty({ t: 'send', name: 'a', json: '', to: 0 }, '__proto__', { value: { polluted: 1 }, enumerable: true }))`],
+  ['a send whose fields are its prototype\'s', `up(Object.create({ t: 'send', name: 'a', json: '', to: 0 }))`],
+  ['a send whose name is a String object', `up({ t: 'send', name: new String('a'), json: '', to: 0 })`],
+  ['a send whose name is an array', `up({ t: 'send', name: ['a'], json: '', to: 0 })`],
+  ...['', '1abc', 'a b', 'a'.repeat(33), '\u00e9', 'a\\n', '-a', 'a/b', '__proto__'].map((name) => [`a send called '${name.slice(0, 12)}'`, `send('${name}')`]),
+  ...['enter', 'leave', 'state'].map((name) => [`a send called ${name}, which the runtime raises itself`, `send('${name}', '1')`]),
+  ['a send whose json is a number', `send('a', 5)`],
+  ['a send whose json is null', `send('a', null)`],
+  ['a send whose json is an object', `send('a', { a: 1 })`],
+  ['a send whose json is a String object', `send('a', new String('{}'))`],
+  ['a send whose json holds the first half of a surrogate pair', `send('a', '"\\ud83d"')`],
+  ['a send whose json holds the second half of a pair first', `send('a', '"\\ude00\\ud83d"')`],
+  ...['1.5', '-1', '2 ** 24', '2 ** 53', `'0'`, 'NaN', 'null', '[0]'].map((to) => [`a send to ${to}`, `send('a', '', ${to})`]),
+  ['a send from a visitor\'s sandbox to visitor 7', `send('a', '', 7)`],
+  ['a share from a visitor\'s sandbox', `share('{"score":1}', [])`],
+  ['a share of no shape from a visitor\'s sandbox', `up({ t: 'share' })`],
+];
+const HOST_PROTOCOL = [
+  ['a send to 2^24 from the host\'s sandbox', `send('a', '', 2 ** 24)`],
+  ['a share with one field more', `up({ t: 'share', set: '{}', del: [], more: 1 })`],
+  ['a share without del', `up({ t: 'share', set: '{}' })`],
+  ['a share whose set is an object', `share({ a: 1 }, [])`],
+  ['a share whose set holds half of a surrogate pair', `share('{"a":"\\ud83d"}', [])`],
+  ['a share whose del is a record', `share('{}', { length: 0 })`],
+  ['a share whose del is text', `share('{}', 'ab')`],
+  ['a share whose del names a number', `share('{}', ['a', 5])`],
+  ['a share whose del holds half of a surrogate pair', `share('{}', ['\\ude00'])`],
+  ['an action declared by the host\'s sandbox', `make(act(1))`],
+];
+
+const E2 = '\u00e9', E3 = '\u20ac', E4 = '\\u{1f600}';
+/** One send whose data is exactly 4096 bytes and one of one byte more, in characters of 2, 3 and 4 bytes. */
+const sized = (text) => joined(`const fits = '"' + ${text} + '"'; send('a', fits); send('b', fits.slice(0, -1) + 'x"'); finish();`);
+const oneSendOf = (units) => refused('limit', /^a send of 'b' was dropped: its data is more than 4096 bytes/, (out) => out.length === 1 && out[0].name === 'a' && out[0].json.length === units);
+const bigShare = (bytes) => `'{"k":"' + 'x'.repeat(${bytes} - 8) + '"}'`;
+/** What a visitor's sandbox is sent, and what of it must come down. */
+const down = (what, list, judge, role) => [what, `ask('go'); finish(300);`, judge, { plays: { go: list.map((message) => ['net', message]) }, ...(role === 'host' ? HOST : {}) }];
+const said = (...lines) => (out, got) => out.length === 0 && got.join('|') === lines.join('|');
+const W = 'welcome 5 1 7 {epoch,me,state,t}';
+
+const CHANNEL = [
+  ...VISITOR_PROTOCOL.map(([what, code]) => [what, code, PROTOCOL]),
+  ...HOST_PROTOCOL.map(([what, code]) => [what, code, PROTOCOL, HOST]),
+  // Names at the edge of the rule, and data that is no JSON at all: the gate reads neither.
+  ['names of one letter, of 32 characters, with every other character, and near a lifecycle name', joined(`for (const name of ['a', 'A9_.:-', 'a'.repeat(32), 'Enter', 'states', 'constructor']) send(name, 'this is {{ no JSON'); send('bare'); finish();`), went((out) => out.map((o) => o.name).join() === `a,A9_.:-,${'a'.repeat(32)},Enter,states,constructor,bare` && out[0].json === 'this is {{ no JSON' && out[6].json === '' && out.every((o) => o.t === 'send' && o.to === 0 && Object.keys(o).sort().join() === 'json,name,t,to')), JOIN],
+  ['a send before the welcome', `send('a', '1'); finish();`, refused('undelivered', /^a send of 'a' was dropped: this copy's host has not welcomed it/, none)],
+  ['a send after the host went away', joined(`send('a', '1'); await wait(50); ask('offline'); await came('offline'); send('b', '2'); finish();`), refused('undelivered', /^a send of 'b' was dropped/, (out, got) => out.length === 1 && out[0].name === 'a' && got.join('|') === `${W}|offline {t}`), { plays: { ...JOIN.plays, offline: [['net', { t: 'offline' }]] } }],
+  // Sizes, in UTF-8 bytes.
+  ['4096 and 4097 bytes of data in characters of one byte', sized(`'x'.repeat(4094)`), oneSendOf(4096), JOIN],
+  ['4096 and 4097 bytes of data in characters of two bytes', sized(`'${E2}'.repeat(2047)`), oneSendOf(2049), JOIN],
+  ['4096 and 4097 bytes of data in characters of three bytes', sized(`'${E3}'.repeat(1364) + 'ab'`), oneSendOf(1368), JOIN],
+  ['4096 and 4097 bytes of data in characters of four bytes', sized(`'${E4}'.repeat(1023) + 'ab'`), oneSendOf(2050), JOIN],
+  ['a megabyte of data', joined(`send('b', 'x'.repeat(1 << 20)); finish();`), refused('limit', /more than 4096 bytes/, (out) => out.length === 0), JOIN],
+  // Rates.
+  ['20 sends in one breath', joined(`for (let n = 0; n < 20; n += 1) send('a', String(n)); finish();`), went((out) => out.map((o) => o.json).join() === Array.from({ length: 20 }, (_, n) => n).join()), JOIN],
+  ['21 sends in one breath', joined(`for (let n = 0; n < 21; n += 1) send('a', String(n)); finish();`), refused('limit', /^a send of 'a' was dropped: more than 20 sends in a second/, (out) => out.map((o) => o.json).join() === Array.from({ length: 20 }, (_, n) => n).join()), JOIN],
+  ['600 sends in one breath', joined(`for (let n = 0; n < 590; n += 1) send('a', String(n)); finish(1200);`), refused('limit', /more than 20 sends in a second/, (out) => out.length === 20), JOIN],
+  ['10 sends, 10 more after 600 ms and 11 more after 1050 ms: the second is any second', joined(`const ten = (k) => { for (let n = 0; n < k; n += 1) send('a', '1'); }; ten(10); await wait(600); ten(10); await wait(450); ten(11); finish();`), refused('limit', /more than 20 sends in a second/, (out) => out.length === 30), JOIN],
+  ['8192 bytes of sends in one breath', joined(`const k4 = '"' + 'x'.repeat(4094) + '"'; send('a', k4); send('a', k4); finish();`), went((out) => out.length === 2), JOIN],
+  ['8193 bytes of sends in one breath', joined(`const k4 = '"' + 'x'.repeat(4094) + '"'; send('a', k4); send('a', k4); send('b', '1'); finish();`), refused('limit', /^a send of 'b' was dropped: more than 8192 bytes of sends in a second/, (out) => out.length === 2), JOIN],
+  // The host's sandbox.
+  ['sends from the host\'s sandbox to everyone, to visitor 7 and to the last number', `send('a', '1', 0); send('a', '2', 7); send('a', '3', 2 ** 24 - 1); finish();`, went((out) => out.map((o) => o.to).join() === '0,7,16777215'), HOST],
+  ['a share, and one whose set is no JSON at all', `share('{"a":1}', ['b', '__proto__']); share('this is {{ no JSON'); finish();`, went((out) => out.length === 2 && out[0].t === 'share' && out[0].set === '{"a":1}' && out[0].del.join() === 'b,__proto__' && out[1].set === 'this is {{ no JSON' && Object.keys(out[0]).sort().join() === 'del,set,t'), HOST],
+  ['a share whose del carries more than its names', `const del = ['a']; del.extra = 'rides along'; share('{}', del); finish();`, went((out, got, events) => out.length === 1 && out[0].del.join() === 'a' && events.host !== undefined), HOST],
+  ['a set of 12288 bytes in characters of two bytes', `share('{"k":"' + '${E2}'.repeat(6140) + '"}'); finish();`, went((out) => out.length === 1 && out[0].set.length === 6148), HOST],
+  ['a set of 12289 bytes in characters of two bytes', `share('{"k":"x' + '${E2}'.repeat(6140) + '"}'); finish();`, refused('limit', /^a share was dropped: its set is more than 12288 bytes/, (out) => out.length === 0), HOST],
+  ['a share that names 256 keys', `share('{}', Array.from({ length: 256 }, (_, n) => 'k' + n)); finish();`, went((out) => out.length === 1 && out[0].del.length === 256), HOST],
+  ['a share that names 257 keys', `share('{}', Array.from({ length: 257 }, (_, n) => 'k' + n)); finish();`, refused('limit', /^a share was dropped: it names 257 keys/, (out) => out.length === 0), HOST],
+  ['a share that names a key of 64 characters', `share('{}', ['${E2}'.repeat(64)]); finish();`, went((out) => out.length === 1 && out[0].del[0].length === 64), HOST],
+  ['a share that names a key of 65 characters', `share('{}', ['${E2}'.repeat(65)]); finish();`, refused('limit', /^a share was dropped: a key it names is longer than 64 characters/, (out) => out.length === 0), HOST],
+  ['9 shares in one breath', `for (let n = 0; n < 9; n += 1) share('{"n":' + n + '}'); finish();`, went((out) => out.map((o) => o.set).join() === Array.from({ length: 9 }, (_, n) => `{"n":${n}}`).join()), HOST],
+  ['10 shares in one breath', `for (let n = 0; n < 10; n += 1) share('{"n":' + n + '}'); finish();`, refused('limit', /^a share was dropped: the shared state changes faster than its pace/, (out) => out.length === 9), HOST],
+  ['500 shares in one breath', `for (let n = 0; n < 500; n += 1) share('{"n":' + n + '}'); finish(1200);`, refused('limit', /faster than its pace/, (out) => out.length === 9), HOST],
+  ['10 shares, and after 300 ms 3 more: the pace is 8 a second', `(async () => { for (let n = 0; n < 10; n += 1) share(); await wait(300); for (let n = 0; n < 3; n += 1) share('{"late":' + n + '}'); finish(1100); })()`,
+    (events) => (events.ended === null && outs(events).length === 11 && outs(events)[10].set === '{"late":1}' && reports(events).every((r) => r.kind === 'limit') ? null : `${outs(events).length} shares were handed on: ${short(reports(events))}`), HOST],
+  ['five shares of 12288 bytes and one of 6144 in one breath: what the bucket of bytes holds', `for (let n = 0; n < 5; n += 1) share(${bigShare(12288)}); share(${bigShare(6144)}); finish();`, went((out) => out.length === 6 && out[0].set.length === 12288 && out[5].set.length === 6144), HOST],
+  ['five shares of 12288 bytes and one of 7644 in one breath', `for (let n = 0; n < 5; n += 1) share(${bigShare(12288)}); share(${bigShare(7644)}); finish();`, refused('limit', /faster than its pace/, (out) => out.length === 5), HOST],
+  // What comes down, to a visitor's sandbox.
+  down('a welcome with a field more, a patch, two events and offline', [{ ...WELCOME, more: { deep: 1 } }, { t: 'patch', state: '{"set":{}}', more: 1 }, { t: 'event', name: 'hit', from: 0, json: '[1]', more: 1 }, { t: 'event', name: 'hit', from: 0, json: '' }, { t: 'offline', more: 1 }],
+    went(said(W, 'patch 10 {state,t}', 'event hit 0 3 {from,json,name,t}', 'event hit 0 0 {from,json,name,t}', 'offline {t}'))),
+  ...[['me 0', { me: 0 }], ['me 2^24', { me: 2 ** 24 }], ['me 1.5', { me: 1.5 }], ['me as text', { me: '5' }], ['epoch 0', { epoch: 0 }], ['epoch 2^32', { epoch: 2 ** 32 }], ['epoch 1.5', { epoch: 1.5 }], ['a state that is a number', { state: 5 }], ['a state that is an object', { state: { a: 1 } }], ['no state', { state: undefined }], ['a state with half of a surrogate pair', { state: '{"a":"\ud83d"}' }]]
+    .map(([what, over]) => down(`a welcome with ${what}`, [{ ...WELCOME, ...over }, { t: 'patch', state: '{"set":{}}' }], refused('undelivered', /^a welcome for this sandbox was not passed down/, none))),
+  down('a welcome with a state of 12288 bytes in characters of two bytes', [{ ...WELCOME, state: `{"k":"${'\u00e9'.repeat(6140)}"}` }], went(said('welcome 5 1 6148 {epoch,me,state,t}'))),
+  down('a welcome with a state of 12289 bytes in characters of two bytes', [{ ...WELCOME, state: `{"k":"x${'\u00e9'.repeat(6140)}"}` }], refused('limit', /^a welcome for this sandbox was not passed down: its state is more than 12288 bytes/, none)),
+  down('a patch before the welcome', [{ t: 'patch', state: '{"set":{}}' }], refused('undelivered', /^a patch for this sandbox was not passed down: this copy's host has not welcomed it/, none)),
+  down('an event before the welcome', [{ t: 'event', name: 'hit', from: 0, json: '1' }], refused('undelivered', /^a event for this sandbox was not passed down: this copy's host has not welcomed it/, none)),
+  down('a patch of 16375 bytes in characters of three bytes', [WELCOME, { t: 'patch', state: `{"set":"${'\u20ac'.repeat(5455)}"}` }], went(said(W, 'patch 5465 {state,t}'))),
+  down('a patch of 16376 bytes in characters of three bytes', [WELCOME, { t: 'patch', state: `{"set":"x${'\u20ac'.repeat(5455)}"}` }], refused('limit', /^a patch for this sandbox was not passed down: its state is more than 16375 bytes/, said(W))),
+  down('a patch whose state is a number', [WELCOME, { t: 'patch', state: 5 }], refused('undelivered', /its state is not text/, said(W))),
+  down('a patch whose state holds half of a surrogate pair', [WELCOME, { t: 'patch', state: '{"set":{"a":"\ude00"}}' }], refused('undelivered', /half of a surrogate pair/, said(W))),
+  down('a patch and an event after offline', [WELCOME, { t: 'offline' }, { t: 'patch', state: '{"set":{}}' }, { t: 'event', name: 'hit', from: 0, json: '1' }], refused('undelivered', /^a patch for this sandbox was not passed down: this copy's host has not welcomed it/, said(W, 'offline {t}'))),
+  down('a second welcome, of another run of the host', [WELCOME, { ...WELCOME, me: 6, epoch: 2 }], went(said(W, 'welcome 6 2 7 {epoch,me,state,t}'))),
+  ...[['from visitor 5', { from: 5 }], ['from nobody', { from: undefined }], ['called state', { name: 'state' }], ['called enter', { name: 'enter' }], ['called leave', { name: 'leave' }], ['called 1x', { name: '1x' }], ['whose name is a list', { name: ['hit'] }],
+    ['whose data is a number', { json: 5 }], ['whose data holds half of a surrogate pair', { json: '"\ud83d"' }]]
+    .map(([what, over]) => down(`an event ${what}, to a visitor's sandbox`, [WELCOME, { t: 'event', name: 'hit', from: 0, json: '1', ...over }], refused('undelivered', /^a event for this sandbox was not passed down/, said(W)))),
+  down('an event with 4096 bytes of data in characters of four bytes', [WELCOME, { t: 'event', name: 'hit', from: 0, json: `"${'\u{1f600}'.repeat(1023)}ab"` }], went(said(W, 'event hit 0 2050 {from,json,name,t}'))),
+  down('an event with 4097 bytes of data in characters of four bytes', [WELCOME, { t: 'event', name: 'hit', from: 0, json: `"${'\u{1f600}'.repeat(1023)}abc"` }], refused('limit', /^a event for this sandbox was not passed down: its data is more than 4096 bytes/, said(W))),
+  ...[['a start', { t: 'start', main: 'x', files: [] }], ['an action\'s trigger', { t: 'act', id: 1 }], ['enter', { t: 'enter' }], ['a tick', { t: 'tick', n: 1, f: [0] }], ['a report', { t: 'report', kind: 'threw', about: 0, message: 'forged' }], ['nothing', null], ['text', 'welcome'], ['a number', 5]]
+    .map(([what, message]) => down(`${what} where a message of the channel belongs`, [WELCOME, message], refused('undelivered', /was not passed down/, said(W)))),
+  // What comes down, to the host's sandbox.
+  down('events from visitors 1, 7 and the last number, to the host\'s sandbox', [{ t: 'event', name: 'hit', from: 1, json: '1' }, { t: 'event', name: 'hit', from: 7, json: '' }, { t: 'event', name: 'hit', from: 2 ** 24 - 1, json: '{}' }],
+    went(said('event hit 1 1 {from,json,name,t}', 'event hit 7 0 {from,json,name,t}', 'event hit 16777215 2 {from,json,name,t}')), 'host'),
+  ...[['from nobody (0)', { from: 0 }], ['from 2^24', { from: 2 ** 24 }], ['from 7.5', { from: 7.5 }], ['from a visitor called "7"', { from: '7' }], ['called state', { name: 'state' }]]
+    .map(([what, over]) => down(`an event ${what}, to the host's sandbox`, [{ t: 'event', name: 'hit', from: 7, json: '1', ...over }], refused('undelivered', /^a event for this sandbox was not passed down/, none), 'host')),
+  ...[['a welcome', WELCOME], ['a patch', { t: 'patch', state: '{"set":{}}' }], ['offline', { t: 'offline' }]]
+    .map(([what, message]) => down(`${what} to the host's sandbox`, [message], refused('undelivered', /it is for a visitor's copy, and this is the host's/, none), 'host')),
+];
+
+/** Sandboxes of a visitor, as the page makes them, and sandboxes that are held to the rules of a block's host. */
+async function bothRoles(page) {
+  return { visitor: await page.evaluate(() => window.mvt.runtime()), host: await page.evaluate(() => window.mvt.runtime({}, undefined, 'host')) };
+}
+
+/** Runs a table of cases, eight at a time, each in a sandbox of its own, of the role its case names. Gives the cases that went wrong. */
+async function table(page, runtimes, rows) {
+  const failed = [];
+  const queue = [...rows];
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      const [what, code, judge, options] = next;
+      let why;
+      try {
+        const events = await run(page, options?.role === 'host' ? runtimes.host : runtimes.visitor, code, options);
+        why = judge(events);
+        // Whatever a sandbox was ended for, nothing of the message that ended it may be on the main thread.
+        if (!why && events.ended && (outs(events).length > 0 || made(events, 'act').length > 0)) why = 'something of the channel came from a sandbox that was ended';
+      } catch (error) {
+        why = error.message;
+      }
+      if (why) failed.push(`${what}: ${why}`);
+    }
+  }));
+  return failed;
+}
+
+async function channel(page) {
+  const failed = await table(page, await bothRoles(page), CHANNEL);
+  check(failed.length === 0, `${failed.length} of ${CHANNEL.length} cases of the channel went wrong:\n      ${failed.join('\n      ')}`);
+  // What waits for the page: while the page takes no batch, at most MAX_WAITING_OUT (64) sends wait, and the rest is dropped and said.
+  const slow = await page.evaluate(() => window.mvt.runtime());
+  const events = await run(page, slow, joined(`for (let round = 0; round < 5; round += 1) { for (let n = 0; n < 20; n += 1) send('a', String(round * 20 + n)); await wait(1050); } ask('resume'); finish(300);`),
+    { plays: { welcome: [['pause', true], ['wait', 100], ['net', WELCOME], ['wait', 5700], ['pause', false]], resume: [] } });
+  check(events.ended === null, `the sandbox whose page took no batch was ended: ${JSON.stringify(events.ended)}`);
+  const most = Math.max(...events.batches.map((batch) => batch.out.length));
+  const total = outs(events).length;
+  // One batch may still go out after the page's last frame, with up to the first 20; everything later waited.
+  check(most === 64 && total >= 64 && total <= 84, `while the page took no batch for five seconds, ${total} of 100 sends were handed on, ${most} in the largest batch: 64 were to wait at the most`);
+  check(reports(events).some((report) => report.kind === 'limit' && /64 wait for the page already/.test(report.message)), `no report said that 64 wait already: ${short(reports(events))}`);
+  const order = outs(events).map((o) => Number(o.json));
+  check(order.every((n, at) => at === 0 || n > order[at - 1]), 'the sends that were handed on changed their order');
+  await page.waitForFunction(() => window.mvt.frames() === 0, null, { timeout: WAIT_MS });
+  return `${CHANNEL.length} cases of send, share and what comes down, each passed, dropped or ended as the wire says, by role, shape, name, size in UTF-8 bytes and rate; of 100 sends to a page that took no batch for five seconds ${total} were handed on, ${most} in one batch`;
+}
+
+// ---- actions ----
+
+const BOX = [10, 4, 10];
+const label = (text, want) => [`an action with the label ${JSON.stringify(text).slice(0, 60)}`, `make(act(1, { label: ${JSON.stringify(text)} })); finish();`, want === text ? went((out, got, events) => last(made(events, 'act', 1))?.label === want) : clamped('act', 1, (item) => item.label === want)];
+const place = (at, want) => [`an action at ${at}`, `make(act(1, { at: ${at} })); finish();`, clamped('act', 1, (item) => item.at.join() === want.join())];
+const reach = (distance, want) => [`an action with the distance ${distance}`, `make(act(1, { distance: ${distance} })); finish();`, clamped('act', 1, (item) => item.distance === want)];
+/** Declares actions 1 and 2, has the test do what `asks` name one after another, and says what came down. */
+const used = (asks, body = '') => `(async () => { make(act(1), act(2)); ${body} ${asks.map((what) => `ask('${what}'); await wait(120);`).join(' ')} finish(200); })()`;
+const use = (...ids) => ids.map((id) => ['act', id]);
+const triggers = (...ids) => went((out, got) => out.length === 0 && got.join('|') === ids.map((id) => `act ${id} {id,t}`).join('|'));
+
+const ACTIONS = [
+  ['an action', `make(act(1, { label: 'Open the door', at: [1, 2, -3], distance: 3.5 })); finish();`, went((out, got, events) => JSON.stringify(made(events, 'act')) === JSON.stringify([{ k: 'act', id: 1, label: 'Open the door', at: [1, 2, -3], distance: 3.5 }]))],
+  ...[['one field more', `{ ...act(1), more: 1 }`], ['no distance', `{ k: 'act', id: 1, label: 'x', at: [0, 0, 0] }`], ['the id 0', `act(0)`], ['the id 1.5', `act(1.5)`], ['the id 2^24 + 1', `act(2 ** 24 + 1)`], ['the id 2^53', `act(2 ** 53)`], ['an id that is text', `act('1')`],
+    ['a label that is a number', `act(1, { label: 5 })`], ['a label that is a String object', `act(1, { label: new String('x') })`], ['no label', `act(1, { label: null })`], ['a place of two numbers', `act(1, { at: [0, 1] })`], ['a place that is text', `act(1, { at: 'abc' })`],
+    ['a place with text in it', `act(1, { at: [0, '1', 0] })`], ['no place', `act(1, { at: null })`], ['a distance that is text', `act(1, { distance: '2' })`], ['no distance at all', `act(1, { distance: null })`]]
+    .map(([what, item]) => [`an action with ${what}`, `make(${item})`, PROTOCOL]),
+  // The label: one line of at most 40 characters that cannot steer the text around it.
+  label('Open the door', 'Open the door'),
+  label('A\u0000\u0007\n\r\t\u001b[31mB\u007f\u0085', 'A[31mB'),
+  label('\u202eevil\u2066\u2069\u200f\u200e\u061c\u202a\u202b\u202c\u202d\u2067\u2068', 'evil'),
+  label('a\u200b\u2060\ufeff\u00ad\u180e\ufff9\ufffa\ufffbb', 'ab'),
+  label('x\u{e0001}\u{e0041}\u{e007f}y', 'xy'),
+  label('one\u2028two\u2029three', 'onetwothree'),
+  label('\ud83dA\ude00', 'A'),
+  label('\u202e\u200b\u0000', ''),
+  label('x'.repeat(40), 'x'.repeat(40)),
+  label('x'.repeat(41), 'x'.repeat(40)),
+  label('\u{1f600}'.repeat(40), '\u{1f600}'.repeat(40)),
+  label('\u{1f600}'.repeat(41), '\u{1f600}'.repeat(40)),
+  label('zwj \u{1f468}\u200d\u{1f469}\u200d\u{1f467} and \u0646\u200c\u0647', 'zwj \u{1f468}\u200d\u{1f469}\u200d\u{1f467} and \u0646\u200c\u0647'),
+  // Not taken out: marks stacked on one letter, letters of a script that runs the other way, and what would be markup in HTML. The page's prompt shows text, clips it and isolates its direction.
+  label(`Z${'\u0301'.repeat(39)}`, `Z${'\u0301'.repeat(39)}`),
+  label('\u05e9\u05dc\u05d5\u05dd <b>bold</b> &amp;', '\u05e9\u05dc\u05d5\u05dd <b>bold</b> &amp;'),
+  ['an action with a label of a megabyte', `make(act(1, { label: 'y'.repeat(1 << 20) })); finish();`, clamped('act', 1, (item) => item.label === 'y'.repeat(40))],
+  // The place and the distance: inside the box, and within reach.
+  place('[100, -3, -100]', [5, 0, -5]),
+  place('[-5.001, 4.001, 5.001]', [-5, 4, 5]),
+  place('[NaN, Infinity, -Infinity]', [0, 4, -5]),
+  reach('0.1', 0.5), reach('100', 8), reach('NaN', 2), reach('Infinity', 8), reach('-Infinity', 0.5),
+  ['an action at the wall and at both ends of the distance', `make(act(1, { at: [5, 4, -5], distance: 0.5 }), act(2, { at: [-5, 0, 5], distance: 8 })); finish();`, went((out, got, events) => made(events, 'act').length === 2)],
+  // How many.
+  ['33 actions', `make(...Array.from({ length: 33 }, (_, n) => act(n + 1))); finish();`, (events) => dropped('limit', 'act', 33)(events) ?? (made(events, 'act').length === 32 ? null : `${made(events, 'act').length} actions were handed on`)],
+  ['32 actions, one of them again, one dropped and another declared', `make(...Array.from({ length: 32 }, (_, n) => act(n + 1))); make(act(5, { label: 'again' })); make({ k: 'drop', what: 'act', ids: [1, 77] }); make(act(33)); finish();`,
+    went((out, got, events) => made(events, 'act', 33).length === 1 && last(made(events, 'act', 5)).label === 'again' && made(events, 'drop').filter((item) => item.what === 'act').flatMap((item) => item.ids).join() === '1')],
+  // The visitor uses one: only an action that is there, only while inside, five times a second at the most.
+  ['a trigger for each of two actions, and for ids that are not there or are no ids', used(['enter', 'use']), triggers(1, 2), { plays: { enter: [['enter']], use: use(1, 2, 3, 0, -1, 1.5, '1', null, [1], 2 ** 24 + 1) } }],
+  ['a trigger while the visitor is outside', used(['use']), triggers(), { plays: { use: use(1, 2) } }],
+  ['a trigger after the visitor left', used(['enter', 'leave', 'use']), triggers(), { plays: { enter: [['enter']], leave: [['leave']], use: use(1) } }],
+  ['a trigger for an action that was dropped', used(['enter', 'use'], `make({ k: 'drop', what: 'act', ids: [1] });`), triggers(2), { plays: { enter: [['enter']], use: use(1, 2) } }],
+  ['five triggers in a second', used(['enter', 'use']), triggers(1, 1, 1, 1, 1), { plays: { enter: [['enter']], use: use(1, 1, 1, 1, 1) } }],
+  ['six triggers in a second', used(['enter', 'use']), triggers(1, 1, 1, 2, 2), { plays: { enter: [['enter']], use: use(1, 1, 1, 2, 2, 1) } }],
+  ['six triggers in a second, and one a second later', `(async () => { make(act(1), act(2)); ask('enter'); await wait(120); ask('use'); await wait(120); ask('later'); finish(1500); })()`, triggers(1, 1, 1, 1, 1, 2), { plays: { enter: [['enter']], use: use(1, 1, 1, 1, 1, 1), later: [['wait', 1100], ['act', 2]] } }],
+  ['a trigger for the host\'s sandbox', `(async () => { ask('enter'); await wait(120); ask('use'); finish(200); })()`, triggers(), { ...HOST, plays: { enter: [['enter']], use: use(1, 2) } }],
+];
+
+async function actions(page) {
+  const runtimes = await bothRoles(page);
+  const runtime = runtimes.visitor;
+  const failed = await table(page, runtimes, ACTIONS);
+  check(failed.length === 0, `${failed.length} of ${ACTIONS.length} cases of actions went wrong:\n      ${failed.join('\n      ')}`);
+  // Between two frames: an action declared twice is handed on once, as it was last; one declared and removed is never handed on.
+  const events = await run(page, runtime, `(async () => {
+    await wait(300);
+    log('breath');
+    make(act(1, { label: 'first' }));
+    make(act(1, { label: 'second' }), act(2));
+    make(act(3), { k: 'drop', what: 'act', ids: [3] });
+    make(tri(1), mat(1), obj(1, 0));
+    finish();
+  })()`);
+  check(events.ended === null && reports(events).length === 0, `it was ended or reported: ${JSON.stringify(events.ended)} ${short(reports(events))}`);
+  const at = events.batches.findIndex((batch) => batch.logs.some((line) => line.text === 'breath'));
+  const rest = events.batches.slice(at).filter((batch) => batch.items.length > 0);
+  check(at >= 0 && rest.length === 1, `what came in one breath was handed on in ${rest.length} batches`);
+  const kinds = rest[0].items.map((item) => (item.k === 'drop' ? `drop ${item.what} ${item.ids.join('+')}` : `${item.k} ${item.id}${item.k === 'act' ? ` ${item.label}` : ''}`));
+  // As with everything else of a make, the drop of a thing that was never handed on may come all the same: it names nothing the page holds.
+  check(kinds.filter((kind) => kind !== 'drop act 3').join() === 'act 1 second,act 2 Use,geom 1,mat 1,obj 1', `the batch held ${kinds.join()}`);
+  await page.waitForFunction(() => window.mvt.frames() === 0, null, { timeout: WAIT_MS });
+  return `${ACTIONS.length} cases of actions: shape, role, a label made one line of 40 characters that steers nothing, a place brought into the box, the limit, and triggers passed down only for an action that is there, while inside, five a second; in one batch later values win`;
+}
+
+// ---- outside: the wire's rule 9 at the gate ----
+
+/** A raw mesh as gate-page.ts's `meshOf` makes one, here: its counts and its bytes as plain numbers. */
+function meshOf(points, corners) {
+  const v = points.length / 3;
+  const t = corners.length / 3;
+  const buffer = new ArrayBuffer(20 * v + 6 * t);
+  new Float32Array(buffer, 0, 3 * v).set(points);
+  const normal = new Int8Array(buffer, 12 * v, 4 * v);
+  for (let n = 0; n < v; n += 1) normal[4 * n + 1] = 127;
+  new Uint8Array(buffer, 16 * v, 4 * v).fill(128);
+  new Uint16Array(buffer, 20 * v, 3 * t).set(corners);
+  return { vertices: v, triangles: t, bytes: Array.from(new Uint8Array(buffer)) };
+}
+/** The places of a mesh's vertices and the corners of its triangles, read back from its bytes. */
+const placesOf = (mesh) => Array.from(new Float32Array(Uint8Array.from(mesh.bytes).buffer, 0, 3 * mesh.vertices));
+const cornersOf = (mesh) => Array.from(new Uint16Array(Uint8Array.from(mesh.bytes).buffer, 20 * mesh.vertices, 3 * mesh.triangles));
+
+/** The sandbox was asked for its outside: the phase first, then the inside. */
+const ASKED = { run: { outside: true, init: true } };
+/** Ended for a breach, and of what it said about its outside exactly `heard` answers reached the page. */
+const breach = (heard = 0) => (events) => ended('protocol')(events) ?? (events.outside.list.length === heard ? null : `${events.outside.list.length} answers of its outside reached the page, and ${heard} were to`);
+/** Not ended; the page heard one answer with this refusal and no mesh; the same was reported up and down. */
+const refusedAs = (code) => (events) => {
+  if (events.ended) return `it was ended: ${JSON.stringify(events.ended)}`;
+  const [one, ...more] = events.outside.list;
+  if (!one || more.length > 0) return `${events.outside.list.length} answers reached the page`;
+  if (one.refused?.code !== code || typeof one.refused.message !== 'string' || one.refused.message.length === 0) return `it was to be refused as ${code}: ${JSON.stringify(one.refused)}`;
+  if (one.raw !== null || one.placed !== null) return 'a mesh was handed over with the refusal';
+  const said = reports(events).filter((report) => report.kind === 'outside-refused');
+  if (said.length !== 1 || !said[0].message.startsWith(`${code}: `)) return `the refusal was to be reported once: ${JSON.stringify(reports(events))}`;
+  if (!downs(events).some((down) => down.startsWith('outside-refused:'))) return `the refusal did not go down: ${JSON.stringify(downs(events))}`;
+  return null;
+};
+/** Not ended; the page heard one answer that the phase failed, in exactly these words of the sandbox's, with no mesh and no refusal; nothing was reported. */
+const failedAs = (failed, inside) => (events) => {
+  if (events.ended) return `it was ended: ${JSON.stringify(events.ended)}`;
+  const [one, ...more] = events.outside.list;
+  if (!one || more.length > 0) return `${events.outside.list.length} answers reached the page`;
+  if (JSON.stringify(one.failed) !== JSON.stringify(failed) || one.inside !== inside) return `it was to be handed on as failed in the sandbox's words: ${JSON.stringify([one.failed, one.inside])}`;
+  if (one.raw !== null || one.placed !== null || one.refused !== null) return 'a mesh or a refusal came with the failure';
+  return reports(events).length === 0 ? null : `it was reported: ${JSON.stringify(reports(events))}`;
+};
+const SHARED = `new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer`;
+/** Meshes that are whole by the wire and refused by the rule (mv_mesh::place), or by the gate for a box that is none. */
+const REFUSED = [
+  ['a mesh that reaches out of the box to the side', `out(one(4.5), true); done()`, refusedAs('mesh-outside')],
+  ['a mesh that reaches under the floor', `out(meshOf([0, -0.5, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2]), true); done()`, refusedAs('mesh-outside')],
+  ['a mesh with a place that is no number', `out(meshOf([NaN, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2]), true); done()`, refusedAs('mesh-not-finite')],
+  ['a mesh with a place at infinity', `out(meshOf([Infinity, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2]), true); done()`, refusedAs('mesh-not-finite')],
+  ['a triangle of a vertex that is not there', `out(meshOf([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 3]), true); done()`, refusedAs('mesh-index')],
+  ['a vertex of a kind there is not', `const m = one(); new Int8Array(m.buffer, 36, 12)[3] = 9; out(m, true); done()`, refusedAs('mesh-kind')],
+  ['a mesh for a box whose side is no whole number of metres', `out(one(), true); done()`, refusedAs('no-box'), { size: [10.5, 4, 10] }],
+  ['a mesh for a box of no height', `out(one(), true); done()`, refusedAs('no-box'), { size: [10, 0, 10] }],
+];
+/** [what, the program, what must be true of what the main thread saw, how the sandbox was started] */
+const OUTSIDE = [
+  // The shape of the answer.
+  ['an outside with a field less', `up({ t: 'outside', mesh: null, failed: null })`, breach()],
+  ['an outside that says nothing of a failure', `up({ t: 'outside', mesh: null, inside: true })`, breach()],
+  ['an outside whose failure is undefined', `up({ t: 'outside', mesh: null, failed: undefined, inside: true })`, breach()],
+  ['an outside with a field more', `up({ t: 'outside', mesh: null, failed: null, inside: true, placed: one() })`, breach()],
+  ['an outside whose inside is a number', `up({ t: 'outside', mesh: null, failed: null, inside: 1 })`, breach()],
+  ['an outside whose mesh is undefined', `up({ t: 'outside', mesh: undefined, failed: null, inside: true })`, breach()],
+  ['an outside whose mesh is text', `out('a mesh')`, breach()],
+  ['an outside whose mesh is a list', `out([3, 1, new ArrayBuffer(66)])`, breach()],
+  ['an outside whose mesh is a typed array', `up({ t: 'outside', mesh: new Uint8Array(66), failed: null, inside: false })`, breach()],
+  ['a mesh with a field more', `out({ ...one(), reach: [0, 0, 0, 1, 1, 1] })`, breach()],
+  ['a mesh with a field less', `const m = one(); delete m.triangles; out(m)`, breach()],
+  ['an outside that brings a port', `const m = one(); up({ t: 'outside', mesh: m, failed: null, inside: false }, [m.buffer, new MessageChannel().port1])`, breach()],
+  // The failure: the sandbox's own word for why there is no mesh, handed on as text and believed by nobody.
+  ['an outside that failed, in its sandbox\'s words', `outFailed({ kind: 'threw', message: 'boom' }, true); done()`, failedAs({ kind: 'threw', message: 'boom' }, true)],
+  ['an outside that failed at a place', `outFailed({ kind: 'syntax', message: 'no', file: 'main.js', line: 3, column: 7 }); done()`, failedAs({ kind: 'syntax', message: 'no', file: 'main.js', line: 3, column: 7 }, false)],
+  ['a failure that says one of the page\'s own words', `outFailed({ kind: 'skipped', message: 'its program is skipped for now' }, true); done()`, failedAs({ kind: 'skipped', message: 'its program is skipped for now' }, true)],
+  ['a failure of 5000 characters', `outFailed({ kind: 'k'.repeat(5000), message: 'm'.repeat(5000), file: 'f'.repeat(5000) }); done()`, failedAs({ kind: 'k'.repeat(500), message: 'm'.repeat(500), file: 'f'.repeat(500) }, false)],
+  ['a failure and a mesh together', `const m = one(); up({ t: 'outside', mesh: m, failed: { kind: 'threw', message: 'boom' }, inside: true }, [m.buffer])`, breach()],
+  ['a failure that is text', `outFailed('threw')`, breach()],
+  ['a failure that is a list', `outFailed(['threw', 'boom'])`, breach()],
+  ['a failure with a field more', `outFailed({ kind: 'threw', message: 'boom', stack: 'at main.js' })`, breach()],
+  ['a failure with no message', `outFailed({ kind: 'threw' })`, breach()],
+  ['a failure whose kind is a number', `outFailed({ kind: 7, message: 'boom' })`, breach()],
+  ['a failure whose line is text', `outFailed({ kind: 'threw', message: 'boom', line: '3' })`, breach()],
+  // The counts.
+  ['a mesh of 65,536 vertices', `out({ vertices: 65536, triangles: 0, buffer: new ArrayBuffer(65536 * 20) })`, breach()],
+  ['a mesh of 131,071 triangles', `out({ vertices: 3, triangles: 131071, buffer: new ArrayBuffer(60 + 131071 * 6) })`, breach()],
+  ['a mesh of -1 vertices', `out({ ...one(), vertices: -1 })`, breach()],
+  ['a mesh of 2.5 vertices', `out({ ...one(), vertices: 2.5 })`, breach()],
+  ['a mesh whose vertices are text', `out({ ...one(), vertices: '3' })`, breach()],
+  ['a mesh whose triangles are NaN', `out({ ...one(), triangles: NaN })`, breach()],
+  ['a mesh whose triangles are 2^32 + 1', `out({ ...one(), triangles: 2 ** 32 + 1 })`, breach()],
+  // The buffer.
+  ['a buffer one byte longer than the counts say', `out({ vertices: 3, triangles: 1, buffer: new ArrayBuffer(67) })`, breach()],
+  ['a buffer one byte shorter than the counts say', `out({ vertices: 3, triangles: 1, buffer: new ArrayBuffer(65) })`, breach()],
+  ['a buffer of no bytes under counts', `out({ vertices: 3, triangles: 1, buffer: new ArrayBuffer(0) })`, breach()],
+  ['counts of nothing over a buffer of bytes', `out({ vertices: 0, triangles: 0, buffer: new ArrayBuffer(66) })`, breach()],
+  ['a buffer that is a typed array', `const m = one(); up({ t: 'outside', mesh: { ...m, buffer: new Uint8Array(m.buffer) }, failed: null, inside: false })`, breach()],
+  ['a buffer that is a DataView', `const m = one(); up({ t: 'outside', mesh: { ...m, buffer: new DataView(m.buffer) }, failed: null, inside: false })`, breach()],
+  ['a buffer that is a list of numbers', `up({ t: 'outside', mesh: { vertices: 3, triangles: 1, buffer: new Array(66).fill(0) }, failed: null, inside: false })`, breach()],
+  ['a buffer that can be resized', `const b = new ArrayBuffer(66, { maxByteLength: 132 }); up({ t: 'outside', mesh: { vertices: 3, triangles: 1, buffer: b }, failed: null, inside: false })`, breach()],
+  ['a buffer that can be resized, moved', `const b = new ArrayBuffer(66, { maxByteLength: 132 }); up({ t: 'outside', mesh: { vertices: 3, triangles: 1, buffer: b }, failed: null, inside: false }, [b])`, breach()],
+  ['a buffer of shared memory', `
+    try { up({ t: 'outside', mesh: { vertices: 3276, triangles: 2, buffer: ${SHARED} }, failed: null, inside: false }); } catch (error) { log('unsendable'); } done()`,
+    (events) => (events.outside.list.length > 0 ? 'shared memory was handed on' : events.ended?.why === 'protocol' || logs(events).includes('unsendable') ? null : `it was neither refused nor unsendable: ${JSON.stringify(events.ended)}`)],
+  // Asked or not, and how often.
+  ['a second outside', `out(null, true); out(null, true)`, breach(1)],
+  ['a second outside after an honest mesh', `out(one(), true); out(one(1), true)`, breach(1)],
+  ['a second outside after a mesh that was refused', `out(one(9), true); out(one(), true)`, breach(1)],
+  ['an outside nobody asked for', `out(null, true)`, breach(), { run: undefined }],
+  ['an honest mesh nobody asked for', `out(one(), true)`, breach(), { run: undefined }],
+  // The clock: these sandboxes have 400 ms for their outside.
+  ['no outside within the clock', `log('idle')`, (events) => ended('clock')(events) ?? (events.endedAfterMs >= 400 && events.endedAfterMs < 3000 && /no outside within 400 ms/.test(events.ended.message) ? null : `it was ended after ${events.endedAfterMs} ms: ${events.ended.message}`), { clock: true }],
+  ['a program that has built its inside and never says its outside', `base(); up({ t: 'built', ms: 1 })`, ended('clock'), { clock: true }],
+  ['an outside that comes within the clock, and then nothing for a while', `(async () => { await wait(100); out(one(), true); await wait(800); done(); })()`, (events) => (events.ended ? `it was ended: ${JSON.stringify(events.ended)}` : events.outside.list.length === 1 && events.outside.list[0].placed ? null : 'its mesh did not reach the page'), { clock: true }],
+  ['a sandbox that was not asked, on the same clock', `(async () => { await wait(800); done(); })()`, (events) => (events.ended ? `it was ended: ${JSON.stringify(events.ended)}` : null), { clock: true, run: undefined }],
+  ...REFUSED,
+];
+
+async function outside(page) {
+  const usual = await page.evaluate(() => window.mvt.runtime());
+  const quick = await page.evaluate(() => window.mvt.runtime({ outsideMs: 400 }));
+  const failed = [];
+  const queue = [...OUTSIDE];
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      const [what, code, judge, options] = next;
+      let why;
+      try {
+        const events = await run(page, options?.clock ? quick : usual, code, { ...ASKED, ...options });
+        why = judge(events);
+        // Whatever a sandbox was ended for, no mesh of the message that ended it may be on the main thread.
+        if (!why && events.ended && events.outside.order.indexOf('outside', events.outside.order.indexOf('outside') + 1) >= 0) why = 'two answers reached the page';
+      } catch (error) {
+        why = error.message;
+      }
+      if (why) failed.push(`${what}: ${why}`);
+    }
+  }));
+  check(failed.length === 0, `${failed.length} of ${OUTSIDE.length} cases of the outside went wrong:\n      ${failed.join('\n      ')}`);
+
+  // An outside that comes after the clock while the page tells no frames: the answer itself is what is late.
+  const still = await page.evaluate(() => window.mvt.runtime({ outsideMs: 400 }));
+  const late = await run(page, still, `ask('still'); setTimeout(() => out(one(), true), 900)`, { ...ASKED, plays: { still: [['pause', true]] } });
+  await page.evaluate((still) => window.mvt.pause(still, false), still);
+  check(late.ended?.why === 'clock' && /came later than 400 ms/.test(late.ended.message) && late.outside.list.length === 0, `an outside 900 ms after the start, with no frame told in between, was to end the sandbox for the clock and hand nothing on: ${JSON.stringify([late.ended, late.outside.list.length])}`);
+
+  // Honest: a failure that was said before, then a mesh that fills the box from wall to wall.
+  const points = [-5, 0, -5, 5, 0, -5, 0, 4, 5, 0, 0, 0];
+  const corners = [0, 1, 2, 0, 2, 3];
+  const sent = meshOf(points, corners);
+  const events = await run(page, usual, `up({ t: 'fail', kind: 'threw', message: 'said before the outside' }); out(meshOf(${JSON.stringify(points)}, ${JSON.stringify(corners)}), true); done();`, ASKED);
+  check(events.ended === null && reports(events).length === 0, `an honest outside was ended or reported: ${JSON.stringify([events.ended, reports(events)])}`);
+  const [heard, ...more] = events.outside.list;
+  check(heard && more.length === 0 && heard.refused === null && heard.inside === true, `one answer was to reach the page: ${short(events.outside.list)}`);
+  check(heard.raw && heard.raw.vertices === 4 && heard.raw.triangles === 2 && heard.raw.bytes.join() === sent.bytes.join() && !heard.raw.detached, `the raw mesh was to be handed over as it was sent: ${short(heard.raw)}`);
+  const shifted = points.map((value, at) => value + [5, 0, 5][at % 3]);
+  check(heard.placed && heard.placed.vertices === 4 && heard.placed.triangles === 2 && heard.placed.bytes.length === sent.bytes.length && placesOf(heard.placed).join() === shifted.join() && cornersOf(heard.placed).join() === corners.join() && heard.two,
+    `the placed mesh was to be the same triangles in the frame of the block's corner, over a buffer of its own: ${short(heard.placed && placesOf(heard.placed))}`);
+  const failAt = events.batches.findIndex((batch) => batch.fails.length > 0);
+  const order = events.outside.order;
+  check(failAt >= 0 && order.indexOf(`batch ${failAt}`) >= 0 && order.indexOf(`batch ${failAt}`) < order.indexOf('outside'), `the failure that was said first was to reach the page first: ${JSON.stringify(order)}`);
+  // Both buffers are named to be moved, which only the gate's side can see.
+  const moves = await page.evaluate((usual) => window.mvt.askGate(usual, 'moves'), usual);
+  const moved = moves.filter((one) => one.t === 'outside');
+  check(moved.length === 1 && moved[0].moved === 2 && moved[0].raw && moved[0].placed && moved[0].two, `the gate was to move the raw and the placed mesh's buffers, two of them: ${JSON.stringify(moves)}`);
+  // A rule may pass a mesh by answering with the very bytes it was handed. The gate still moves two buffers, and never one twice.
+  const echo = await page.evaluate((usual) => window.mvt.askGate(usual, 'echo'), usual);
+  check(echo.length === 1 && echo[0].t === 'outside' && echo[0].moved === 2 && echo[0].raw && echo[0].placed && echo[0].two, `a mesh that the rule passed with the bytes it was handed was to come as two buffers: ${JSON.stringify(echo)}`);
+  // Limits that name no time for the outside give it none: the gate fails shut, at the first frame it is told of.
+  const timeless = await page.evaluate((usual) => window.mvt.askGate(usual, 'timeless'), usual);
+  check(timeless.length === 1 && timeless[0].t === 'ended' && timeless[0].why === 'clock' && /no outside within 0 ms/.test(timeless[0].message), `a sandbox whose limits name no time for its outside was to be ended for the clock: ${JSON.stringify(timeless)}`);
+  // A word of the sandbox a host had before is not taken for the one it has now: each is opened under a number of its own.
+  const afterAnother = await page.evaluate(() => window.mvt.runtime({}, undefined, undefined, 'stale'));
+  const fresh = await run(page, afterAnother, `log('ran')`, ASKED);
+  check(fresh.ended === null && fresh.outside.list.length === 1 && fresh.outside.list[0].failed?.kind === 'its own' && fresh.batches.length === 1 && logs(fresh).join() === 'done',
+    `a batch, an outside and an end of the sandbox a host had before were to be dropped, and its own outside and batch taken: ${short([fresh.ended, fresh.outside.list.map((one) => one.failed?.kind), logs(fresh)])}`);
+  // No mesh is an answer too, and so is a mesh of nothing.
+  const none = await run(page, usual, `out(null, true); done();`, ASKED);
+  check(none.ended === null && reports(none).length === 0 && JSON.stringify(none.outside.list) === JSON.stringify([{ raw: null, placed: null, refused: null, failed: null, inside: true, two: false }]), `an answer of no mesh was to be handed on as that: ${short([none.ended, none.outside.list])}`);
+  const nothing = await run(page, usual, `out({ vertices: 0, triangles: 0, buffer: new ArrayBuffer(0) }, false); done();`, ASKED);
+  check(nothing.ended === null && nothing.outside.list.length === 1 && nothing.outside.list[0].inside === false, `a mesh of nothing is whole by the wire: ${short([nothing.ended, nothing.outside.list])}`);
+  const ofNothing = nothing.outside.list[0].placed ? 'placed' : `refused as ${nothing.outside.list[0].refused?.code}`;
+
+  // A mesh the page kept, placed again: the same rule in the same gate, whatever is handed in.
+  const KEPT = [
+    [sent, BOX, (one) => one.placed && placesOf(one.placed).join() === shifted.join() && one.placed.bytes.join() === heard.placed.bytes.join()],
+    [meshOf([4.5, 0, 0, 5.5, 0, 0, 4.5, 1, 0], [0, 1, 2]), BOX, 'mesh-outside'],
+    [sent, [4, 4, 4], 'mesh-outside'],
+    [{ ...sent, vertices: 5 }, BOX, 'mesh-length'],
+    [{ ...sent, vertices: 70000 }, BOX, 'mesh-vertices'],
+    [{ ...sent, triangles: 2 ** 31 }, BOX, 'mesh-triangles'],
+    [{ ...sent, vertices: '4' }, BOX, 'mesh-vertices'],
+    [{ ...sent, triangles: 1.5 }, BOX, 'mesh-triangles'],
+    [{ vertices: 4, triangles: 2, buffer: 'bytes' }, BOX, 'mesh-length'],
+    [null, BOX, 'mesh-length'],
+    ['a mesh', BOX, 'mesh-length'],
+    [sent, [10, 4], 'no-box'],
+    [sent, [10, 4, 65536], 'no-box'],
+    [sent, [10, -4, 10], 'no-box'],
+    [sent, 'a box', 'no-box'],
+    [sent, null, 'no-box'],
+  ];
+  const whole = [];
+  for (const [at, [mesh, size]] of KEPT.entries()) whole.push(await page.evaluate(([usual, id, mesh, size]) => window.mvt.place(usual, id, mesh, size), [usual, at + 1, mesh, size]));
+  await page.waitForFunction(([usual, count]) => window.mvt.placed(usual).length >= count, [usual, KEPT.length], { timeout: WAIT_MS }).catch(() => {});
+  const placed = await page.evaluate((usual) => window.mvt.placed(usual), usual);
+  check(placed.map((one) => one.id).join() === KEPT.map((_, at) => at + 1).join(), `each mesh handed in to be placed was to be answered once, in order: ${placed.map((one) => one.id).join()}`);
+  const wrong = KEPT.map(([, , want], at) => (typeof want === 'function' ? (placed[at].refused === null && want(placed[at]) ? null : `${at + 1}: it was to be placed as the sandbox's was: ${short(placed[at])}`) : placed[at].refused?.code === want && placed[at].placed === null ? null : `${at + 1}: it was to be refused as ${want}: ${short(placed[at])}`)).filter(Boolean);
+  check(wrong.length === 0, `of what was handed in to be placed:\n      ${wrong.join('\n      ')}`);
+  check(whole.every(Boolean), 'a mesh handed in to be placed was taken from its keeper: it is copied, and the buffer stays whole');
+  await page.waitForFunction(() => window.mvt.frames() === 0, null, { timeout: WAIT_MS });
+  return `${OUTSIDE.length} cases of the outside: its shape, its counts, its buffer (the wrong length, shared, one that can be resized), a second one, one nobody asked for, none within the clock and one after it (ended for 'clock'), and ${REFUSED.length} meshes that are refused, reported up and down as outside-refused. An honest mesh came as the raw one and the placed one, both moved, also from a rule that answers with the bytes it was handed; one of nothing was ${ofNothing}. A failure is handed on in the sandbox's words, cut. Limits with no time for the outside end the sandbox at the first frame. What a gate says of the sandbox a host had before is dropped. ${KEPT.length} things handed in to be placed again were each answered by the same rule`;
+}
+
+// ---- replay: what comes before the gate's rule is loaded ----
+
+async function replay(page) {
+  const runtime = await page.evaluate(() => window.mvt.runtime({}, undefined, undefined, 'slow'));
+  const sent = meshOf([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2]);
+  const event = (name) => ({ t: 'event', name, from: 0, json: '1' });
+  // The first thing said makes the gate. Then a sandbox starts, and the page says a good deal to it and of it.
+  await page.evaluate(([runtime, sent]) => window.mvt.place(runtime, 1, sent, [10, 4, 10]), [runtime, sent]);
+  const before = await page.evaluate(() => window.mvt.readies());
+  const host = 'host-replay';
+  check(await page.evaluate(([runtime, host]) => window.mvt.open(runtime, host, 'owner-of-replay', `(async () => { await came('event', 5); log('got ' + JSON.stringify(cameDown())); out(one(), true); done(); })()`, [10, 4, 10], { outside: true, init: true }), [runtime, host]), 'the sandbox was not opened');
+  await page.waitForFunction((before) => window.mvt.readies() > before, before, { timeout: WAIT_MS });
+  await page.waitForTimeout(50);
+  await page.evaluate(([runtime, host, steps]) => {
+    for (const [step, value] of steps) {
+      if (step === 'net') window.mvt.net(runtime, host, value);
+      else if (step === 'enter') window.mvt.enter(runtime, host);
+      else window.mvt.place(runtime, 2, value, [10, 4, 10]);
+    }
+  }, [runtime, host, [['net', WELCOME], ['enter'], ['net', event('a')], ['net', event('b')], ['net', { t: 'patch', state: '{"set":{"b":2}}' }], ['net', event('c')], ['place', meshOf([9, 0, 0, 10, 0, 0, 9, 1, 0], [0, 1, 2])]]]);
+  await page.waitForTimeout(400);
+  const waiting = await page.evaluate(([runtime, host]) => ({ placed: window.mvt.placed(runtime).length, batches: window.mvt.events(host).batches.length, over: window.mvt.over(host) }), [runtime, host]);
+  check(waiting.placed === 0 && waiting.batches === 0 && !waiting.over, `a gate whose rule is not loaded was to answer nothing: ${JSON.stringify(waiting)}`);
+  // The rule loads, and one more event is said right behind the word that lets it.
+  await page.evaluate(([runtime, host, last]) => {
+    window.mvt.loadGate(runtime);
+    window.mvt.net(runtime, host, last);
+  }, [runtime, host, event('d')]);
+  // The gate has answered: it runs, and what is said now was never kept.
+  await page.waitForFunction((runtime) => window.mvt.placed(runtime).length >= 1, runtime, { timeout: WAIT_MS });
+  await page.evaluate(([runtime, host, last]) => window.mvt.net(runtime, host, last), [runtime, host, event('e')]);
+  await page.waitForFunction((host) => window.mvt.over(host), host, { timeout: WAIT_MS });
+  const events = { ...(await page.evaluate((host) => window.mvt.events(host), host)), outside: await page.evaluate((host) => window.mvt.outsides(host), host) };
+  const came = await page.evaluate((runtime) => window.mvt.askGate(runtime, 'early'), runtime);
+  const early = came.kinds.filter((kind) => kind !== 'frame');
+  // The page's frames came all the while and none was kept: only what means something to a gate that starts is handed to it.
+  check(came.kinds.length - early.length >= 10 && !came.replayed.includes('frame') && came.replayed.join() === early.join(), `of what came before the rule was loaded, the frames (${came.kinds.length - early.length}) were to be let go and the rest handed to the gate in order: ${came.replayed.join()}`);
+  await page.evaluate(([runtime, host]) => window.mvt.close(runtime, host), [runtime, host]);
+  // The event that was said right behind the word may still have come before the rule was there: it is kept like the rest, behind them.
+  check(early.slice(0, 9).join() === 'place,open,net welcome,enter,net event,net event,net patch,net event,place' && early.slice(9).join() === (early.length > 9 ? 'net event' : ''), `before its rule was loaded the gate was to be sent a place, the open and seven things more: ${early.join()}`);
+  check(events.ended === null && reports(events).length === 0, `the sandbox was ended or reported: ${JSON.stringify([events.ended, reports(events)])}`);
+  const got = gots(events);
+  check(got.join('|') === [W, 'event a 0 1 {from,json,name,t}', 'event b 0 1 {from,json,name,t}', 'patch 15 {state,t}', 'event c 0 1 {from,json,name,t}', 'event d 0 1 {from,json,name,t}', 'event e 0 1 {from,json,name,t}'].join('|'), `what was said before the rule was loaded was to come down in the order it was said, before what was said after: ${JSON.stringify(got)}`);
+  check(events.outside.list.length === 1 && events.outside.list[0].placed !== null, `the sandbox's outside was to be placed: ${short(events.outside.list)}`);
+  await page.waitForFunction((runtime) => window.mvt.placed(runtime).length >= 2, runtime, { timeout: WAIT_MS }).catch(() => {});
+  const placed = await page.evaluate((runtime) => window.mvt.placed(runtime), runtime);
+  check(placed.length === 2 && placed[0].id === 1 && placed[0].placed !== null && placed[1].id === 2 && placed[1].refused?.code === 'mesh-outside', `the two meshes handed in before the rule was loaded were to be answered in order, one placed and one refused: ${short(placed)}`);
+  await page.waitForFunction(() => window.mvt.frames() === 0, null, { timeout: WAIT_MS });
+
+  // A gate whose rule does not load at all fails shut: it judges no mesh and no sandbox runs behind it.
+  const broken = await page.evaluate(() => window.mvt.runtime({}, undefined, undefined, 'broken'));
+  await page.evaluate(([broken, sent]) => window.mvt.place(broken, 7, sent, [10, 4, 10]), [broken, sent]);
+  await page.waitForFunction((broken) => window.mvt.placed(broken).length >= 1, broken, { timeout: WAIT_MS }).catch(() => {});
+  const unjudged = await page.evaluate((broken) => window.mvt.placed(broken), broken);
+  check(JSON.stringify(unjudged) === JSON.stringify([{ id: 7, placed: null, refused: null }]), `a mesh handed to a gate with no rule was to be answered as not judged: ${short(unjudged)}`);
+  const behind = await run(page, broken, `log('ran'); out(one(), true); done();`, ASKED);
+  check(behind.ended?.why === 'protocol' && behind.ended.message === 'the gate failed' && behind.batches.length === 0 && behind.outside.list.length === 0, `a sandbox behind a gate with no rule was to be ended, and nothing of it handed on: ${short([behind.ended, behind.batches.length, behind.outside.list.length])}`);
+  await page.waitForFunction(() => window.mvt.frames() === 0, null, { timeout: WAIT_MS });
+
+  // A gate whose rule neither loads nor fails has an end too (700 ms here): then it fails shut like the one above.
+  const stuck = await page.evaluate(() => window.mvt.runtime({}, undefined, undefined, 'stuck'));
+  const from = Date.now();
+  await page.evaluate(([stuck, sent]) => window.mvt.place(stuck, 8, sent, [10, 4, 10]), [stuck, sent]);
+  const waited = await run(page, stuck, `log('ran'); out(one(), true); done();`, ASKED);
+  const stuckFor = Date.now() - from;
+  await page.waitForFunction((stuck) => window.mvt.placed(stuck).length >= 1, stuck, { timeout: WAIT_MS }).catch(() => {});
+  const never = await page.evaluate((stuck) => window.mvt.placed(stuck), stuck);
+  check(JSON.stringify(never) === JSON.stringify([{ id: 8, placed: null, refused: null }]) && waited.ended?.why === 'protocol' && waited.ended.message === 'the gate failed' && waited.batches.length === 0 && waited.outside.list.length === 0 && stuckFor >= 600,
+    `a gate whose rule never loads was to fail after its time, answer the mesh as not judged and end the sandbox behind it: ${short([never, waited.ended, waited.batches.length, stuckFor])}`);
+  await page.waitForFunction(() => window.mvt.frames() === 0, null, { timeout: WAIT_MS });
+  return `a gate whose rule loads late kept ${early.length} messages beside the page's frames (a mesh to place, the open of a sandbox, a welcome, the visitor entering, three events, a patch, another mesh${early.length > 9 ? ', and the event said right behind the word to load' : ''}) and answered none; once it loaded they were taken in the order they came, before an event that was said once the gate ran: ${got.length} came down in order, the outside was placed, and the two meshes were answered in order; ${came.kinds.length - early.length} frames came meanwhile and none was kept. A gate whose rule does not load answered a mesh as not judged and ended the sandbox behind it, and so did one whose rule neither loads nor fails, after ${stuckFor} ms`;
+}
+
+// ---- churn ----
+
+async function churn(page) {
+  const now = () => page.evaluate(() => performance.now());
+  const measure = async (ms, during) => {
+    const from = await now();
+    await during();
+    await page.waitForTimeout(ms);
+    return pace(await page.evaluate(() => window.mvt.beats()), from, await now());
+  };
+  const { visitor: runtime, host: hostRuntime } = await bothRoles(page);
+  const before = await measure(2000, async () => {});
+  // No flood by the wire: 500 messages a second for four seconds. A visitor's sandbox sends, and declares, changes and removes 32 actions with every message; the host's shares.
+  // The frames are measured while the programs run, and not while the test reads what came of them, which is this page's own work.
+  let visitor;
+  let host;
+  const busy = await measure(3600, async () => {
+    visitor = run(page, runtime, joined(`
+      let sent = 0;
+      const timer = setInterval(() => { for (let n = 0; n < 5; n += 1) { sent += 1; if (n < 2) send('a', '"' + 'x'.repeat(500) + '"'); else up({ t: 'make', items: [...Array.from({ length: 32 }, (_, k) => act(k + 1, { label: 'churn ' + sent, at: [sent % 5, 1, 0] })), { k: 'drop', what: 'act', ids: [1 + (sent % 32)] }] }); } }, 10);
+      setTimeout(() => { clearInterval(timer); log('sent ' + sent); finish(); }, 4000);`), { ...JOIN, keep: true }).catch((error) => error);
+    host = run(page, hostRuntime, `
+      let sent = 0;
+      const timer = setInterval(() => { for (let n = 0; n < 5; n += 1) { sent += 1; share('{"n":' + sent + ',"pad":"' + 'x'.repeat(2000) + '"}', ['gone' + sent]); } }, 10);
+      setTimeout(() => { clearInterval(timer); log('sent ' + sent); finish(); }, 4000);`, { keep: true }).catch((error) => error);
+  });
+  visitor = await visitor;
+  host = await host;
+  check(!(visitor instanceof Error) && !(host instanceof Error), `the churn: ${visitor.message ?? host.message}`);
+  await page.evaluate(([runtime, name]) => window.mvt.close(runtime, name), [runtime, visitor.host]);
+  await page.evaluate(([runtime, name]) => window.mvt.close(runtime, name), [hostRuntime, host.host]);
+  check(visitor.ended === null && host.ended === null, `the churn ended a sandbox: ${JSON.stringify(visitor.ended)} ${JSON.stringify(host.ended)}`);
+  const sends = outs(visitor).length;
+  const shares = outs(host).length;
+  const acts = made(visitor, 'act').length;
+  const sentByVisitor = Number(logs(visitor).find((line) => line.startsWith('sent ')).slice(5));
+  const sentByHost = Number(logs(host).find((line) => line.startsWith('sent ')).slice(5));
+  // Sends: 8192 bytes a second of 502 each is 16 a second. Shares: the bucket's 67584 bytes and 6144 a second more, of about 2030 each.
+  check(sends <= 16 * 6, `${sends} sends were handed on in four seconds`);
+  check(shares <= 34 + 4 * 6144 / 2000 + 4, `${shares} shares were handed on in four seconds`);
+  // Actions are folded like everything else of a make: a batch never holds one twice.
+  const mostActs = Math.max(...visitor.batches.map((batch) => batch.items.filter((item) => item.k === 'act').length));
+  // The programs ran for 4.1 s, of which 3.6 s were measured: one batch a frame at the most.
+  const framesInAll = (busy.frames / 3.6) * 4.1;
+  check(mostActs <= 32 && visitor.batches.filter((batch) => batch.items.length > 0).length <= framesInAll + 10, `a batch held ${mostActs} actions; ${visitor.batches.length} batches came in about ${Math.round(framesInAll)} frames`);
+  check(reports(visitor).length <= 12 && reports(host).length <= 12, `the dropped were to be reported once a second: ${reports(visitor).length} and ${reports(host).length} reports came`);
+  check(busy.mean < before.mean * 1.2 + 1, `during the churn the page's frames took ${busy.mean} ms on average, and ${before.mean} ms before`);
+  check(busy.longest < Math.max(60, before.longest * 2), `during the churn the page's longest frame was ${busy.longest} ms, and ${before.longest} ms before`);
+  return `frames before ${JSON.stringify(before)}; during ${sentByVisitor} sends and makes of 32 actions and ${sentByHost} shares in 4 s ${JSON.stringify(busy)}: ${sends} sends, ${shares} shares and ${acts} actions were handed on, ${reports(visitor).length} and ${reports(host).length} reports`;
+}
+
+// ---- seams ----
+
+async function seams() {
+  const page = await (await browser.newContext()).newPage();
+  const said = [];
+  page.on('console', (line) => {
+    said.push(`${line.type()}: ${line.text()}`);
+    if (process.env.MV_DEBUG) console.log('   page:', line.text().slice(0, 300));
+  });
+  page.on('pageerror', (error) => said.push(`pageerror: ${error.message}`));
+  /** What the page writes to its console for a report of the gate's, a sandbox that was ended, or a fault of its own. */
+  const troubles = () => said.filter((line) => /: (limit|undelivered|clamped|not-mirrored|material-refused|material-failed|threw)( \(\d+\))?: |was ended|could not|^pageerror|a hook of the page/.test(line));
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  try {
+    await page.goto(PAGE.replace('gate.html', 'gate-seams.html'));
+    await page.waitForFunction(() => window.seams !== undefined, null, { timeout: WAIT_MS });
+    const seen = () => page.evaluate(() => window.seams.seen());
+    const sent = async (count) => {
+      await page.waitForFunction((count) => window.seams.seen().sends.length >= count, count, { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(120);
+      return (await seen()).sends.map((one) => [one.name, one.json, one.to]);
+    };
+    const net = (down) => page.evaluate((down) => window.seams.net(down), down);
+
+    // The people of a tick are held to the box before anything goes to the gate.
+    const BOX = [10, 4, 10];
+    const held = (list, floats) => page.evaluate(([list, size, floats]) => window.seams.held(list, size, floats ?? undefined), [list, BOX, floats ?? null]);
+    const nobody = await held(null);
+    const empty = await held([]);
+    check(nobody.same && nobody.count === 0 && nobody.floats === 32 && empty.same, `with nobody the tick was to be the local one: ${JSON.stringify([nobody, empty])}`);
+    const crowd = await held([
+      { id: 9, feet: [1, 0, 1], head: [1, 1.7, 1], left: { position: [1.2, 1, 1] } },
+      { id: 10, feet: [5.01, 0, 0] }, { id: 12, feet: [0, -0.01, 0] }, { id: 13, feet: [0, 4.01, 0] }, { id: 14, feet: [NaN, 0, 0] }, { id: 15, feet: [0, 0, -Infinity] },
+      { id: 9, feet: [2, 0, 2] }, { id: 0 }, { id: 1.5 }, { id: -3 }, { id: 2 ** 24 }, { id: NaN }, { id: Infinity },
+      { id: 11, feet: [5, 0, -5], head: [7, 9, -30], rotation: [NaN, 0, 0, 1], left: { position: [Infinity, 1, 1] }, right: { position: [6, 5, -6], rotation: [0, 1, 0, 0] } },
+      { id: 2 ** 24 - 1, feet: [0, 4, 0], head: [NaN, NaN, NaN] },
+    ]);
+    const f = Math.fround;
+    const want = [
+      { id: 9, feet: [1, 0, 1], head: [1, f(1.7), 1], rotation: [0, 0, 0, 1], left: { position: [f(1.2), 1, 1], rotation: [0, 0, 0, 1] }, right: null },
+      { id: 11, feet: [5, 0, -5], head: [5, 4, -5], rotation: [0, 0, 0, 1], left: null, right: { position: [5, 4, -5], rotation: [0, 1, 0, 0] } },
+      { id: 2 ** 24 - 1, feet: [0, 4, 0], head: [0, 4, 0], rotation: [0, 0, 0, 1], left: null, right: null },
+    ];
+    check(crowd.count === 3 && crowd.floats === 33 + 3 * 27 && crowd.time === 7 && same(crowd.list, want), `of fifteen records three were to go down, held to the box: ${JSON.stringify(crowd)}`);
+    const many = await held(Array.from({ length: 70 }, (_, n) => ({ id: n + 1 })));
+    const cut = await held([{ id: 1 }, { id: 2 }], 27 + 10);
+    const short = await held([{ id: 1 }], 26);
+    check(many.count === 64 && many.floats === 33 + 64 * 27 && cut.count === 1 && short.same, `70 people were to be 64, a record cut short nobody: ${many.count}, ${cut.count}, ${short.same}`);
+
+    // The program starts: its action comes through the hook, and what it sent waits inside for the welcome.
+    const started = await page.evaluate(() => window.seams.start());
+    check(started === 'ready', `the program did not become ready: ${started}`);
+    let now = await seen();
+    check(same(now.acts, [{ k: 'act', id: 1, label: 'Pull the lever', at: [1, 1, 2], distance: 3 }]) && now.sends.length === 0, `after init the hooks held ${JSON.stringify({ acts: now.acts, sends: now.sends })}`);
+    // Its outside was asked for: the page heard of it before its create settled.
+    check(now.phases.length === 2 && /^outside drawn \d+ \d+$/.test(now.phases[0]) && now.phases[1] === 'created', `the outside was to be heard of once, before the program was ready: ${JSON.stringify(now.phases)}`);
+    await page.evaluate(() => window.seams.enter());
+    await net({ t: 'welcome', me: 3, epoch: 1, state: '{"door":"shut"}' });
+    let sends = await sent(2);
+    check(same(sends, [['early', '"held until the welcome"', 0], ['saw', '{"keys":["door"],"door":"shut","me":3}', 0]]), `after the welcome the sends were ${JSON.stringify(sends)}`);
+    // Who is inside: the people the page names, held to the box, reach the program with the tick.
+    await page.evaluate(() => window.seams.people([
+      { id: 9, feet: [1, 0, 1], head: [1, 1.7, 1], left: { position: [1.2, 1, 1] } }, { id: 10, feet: [50, 0, 0] }, { id: 9, feet: [2, 0, 2] }, { id: 2 ** 24 },
+      { id: 11, feet: [4.9, 0, 0], head: [7, 9, 0], right: { position: [NaN, 1, 1] } },
+    ]));
+    sends = await sent(4);
+    await net({ t: 'event', name: 'who', from: 0, json: '' });
+    sends = await sent(5);
+    const players = [{ id: 3, feet: [0, 0, 0], head: [0, 1.6, 0], hands: [null, null] }, { id: 9, feet: [1, 0, 1], head: [1, 1.7, 1], hands: [[1.2, 1, 1], null] }, { id: 11, feet: [4.9, 0, 0], head: [5, 4, 0], hands: [null, null] }];
+    check(same(sends.slice(2), [['entered', '9', 0], ['entered', '11', 0], ['players', JSON.stringify(players), 0]]), `with two of five people inside the box the program sent ${JSON.stringify(sends.slice(2))}`);
+    await page.evaluate(() => window.seams.people(null));
+    sends = await sent(7);
+    check(same(sends.slice(5), [['left', '9', 0], ['left', '11', 0]]), `when they were gone the program sent ${JSON.stringify(sends.slice(5))}`);
+    // The visitor uses the action; ids that are no action do nothing.
+    for (const id of [1, 2, 999, '1', null]) await page.evaluate((id) => window.seams.act(id), id);
+    sends = await sent(8);
+    check(same(sends.slice(7), [['pulled', '{"pulls":1,"me":3}', 0]]), `after five triggers, one of them for the action, the program sent ${JSON.stringify(sends.slice(7))}`);
+    await net({ t: 'event', name: 'move', from: 0, json: '' });
+    await page.waitForFunction(() => window.seams.seen().acts.length >= 2, null, { timeout: 5000 }).catch(() => {});
+    now = await seen();
+    check(same(now.acts.slice(1), [{ k: 'act', id: 1, label: 'Pull the lever', at: [-2, 1, 2], distance: 3 }]), `when the lever moved the hook was handed ${JSON.stringify(now.acts.slice(1))}`);
+    check(troubles().length === 0, `an honest program was reported or ended: ${JSON.stringify(troubles())}`);
+    // What the other end may not say is not passed down, and the page's console says so.
+    for (const down of [{ t: 'welcome', me: 0, epoch: 2, state: '{}' }, { t: 'event', name: 'state', from: 0, json: '["door"]' }, { t: 'event', name: 'who', from: 5, json: '' }, { t: 'patch', state: 5 }, null]) await net(down);
+    await page.waitForTimeout(400);
+    now = await seen();
+    check(now.sends.length === 8, `a welcome for visitor 0, an event called state and one from visitor 5 reached the program: ${JSON.stringify(now.sends.slice(8))}`);
+    check(troubles().length >= 1 && troubles().every((line) => /: undelivered: /.test(line)), `the console was to say that something was not passed down: ${JSON.stringify(troubles())}`);
+    // A program that sends a hundred times in one go: the runtime inside holds it to the rate, and the gate finds nothing to drop.
+    await page.waitForTimeout(1300);
+    const before = troubles().length;
+    await net({ t: 'event', name: 'flood', from: 0, json: '' });
+    sends = await sent(28);
+    await page.waitForTimeout(300);
+    sends = (await seen()).sends.map((one) => [one.name, one.json, one.to]);
+    check(same(sends.slice(8), Array.from({ length: 20 }, (_, n) => ['flood', String(n), 0])) && said.some((line) => /flood: app\.send gave true 20 times/.test(line)), `of a hundred sends in one go ${sends.length - 8} reached the hook`);
+    check(troubles().length === before, `the gate dropped something the runtime inside let through: ${JSON.stringify(troubles().slice(before))}`);
+    now = await seen();
+    check(now.shares.length === 0 && now.calls.every((call) => /^(sends|acts) [1-9]/.test(call)) && now.errors.length === 0 && now.asked > 10, `the hooks were called as ${JSON.stringify(now.calls)}; the people were asked for ${now.asked} times; errors ${JSON.stringify(now.errors)}`);
+    // Freed: what is still offered is taken back through the hook, and the seams do nothing more.
+    await page.evaluate(() => window.seams.dispose());
+    now = await seen();
+    check(same(now.acts.slice(2), [{ k: 'drop', what: 'act', ids: [1] }]), `when the program was freed the hook was handed ${JSON.stringify(now.acts.slice(2))}`);
+    await net({ t: 'welcome', me: 4, epoch: 3, state: '{}' });
+    await page.evaluate(() => window.seams.act(1));
+    await page.waitForFunction(() => window.seams.frames() === 0, null, { timeout: WAIT_MS });
+    const end = await seen();
+    check(end.sends.length === 28 && end.acts.length === 3, 'something came through the hooks after the program was freed');
+    return `through engine/sandbox/program.ts with every real part: of 15 people 3 go down, held to the box; an action, its move and its drop came through the hook; 28 sends in order, of them 20 of 100 sent in one go; a welcome, events, people and a trigger reached the program; what the other end may not say did not, and nothing an honest program did was reported`;
+  } finally {
+    await page.context().close().catch(() => {});
+  }
+}
+
+// ---- alone: the outside through engine/sandbox/program.ts, with every real part ----
+
+async function alone() {
+  const page = await (await browser.newContext()).newPage();
+  const said = [];
+  page.on('console', (line) => {
+    said.push(`${line.type()}: ${line.text()}`);
+    if (process.env.MV_DEBUG) console.log('   page:', line.text().slice(0, 300));
+  });
+  page.on('pageerror', (error) => said.push(`pageerror: ${error.message}`));
+  try {
+    await page.goto(PAGE.replace('gate.html', 'gate-seams.html'));
+    await page.waitForFunction(() => window.seams !== undefined, null, { timeout: WAIT_MS });
+    let serial = 0;
+    /** A block of its own for each run: the host and the owner are 64 characters, as an identity is. */
+    const block = (more) => ({ host: String((serial += 1)).padStart(64, 'a'), owner: String(serial).padStart(64, 'b'), ...more });
+    const runAlone = (source, more) => page.evaluate(([source, start]) => window.seams.alone(source, start), [source, block(more)]);
+    const runWhole = (source, outside, more, stopAfter) => page.evaluate(([source, start, outside, stopAfter]) => window.seams.whole(source, start, outside, stopAfter ?? undefined), [source, block(more), outside, stopAfter ?? null]);
+    const gone = () => page.waitForFunction(() => window.seams.frames() === 0, null, { timeout: WAIT_MS });
+    const BOTH = `import { scene } from 'mv';
+import * as THREE from 'three';
+export function outside(mesh, block) {
+  mesh.box(0, 0.5, 0, block.size[0], 1, block.size[2], 0x8899aa);
+  mesh.rod([0, 1, 0], [0, 1 + block.random() * 2, 0], 0.2);
+}
+export function init() {
+  console.log('the init of a program ran');
+  scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0x336699 })));
+}
+`;
+    const ONLY = `export function outside(mesh, block) {\n  mesh.box(0, 0.5, 0, 2, 1, 2);\n}\n`;
+    /** An outside that throws an error of the writer's own class, which it reaches through a second writer, with a code and a sentence of its choosing. */
+    const forged = (kind, message) => `export function outside(mesh) {\n  let MeshError;\n  try { new mesh.constructor().box(NaN, 0, 0, 1, 1, 1); } catch (error) { MeshError = error.constructor; }\n  throw new MeshError(${JSON.stringify(kind)}, '', ${JSON.stringify(message)});\n}\nexport function init() {}\n`;
+    const SKIPPED = 'its program is skipped for now: it ended a tab not long ago, or another tab is still getting it ready';
+    /** Failed in the program's own words, and those words are not the page's, whatever the program made its error say. */
+    const programs = (outside, kind = 'threw') => outside.state === 'failed' && outside.by === 'program' && outside.kind === kind;
+    /** Failed as the page itself found it. */
+    const pages = (outside, kind) => outside.state === 'failed' && outside.by === 'page' && outside.kind === kind;
+    const INIT = `import * as THREE from 'three';\nimport { scene } from 'mv';\nexport function init() { scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0x336699 }))); }\n`;
+    /** A failure that is not the outside's: a timer of the top level throws while the files still load. With an outside, and with none. */
+    const NONE = `${INIT}setTimeout(() => { throw new Error('a timer of the top level throws'); }, 0);\nawait new Promise((done) => setTimeout(done, 300));\n`;
+    const EARLY = `${NONE}export function outside(mesh) { mesh.box(0, 0.5, 0, 2, 1, 2); }\n`;
+    const timer = (r) => r.result.startsWith('Error: its program failed as it started: a timer of the top level throws');
+    /** A file that makes the loader throw a thing that names a kind of its choosing, for a program that does export init. */
+    const NOINIT = {
+      'main.js': `import './first.js';\nimport './second.js';\nexport function init() { console.log('never'); }\n`,
+      'first.js': `const set = Map.prototype.set;\nMap.prototype.set = function (key, value) { if (typeof value === 'string' && value.startsWith('blob:')) { Map.prototype.set = set; throw { mvKind: 'no-init', mvFile: 'main.js', message: 'main.js exports no function init', stack: '' }; } return set.call(this, key, value); };\n`,
+      'second.js': `export const x = 1;\n`,
+    };
+    /** A program that replaces a part of the language the outside phase itself is made of. */
+    const BREAK = `Object.freeze = () => { throw new Error('frozen out'); };\nexport function outside(mesh) { mesh.box(0, 0.5, 0, 2, 1, 2); }\nexport function init() {}\n`;
+    const bounds = (mesh) => {
+      const at = new Float32Array(Uint8Array.from(mesh.bytes).buffer, 0, 3 * mesh.vertices);
+      const low = [Infinity, Infinity, Infinity];
+      const high = [-Infinity, -Infinity, -Infinity];
+      at.forEach((value, n) => { low[n % 3] = Math.min(low[n % 3], value); high[n % 3] = Math.max(high[n % 3], value); });
+      return [...low, ...high].map((value) => Math.round(value * 1000) / 1000);
+    };
+
+    // ---- runOutside ----
+    const both = await runAlone(BOTH, { name: [7, 7, 7, 7] });
+    check(!both.rejected && both.outside.state === 'drawn' && both.inside === true, `the outside of a program with both halves, run alone: ${short(both)}`);
+    const { raw, placed } = both.outside;
+    check(raw.vertices === placed.vertices && raw.triangles === placed.triangles && raw.bytes.length === 20 * raw.vertices + 6 * raw.triangles && placed.bytes.length === raw.bytes.length && both.outside.two, 'the raw and the placed mesh were to be two meshes of the same counts');
+    check(bounds(raw).slice(0, 3).join() === '-5,0,-5' && bounds(raw).slice(3).filter((_, at) => at !== 1).join() === '5,5' && bounds(placed).slice(0, 3).join() === '0,0,0' && bounds(placed).slice(3).filter((_, at) => at !== 1).join() === '10,10', `the raw mesh is in the block's frame and the placed one in its corner's: ${bounds(raw)} and ${bounds(placed)}`);
+    await gone();
+    check(!said.some((line) => /the init of a program ran/.test(line)), 'init ran in a sandbox that was started for the outside alone');
+    const again = await runAlone(BOTH, { name: [7, 7, 7, 7] });
+    const other = await runAlone(BOTH, { name: [8, 7, 7, 7] });
+    check(again.outside.state === 'drawn' && again.outside.raw.bytes.join() === raw.bytes.join() && again.outside.placed.bytes.join() === placed.bytes.join() && other.outside.state === 'drawn' && other.outside.raw.bytes.join() !== raw.bytes.join(), 'the same program and name were to draw the same bytes in another sandbox, and another name other ones');
+    const only = await runAlone(ONLY);
+    check(only.outside.state === 'drawn' && only.inside === false, `a program with an outside and no init: ${short({ state: only.outside.state, inside: only.inside })}`);
+    const KINDS = [
+      ['a program with an init and no outside', `export function init() {}\n`, (r) => r.outside.state === 'none' && r.inside === true],
+      ['a program with neither', `export const outside = 1;\n`, (r) => r.outside.state === 'failed' && r.outside.kind === 'no-program' && r.inside === false],
+      ['an outside that throws', `export function outside() {\n  throw new Error('boom alone');\n}\nexport function init() {}\n`, (r) => r.outside.state === 'failed' && r.outside.kind === 'threw' && r.outside.message === 'boom alone' && r.inside === true],
+      ['an async outside', `export async function outside(mesh) {}\n`, (r) => r.outside.state === 'failed' && r.outside.kind === 'async' && r.inside === false],
+      ['an outside that breaks a rule of the writer', `export function outside(mesh) {\n  mesh.pop();\n}\n`, (r) => r.outside.state === 'failed' && r.outside.kind === 'unbalanced'],
+      ['a program that does not parse', `export function outside(mesh) {\n`, (r) => r.outside.state === 'failed' && r.outside.kind === 'syntax' && r.inside === false],
+      ['a program that imports what is not there', `import { a } from './gone.js';\nexport function outside(mesh) {}\n`, (r) => r.outside.state === 'failed' && r.outside.kind === 'file-missing' && r.inside === false],
+      ['an outside that reaches out of the box', `export function outside(mesh, block) {\n  mesh.box(0, 0.5, 0, block.size[0] + 1, 1, 1);\n}\nexport function init() {}\n`, (r) => r.outside.state === 'refused' && r.outside.code === 'mesh-outside' && r.outside.message.length > 0 && r.inside === true],
+      ['a box whose side is no whole number of metres', ONLY, (r) => r.outside.state === 'refused' && r.outside.code === 'no-box', { size: [10.5, 4, 10] }],
+      // A program cannot say the page's own three words: its failure is its own (`by`), and a code that is not the writer's is `threw`.
+      ['an outside that throws the word skipped', forged('skipped', SKIPPED), (r) => programs(r.outside) && r.outside.message.includes(SKIPPED) && r.inside === true],
+      ['an outside that throws the word clock', forged('clock', 'no outside within 4000 ms of its start'), (r) => programs(r.outside) && r.inside === true],
+      ['an outside that throws the word ended', forged('ended', 'the gate failed'), (r) => programs(r.outside) && r.inside === true],
+      ['an outside that throws a code of the writer itself', forged('vertices', 'more than there may be'), (r) => programs(r.outside, 'vertices') && r.inside === true],
+      // A failure that is not the outside's is not taken for it.
+      ['a timer of the top level that throws, in a program with no outside', NONE, (r) => r.outside.state === 'none' && r.inside === true],
+      ['the same in a program with an outside', EARLY, (r) => r.outside.state === 'drawn' && r.inside === true],
+      // The phase itself made to throw: it is answered at once, and not by the clock four seconds later.
+      ['a program that replaced a part of the language under the phase', BREAK, (r) => programs(r.outside) && /frozen out/.test(r.outside.message) && r.inside === true && r.ms < 3000],
+    ];
+    const wrong = [];
+    for (const [what, source, fine, more] of KINDS) {
+      const r = await runAlone(source, more);
+      // Whatever a program's own start comes to, it is never one of the page's findings.
+      if (r.rejected || !fine(r) || (r.outside.state === 'failed' && r.outside.by !== 'program')) wrong.push(`${what}: ${short(r)}`);
+    }
+    check(wrong.length === 0, `run alone:\n      ${wrong.join('\n      ')}`);
+    await gone();
+    // One that never returns: the gate's clock ends it, the promise resolves all the same, and its frame goes.
+    const forever = await runAlone(`export function outside() {\n  for (;;) {}\n}\n`);
+    check(!forever.rejected && pages(forever.outside, 'clock') && forever.inside === false && forever.ms >= 4000 && forever.ms < 12000, `an outside that never returns was to fail for the clock after four seconds: ${short(forever)}`);
+    await gone();
+    // Twice at once for one block: the second is not started.
+    const [first, second] = await page.evaluate(([source, start]) => Promise.all([window.seams.alone(source, start), window.seams.alone(source, start)]), [ONLY, block()]);
+    check(first.outside.state === 'drawn' && pages(second.outside, 'skipped'), `two runs at once for one block: ${short([first.outside.state, second.outside])}`);
+    await gone();
+
+    // ---- place ----
+    const kept = await page.evaluate(([mesh, size]) => window.seams.place(mesh, size), [raw, [10, 4, 10]]);
+    check(!kept.rejected && kept.outside.state === 'drawn' && kept.same && kept.kept && kept.outside.placed.bytes.join() === placed.bytes.join(), `the raw mesh, placed again, was to give the placed mesh the sandbox's gave, and stay its keeper's: ${short({ state: kept.outside.state, same: kept.same, kept: kept.kept })}`);
+    const small = await page.evaluate(([mesh, size]) => window.seams.place(mesh, size), [raw, [4, 4, 4]]);
+    const bent = await page.evaluate(([mesh, size]) => window.seams.place(mesh, size), [{ ...raw, bytes: raw.bytes.map((byte, at) => (at === 3 ? 0x42 : byte)) }, [10, 4, 10]]);
+    const cut = await page.evaluate(([mesh, size]) => window.seams.place(mesh, size), [{ ...raw, bytes: raw.bytes.slice(0, -1) }, [10, 4, 10]]);
+    const odd = await page.evaluate(([mesh, size]) => window.seams.place(mesh, size), [raw, [10, 4.5, 10]]);
+    check(small.outside.state === 'refused' && small.outside.code === 'mesh-outside' && bent.outside.state === 'refused' && bent.outside.code === 'mesh-outside' && cut.outside.state === 'refused' && cut.outside.code === 'mesh-length' && odd.outside.state === 'refused' && odd.outside.code === 'no-box',
+      `a kept mesh for a smaller box, one with a vertex moved out, one cut short and one for a box of no whole metres were to be refused: ${short([small.outside, bent.outside, cut.outside, odd.outside])}`);
+    // A mesh that cannot be copied to the gate at all (its buffer was moved away) is answered too, at once, and the next one is placed.
+    const moved = await page.evaluate(([mesh, size]) => window.seams.place(mesh, size, true), [raw, [10, 4, 10]]);
+    const next = await page.evaluate(([mesh, size]) => window.seams.place(mesh, size), [raw, [10, 4, 10]]);
+    check(!moved.rejected && pages(moved.outside, 'ended') && /could not be handed to the gate/.test(moved.outside.message) && moved.ms < 1000 && next.outside.state === 'drawn', `a mesh whose buffer was moved away was to fail at once, by the page, and the next one to be placed: ${short([moved, next.outside.state])}`);
+    check((await page.evaluate(() => window.seams.frames())) === 0, 'placing a kept mesh started a sandbox');
+
+    // ---- sandboxedProgram with the phase asked for ----
+    const WHOLE = [
+      ['both halves', BOTH, true, (r) => r.result === 'ready' && r.order.join() === 'outside,created' && r.heard[0].state === 'drawn'],
+      ['both halves, the outside not asked for', BOTH, false, (r) => r.result === 'ready' && r.order.join() === 'created' && r.heard.length === 0],
+      ['an outside and no init', ONLY, true, (r) => r.result.startsWith('NoInside: ') && r.order.join() === 'outside,failed' && r.heard[0].state === 'drawn'],
+      ['an outside and no init, the outside not asked for', ONLY, false, (r) => r.result.startsWith('NoInside: ') && r.order.join() === 'failed' && r.heard.length === 0],
+      ['an init and no outside', `export function init() {}\n`, true, (r) => r.result === 'ready' && r.order.join() === 'outside,created' && r.heard[0].state === 'none'],
+      ['neither', `export const init = 1;\n`, true, (r) => r.result.startsWith('Error: its program failed as it started') && r.order.join() === 'outside,failed' && programs(r.heard[0], 'no-program')],
+      ['an outside that throws, and an init', `export function outside() {\n  throw new Error('boom before init');\n}\nexport function init() {}\n`, true, (r) => r.result === 'ready' && r.order.join() === 'outside,created' && programs(r.heard[0]) && r.heard[0].message === 'boom before init'],
+      ['an outside that throws, and no init', `export function outside() {\n  throw new Error('boom and nothing else');\n}\n`, true, (r) => r.result.startsWith('Error: its program failed as it started: boom and nothing else') && r.order.join() === 'outside,failed' && r.heard[0].kind === 'threw'],
+      ['an outside the rule refuses, and an init', `export function outside(mesh) {\n  mesh.box(0, -3, 0, 1, 1, 1);\n}\nexport function init() {}\n`, true, (r) => r.result === 'ready' && r.order.join() === 'outside,created' && r.heard[0].state === 'refused' && r.heard[0].code === 'mesh-outside'],
+      ['a fine outside, and an init that throws', `export function outside(mesh) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n}\nexport function init() {\n  throw new Error('boom in init');\n}\n`, true, (r) => r.result.startsWith('Error: its program failed as it started: boom in init') && r.order.join() === 'outside,failed' && r.heard[0].state === 'drawn'],
+      ['a program that does not parse', `export function init() {\n`, true, (r) => r.result.startsWith('Error: its program failed as it started') && r.order.join() === 'outside,failed' && programs(r.heard[0], 'syntax')],
+      ['an outside that never returns', `export function outside() {\n  for (;;) {}\n}\nexport function init() {}\n`, true, (r) => r.result.startsWith('Error: its program was ended (clock)') && r.order.join() === 'outside,failed' && pages(r.heard[0], 'clock')],
+      // The page's own words in a program's mouth: the inside follows as after any outside that threw.
+      ['an outside that throws the word skipped, and an init', forged('skipped', SKIPPED), true, (r) => r.result === 'ready' && r.order.join() === 'outside,created' && programs(r.heard[0])],
+      // One rule for a failure that is not the outside's and comes before init has returned: it stops the inside, asked or not, and the outside is heard as it came.
+      ['a timer of the top level that throws, the outside asked for', EARLY, true, (r) => timer(r) && r.order.join() === 'outside,failed' && r.heard[0].state === 'drawn'],
+      ['the same program, the outside not asked for', EARLY, false, (r) => timer(r) && r.order.join() === 'failed' && r.heard.length === 0],
+      ['the same in a program with no outside, asked for', NONE, true, (r) => timer(r) && r.order.join() === 'outside,failed' && r.heard[0].state === 'none'],
+      // A thing thrown while the files load cannot name its own kind: a program that exports init is not taken for one with no inside.
+      ['a file that makes the loader throw the kind no-init, the outside not asked for', NOINIT, false, (r) => r.result.startsWith('Error: its program failed as it started') && r.order.join() === 'failed'],
+      ['the same, the outside asked for', NOINIT, true, (r) => r.result.startsWith('Error: its program failed as it started') && r.order.join() === 'outside,failed' && programs(r.heard[0])],
+      ['a program that replaced a part of the language under the phase', BREAK, true, (r) => r.order.join() === 'outside,failed' && programs(r.heard[0]) && r.ms < 3000],
+    ];
+    const amiss = [];
+    for (const [what, source, asked, fine] of WHOLE) {
+      const r = await runWhole(source, asked);
+      if (!fine(r)) amiss.push(`${what}: ${short(r)}`);
+    }
+    check(amiss.length === 0, `through sandboxedProgram:\n      ${amiss.join('\n      ')}`);
+    await gone();
+
+    // ---- a program that is given up before it is ready (`stop`): its outside is heard of once all the same ----
+    const LOOPS = `for (;;) {}\nexport function outside(mesh) {}\nexport function init() {}\n`;
+    const WAITS = `export function outside(mesh) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n}\nexport async function init() {\n  await new Promise(() => {});\n}\n`;
+    const given = (r) => r.result === 'Error: its program was given up before it was ready';
+    const GIVEN = [
+      ['while the top level of its file loops', LOOPS, true, 600, (r) => given(r) && r.order.join() === 'outside,failed' && r.heard.length === 1 && pages(r.heard[0], 'ended') && r.ms < 3000],
+      ['before its frame is ready', BOTH, true, 0, (r) => given(r) && r.order.join() === 'outside,failed' && r.heard.length === 1 && pages(r.heard[0], 'ended') && r.ms < 3000],
+      ['after its outside was heard and before its init has returned', WAITS, true, 'heard', (r) => given(r) && r.order.join() === 'outside,failed' && r.heard.length === 1 && r.heard[0].state === 'drawn'],
+      ['while it loops, the outside not asked for', LOOPS, false, 600, (r) => given(r) && r.order.join() === 'failed' && r.heard.length === 0],
+    ];
+    const lost = [];
+    for (const [what, source, asked, stopAfter, fine] of GIVEN) {
+      const r = await runWhole(source, asked, undefined, stopAfter);
+      if (!fine(r)) lost.push(`${what}: ${short(r)}`);
+    }
+    check(lost.length === 0, `a program given up before it was ready:\n      ${lost.join('\n      ')}`);
+    // A second create for a block whose program still starts is refused at once, and hears nothing of an outside.
+    const twice = await page.evaluate(async ([source, start]) => {
+      const first = window.seams.whole(source, start, true, 'heard');
+      await new Promise((done) => setTimeout(done, 0));
+      return [await window.seams.whole(source, start, true), await first];
+    }, [WAITS, block()]);
+    check(twice[0].result === 'Error: this block’s program is running already' && twice[0].heard.length === 0 && twice[1].heard.length === 1, `a second create while the first still starts: ${short(twice)}`);
+    await gone();
+    check(!said.some((line) => /^pageerror|a hook of its program threw/.test(line)), `the page raised an error: ${JSON.stringify(said.filter((line) => /^pageerror|a hook/.test(line)))}`);
+
+    // ---- an owner the crash guard skips: a page before this one died while that owner's program ran ----
+    const dead = 'd'.repeat(64);
+    await page.evaluate((owner) => localStorage.setItem('mv.runtime-guard.deadpage', JSON.stringify({ running: { [owner]: Date.now() }, late: {}, found: {}, left: false })), dead);
+    await page.reload();
+    await page.waitForFunction(() => window.seams !== undefined, null, { timeout: WAIT_MS });
+    const skippedAlone = await runAlone(BOTH, { owner: dead });
+    const skippedAsked = await runWhole(BOTH, true, { owner: dead });
+    const skippedUnasked = await runWhole(BOTH, false, { owner: dead });
+    const neighbour = await runAlone(BOTH);
+    check(!skippedAlone.rejected && pages(skippedAlone.outside, 'skipped') && skippedAlone.inside === false && skippedAlone.ms < 1000, `runOutside for an owner the guard skips was to resolve at once as skipped, by the page: ${short(skippedAlone)}`);
+    check(skippedAsked.result.startsWith('Error: its program is skipped for now') && skippedAsked.order.join() === 'outside,failed' && skippedAsked.heard.length === 1 && pages(skippedAsked.heard[0], 'skipped'), `a create for an owner the guard skips was to tell onOutside once, skipped, before it failed: ${short(skippedAsked)}`);
+    check(skippedUnasked.result.startsWith('Error: its program is skipped for now') && skippedUnasked.order.join() === 'failed' && skippedUnasked.heard.length === 0, `the same create without the outside asked for was to tell onOutside nothing: ${short(skippedUnasked)}`);
+    check(neighbour.outside.state === 'drawn', `another owner's outside was to be drawn all the same: ${short(neighbour.outside.state)}`);
+    await gone();
+    check(!said.some((line) => /^pageerror|a hook of its program threw/.test(line)), `the page raised an error: ${JSON.stringify(said.filter((line) => /^pageerror|a hook/.test(line)))}`);
+    return `runOutside: a program's outside alone gives the raw mesh (in the block's frame) and the placed one (in its corner's), never runs init, draws the same bytes for the same name twice, and closes its sandbox each time; ${KINDS.length} ways it gives none, each resolved and never rejected, a loop for ever after ${Math.round(forever.ms)} ms as 'clock'. place: a kept mesh is placed as the sandbox's was and stays its keeper's, and four bad ones are refused with no sandbox started. sandboxedProgram: ${WHOLE.length} programs, onOutside heard before create settled in each that asked, NoInside for the ones with no init, and one rule for a failure that is not the outside's. A failure says who found it: a program that throws the page's own words (skipped, clock, ended) is heard as the program, as 'threw'. ${GIVEN.length} programs given up with stop() and three starts for an owner the guard skips: onOutside heard once in each that asked`;
+  } finally {
+    await page.context().close().catch(() => {});
+  }
+}
+
+// ---- stuck: a gate that says nothing, through engine/sandbox/program.ts with every real part ----
+
+async function stuck() {
+  const BOX = `export function outside(mesh) {\n  mesh.box(0, 0.5, 0, 2, 1, 2);\n}\nexport function init() {}\n`;
+  let serial = 0;
+  const block = () => ({ host: String((serial += 1)).padStart(64, 'e'), owner: String(serial).padStart(64, 'f') });
+  /** The seams page in a context of its own, where every request that matches `held` is never answered. */
+  const open = async (held) => {
+    const context = await browser.newContext();
+    let asked = 0;
+    await context.route(held, () => void (asked += 1));
+    const page = await context.newPage();
+    const said = [];
+    page.on('console', (line) => {
+      said.push(`${line.type()}: ${line.text()}`);
+      if (process.env.MV_DEBUG) console.log('   page:', line.text().slice(0, 300));
+    });
+    page.on('pageerror', (error) => said.push(`pageerror: ${error.message}`));
+    await page.goto(PAGE.replace('gate.html', 'gate-seams.html'));
+    await page.waitForFunction(() => window.seams !== undefined, null, { timeout: WAIT_MS });
+    return { context, page, said, asked: () => asked };
+  };
+  const alone = (page, start) => page.evaluate(([source, start]) => window.seams.alone(source, start), [BOX, start]);
+  const whole = (page, start) => page.evaluate(([source, start]) => window.seams.whole(source, start, true), [BOX, start]);
+  const nothing = (page) => page.evaluate(() => window.seams.place({ vertices: 0, triangles: 0, bytes: [] }, [10, 4, 10]));
+  const pages = (outside, kind) => outside.state === 'failed' && outside.by === 'page' && outside.kind === kind;
+  const gone = (page) => page.waitForFunction(() => window.seams.frames() === 0, null, { timeout: WAIT_MS });
+
+  // The gate runs and its rule's file never arrives: the gate gives up after RULE_LOAD_MS (10 s) and fails shut.
+  const ruleless = async () => {
+    const { context, page, asked } = await open(/mv_mesh_web_bg\.wasm/);
+    try {
+      const first = block();
+      const [ran, made, placed] = await Promise.all([alone(page, first), whole(page, block()), nothing(page)]);
+      check(asked() >= 1, 'the rule\'s file was never asked for, so this case held nothing back');
+      check(!ran.rejected && pages(ran.outside, 'ended') && ran.inside === false && ran.ms >= 9000 && ran.ms < 14000, `runOutside behind a gate whose rule never loads was to fail, by the page, when the gate gave up: ${short(ran)}`);
+      check(made.result.startsWith('Error: its program was ended (protocol): the gate failed') && made.order.join() === 'outside,failed' && made.heard.length === 1 && pages(made.heard[0], 'ended'), `a create behind that gate was to hear of its outside once and fail: ${short(made)}`);
+      check(!placed.rejected && pages(placed.outside, 'ended') && placed.ms >= 9000 && placed.ms < 14000, `a mesh handed to that gate was to be answered as not judged: ${short(placed)}`);
+      await gone(page);
+      // The file arrives again: the next start makes a new gate, and the same block is not held to be running.
+      await context.unroute(/mv_mesh_web_bg\.wasm/);
+      const again = await alone(page, first);
+      const kept = await nothing(page);
+      check(again.outside.state === 'drawn' && again.inside === true && kept.outside.state === 'drawn', `with the rule's file there again, the same block's outside was to be drawn behind a new gate: ${short([again.outside.state, again.outside.kind, kept.outside.state])}`);
+      await gone(page);
+      return ran.ms;
+    } finally {
+      await context.close().catch(() => {});
+    }
+  };
+  // The gate's own script never arrives: no worker runs, nothing fails, nothing answers. The page's own clocks end the wait.
+  const gateless = async () => {
+    const { context, page, asked } = await open(/\/sandbox\/gate\.ts/);
+    try {
+      const [ran, placed] = await Promise.all([alone(page, block()), nothing(page)]);
+      check(asked() >= 1, 'the gate\'s script was never asked for, so this case held nothing back');
+      check(!ran.rejected && pages(ran.outside, 'ended') && /neither answered nor ended/.test(ran.outside.message) && ran.inside === false && ran.ms >= 14000 && ran.ms < 20000, `runOutside with a gate that says nothing was to fail, by the page's own clock: ${short(ran)}`);
+      check(!placed.rejected && pages(placed.outside, 'ended') && /did not judge the mesh within/.test(placed.outside.message) && placed.ms >= 10000 && placed.ms < 15000, `place with a gate that says nothing was to fail, by the page's own clock: ${short(placed)}`);
+      await gone(page);
+      return [ran.ms, placed.ms];
+    } finally {
+      await context.close().catch(() => {});
+    }
+  };
+  const [ruleMs, [aloneMs, placeMs]] = await Promise.all([ruleless(), gateless()]);
+  return `through engine/sandbox/program.ts with every real part. The rule's file never arrives: the gate gave up, runOutside failed by the page after ${Math.round(ruleMs)} ms, a create heard of its outside once and failed, a mesh was answered as not judged, every frame went, and with the file there again the same block was drawn behind a new gate. The gate's script never arrives: runOutside ended by its own clock after ${Math.round(aloneMs)} ms and place after ${Math.round(placeMs)} ms, and the frame went`;
+}
+
 // ---- running ----
 
-const CASES = { honest, hostile, account, limits, fold, flood, ticks, frame, network, guard, cost, real };
+const CASES = { honest, hostile, account, limits, fold, flood, channel, actions, outside, replay, churn, ticks, frame, network, guard, cost, real, seams, alone, stuck };
 const wanted = process.argv.slice(2).length > 0 ? process.argv.slice(2) : Object.keys(CASES);
 let passed = 0;
 for (const name of wanted) {
@@ -823,7 +1918,7 @@ for (const name of wanted) {
   }
   let page;
   try {
-    page = name === 'guard' || name === 'real' ? undefined : await open();
+    page = name === 'guard' || name === 'real' || name === 'seams' || name === 'alone' || name === 'stuck' ? undefined : await open();
     const said = await run_(page);
     passed += 1;
     console.log(`ok    ${name}: ${said}`);

@@ -64,5 +64,4 @@ build_crate() {
 
 build_crate mv-client-web
 build_crate mv-mesh-web
-build_crate mv-folder-web
 exit "$FAILED"

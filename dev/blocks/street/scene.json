@@ -1,5 +1,0 @@
-{
-  "entities": [
-    { "id": 1, "module": "exterior.js", "position": [9.5, 0, 12], "size": [19, 22, 24], "params": { "turns": 3 } }
-  ]
-}

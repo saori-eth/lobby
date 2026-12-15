@@ -1,7 +1,8 @@
 // Hosting: what makes a world the host of one block. It claims the block's box of ground, stands the
-// host's figure in it, and serves a folder as the block's scene: it watches the folder, reads it again
-// when one of its files has changed, has what it read checked, and puts it in force only if it passed.
-// A folder that cannot be used changes nothing, so the last scene that was good stays in force.
+// host's figure in it, and serves a folder as the block's scene, which is one program: it watches the
+// folder, reads it again when one of its files has changed, has what it read checked, and puts it in
+// force only if it passed. A folder that cannot be used changes nothing, so the last scene that was
+// good stays in force.
 //
 // This file touches no file system and no clock of its own. The folder is reached only through the
 // `FolderSource` it is given, what a folder's files mean is asked of the `FolderFormat` it is given, and
@@ -42,14 +43,16 @@ export type Look = { modified: number; length: number } | null;
  *   * `too-long`: it is longer than the limit it was read with, and `length` is its length in bytes as far
  *     as that is known: the length it had when it was opened, or the bytes that were read of it if it grew
  *     past the limit while it was read.
+ *   * `not-read`: nobody tried, because the files read before it were already more bytes together than
+ *     a folder's files may be (`FolderFormat.totalLimit`).
  */
 export type Unusable =
-  | { kind: 'link' | 'not-a-file' | 'not-found' | 'is-a-directory' | 'not-a-directory' | 'permission-denied' | 'unreadable' }
+  | { kind: 'link' | 'not-a-file' | 'not-found' | 'is-a-directory' | 'not-a-directory' | 'permission-denied' | 'unreadable' | 'not-read' }
   | { kind: 'too-long'; length: number };
 
 /**
  * A folder, as the host reaches it. A path is a path within the folder, with `/` between its parts, as a
- * scene file names its files; the host hands on the paths the format gives and makes up none.
+ * block file names its files; the host hands on the paths the format gives and makes up none.
  *
  * The rules for which files are read are the source's to keep, and they are these. Every file read is a
  * plain file that lies in the folder itself. A symbolic link is not followed, whether it stands for the
@@ -81,11 +84,11 @@ export interface FolderSource {
   read(path: string, limit: number): Promise<{ look: Look; bytes: Uint8Array } | { look: Look; unusable: Unusable }>;
 }
 
-/** What a folder's files amount to: the scene they describe, or everything that is wrong with them. */
+/** What a folder's files amount to: the program they are, or everything that is wrong with them. */
 export interface FolderReading {
   /**
-   * The files the scene file names, each once, whether or not they could be used. They and the scene file
-   * are what a host watches for changes. There are none if the scene file itself could not be used.
+   * The files the block file names, each once, whether or not they could be used. They and the block file
+   * are what a host watches for changes. There are none if the block file itself could not be used.
    */
   files: string[];
 
@@ -98,53 +101,94 @@ export interface FolderReading {
   /** The manifest's name in hex, if the folder loaded. */
   name?: string;
 
-  /** How many entities the scene holds: 0 if the folder did not load. */
-  entities: number;
+  /**
+   * The box the block file says the block has, along x, y and z in whole metres: its width, its height and
+   * its depth. There if the folder loaded.
+   */
+  size?: [x: number, y: number, z: number];
+
+  /** The path of the program's main file, if the folder loaded. */
+  main?: string;
 }
 
 /**
  * What a folder's files mean. The host reads the files and understands none of them: it asks the format
- * which files a scene file names and what they all amount to. Neither call reads anything or throws, and
+ * which files a block file names and what they all amount to. Neither call reads anything or throws, and
  * what each gives depends on the bytes alone.
  */
 export interface FolderFormat {
-  /** The path of the scene file, the one file every folder has. */
-  sceneFile: string;
+  /** The path of the block file, the one file every folder has. */
+  blockFile: string;
 
-  /** The longest a scene file may be, in bytes. The host reads the scene file with this limit. */
-  sceneFileLimit: number;
+  /** The longest a block file may be, in bytes. The host reads the block file with this limit. */
+  blockFileLimit: number;
 
-  /** The longest any other file may be, in bytes. The host reads every file a scene file names with this limit. */
+  /** The longest any other file may be, in bytes. The host reads every file a block file names with this limit. */
   fileLimit: number;
 
   /**
-   * The files a scene file with these bytes names, each once: the files `load` will want beside it. None
-   * if the bytes are no scene file.
+   * The most bytes the files a block file names may be together. The host reads them in the order `names`
+   * gave them, and once those read are more than this together it reads no further: each file after that
+   * is handed to `load` as `not-read`. So a folder costs at most this and one file more to refuse.
    */
-  names(sceneFile: Uint8Array): string[];
+  totalLimit: number;
 
   /**
-   * Turns files into a reading. `files` holds the scene file under `sceneFile`, and every file `names` gave
+   * The files a block file with these bytes names, each once: the files `load` will want beside it. None
+   * if the bytes are no block file. Only paths that a folder may hold are given: no path that leaves the
+   * folder is ever handed to a source.
+   */
+  names(blockFile: Uint8Array): string[];
+
+  /**
+   * Turns files into a reading. `files` holds the block file under `blockFile`, and every file `names` gave
    * for it under its path, each as its bytes or as why it has none.
    */
   load(files: Map<string, Uint8Array | Unusable>): FolderReading;
 }
 
 /**
- * A check that a folder which loaded is also fit to serve: whether what it holds builds. It gives one
- * line for each thing wrong, and none if the folder passes. A check may read the folder for itself: the
- * host puts a reading in force only if no file changed between its own reading and the end of the check.
+ * What the block looks like from the street, as a check found it: the counts of the one mesh the program
+ * drew, the milliseconds the program took to load and to draw it, and how far the mesh reaches, as the
+ * lowest corner of the box around its vertices and the highest, six numbers in metres from the block's corner.
+ */
+export interface Outside {
+  vertices: number;
+  triangles: number;
+  ms: number;
+  reach: number[];
+}
+
+/** What a check found of one reading. */
+export interface Checked {
+  /** One line for each thing wrong, and none if the reading passes. */
+  errors: string[];
+
+  /**
+   * The block's outside, if the reading passes: what its program drew, or null if the program draws none
+   * and the block has no look from the street. Left out by a check that does not look at it.
+   */
+  outside?: Outside | null;
+}
+
+/**
+ * A check that a folder which loaded is also fit to serve: whether its program can be run and what it
+ * draws is within the rules. It is handed the reading and the bytes of the files the reading names, as
+ * they were read, and checks those and nothing else: it does not read the folder for itself.
  *
- * A check whose promise fails says that the check could not be made, and its error's message says why: the
- * program that makes it is not there, or was ended, or took too long. That is no verdict on the folder. The
+ * A check whose promise fails says that the check could not be made, and its error's message says why: what
+ * makes it could not be started, or was ended, or took too long. That is no verdict on the folder. The
  * host does not serve the reading, since nothing unchecked is served, and has the folder checked again a
  * little later (see `HostingOptions.checkRetryMs`).
  */
-export type FolderCheck = (reading: FolderReading) => Promise<string[]>;
+export type FolderCheck = (reading: FolderReading, files: ReadonlyMap<string, Uint8Array>) => Promise<Checked>;
 
 /** What a host world is told about its block. */
 export interface HostingOptions {
-  /** The box of ground to claim. */
+  /**
+   * The box of ground to claim. The block file's size has to be this box's width, height and depth, at the
+   * start and for as long as the host runs: see `Hosting` for what happens to a reading that says another.
+   */
   box: Box;
 
   /** How many visitors the block takes at once. */
@@ -198,6 +242,16 @@ export interface HostingStatus {
   /** The name in hex of the scene in force, left out if there is none. */
   scene?: string;
 
+  /** How many files the scene in force has. 0 if there is none. */
+  files: number;
+
+  /**
+   * The outside of the scene in force, as the check found it the last time a reading of that scene passed:
+   * the counts of its mesh, or null if its program draws none. Left out if there is no scene in force, or
+   * no check.
+   */
+  outside?: Outside | null;
+
   /** What was wrong with the folder at its last reading, one line for each. Empty if that reading is in force. */
   folderErrors: string[];
 
@@ -214,10 +268,11 @@ export interface HostingStatus {
 /** What `Hosting` emits. */
 export interface HostingEvents {
   /**
-   * Another scene is in force: `manifest` is its name in hex, and `reading` is what the folder gave. A
+   * Another scene is in force: `manifest` is its name in hex, `reading` is what the folder gave, and
+   * `outside` is what the check found of its outside, undefined if there is no check or it did not look. A
    * reading whose scene is the one in force already is not announced.
    */
-  sceneLoaded: [manifest: string, reading: FolderReading];
+  sceneLoaded: [manifest: string, reading: FolderReading, outside: Outside | null | undefined];
 
   /**
    * A reading of the folder was not put in force. `lines` says why, a line for each reason, and `inForce`
@@ -342,10 +397,62 @@ type Read =
       reading: FolderReading;
       files: Map<string, Uint8Array | Unusable>;
       lines: string[];
+      /** What the check found of the outside, if it passed and looked. */
+      outside: Outside | null | undefined;
       /** The lines say that the check could not be made, and not what is wrong with the folder. */
       unmade: boolean;
     }
   | { broken: string[] };
+
+/** What reading a folder gave: every file that was asked for, as its bytes or why it has none, and how each looked just before it was opened. */
+export interface FolderFiles {
+  files: Map<string, Uint8Array | Unusable>;
+  looks: Map<string, Look>;
+}
+
+/**
+ * Reads a folder's files once: the block file, and then every file it names, in the order the format
+ * names them, each with its limit. Once the files read are more bytes together than a folder's may be
+ * (`FolderFormat.totalLimit`) no further file is opened: each one after that is looked at and is
+ * `not-read`. What comes back is what `FolderFormat.load` takes. This is the one way a folder is read,
+ * by a `Hosting` at every reading and by whoever checks a folder without hosting it.
+ */
+export async function readFolder(folder: FolderSource, format: FolderFormat): Promise<FolderFiles> {
+  const looks = new Map<string, Look>();
+  const files = new Map<string, Uint8Array | Unusable>();
+  const read = async (path: string, limit: number): Promise<void> => {
+    const got = await folder.read(path, limit);
+    looks.set(path, got.look);
+    files.set(path, 'bytes' in got ? got.bytes : got.unusable);
+  };
+  await read(format.blockFile, format.blockFileLimit);
+  const blockFile = files.get(format.blockFile);
+  if (blockFile instanceof Uint8Array) {
+    let total = 0;
+    for (const name of format.names(blockFile)) {
+      if (files.has(name)) continue;
+      if (total > format.totalLimit) {
+        looks.set(name, await folder.look(name));
+        files.set(name, { kind: 'not-read' });
+        continue;
+      }
+      await read(name, format.fileLimit);
+      const bytes = files.get(name);
+      if (bytes instanceof Uint8Array) total += bytes.length;
+    }
+  }
+  return { files, looks };
+}
+
+/** The bytes of the files a reading names, as a check is handed them: those that were read, by their paths. */
+export function bytesOf(reading: FolderReading, files: ReadonlyMap<string, Uint8Array | Unusable>): Map<string, Uint8Array> {
+  const bytes = new Map<string, Uint8Array>();
+  for (const file of reading.files) {
+    const had = files.get(file);
+    if (had instanceof Uint8Array) bytes.set(file, had);
+  }
+  return bytes;
+}
 
 function sameLook(one: Look, other: Look): boolean {
   if (one === null || other === null) return one === other;
@@ -368,13 +475,20 @@ function messageOf(error: unknown): string {
  *   * Every tick it hands the network the pose of a figure standing at `at`, so that the pose's time moves.
  *   * It looks at the folder whenever a look is due and none runs. The first is due at the first tick, and
  *     each next one `pollMs` after the one before began, or as soon as that one is over if it took longer.
- *     A look reads the folder only if the scene file, or a file the last reading named, looks different
+ *     A look reads the folder only if the block file, or a file the last reading named, looks different
  *     from how it looked then; so a folder that stays as it is costs nothing but the looks, and a folder
  *     that fails is not read, checked and reported again and again.
- *   * A reading reads the scene file, then every file it names, has the format load them, and, if they
- *     loaded, has the check run. Then it looks at every file once more. If one looks different from how it
- *     looked just before it was read, what was read may be half of what was being written: nothing is put
- *     in force, nothing is reported, and the next look reads again.
+ *   * A reading reads the block file, then every file it names, has the format load them, and, if they
+ *     loaded, has the check run on the bytes that were read. Then it looks at every file once more. If one
+ *     looks different from how it looked just before it was read, what was read may be half of what was
+ *     being written: nothing is put in force, nothing is reported, and the next look reads again.
+ *   * A reading whose size is not the size of the box that was claimed is not put in force, and is reported
+ *     as a folder that failed, with a line that says to stop the host and start it again. The box is
+ *     claimed once, when the host starts, and is not claimed anew while it runs: a claim is this host's
+ *     word to the node and to its neighbours about which ground is taken, a larger box can be refused
+ *     where the smaller one was granted, and giving up one box to ask for another would throw every
+ *     visitor out in between. So the last good scene stays in force, in the box it was checked for, until
+ *     the person who changed the size starts the host again.
  *   * A reading that loaded and passed is put in force, and `sceneLoaded` is emitted if that changed the
  *     scene. Any other is reported with `folderFailed`, and the scene in force stays.
  *   * A reading whose check could not be made is not a folder that failed, though it is reported as one,
@@ -424,7 +538,7 @@ export class Hosting extends System<HostingEvents> {
   #files: string[] = [];
 
   /**
-   * How the scene file and then each of `#files` looked when the folder was last read. Undefined before the
+   * How the block file and then each of `#files` looked when the folder was last read. Undefined before the
    * first reading, and after a reading during which one of them changed.
    */
   #seen: Look[] | undefined;
@@ -440,6 +554,10 @@ export class Hosting extends System<HostingEvents> {
 
   #sceneLoads = 0;
   #sceneLoadFailures = 0;
+
+  /** How many files the scene in force has, and what the check found of its outside. */
+  #sceneFiles = 0;
+  #outside: Outside | null | undefined;
 
   /** The goodbye that `destroy` began. */
   #left: Promise<void> | undefined;
@@ -538,6 +656,8 @@ export class Hosting extends System<HostingEvents> {
         ...(this.#refused === undefined ? {} : { refused: this.#refused }),
       },
       ...(scene === undefined ? {} : { scene }),
+      files: scene === undefined ? 0 : this.#sceneFiles,
+      ...(scene === undefined || this.#outside === undefined ? {} : { outside: this.#outside }),
       folderErrors: [...this.#folderErrors],
       visitors: this.#net.visitors(),
       sceneLoads: this.#sceneLoads,
@@ -596,7 +716,7 @@ export class Hosting extends System<HostingEvents> {
    * changed, or a file changed while it was read.
    */
   async #read(forced: boolean): Promise<Read | undefined> {
-    const { folder, format, check } = this.#options!;
+    const { folder, format, check, box } = this.#options!;
     try {
       if (!forced && this.#seen !== undefined) {
         const now = await this.#looks(this.#files);
@@ -607,30 +727,27 @@ export class Hosting extends System<HostingEvents> {
 
       // Each file's look is the one its source took just before it opened the file, and each is looked at
       // once more after the reading and the check. A file that looks the same at both was read as it is
-      // now, and was checked as it was read. That holds for a file the scene file names for the first time
+      // now, and was checked as it was read. That holds for a file the block file names for the first time
       // as for any other, which is why the look before is the source's own and not one taken here from the
       // files the last reading named.
-      const readAs = new Map<string, Look>();
-      const files = new Map<string, Uint8Array | Unusable>();
-      const read = async (path: string, limit: number): Promise<void> => {
-        const got = await folder.read(path, limit);
-        readAs.set(path, got.look);
-        files.set(path, 'bytes' in got ? got.bytes : got.unusable);
-      };
-      await read(format.sceneFile, format.sceneFileLimit);
-      const sceneFile = files.get(format.sceneFile);
-      if (sceneFile instanceof Uint8Array) {
-        for (const name of format.names(sceneFile)) {
-          if (!files.has(name)) await read(name, format.fileLimit);
-        }
-      }
+      const { files, looks: readAs } = await readFolder(folder, format);
       const reading = format.load(files);
       let lines = reading.errors;
       let unmade = false;
-      if (lines.length === 0 && reading.manifest === undefined) lines = [`${format.sceneFile}: gave no manifest`];
+      let outside: Outside | null | undefined;
+      if (lines.length === 0 && (reading.manifest === undefined || reading.size === undefined)) lines = [`${format.blockFile}: gave no manifest`];
+      if (lines.length === 0) {
+        const [, , width, depth, height] = box;
+        const [x, y, z] = reading.size!;
+        if (x !== width || y !== height || z !== depth) {
+          lines = [`${format.blockFile}: its size is now [${x}, ${y}, ${z}], and this host claimed the ground for [${width}, ${height}, ${depth}] when it started: stop the host and start it again to host the block in its new size`];
+        }
+      }
       if (lines.length === 0 && check && !this.#ended) {
         try {
-          lines = await check(reading);
+          const checked = await check(reading, bytesOf(reading, files));
+          lines = checked.errors;
+          if (lines.length === 0) outside = checked.outside;
         } catch (error) {
           lines = [`the check could not be made: ${messageOf(error)}`];
           unmade = true;
@@ -638,12 +755,12 @@ export class Hosting extends System<HostingEvents> {
       }
 
       const after = await this.#looks(reading.files);
-      const steady = [format.sceneFile, ...reading.files].every(
+      const steady = [format.blockFile, ...reading.files].every(
         (file, index) => readAs.has(file) && sameLook(readAs.get(file)!, after[index]!),
       );
       this.#seen = steady ? after : undefined;
       this.#files = reading.files;
-      return steady ? { reading, files, lines, unmade } : undefined;
+      return steady ? { reading, files, lines, outside, unmade } : undefined;
     } catch (error) {
       // A source or a format that keeps its word does not get here. The folder is read again at the next look.
       this.#seen = undefined;
@@ -651,10 +768,10 @@ export class Hosting extends System<HostingEvents> {
     }
   }
 
-  /** How the scene file and then each of `files` look now. */
+  /** How the block file and then each of `files` look now. */
   #looks(files: string[]): Promise<Look[]> {
     const { folder, format } = this.#options!;
-    return Promise.all([format.sceneFile, ...files].map((file) => folder.look(file)));
+    return Promise.all([format.blockFile, ...files].map((file) => folder.look(file)));
   }
 
   /**
@@ -705,9 +822,11 @@ export class Hosting extends System<HostingEvents> {
     }
     const changed = manifest !== before;
     this.#folderErrors = [];
+    this.#sceneFiles = reading.files.length;
+    this.#outside = read.outside;
     if (changed) this.#sceneLoads += 1;
     for (const resolve of this.#takeOwed()) resolve({ ok: true, manifest, changed });
-    if (changed) this.emit('sceneLoaded', manifest, reading);
+    if (changed) this.emit('sceneLoaded', manifest, reading, read.outside);
   }
 
   /** A reading was not put in force: answers the reloads and, unless it is `repeated`, counts and reports it. */

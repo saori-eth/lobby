@@ -4,12 +4,14 @@
 
 export type {
   Box,
+  Checked,
   FolderCheck,
   FolderFormat,
   FolderReading,
   FolderSource,
   Look,
   Outcome,
+  Outside,
   Unusable,
 } from '../../../engine/systems/Hosting.ts';
 

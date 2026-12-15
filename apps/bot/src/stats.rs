@@ -110,11 +110,9 @@ pub struct BotStats {
     /// The bot keeps to the transport's marks, so this stays 0. A message that is lost leaves the
     /// channel's requests and answers out of step, so the link is closed for each.
     pub blob_sends_refused: u64,
-    /// Times the bot's block folder was read into a scene other than the one in force, or the bot was
-    /// given such a scene in memory. That scene is in force from then on.
+    /// Times the bot was given, in memory, a scene other than the one in force. That scene is in
+    /// force from then on.
     pub scene_loads: u64,
-    /// Times the bot's block folder was read and could not be used. The scene in force stays.
-    pub scene_load_failures: u64,
     /// `Scene` messages that name a manifest, sent to visitors of the bot's block: one to each visitor
     /// when it is both a visitor and joined, and one to each of them for every new scene.
     pub scenes_sent: u64,
@@ -132,7 +130,7 @@ pub struct BotStats {
 
 impl BotStats {
     /// Every counter with its name, in the order of the fields.
-    pub fn fields(&self) -> [(&'static str, u64); 48] {
+    pub fn fields(&self) -> [(&'static str, u64); 47] {
         [
             ("nodes ready now", self.nodes_ready_now),
             ("introduced now", self.introduced_now),
@@ -176,7 +174,6 @@ impl BotStats {
             ("blob bytes received", self.blob_bytes_received),
             ("blob sends refused", self.blob_sends_refused),
             ("scene loads", self.scene_loads),
-            ("scene load failures", self.scene_load_failures),
             ("scenes sent", self.scenes_sent),
             ("serving now", self.serving_now),
             ("scenes known", self.scenes_known),
@@ -229,7 +226,6 @@ impl BotStats {
         self.blob_bytes_received += other.blob_bytes_received;
         self.blob_sends_refused += other.blob_sends_refused;
         self.scene_loads += other.scene_loads;
-        self.scene_load_failures += other.scene_load_failures;
         self.scenes_sent += other.scenes_sent;
         self.serving_now += other.serving_now;
         self.scenes_known += other.scenes_known;
@@ -342,15 +338,12 @@ pub enum BotEvent {
         /// The peer that was a visitor.
         peer: PeerKey,
     },
-    /// The bot's block folder was read into a new scene, or the bot was given one in memory. It is
-    /// in force from now on: every visitor is pointed at it.
+    /// The bot was given a new scene in memory. It is in force from now on: every visitor is
+    /// pointed at it.
     SceneLoaded {
         /// The scene's manifest.
         manifest: BlobRef,
     },
-    /// The bot's block folder was read and could not be used. The scene in force stays, and
-    /// [`BotHandle::folder_errors`](crate::BotHandle::folder_errors) says what is wrong.
-    SceneLoadFailed,
     /// The manifest of a block the bot visits arrived and is valid: the bot knows what is in the
     /// block, and fetches what it does not hold of it.
     SceneKnown {
@@ -457,7 +450,6 @@ pub(crate) struct Shown {
     pub(crate) visitors: Vec<PeerKey>,
     pub(crate) scene: Option<BlobRef>,
     pub(crate) scenes: Vec<SceneView>,
-    pub(crate) folder_errors: Vec<String>,
 }
 
 /// What one pass of a bot's loop changed of what its handle shows. See [`Shared::show`].
@@ -473,8 +465,6 @@ pub(crate) struct Pass {
     /// The manifest of the scene in force for the bot's own block and the scenes of the blocks it
     /// visits, if either may have changed.
     pub(crate) scenes: Option<(Option<BlobRef>, Vec<SceneView>)>,
-    /// What was wrong with the bot's block folder, if it was read in this pass: nothing if it loaded.
-    pub(crate) folder_errors: Option<Vec<String>>,
     /// What happened in this pass, oldest first.
     pub(crate) log: Vec<LogEntry>,
 }
@@ -494,9 +484,6 @@ impl Shown {
         }
         if let Some((scene, scenes)) = pass.scenes {
             (self.scene, self.scenes) = (scene, scenes);
-        }
-        if let Some(errors) = pass.folder_errors {
-            self.folder_errors = errors;
         }
         for entry in pass.log {
             self.record(entry);
@@ -571,7 +558,6 @@ mod tests {
             blob_bytes_received: number(),
             blob_sends_refused: number(),
             scene_loads: number(),
-            scene_load_failures: number(),
             scenes_sent: number(),
             serving_now: number(),
             scenes_known: number(),
@@ -617,7 +603,6 @@ mod tests {
             lists: Some((Vec::new(), vec![visit], Vec::new())),
             blocks: Some(vec![block]),
             scenes: Some((None, vec![a_scene_of(host)])),
-            folder_errors: Some(vec!["scene.json: cannot be read".to_owned()]),
             log: vec![LogEntry { at: Instant::now(), event: BotEvent::VisitStarted { host } }],
         }
     }
@@ -634,7 +619,6 @@ mod tests {
         assert_eq!(shown.visits.iter().map(|visit| visit.host).collect::<Vec<_>>(), [host]);
         assert_eq!(shown.blocks.iter().map(|block| block.host).collect::<Vec<_>>(), [host]);
         assert_eq!((shown.scene, &shown.scenes), (None, &vec![a_scene_of(host)]));
-        assert_eq!(shown.folder_errors, ["scene.json: cannot be read"]);
         let log: Vec<BotEvent> = shown.log.iter().map(|entry| entry.event).collect();
         assert_eq!(log, [BotEvent::VisitStarted { host }]);
     }
@@ -652,7 +636,6 @@ mod tests {
             lists: None,
             blocks: None,
             scenes: None,
-            folder_errors: None,
             log: vec![LogEntry { at: Instant::now(), event: BotEvent::BlockLive { bounds } }],
         });
 
@@ -660,7 +643,7 @@ mod tests {
         assert_eq!((shown.stats.claims_granted, shown.stats.visits_started), (1, 0), "the counters are the pass's");
         assert_eq!(shown.hosting, Some(bounds));
         assert_eq!((shown.visits.len(), shown.blocks.len()), (1, 1), "neither list was in the pass");
-        assert_eq!((shown.scenes.len(), shown.folder_errors.len()), (1, 1), "nor were the scenes or the folder");
+        assert_eq!(shown.scenes.len(), 1, "nor were the scenes");
         let log: Vec<BotEvent> = shown.log.iter().map(|entry| entry.event).collect();
         assert_eq!(log, [BotEvent::VisitStarted { host }, BotEvent::BlockLive { bounds }]);
     }

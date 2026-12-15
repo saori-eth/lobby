@@ -9,13 +9,11 @@ use mv_proto::{BLOCK_MARGIN_M, BLOCK_MAX_HEIGHT_M, BlockBounds, CELL_SIZE_M, Cel
 
 /// How a bot hosts.
 ///
-/// A hosting bot claims a box around where it stands. While the box is refused (the ground is
-/// taken) or packed up, the bot keeps walking and tries again from where it has got to.
+/// A hosting bot claims a box around where it stands, with sides and a height picked between the
+/// ones below. While the box is refused (the ground is taken) or packed up, the bot keeps walking
+/// and tries again from where it has got to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostPlan {
-    /// The box to claim, for a host that knows where its block goes. `None` claims a box around
-    /// where the bot stands, with sides and a height picked between the ones below.
-    pub place: Option<BlockBounds>,
     /// The shortest and the longest side of the box, in metres. Each side is picked between them.
     pub side: [u16; 2],
     /// The lowest and the highest the box may stand, in metres.
@@ -33,14 +31,7 @@ impl Default for HostPlan {
     /// Boxes 6 to 16 m on a side and 3 to 10 m high for 16 visitors, kept for good, with ten
     /// seconds between attempts.
     fn default() -> Self {
-        Self {
-            place: None,
-            side: [6, 16],
-            height: [3, 10],
-            max_visitors: 16,
-            keep_for: None,
-            packed_for: Duration::from_secs(10),
-        }
+        Self { side: [6, 16], height: [3, 10], max_visitors: 16, keep_for: None, packed_for: Duration::from_secs(10) }
     }
 }
 

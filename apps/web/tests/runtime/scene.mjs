@@ -56,7 +56,7 @@
 //   NODE_PATH=/path/to/node_modules/with/playwright node apps/web/tests/runtime/scene.mjs
 //
 // Environment:
-//   MV_WEB_URL  the dev server. Default http://127.0.0.1:7701/
+//   MV_WEB_URL  the dev server of this tree, which must run (../web-url.mjs).
 //   MV_SHOTS    a directory: the pictures are saved there as PNG, for looking at.
 //
 // Exits 0 if every check passes, 1 otherwise.
@@ -65,11 +65,12 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { webUrl } from '../web-url.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
-const BASE = process.env.MV_WEB_URL ?? 'http://127.0.0.1:7701/';
+const BASE = await webUrl();
 const SHOTS = process.env.MV_SHOTS;
 const WIDTH = 640, HEIGHT = 360;
 const VIEWS = ['front', 'left', 'low', 'high'];

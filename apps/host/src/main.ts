@@ -1,23 +1,26 @@
 // The command `mv-host`: its commands, each carried out.
 //
-// `validate`, `reload`, `logs` and `status` are whole here. `run` reads its flags, loads the key file,
-// makes the folder source, the check, the journal and the control socket, and then hands all of it to
-// `startHost` in `./host.ts`, which runs the engine; `key` asks `identify` there who the key file's seeds are.
+// `reload`, `logs` and `status` are whole here, and so is `--api`. `run` reads its flags, reads the
+// folder's block.json for the size of its box, loads the key file, makes the folder source, the check,
+// the journal and the control socket, and then hands all of it to `startHost` in `./host.ts`, which runs
+// the engine; `validate` is `./validate.ts`; `key` asks `identify` there who the key file's seeds are.
 //
 // What a command prints for its caller goes to standard output: events, a status, a verdict, a key.
 // What it says about itself goes to standard error, each line beginning with `mv-host: `. No line of
 // either ever holds a seed.
 
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
-import { USAGE, parseArgs } from './args.ts';
-import type { Call, KeyCall, LogsCall, ReloadCall, RunCall, StatusCall, ValidateCall } from './args.ts';
-import { createCheck, findBot, validate } from './check.ts';
+import { USAGE, claimedBox, parseArgs, standingPlace } from './args.ts';
+import type { Call, KeyCall, LogsCall, ReloadCall, RunCall, StatusCall } from './args.ts';
+import { createCheck } from './check.ts';
 import type { HostCheck } from './check.ts';
 import { ask, controlPlace, realFolder, serveControl } from './control.ts';
 import type { ControlPlace, ControlServer } from './control.ts';
 import { Refusal, messageOf } from './errors.ts';
 import { createFolderSource } from './folder.ts';
+import { sizeOf } from './format.ts';
 import { identify, startHost } from './host.ts';
 import type { HostOptions, HostStatus, Identified, RunningHost } from './host.ts';
 import { Journal, eventJson, eventLine } from './journal.ts';
@@ -25,13 +28,14 @@ import type { HostEvent, JournalEvent, LogsAnswer, LogsQuery } from './journal.t
 import { defaultKeyPath, loadKey } from './key.ts';
 import type { Seeds } from './key.ts';
 import type { Outcome } from './types.ts';
+import { validateFolder } from './validate.ts';
 
 /**
  * What a command works with besides its words. A test gives its own; the command `mv-host` gives none
  * and gets the process's.
  */
 export interface Surroundings {
-  /** The environment: `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `HOME`, `MV_BOT`, `PATH`. */
+  /** The environment: `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `HOME`. */
   env: Record<string, string | undefined>;
   /** Writes one line to standard output. The line is given without its line break. */
   out(line: string): void;
@@ -89,7 +93,9 @@ export async function main(words: string[], given: Partial<Surroundings> = {}): 
       case 'run':
         return await run(call, surroundings);
       case 'validate':
-        return await runValidate(call, surroundings);
+        return await validateFolder(call.folder, surroundings.out, surroundings.err);
+      case 'api':
+        return await api(surroundings);
       case 'reload':
         return await reload(call, surroundings);
       case 'logs':
@@ -171,8 +177,9 @@ function sleep(ms: number, hold: boolean): Promise<void> {
 
 /**
  * `mv-host run`. It exits with 0 after a signal, with 3 when the host was retired, with 4 when something
- * in the host threw that nothing caught, and with 2 for a folder that is none, a key file that is not in
- * order, a check that is not there, or a control socket that is taken.
+ * in the host threw that nothing caught, and with 2 for a folder that is none or whose block.json does
+ * not say the block's size, a box that no block may have where `--corner` puts it, a place to stand that
+ * is not in the box, a key file that is not in order, or a control socket that is taken.
  *
  * However it ends, it ends the same way: `stopping` is printed with the reason, the check that runs is
  * ended, the host gives its block up and says goodbye, for which it has `STOP_TIMEOUT_MS`, and the control
@@ -187,8 +194,11 @@ async function run(call: RunCall, surroundings: Surroundings): Promise<number> {
       ? { path: resolve(call.control), folder: undefined }
       : await controlPlace(folder, surroundings.env);
   await realFolder(folder);
-  // Decision 47 fails closed: without its check a host starts only if it was told to.
-  const bot = await findBot(call.check, surroundings.env);
+  // The box is the corner the call gave and the size the folder gives, so the folder is asked first. It
+  // is claimed once, with this size: see `Hosting` in the engine for what a later change of size comes to.
+  const source = createFolderSource(folder);
+  const box = claimedBox(call.corner, await sizeOf(source));
+  const at = standingPlace(call.at, box);
   const keyFile = await loadKey(call.key ?? defaultKeyPath(surroundings.env));
   if (keyFile.made) surroundings.err(`mv-host: made the key file ${keyFile.path}`);
 
@@ -217,7 +227,8 @@ async function run(call: RunCall, surroundings: Surroundings): Promise<number> {
     if (leaving) surroundings.err(`mv-host: the host failed while it left: ${thrownText(error)}`);
     else broke(error);
   });
-  const check: HostCheck | undefined = bot === undefined ? undefined : createCheck({ bot, folder });
+  // Nothing is served that was not checked: a host has no way to be started without its check.
+  const check: HostCheck = createCheck();
 
   try {
     // What is reported before the host has said who it is waits, so that `started` is the first line.
@@ -227,11 +238,11 @@ async function run(call: RunCall, surroundings: Surroundings): Promise<number> {
     const startedAt = Date.now();
     const starting = surroundings.startHost({
       folder,
-      source: createFolderSource(folder),
+      source,
       check,
       nodes: call.nodes,
-      box: call.box,
-      at: call.at,
+      box,
+      at,
       maxVisitors: call.maxVisitors,
       identity: keyFile.seeds,
       rtc: { bind: call.rtcBind.address, port: call.rtcBind.port },
@@ -255,7 +266,7 @@ async function run(call: RunCall, surroundings: Surroundings): Promise<number> {
       stopping = true;
       leaving = true;
       const left = starting.then((host) => host.stop()).catch(() => {});
-      await Promise.race([Promise.all([left, check?.stop()]), sleep(STOP_TIMEOUT_MS, false)]);
+      await Promise.race([Promise.all([left, check.stop()]), sleep(STOP_TIMEOUT_MS, false)]);
       return typeof started === 'string' ? 0 : CRASHED_STATUS;
     }
 
@@ -266,7 +277,7 @@ async function run(call: RunCall, surroundings: Surroundings): Promise<number> {
         folder,
         key: now.key,
         identity: now.identity,
-        box: call.box,
+        box,
         maxVisitors: call.maxVisitors,
         control: place.path,
       },
@@ -290,7 +301,7 @@ async function run(call: RunCall, surroundings: Surroundings): Promise<number> {
     const left = started.stop().catch((error: unknown) => {
       surroundings.err(`mv-host: the host failed while it left: ${thrownText(error)}`);
     });
-    await Promise.race([Promise.all([left, check?.stop()]), sleep(STOP_TIMEOUT_MS, false)]);
+    await Promise.race([Promise.all([left, check.stop()]), sleep(STOP_TIMEOUT_MS, false)]);
     if (ended === null) return 3;
     return typeof ended === 'string' ? 0 : CRASHED_STATUS;
   } finally {
@@ -308,11 +319,13 @@ function thrownText(error: unknown): string {
   return error instanceof Error && typeof error.stack === 'string' ? error.stack : messageOf(error);
 }
 
-/** `mv-host validate`: `mv-bot validate` with the same words, and its status. */
-async function runValidate(call: ValidateCall, surroundings: Surroundings): Promise<number> {
-  const bot = await findBot(call.check, surroundings.env);
-  if (bot === undefined) throw new Refusal('validate is the check, and cannot be run without it');
-  return await validate(bot, call.api ? ['--api'] : [call.folder ?? '']);
+/** The contract a block's program is written against: the one file it is written in. */
+const CONTRACT = new URL('../../../engine/program.d.ts', import.meta.url);
+
+/** `mv-host --api`: prints the contract, as the file holds it. */
+async function api(surroundings: Surroundings): Promise<number> {
+  surroundings.out((await readFile(CONTRACT, 'utf8')).trimEnd());
+  return 0;
 }
 
 /** The path of the control socket a command speaks to: the one it was given, or the folder's usual one. */
@@ -409,7 +422,10 @@ function statusLines(now: HostStatus): string[] {
     `identity   ${now.identity}`,
     ...now.nodes.map((node) => `node       ${node.id} ${node.url} ${node.ready ? 'ready' : 'not ready'}`),
     `block      ${box.join(',')}, at most ${maxVisitors} visitors, ${live ? 'live' : 'not live'}`,
-    `scene      ${now.scene ?? 'none'}`,
+    `scene      ${now.scene ?? 'none'}${now.scene === null ? '' : `, ${now.files} ${now.files === 1 ? 'file' : 'files'}`}`,
+    ...(now.outside === null
+      ? []
+      : [`outside    ${now.outside.drawn ? `${now.outside.vertices} vertices, ${now.outside.triangles} triangles, ${Math.ceil(now.outside.ms)} ms` : 'none: the program draws no outside'}`]),
     `visitors   ${now.visitors.length}, serving ${now.serving}`,
     ...now.visitors.map((peer) => `visitor    ${peer}`),
     `links      ${now.links.open} open, ${now.links.opening} opening`,

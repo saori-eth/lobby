@@ -264,13 +264,14 @@ pub enum Movement {
 ///
 /// Each blob's bytes are worked out from the run's seed, the client, the blob's place and how
 /// often that blob has been changed by [`Action::Reload`], so two runs serve the same bytes. The
-/// manifest lists the blobs in this order, with one blueprint and one entity for each of the
-/// first 256. Two blobs that come out equal are listed once, as two equal files in a block
-/// folder would be.
+/// manifest lists the blobs in this order, as a program with one file for each and a box of one
+/// metre (`mv_proto::Manifest::numbered`): the simulator runs no program, so only the blobs
+/// count. Two blobs that come out equal are listed once, as two equal files of a program are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SceneSpec {
-    /// The length of each blob in bytes, in the manifest's order. Each is 1 to
-    /// `mv_proto::MAX_BLOB_LEN`, and there are 1 to `mv_proto::MAX_MANIFEST_BLOBS` of them.
+    /// The length of each blob in bytes, in the manifest's order. Each is at least 1, there are
+    /// 1 to `mv_proto::MAX_MANIFEST_BLOBS` of them, and they add up to at most
+    /// `mv_proto::MAX_PROGRAM_LEN`.
     pub blob_lens: Vec<u32>,
 }
 

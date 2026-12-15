@@ -49,3 +49,15 @@ export async function hostWorld(): Promise<typeof import('../../../engine/create
   engineImports();
   return await import('../../../engine/createHostWorld.ts');
 }
+
+/** What a block's folder means: `engine/host/block.ts`, loaded when first asked for. */
+export async function blockFolder(): Promise<typeof import('../../../engine/host/block.ts')> {
+  engineImports();
+  return await import('../../../engine/host/block.ts');
+}
+
+/** The check of a program's outside: `engine/sandbox/hostside/OutsideCheck.ts`, loaded when first asked for. */
+export async function outsideCheck(): Promise<typeof import('../../../engine/sandbox/hostside/OutsideCheck.ts')> {
+  engineImports();
+  return await import('../../../engine/sandbox/hostside/OutsideCheck.ts');
+}

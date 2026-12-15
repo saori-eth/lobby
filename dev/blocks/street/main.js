@@ -23,7 +23,7 @@
 // the floor, the axes the world's. The page turns nothing. The street is 24 m long and the home
 // block's box is 19 m along x and 24 m along z, with the street's east end, where its entry is, in
 // the box's south wall (+Z). So the street turns itself, by three quarter turns to the left (seen
-// from above), which is the number scene.json gives the outside as `params.turns`. Everything hangs
+// from above), which is the number outside.js has as `TURNS`. Everything hangs
 // under `root`, which is turned and placed, and every surface that computes from a place or a
 // direction takes it through `own`, which turns it back into the street's own frame. That frame is
 // the one scene.js is written in, and the rain's volume and the road markings here: its origin is the
@@ -32,6 +32,9 @@ import * as THREE from 'three';
 import { texture, uniform, uniformArray, attribute, positionWorld, normalWorld, cameraPosition, float, vec2, vec3, mix, smoothstep, clamp, fract, floor, sin, abs, length, normalize, cross, dot, max, pow, mod, step, hash, uv, varying, mirror, triplanarTexture, screenUV, positionViewDirection, normalView, sceneColor, bloom } from 'three/tsl';
 import { scene, world, flush, audio } from 'mv';
 import { buildScene } from './scene.js';
+
+// The outside of the block, for people who have not stepped in: one mesh, drawn in the same frame.
+export { outside } from './outside.js';
 
 /** Where the street's own origin (the middle of the main street) lies from the mouth of the alley, which is what stands in the middle of the box's floor. In the street's own directions. */
 const STREET = [1, 0, 4.5];

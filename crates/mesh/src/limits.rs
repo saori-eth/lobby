@@ -1,101 +1,74 @@
-//! Every limit on a blueprint and what it builds, in one place.
+//! Every limit on the mesh of a block's outside, in one place.
 //!
-//! All of them are provisional: none was measured on a headset yet (decision 46). A limit that is
-//! enforced elsewhere (by the engine at the host, by the page's clock at a visitor) is still named
-//! here, so that the host's report, the page and the contract's text quote one number.
+//! All of them are provisional: none was measured on a headset yet. A limit that is enforced
+//! elsewhere (by the clock of whoever runs the program) is still named here, so that the host's
+//! report, the page and the contract's text quote one number.
 
-/// The most vertices one mesh has. An index is 16 bits, and WebGL 2 keeps the index `0xFFFF` for
+/// The most vertices a mesh has. An index is 16 bits, and WebGL 2 keeps the index `0xFFFF` for
 /// itself.
 pub const MAX_MESH_VERTICES: u32 = 65_535;
-/// The most triangles one mesh has: twice its vertices.
+/// The most triangles a mesh has: twice its vertices.
 pub const MAX_MESH_TRIANGLES: u32 = 131_070;
-/// The longest buffer a mesh can have, in bytes: one at both caps. The page refuses a longer
-/// message from its sandbox before it looks at it.
+/// The longest buffer a mesh can have, in bytes: one at both caps, which is 2,097,120. Whoever
+/// takes a mesh from a program refuses a longer buffer before looking at it.
 pub const MAX_MESH_LEN: usize = crate::mesh_len(MAX_MESH_VERTICES as usize, MAX_MESH_TRIANGLES as usize);
 
-/// The most vertices drawn for one block, over all its entities. An entity counts its mesh's
-/// vertices even when it shares the build with another, because the merged chunks hold a copy for
-/// each.
-pub const MAX_BLOCK_VERTICES: u32 = 131_072;
-/// The most triangles drawn for one block, over all its entities.
-pub const MAX_BLOCK_TRIANGLES: u32 = 262_144;
-/// The most vertices in one chunk of a block's merged meshes, for the same reason as
-/// [`MAX_MESH_VERTICES`]: a chunk is drawn with 16-bit indices.
-pub const MAX_CHUNK_VERTICES: u32 = 65_535;
+/// How long a program may take to hand over its outside at the host, in milliseconds: from when
+/// it is started until the mesh is there, with the loading of its files.
+pub const HOST_OUTSIDE_MS: u32 = 500;
+/// How long a program may take to hand over its outside at a visitor, in milliseconds. It is
+/// eight times [`HOST_OUTSIDE_MS`], because a visitor's machine may be a phone where the host's
+/// is not, so that what passes at the host passes at a visitor.
+pub const VISITOR_OUTSIDE_MS: u32 = 4_000;
 
-/// The longest source of a blueprint's module, in bytes.
-pub const MAX_MODULE_SOURCE_LEN: usize = 256 * 1024;
-/// The most bytes the assets of one blueprint have together. They must fit the engine's memory
-/// several times over, as bytes, as text and as parsed JSON.
-pub const MAX_BLUEPRINT_ASSETS_LEN: usize = 4 * 1024 * 1024;
-/// The most bytes of `console.log` text kept for one build. What is over is cut.
-pub const MAX_BUILD_LOG_LEN: usize = 64 * 1024;
-
-/// How many steps one build may take at the host. A step is one poll of QuickJS's interrupt
-/// handler, which counts work and not time, so the verdict is the same on every machine.
-pub const HOST_BUILD_STEPS: u32 = 4_096;
-/// The most memory the engine may hold for one build at the host, in bytes.
-pub const HOST_ENGINE_MEMORY_LEN: usize = 64 * 1024 * 1024;
-/// The engine's stack for one build at the host, in bytes.
-pub const HOST_ENGINE_STACK_LEN: usize = 256 * 1024;
-
-/// How long one build may take at a visitor, in milliseconds. The browser's engine counts
-/// nothing, so a clock is the only budget there. It is many times what [`HOST_BUILD_STEPS`] take
-/// in a browser, so what passes at the host passes at a visitor.
-pub const VISITOR_BUILD_MS: u32 = 500;
-/// How long all the builds of one pass over a block may take at a visitor, in milliseconds.
-pub const VISITOR_PASS_MS: u32 = 4_000;
-/// How much sandbox time one host may use at a visitor within any [`VISITOR_HOST_WINDOW_MS`], in
-/// milliseconds.
-pub const VISITOR_HOST_BUDGET_MS: u32 = 10_000;
-/// The length of the window [`VISITOR_HOST_BUDGET_MS`] is counted in, in milliseconds.
-pub const VISITOR_HOST_WINDOW_MS: u32 = 60_000;
-/// How long a visitor's page runs none of a host's code after it found the mark of a crash
-/// during that host's builds, in milliseconds. Memory in the sandbox cannot be capped, so a
-/// module can end the tab, and this keeps it from doing so on every reload.
-pub const VISITOR_CRASH_SKIP_MS: u32 = 600_000;
-
-/// How far outside its entity's box a vertex may be at the host, in metres. A shape that fills
-/// its box is out by float rounding, and that is no fault.
+/// How far outside its block's box a vertex may be at the host, in metres. A shape that fills
+/// the box is out by float rounding, and that is no fault.
 pub const HOST_BOX_SLACK_M: f32 = 0.0005;
-/// How far outside its entity's box a vertex may be at a visitor, in metres. It is more than
-/// [`HOST_BOX_SLACK_M`] because the two engines differ in the last bits of a sine: with the host
-/// the stricter of the two, a folder that passes `validate` is not refused by a visitor.
+/// How far outside its block's box a vertex may be at a visitor, in metres. It is more than
+/// [`HOST_BOX_SLACK_M`] because two machines can differ in the last bits of a sine: with the
+/// host the stricter of the two, a mesh that passes at the host is not refused by a visitor.
 pub const VISITOR_BOX_SLACK_M: f32 = 0.001;
 
-/// The limits one check runs with: the caps of a mesh, the caps of a block and the slack of the
-/// box. A host and a visitor differ in the slack alone ([`Limits::host`], [`Limits::visitor`]).
+/// The limits one check runs with: the caps of a mesh and the slack of the box. A host and a
+/// visitor differ in the slack alone ([`Limits::host`], [`Limits::visitor`]).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Limits {
-    /// The most vertices one mesh has.
+    /// The most vertices the mesh has.
     pub mesh_vertices: u32,
-    /// The most triangles one mesh has.
+    /// The most triangles the mesh has.
     pub mesh_triangles: u32,
-    /// The most vertices drawn for one block.
-    pub block_vertices: u32,
-    /// The most triangles drawn for one block.
-    pub block_triangles: u32,
-    /// The most vertices in one merged chunk. No more than [`MAX_CHUNK_VERTICES`] can be drawn.
-    pub chunk_vertices: u32,
-    /// How far outside its entity's box a vertex may be, in metres.
+    /// How far outside the block's box a vertex may be, in metres.
     pub box_slack_m: f32,
 }
 
 impl Limits {
-    /// The limits `mv-bot validate` and a hosting client check with.
+    /// The limits a host checks with, before it serves a program.
     pub const fn host() -> Self {
         Self { box_slack_m: HOST_BOX_SLACK_M, ..Self::visitor() }
     }
 
     /// The limits a visitor checks with.
     pub const fn visitor() -> Self {
-        Self {
-            mesh_vertices: MAX_MESH_VERTICES,
-            mesh_triangles: MAX_MESH_TRIANGLES,
-            block_vertices: MAX_BLOCK_VERTICES,
-            block_triangles: MAX_BLOCK_TRIANGLES,
-            chunk_vertices: MAX_CHUNK_VERTICES,
-            box_slack_m: VISITOR_BOX_SLACK_M,
-        }
+        Self { mesh_vertices: MAX_MESH_VERTICES, mesh_triangles: MAX_MESH_TRIANGLES, box_slack_m: VISITOR_BOX_SLACK_M }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limits_are_the_ones_the_contract_quotes() {
+        assert_eq!((MAX_MESH_VERTICES, MAX_MESH_TRIANGLES, MAX_MESH_LEN), (65_535, 131_070, 2_097_120));
+        assert_eq!((HOST_OUTSIDE_MS, VISITOR_OUTSIDE_MS), (500, 4_000));
+        assert_eq!((HOST_BOX_SLACK_M, VISITOR_BOX_SLACK_M), (0.0005, 0.001));
+    }
+
+    #[test]
+    fn a_host_and_a_visitor_differ_in_the_slack_alone_and_the_host_is_the_stricter() {
+        let (host, visitor) = (Limits::host(), Limits::visitor());
+        assert_eq!(Limits { box_slack_m: visitor.box_slack_m, ..host }, visitor);
+        assert!(host.box_slack_m < visitor.box_slack_m);
+        assert_eq!((visitor.mesh_vertices, visitor.mesh_triangles), (MAX_MESH_VERTICES, MAX_MESH_TRIANGLES));
     }
 }

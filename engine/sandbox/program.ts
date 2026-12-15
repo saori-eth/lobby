@@ -14,6 +14,49 @@
 // the page steps out a little beyond the wall (see STEP in ../systems/Interiors), and until then the place
 // that goes down is held at the wall. While nobody is inside nothing of the visitor goes down at all.
 //
+// The same tick tells of the other people inside the box, if whoever made the program hands their
+// poses in (`people`). They are the caller's to choose and this file's to hold to the box: a record
+// whose feet are not inside it is left out, what reaches over a wall (a head, a hand) is held at the
+// wall, and a record is a number and a pose and nothing else (`PLAYER` of ./wire).
+//
+// THE TWO SEAMS to the rest of the engine, and nothing of the network is here:
+//
+// - Up, `hooks`: what the program said to the other end of its block (`sends`, `share`), in the order
+//   it said it, and the actions it declares (`acts`). All of it passed the gate. The JSON in it is a
+//   stranger's text that nothing on this thread parses: it is handed on as it is.
+// - Down, `net` and `act` of the `SandboxedProgram`: a message of the other end, and the visitor's
+//   use of an action. Both go to the gate, which passes on what holds (./wire, rules 7 and 8).
+//
+// THE OUTSIDE of a block, the one mesh it is seen as from the street, is drawn by the same program in
+// the same sandbox, before its `init` (./wire, rule 9). Three calls of this file reach it:
+//
+// - `sandboxedProgram` with `outside` set runs the phase first, and `onOutside` hears what came of
+//   it before `create` settles.
+// - `runOutside` runs the phase alone, for a page that cannot draw an inside or a program that has
+//   none, and closes the sandbox on the answer.
+// - `place` holds a raw mesh that was kept from an earlier visit to the rule again, in the gate, so
+//   that the page believes its own store no more than a stranger.
+//
+// What they give is an `Outside`. Its `placed` mesh has passed the rule and is the page's to draw;
+// its `raw` mesh is what the program handed over, for whoever keeps it for the next visit, and is
+// never drawn. Whether a version's outside is run again is not decided here: every call runs it.
+// The time an outside has (`LIMITS.outsideMs`) is the gate's to keep. It looks at its clock when it
+// is told of a frame, which `pump` does for as long as any sandbox of this file runs, also in a tab
+// that is not looked at; so a phase that never answers ends within that time and a frame.
+//
+// That holds while the gate lives. A gate that says nothing at all (its worker never came up, or
+// died without a word) would leave `runOutside` and `place` waiting for ever, so each keeps a clock
+// of its own, longer than anything an honest start takes (`OUTSIDE_WAIT_MS`, `PLACE_WAIT_MS`), and
+// answers for the gate when it runs out. `sandboxedProgram` has one already: a program that is not
+// ready after START_SECONDS is given up, and its outside is said to have failed.
+//
+// WHO SAYS WHY THERE IS NO MESH. An `Outside` that `failed` says who spoke (`by`). What the page
+// found itself (the gate's clock ran out, the sandbox was ended, the guard skips the owner) is `by`
+// the page, and its `kind` is one of three words that only this file writes. Everything else is the
+// word of the runtime inside the sandbox, which shares its realm with the stranger's code: it is
+// `by` the program, whatever it says, also if it says one of the page's three words. Whoever keeps
+// or tries again by these kinds goes by `by` first.
+//
 // A program that never finishes its `init` would keep its sandbox running for as long as the page
 // waits for it, and the seam has no call that gives a waiting program up. So the wait has an end:
 // after START_SECONDS without `built` the sandbox is closed and `create` fails.
@@ -32,11 +75,23 @@ import type { Batch, ProgramFiles, RuntimeHost } from './host';
 import { buildMaterial, buildUniform } from './materials';
 import { createMirror } from './mirror';
 import { createInteriorScene } from './scene';
-import { LIMITS, TICK } from './wire';
-import type { Held, Item, ReportKind } from './wire';
+import { START_MS } from './sandboxes';
+import { HAND, LIMITS, MAX_NUMBER, MAX_PLAYERS, PLAYER, RULE_LOAD_MS, TICK } from './wire';
+import type { Act, ActDrop, Failure, FromGate, Held, Item, NetDown, PlacedMesh, RawMesh, ReportKind } from './wire';
 
 /** How long a program may take from its start until its `init` has returned, in seconds. */
 const START_SECONDS = 60;
+
+/** What is added to the times below for the way to the gate and back, and for the frame the gate's clock waits for, in milliseconds. */
+const ANSWER_SLACK_MS = 1000;
+/**
+ * How long `runOutside` waits for a gate that says nothing, in milliseconds: the time a sandbox has
+ * to start or the gate's rule to load, whichever is longer, then the time an outside has, and the
+ * slack. A gate that lives has ended the sandbox or answered well before.
+ */
+const OUTSIDE_WAIT_MS = Math.max(START_MS, RULE_LOAD_MS) + LIMITS.outsideMs + ANSWER_SLACK_MS;
+/** How long `place` waits for a gate that says nothing, in milliseconds: the time its rule has to load, and the slack. Judging a mesh takes a few milliseconds. */
+const PLACE_WAIT_MS = RULE_LOAD_MS + ANSWER_SLACK_MS;
 
 /** How high the eye of the camera stands that the interior is got ready from, in metres: a visitor's. */
 const EYE_HEIGHT = 1.6;
@@ -50,13 +105,22 @@ interface Running {
   ended(why: string, message: string): void;
   /** Once for each animation frame of the page. */
   frame(): void;
+  /** The answer of the outside phase, if the sandbox was asked for one. */
+  outside(message: Answer): void;
 }
+
+/** The answer of a sandbox's outside phase, and of a mesh that was placed again, as the gate posts them. */
+type Answer = Extract<FromGate, { t: 'outside' }>;
+type Placed = Extract<FromGate, { t: 'placed' }>;
 
 /** The page's one runtime host, made when the first program is, and what runs on it by host. */
 let runtime: RuntimeHost | null = null;
 const running = new Map<string, Running>();
 /** What the gate last counted for each host whose program runs. */
 const counted = new Map<string, Held>();
+/** The meshes handed to the gate to be placed again and not answered yet, by the number each went under. */
+const placing = new Map<number, (message: Placed) => void>();
+let placings = 0;
 /** The count of the page's animation frames, as the gate is told them. */
 let frames = 0;
 /** True when the interior the visitor is inside has told the gate of this animation frame, with the visitor's place. */
@@ -103,14 +167,24 @@ async function pump(): Promise<void> {
   }
 }
 
-function theRuntime(renderer: THREE.WebGPURenderer): RuntimeHost {
-  if (runtime) return runtime;
-  const backend = (renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend ? 'webgpu' : 'webgl2';
-  runtime = createRuntimeHost({ ...LIMITS }, backend);
-  runtime.onbatch = (batch: Batch) => running.get(batch.host)?.batch(batch);
-  runtime.onended = (host: string, why: string, message: string) => running.get(host)?.ended(why, message);
+/**
+ * The page's one runtime host. `backend` is what the page draws with, if the caller knows: programs
+ * started from now on are told it. A mesh may be placed before anybody knows, which needs the gate
+ * and no backend, so until somebody says otherwise it is the lesser one.
+ */
+function theRuntime(backend?: 'webgpu' | 'webgl2'): RuntimeHost {
+  if (!runtime) {
+    runtime = createRuntimeHost({ ...LIMITS }, backend ?? 'webgl2');
+    runtime.onbatch = (batch: Batch) => running.get(batch.host)?.batch(batch);
+    runtime.onended = (host: string, why: string, message: string) => running.get(host)?.ended(why, message);
+    runtime.onoutside = (host: string, message: Answer) => running.get(host)?.outside(message);
+    runtime.onplaced = (message: Placed) => placing.get(message.id)?.(message);
+  }
+  if (backend) runtime.backend = backend;
   return runtime;
 }
+
+const backendOf = (renderer: THREE.WebGPURenderer): 'webgpu' | 'webgl2' => ((renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend ? 'webgpu' : 'webgl2');
 
 const line = (text: string): string => String(text).split('\n')[0].slice(0, LINE_CHARS);
 
@@ -123,34 +197,336 @@ export function heldFor(host: string): Held | null {
  * A program behind the wall, as `sandboxedProgram` gives it: the seam's `Program`, and a way to give
  * up one that is still starting, which the seam does not have. `stop` closes the sandbox and fails
  * the `create` that waits; on a program that is ready it does nothing (its interior's `dispose` ends it).
+ *
+ * `net` and `act` are the way down to the program (`RuntimeHost.net` and `.act` for this block's
+ * host). They do nothing while no sandbox of this program runs.
  */
 export interface SandboxedProgram extends Program {
   stop(): void;
+  /** Hands the program a message of the other end of its block: `welcome`, `patch`, `event` or `offline`. The gate passes it down only if it is as the wire says. */
+  net(down: NetDown): void;
+  /** The visitor used the action `id`. The gate passes it down only for an action that is there, while the visitor is inside. */
+  act(id: number): void;
 }
 
 /**
- * A program that runs behind the wall, as the seam takes one (Program in ../systems/Interiors). size is the
- * block's box in metres along x, y, z, and the interior's frame is the box's.
- *
- * `host` is the peer the block is hosted by and `owner` the identity it belongs to: the sandbox is
- * kept by the first and the crash guard keeps its mark by the second. `create` resolves once the
- * program's `init` has returned, everything it sent is made and has been through the warm pass. It
- * fails, with an Error that says why, when `init` throws, when the guard skips the owner for now, when
- * the sandbox is ended for cause, when `init` has not returned after a minute, and when the program
- * goes on changing what it shows so that its picture is never ready (`restless` in ./scene).
+ * What a program says that is not drawn, handed on as it passed the gate. A hook that throws is the
+ * page's own fault: it is written to the console and the program goes on.
  */
-export function sandboxedProgram(files: ProgramFiles, host: string, owner: string, size: [number, number, number]): SandboxedProgram {
+export interface ProgramHooks {
+  /**
+   * What the program sent to the other end of its block, in order. `json` is the data as JSON text
+   * (empty: none), a stranger's text that the page never parses. `to` is 0 from a visitor's copy,
+   * which speaks to its host alone.
+   */
+  sends(list: { name: string; json: string; to: number }[]): void;
+  /** A change of the shared state. It comes from a host's copy only, so never from a program this page runs for a visit. */
+  share(patch: { set: string; del: string[] }): void;
+  /**
+   * The actions the program declares, sent again when one changes, and the drops of those it took
+   * back, in order. A drop names only actions this hook was told of. When the program is freed,
+   * whatever is still there is dropped through this hook.
+   */
+  acts(items: (Act | ActDrop)[]): void;
+}
+
+/** A place brought inside a box of this size, in the box's frame. A coordinate that is no number becomes `otherwise`. */
+function intoBox(f: Float32Array, at: number, size: [number, number, number], otherwise: [number, number, number]): void {
+  const [sizeX, sizeY, sizeZ] = size;
+  const held = (value: number, low: number, high: number, other: number): number => (Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : other);
+  f[at] = held(f[at], -sizeX / 2, sizeX / 2, otherwise[0]);
+  f[at + 1] = held(f[at + 1], 0, sizeY, otherwise[1]);
+  f[at + 2] = held(f[at + 2], -sizeZ / 2, sizeZ / 2, otherwise[2]);
+}
+
+/** A rotation as it may go down: the quaternion at `at`, or no turn at all if one of its numbers is none. */
+function turned(f: Float32Array, at: number): void {
+  if (Number.isFinite(f[at]) && Number.isFinite(f[at + 1]) && Number.isFinite(f[at + 2]) && Number.isFinite(f[at + 3])) return;
+  f[at] = 0;
+  f[at + 1] = 0;
+  f[at + 2] = 0;
+  f[at + 3] = 1;
+}
+
+/**
+ * Writes the other people into a tick: `records` is `PLAYER` records one after the other, in the
+ * block's frame. Gives the tick's floats, which are `local` alone if nobody is taken. A record is
+ * taken only if its number is one (1 to `MAX_NUMBER`), no record before it has that number, and its
+ * feet are inside the box; its head and its hands are held at the wall, and a hand whose numbers are
+ * none is not there. At most `MAX_PLAYERS` are taken.
+ */
+export function withPeople(local: Float32Array, records: Float32Array | null | undefined, size: [number, number, number]): Float32Array {
+  if (!records || records.length < PLAYER.LENGTH) return local;
+  const [sizeX, sizeY, sizeZ] = size;
+  const most = Math.min(MAX_PLAYERS, Math.floor(records.length / PLAYER.LENGTH));
+  const f = new Float32Array(TICK.OTHERS + 1 + most * PLAYER.LENGTH);
+  f.set(local.subarray(0, TICK.LENGTH));
+  const seen = new Set<number>();
+  let count = 0;
+  for (let n = 0; n < Math.floor(records.length / PLAYER.LENGTH) && count < most; n += 1) {
+    const from = n * PLAYER.LENGTH;
+    const id = records[from + PLAYER.ID];
+    const x = records[from + PLAYER.POSITION];
+    const y = records[from + PLAYER.POSITION + 1];
+    const z = records[from + PLAYER.POSITION + 2];
+    if (!Number.isInteger(id) || id < 1 || id > MAX_NUMBER || seen.has(id)) continue;
+    // Nobody outside the box goes down. (A comparison with a number that is none is false.)
+    if (!(Math.abs(x) <= sizeX / 2 && y >= 0 && y <= sizeY && Math.abs(z) <= sizeZ / 2)) continue;
+    seen.add(id);
+    const to = TICK.OTHERS + 1 + count * PLAYER.LENGTH;
+    f.set(records.subarray(from, from + PLAYER.LENGTH), to);
+    intoBox(f, to + PLAYER.HEAD, size, [x, y, z]);
+    turned(f, to + PLAYER.HEAD_ROTATION);
+    for (const hand of [to + PLAYER.LEFT, to + PLAYER.RIGHT]) {
+      let there = f[hand + HAND.TRACKED] > 0.5;
+      for (let k = 1; k < HAND.LENGTH; k += 1) if (!Number.isFinite(f[hand + k])) there = false;
+      if (!there) {
+        f.fill(0, hand, hand + HAND.LENGTH);
+        continue;
+      }
+      f[hand + HAND.TRACKED] = 1;
+      intoBox(f, hand + HAND.POSITION, size, [x, y, z]);
+    }
+    count += 1;
+  }
+  f[TICK.OTHERS] = count;
+  return count === most ? f : f.slice(0, TICK.OTHERS + 1 + count * PLAYER.LENGTH);
+}
+
+/**
+ * What came of a block's outside.
+ *
+ * - `drawn`: the program drew a mesh and it passed the rule. `placed` is the mesh to draw, in the
+ *   frame of the block's corner; `raw` is the mesh as the program handed it over, for whoever keeps
+ *   it for the next visit (it goes through `place` again then, and is never drawn as it is).
+ * - `none`: the program's main file exports no `outside`. The block is the plain box.
+ * - `refused`: the program drew a mesh and the rule refused it. `code` is the rule's fixed name for
+ *   why (`mesh-outside` and its kin, or `no-box`: see `Refused` in ./wire) and `message` its sentence.
+ * - `failed`: there is no mesh to judge, and `by` says who found that.
+ *   - `by: 'program'`: the runtime inside the sandbox said so, in the answer of the phase. `kind`
+ *     is the failure kind it named (`threw`, `async`, `syntax`, `no-program`, a code of the writer
+ *     and so on). It is a stranger's word like `message`: text to show, and nothing the page found.
+ *     A program can make it say anything, also one of the three words below.
+ *   - `by: 'page'`: the page found it, and `kind` is one of three words only this file writes.
+ *     `clock`: the gate ended the sandbox because no answer came in the time an outside has.
+ *     `ended`: the sandbox was ended for another cause or given up before it answered, or the gate
+ *     failed or did not answer (also for `place`, and for a mesh that could not be handed to the
+ *     gate). `skipped`: it was never started: the crash guard skips the owner for now, or the
+ *     block's program runs already.
+ */
+export type Outside =
+  | { state: 'drawn'; raw: RawMesh; placed: PlacedMesh }
+  | { state: 'none' }
+  | { state: 'refused'; code: string; message: string }
+  | { state: 'failed'; by: 'program'; kind: string; message: string }
+  | { state: 'failed'; by: 'page'; kind: 'clock' | 'ended' | 'skipped'; message: string };
+
+/**
+ * A program to start: its `files`, the `name` of its version (the manifest's name, 32 bytes, which
+ * starts the numbers its `outside` is given in place of chance), the peer that hosts the block, the
+ * identity the block belongs to, and the block's box in metres along x, y, z. The sandbox is kept by
+ * `host` and the crash guard keeps its mark by `owner`. A mesh is held to the box only if its sides
+ * are whole metres, as a version's manifest declares them.
+ */
+export interface ProgramStart { files: ProgramFiles; name: Uint8Array; host: string; owner: string; size: [number, number, number] }
+
+/** How a program is run behind the wall, beyond what it is. More may be added without another change of the call. */
+export interface ProgramOptions {
+  /** Whether the outside phase is run first: the program's `outside` is called before its `init`. */
+  outside: boolean;
+  /**
+   * Hears what came of the outside phase, once for each `create`, before that `create` settles: also
+   * when the guard skips the owner (`failed` by the page, `skipped`) and when the program is given
+   * up with `stop` or ended before it answered (`failed` by the page, `ended` or `clock`). Never
+   * called when `outside` is false, nor for a `create` that is refused at once because the block's
+   * program runs already. An outside that failed or was refused does not stop the inside.
+   */
+  onOutside(outside: Outside): void;
+  /** What the program says that is not drawn (see `ProgramHooks`). */
+  hooks: ProgramHooks;
+  /**
+   * Asked once for each tick for the other people inside this block's box, as `PLAYER` records one
+   * after the other in the block's frame (./wire); without it a program is told of nobody. What it
+   * gives is held to the box here (`withPeople`).
+   */
+  people?: () => Float32Array | null;
+}
+
+/**
+ * Why `create` failed for a program that is none of the page's trouble: its main file exports no
+ * `init`, so the block has no inside. Whether a program has an inside is the program's own word (the
+ * runtime inside its sandbox says so), and a program that says it has none is taken at it.
+ */
+export class NoInside extends Error {}
+
+/** The answer of the gate as an `Outside`. A failure in it is the sandbox's own word for why there is no mesh. */
+function outsideOf(message: Answer): Outside {
+  if (message.raw && message.placed) return { state: 'drawn', raw: message.raw, placed: message.placed };
+  if (message.refused) return { state: 'refused', code: message.refused.code, message: message.refused.message };
+  if (message.failed) return { state: 'failed', by: 'program', kind: message.failed.kind, message: message.failed.message };
+  return { state: 'none' };
+}
+
+/** What the page itself found of an outside that gave no answer: one of its three words, and a sentence. */
+const pageFailed = (kind: 'clock' | 'ended' | 'skipped', message: string): Outside => ({ state: 'failed', by: 'page', kind, message });
+
+/** The outside of a sandbox that was ended before it answered: `clock` as the gate said it, else `ended`. */
+const endedOutside = (why: string, message: string): Outside => pageFailed(why === 'clock' ? 'clock' : 'ended', message);
+
+/** A failure of a program's runtime as the console shows it, with its place if it names one. */
+const failureLine = (failed: Failure): string => `${failed.kind}: ${failed.message}${failed.file ? ` (${failed.file}:${failed.line ?? 0}:${failed.column ?? 0})` : ''}`;
+
+/** Why `create` fails for a failure that came up before the program's `init` had returned. */
+const startFailure = (failed: Failure): Error => (failed.kind === 'no-init' ? new NoInside('its program has no inside: its main file exports no function init') : new Error(`its program failed as it started: ${line(failed.message)}`));
+
+/** A program's files as a sandbox takes them: their buffers are moved into it, and the caller may ask for this program again. */
+const copied = (files: ProgramFiles): ProgramFiles => ({ main: files.main, files: files.files.map(([path, bytes]: [string, Uint8Array]): [string, Uint8Array] => [path, bytes.slice()]) });
+
+/**
+ * Runs a program's outside phase alone: its files are loaded, its `outside` is called once, and the
+ * sandbox is closed on the answer. `init` is never called. Resolves to what came of it and whether
+ * the program has an inside (its main file exports `init`), which is false whenever the phase did
+ * not get as far as knowing. Never rejects: whatever goes wrong is an `Outside` of state `failed`.
+ * Always settles and always closes its sandbox: if the gate neither answers nor ends the sandbox
+ * within `OUTSIDE_WAIT_MS`, the outside has `failed` by the page, as `ended`.
+ *
+ * `backend` is what the page draws with. An outside is not told it; it is asked for because the
+ * page's one runtime may be made by this call.
+ */
+export function runOutside(start: ProgramStart, backend: 'webgpu' | 'webgl2'): Promise<{ outside: Outside; inside: boolean }> {
+  const { host, owner, size } = start;
+  return new Promise((resolve) => {
+    const failed = (kind: 'ended' | 'skipped', message: string): void => resolve({ outside: pageFailed(kind, message), inside: false });
+    if (running.has(host)) return failed('skipped', 'this block’s program is running already');
+    const dev = import.meta.env.DEV;
+    const name = `block ${owner.slice(0, 8)}`;
+    let sandbox: RuntimeHost;
+    try {
+      sandbox = theRuntime(backend);
+    } catch (error) {
+      return failed('ended', `the sandbox could not be made: ${line(String(error))}`);
+    }
+    let over = false;
+    let clock: ReturnType<typeof setTimeout> | undefined;
+    const finish = (outside: Outside, inside: boolean): void => {
+      if (over) return;
+      over = true;
+      clearTimeout(clock);
+      running.delete(host);
+      counted.delete(host);
+      sandbox.close(host);
+      resolve({ outside, inside });
+    };
+    running.set(host, {
+      batch(batch) {
+        // A sandbox that was opened for its outside alone has no inside to be made: what it sends of one all the same is let go here.
+        for (const item of batch.items) if (item.k === 'tex') item.bitmap?.close();
+        if (dev) {
+          for (const log of batch.logs) (log.level === 2 ? console.error : log.level === 1 ? console.warn : console.log)(`${name}: ${log.text}`);
+          for (const one of batch.reports) console.warn(`${name}: ${one.kind}${one.about ? ` (${one.about})` : ''}: ${one.message}`);
+          for (const one of batch.fails) console.error(`${name}: ${failureLine(one)}`);
+        }
+      },
+      ended(why, message) {
+        finish(endedOutside(why, message), false);
+      },
+      frame() {},
+      outside(message) {
+        if (dev && message.failed) console.error(`${name}: its outside: ${failureLine(message.failed)}`);
+        finish(outsideOf(message), message.inside);
+      },
+    });
+    let opened = false;
+    try {
+      opened = sandbox.open(host, owner, copied(start.files), size, { outside: true, init: false, name: start.name });
+    } catch (error) {
+      return finish(pageFailed('ended', `the sandbox could not be made: ${line(String(error))}`), false);
+    }
+    if (!opened) return finish(pageFailed('skipped', 'its program is skipped for now: it ended a tab not long ago, or another tab is still getting it ready'), false);
+    // The gate ends a sandbox that does not answer. This clock is for a gate that says nothing either.
+    clock = setTimeout(() => finish(pageFailed('ended', `the gate neither answered nor ended the sandbox within ${OUTSIDE_WAIT_MS} ms`), false), OUTSIDE_WAIT_MS);
+    void pump();
+  });
+}
+
+/**
+ * Holds a raw mesh to the rule of a block's outside again, for a box of this `size`: the mesh a
+ * program handed over on an earlier visit (`raw` of an `Outside` that was `drawn`), kept by whoever
+ * keeps such things. The check is made in the gate, by the same rule and with the same limits as for
+ * a mesh that has just come out of a sandbox. No sandbox is started and no code of anybody's runs.
+ * `raw` is copied to the gate and stays the caller's. Never rejects and always settles: `drawn` with
+ * the caller's `raw` and the placed mesh, `refused`, or `failed` by the page with the kind `ended`:
+ * the gate failed before it answered, it did not answer within `PLACE_WAIT_MS`, or what was handed
+ * in could not be copied to it at all (a buffer that was moved away, a thing that is no data).
+ */
+export function place(raw: RawMesh, size: [number, number, number]): Promise<Outside> {
+  return new Promise((resolve) => {
+    const id = (placings += 1);
+    let clock: ReturnType<typeof setTimeout> | undefined;
+    /** Settles once, and keeps nothing of this mesh afterwards. */
+    const settle = (outside: Outside): void => {
+      if (!placing.delete(id)) return;
+      clearTimeout(clock);
+      resolve(outside);
+    };
+    placing.set(id, (message) => {
+      if (message.placed) settle({ state: 'drawn', raw, placed: message.placed });
+      else if (message.refused) settle({ state: 'refused', code: message.refused.code, message: message.refused.message });
+      else settle(pageFailed('ended', 'the gate failed before it had judged the mesh'));
+    });
+    try {
+      theRuntime().place(id, raw, size);
+    } catch (error) {
+      return settle(pageFailed('ended', `the mesh could not be handed to the gate: ${line(String(error))}`));
+    }
+    clock = setTimeout(() => settle(pageFailed('ended', `the gate did not judge the mesh within ${PLACE_WAIT_MS} ms`)), PLACE_WAIT_MS);
+  });
+}
+
+/**
+ * A program that runs behind the wall, as the seam takes one (Program in ../systems/Interiors). The
+ * interior's frame is the box's (`start.size`).
+ *
+ * `create` resolves once the program's `init` has returned, everything it sent is made and has been
+ * through the warm pass. It fails, with an Error that says why, when `init` throws, when the guard
+ * skips the owner for now, when the sandbox is ended for cause, when `init` has not returned after a
+ * minute, and when the program goes on changing what it shows so that its picture is never ready
+ * (`restless` in ./scene). It fails with a `NoInside` when the program loaded and its main file
+ * exports no `init`: such a block has no inside, which is no mistake.
+ *
+ * With `options.outside` the outside phase runs first, and `options.onOutside` hears what came of
+ * it before `create` settles: also when the sandbox is ended or given up before it answered, as an
+ * `Outside` of state `failed`.
+ *
+ * WHICH FAILURE STOPS THE INSIDE is one rule, whether the outside was asked for or not. A failure
+ * of the outside phase itself (its `outside` threw, the rule refused its mesh) never does: it comes
+ * in the answer of the phase and `init` follows. Any other failure that comes up before `init` has
+ * returned does: the program did not load, `init` threw, or something of the program threw where
+ * nobody caught it (a timer of the top level, say). While the outside is awaited such a failure is
+ * held, so that the outside is heard as it truly came, and `create` fails with it right after.
+ */
+export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): SandboxedProgram {
+  const { files, host, owner, size } = start;
+  const { hooks, people } = options;
   const [sizeX, sizeY, sizeZ] = size;
   /** Gives up the `create` that waits, if one does. */
   let giveUp: (() => void) | null = null;
+  /** The way down to the sandbox that runs, while one does. */
+  let way: { net(down: NetDown): void; act(id: number): void } | null = null;
   return {
     stop() {
       giveUp?.();
     },
+    net(down) {
+      way?.net(down);
+    },
+    act(id) {
+      way?.act(id);
+    },
     create(page: InteriorHost): Promise<Interior> {
       if (running.has(host)) return Promise.reject(new Error('this block’s program is running already'));
       const { renderer } = page;
-      const sandbox = theRuntime(renderer);
+      const sandbox = theRuntime(backendOf(renderer));
       const dev = import.meta.env.DEV;
       const name = `block ${owner.slice(0, 8)}`;
 
@@ -170,6 +546,10 @@ export function sandboxedProgram(files: ProgramFiles, host: string, owner: strin
       let ended: Error | null = null;
       let settle: { resolve(interior: Interior): void; reject(error: Error): void } | null = null;
       const startedAt = performance.now();
+      /** True while the outside phase was asked for and `onOutside` has not heard of it. */
+      let awaited = options.outside === true;
+      /** The first failure that came up while the outside phase was awaited. It is not the outside's own, which comes in the answer: it stops the inside once the outside is heard. */
+      let early: Failure | null = null;
 
       const scene = createInteriorScene(renderer, report);
       const mirror = createMirror({ buildMaterial, buildUniform, special: scene.special, other: (item: Item) => scene.other(item), report });
@@ -189,10 +569,27 @@ export function sandboxedProgram(files: ProgramFiles, host: string, owner: strin
         from.updateProjectionMatrix();
       };
 
+      /** The actions that the program declared and has not taken back, as the hooks were told of them. */
+      const actions = new Set<number>();
+      /** Calls a hook. One that throws is the page's own fault and stops nothing. */
+      const hooked = (call: () => void): void => {
+        try {
+          call();
+        } catch (error) {
+          console.error(`${name}: a hook of its program threw`, error);
+        }
+      };
+
       /** Closes the sandbox and frees everything. Safe to call twice. */
       const free = (): void => {
         if (!alive) return;
         alive = false;
+        way = null;
+        if (actions.size > 0) {
+          const ids = [...actions];
+          actions.clear();
+          hooked(() => hooks.acts([{ k: 'drop', what: 'act', ids }]));
+        }
         if (entered) {
           entered = false;
           try {
@@ -208,7 +605,16 @@ export function sandboxedProgram(files: ProgramFiles, host: string, owner: strin
         mirror.dispose();
       };
 
+      /** Tells `onOutside` what came of the outside phase, once. */
+      const answer = (outside: Outside): void => {
+        if (!awaited) return;
+        awaited = false;
+        hooked(() => options.onOutside(outside));
+      };
+
       const fail = (error: Error): void => {
+        // Whoever asked for the outside hears of it before `create` settles, also when it never answered.
+        answer(pageFailed('ended', error.message));
         ended ??= error;
         // Before the interior is handed over, nobody else would free it.
         if (!ready) free();
@@ -259,8 +665,9 @@ export function sandboxedProgram(files: ProgramFiles, host: string, owner: strin
           turn.toArray(f, TICK.HEAD_ROTATION);
           // The page walks its visitor on the floor: nothing here knows of a jump or a fall.
           f[TICK.GROUNDED] = 1;
+          // The page tracks no hands: both stay at 0, which says that they are not there.
           told = true;
-          sandbox.frame((frames += 1), host, f);
+          sandbox.frame((frames += 1), host, people ? withPeople(f, people(), size) : f);
         },
 
         render() {
@@ -293,9 +700,39 @@ export function sandboxedProgram(files: ProgramFiles, host: string, owner: strin
         batch(batch) {
           if (!alive) return;
           counted.set(host, batch.held);
+          // Actions are no things of the scene: they are taken out before the mirror sees the batch.
+          let items = batch.items;
+          if (items.some((item) => item.k === 'act' || (item.k === 'drop' && item.what === 'act'))) {
+            const acts: (Act | ActDrop)[] = [];
+            items = [];
+            for (const item of batch.items) {
+              if (item.k === 'act') {
+                actions.add(item.id);
+                acts.push(item);
+              } else if (item.k === 'drop' && item.what === 'act') {
+                // An action declared and taken back between two frames was never handed on, and its drop names nothing the hook knows.
+                const ids = item.ids.filter((id) => actions.delete(id));
+                if (ids.length > 0) acts.push({ k: 'drop', what: 'act', ids });
+              } else items.push(item);
+            }
+            if (acts.length > 0) hooked(() => hooks.acts(acts));
+          }
+          // What the program said to the other end, in the order it said it: each run of sends as one list.
+          let run: { name: string; json: string; to: number }[] = [];
+          for (const one of batch.out) {
+            if (one.t === 'send') {
+              run.push({ name: one.name, json: one.json, to: one.to });
+              continue;
+            }
+            const sends = run;
+            run = [];
+            if (sends.length > 0) hooked(() => hooks.sends(sends));
+            hooked(() => hooks.share({ set: one.set, del: one.del }));
+          }
+          if (run.length > 0) hooked(() => hooks.sends(run));
           // Made in the order sent: the things, then where they stand.
           try {
-            if (batch.items.length > 0) mirror.apply(batch.items);
+            if (items.length > 0) mirror.apply(items);
             if (batch.state) mirror.applyState(batch.state);
           } catch (error) {
             // What passed the gate is to be makeable: this is a fault of the page's own.
@@ -304,12 +741,16 @@ export function sandboxedProgram(files: ProgramFiles, host: string, owner: strin
           if (dev) {
             for (const log of batch.logs) (log.level === 2 ? console.error : log.level === 1 ? console.warn : console.log)(`${name}: ${log.text}`);
             for (const one of batch.reports) console.warn(`${name}: ${one.kind}${one.about ? ` (${one.about})` : ''}: ${one.message}`);
-            for (const one of batch.fails) console.error(`${name}: ${one.kind}: ${one.message}${one.file ? ` (${one.file}:${one.line ?? 0}:${one.column ?? 0})` : ''}`);
+            for (const one of batch.fails) console.error(`${name}: ${failureLine(one)}`);
           }
           const failed = batch.fails[0];
           if (failed && !built && !batch.built) {
-            fail(new Error(`its program failed as it started: ${line(failed.message)}`));
-            return;
+            // While the outside is awaited the program is not given up yet: its outside is heard first (see `outside` below).
+            if (awaited) early ??= failed;
+            else {
+              fail(startFailure(failed));
+              return;
+            }
           }
           if (batch.built && !built) {
             built = true;
@@ -322,7 +763,20 @@ export function sandboxedProgram(files: ProgramFiles, host: string, owner: strin
 
         ended(why, message) {
           if (dev) console.error(`${name}: its sandbox was ended (${why}): ${message}`);
+          answer(endedOutside(why, message));
           fail(new Error(`its program was ended (${why}): ${line(message)}`));
+        },
+
+        outside(message) {
+          if (!alive || !awaited) return;
+          if (dev && message.failed) console.error(`${name}: its outside: ${failureLine(message.failed)}`);
+          answer(outsideOf(message));
+          const before = early;
+          early = null;
+          // A failure that was not the outside's came up while it was awaited: it stops the inside, as at any start.
+          if (before) fail(startFailure(before));
+          // No inside follows: because the program did not load or is none, or because it has no init.
+          else if (!message.inside) fail(message.failed ? new Error(`its program failed as it started: ${line(message.failed.message)}`) : new NoInside('its program has no inside: its main file exports no function init'));
         },
 
         frame() {
@@ -357,15 +811,25 @@ export function sandboxedProgram(files: ProgramFiles, host: string, owner: strin
         page.report('starting');
         try {
           // The files' buffers are moved into the sandbox, and the page may ask for this program again.
-          opened = sandbox.open(host, owner, { main: files.main, files: files.files.map(([path, bytes]: [string, Uint8Array]): [string, Uint8Array] => [path, bytes.slice()]) }, size);
+          opened = sandbox.open(host, owner, copied(files), size, { outside: options.outside === true, init: true, name: start.name });
         } catch (error) {
           fail(error instanceof Error ? error : new Error(String(error)));
           return;
         }
         if (!opened) {
-          fail(new Error('its program is skipped for now: it ended a tab not long ago, or another tab is still getting it ready'));
+          const why = 'its program is skipped for now: it ended a tab not long ago, or another tab is still getting it ready';
+          answer(pageFailed('skipped', why));
+          fail(new Error(why));
           return;
         }
+        way = {
+          net: (down) => {
+            if (alive) sandbox.net(host, down);
+          },
+          act: (id) => {
+            if (alive) sandbox.act(host, id);
+          },
+        };
         void pump();
       });
     },

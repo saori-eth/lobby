@@ -881,6 +881,46 @@ fn an_offer_that_arrives_late_in_an_attempt_gets_the_whole_timeout_to_open_the_l
 }
 
 #[test]
+fn a_peer_that_keeps_signalling_cannot_keep_an_attempt_that_never_opens_alive() {
+    let mut client = client(1);
+    let me = client.key();
+    let (initiator, _) = smaller_and_larger(&me);
+    sign_in(&mut client, N0, T);
+    introduce(&mut client, N0, &initiator, true, true, T);
+    drain(&mut client);
+
+    // The first signal of the attempt comes late in it, and the attempt gets its whole timeout
+    // from there.
+    deliver_signal(&mut client, N0, &initiator, signed(&initiator, &me, 1, b"offer"), T + 10_000);
+    drain(&mut client);
+    assert_eq!(client.next_deadline_ms(), Some(T + 25_000));
+
+    // The peer then signals every second and never opens the link. Each signal is valid and is
+    // handed to the transport, and none of them moves the time the attempt is given up.
+    for n in 1..=14 {
+        let at = T + 10_000 + n * 1000;
+        deliver_signal(&mut client, N0, &initiator, signed(&initiator, &me, 1 + n, b"candidate"), at);
+        client.tick(at);
+        let peer = initiator.key.public();
+        assert_eq!(drain(&mut client), vec![ClientOutput::Signal { peer, payload: b"candidate".to_vec() }]);
+        assert_eq!(client.next_deadline_ms(), Some(T + 25_000), "after {n} more signals");
+    }
+    client.tick(T + 24_999);
+    assert_eq!(drain(&mut client), vec![]);
+    client.tick(T + 25_000);
+    assert_eq!(drain(&mut client), vec![ClientOutput::CloseLink { peer: initiator.key.public() }]);
+
+    // The attempt after it has a first signal of its own.
+    client.tick(T + 27_000);
+    assert_eq!(drain(&mut client), vec![ClientOutput::OpenLink { peer: initiator.key.public(), initiator: false }]);
+    assert_eq!(client.next_deadline_ms(), Some(T + 42_000));
+    deliver_signal(&mut client, N0, &initiator, signed(&initiator, &me, 100, b"offer"), T + 30_000);
+    assert_eq!(client.next_deadline_ms(), Some(T + 45_000));
+    deliver_signal(&mut client, N0, &initiator, signed(&initiator, &me, 101, b"candidate"), T + 44_000);
+    assert_eq!(client.next_deadline_ms(), Some(T + 45_000));
+}
+
+#[test]
 fn a_signal_after_the_link_has_opened_does_not_put_off_the_timeout() {
     let mut client = client(1);
     let me = client.key();
@@ -5343,7 +5383,7 @@ fn a_program_from_a_peer_that_is_not_joined_is_ignored_and_not_counted() {
 
 #[test]
 fn a_peer_that_cannot_read_a_program_closes_the_link_and_what_waited_goes_with_it_each_time() {
-    // The other end speaks the version before: the first `Program` is bytes it cannot decode,
+    // The other end speaks version 1: the first `Program` is bytes it cannot decode,
     // so its driver reports a protocol error and its client closes the link (see
     // `PROTOCOL_VERSION`). A node of this version does not introduce such a peer, so this is
     // what would happen if one did.

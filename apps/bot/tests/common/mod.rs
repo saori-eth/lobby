@@ -230,7 +230,7 @@ impl Folder {
 
     /// Writes a file of the folder, making the folders on the way to it.
     ///
-    /// The file is written under another name and then renamed, so a bot that reads the folder at that
+    /// The file is written under another name and then renamed, so a host that reads the folder at that
     /// moment sees the old file or the new one and never half of it. A test can then say exactly how
     /// often a folder failed to load.
     pub fn write(&self, file: &str, bytes: &[u8]) {

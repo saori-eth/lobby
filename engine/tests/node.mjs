@@ -33,14 +33,20 @@ export function built(name, variable) {
   return undefined;
 }
 
-/** The built node, or undefined: a test that needs one is skipped without it. `MV_NODE` names another. */
+/** The built node, or undefined. `MV_NODE` names another. */
 export const NODE_BIN = built('mv-node', 'MV_NODE');
 
-/** The built bot, which is a host's check of a folder, or undefined. `MV_BOT` names another. */
-export const BOT_BIN = built('mv-bot', 'MV_BOT');
+/** What a test that needs the node fails with where there is none. */
+const NODE_MISSING = `the built mv-node was not found (${process.env.MV_NODE ? `MV_NODE names ${process.env.MV_NODE}` : 'looked under CARGO_TARGET_DIR and target'}). `
+  + 'Build it (cargo build --release -p mv-node), name it in MV_NODE, or set MV_NO_NODE=1 to skip the tests that need a node.';
 
-/** What a test that needs the node is skipped with, or false if the node is there. */
-export const NO_NODE = NODE_BIN ? false : 'needs the built mv-node (cargo build --release -p mv-node), or MV_NODE';
+/**
+ * What a test that needs the node is skipped with, or false if it is to run. It is skipped only where
+ * there is no built node AND `MV_NO_NODE=1` says that none is wanted. Without that word a missing node
+ * is a failure, since a run that skipped these tests by itself would end green without them: the test
+ * runs, and `startNode` throws what is missing.
+ */
+export const NO_NODE = !NODE_BIN && process.env.MV_NO_NODE === '1' ? 'MV_NO_NODE=1: the tests that need the built mv-node are not run' : false;
 
 /** A loopback port nothing listens on at this moment. */
 export function freePort() {
@@ -65,6 +71,7 @@ export const nodeId = (index) => (0xa0 + index).toString(16).repeat(32);
  * same port once this one has been stopped. The node is killed when the test `t` is over.
  */
 export async function startNode(t, { id = nodeId(0), world = [], port } = {}) {
+  if (!NODE_BIN) throw new Error(NODE_MISSING);
   const listening = port ?? (await freePort());
   const args = ['--bind', `127.0.0.1:${listening}`, '--id', id, '--stats', '0'];
   for (const other of world) args.push('--world', other);

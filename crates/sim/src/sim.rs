@@ -14,10 +14,10 @@ use mv_interest::POSE_INTERVAL_SLOWEST_MS;
 use mv_node_core::{ConnId, Node, NodeConfig, NodeOutput, NodeStats};
 use mv_proto::mv_identity::{Bytes32, IdentityId};
 use mv_proto::{
-    BLOB_CHUNK_LEN, BlobRef, Block, BlockBounds, Blueprint, ByeReason, CELL_SIZE_M, Cell, ClaimRefusal, ClientToNode,
-    Entity, MAX_BLOB_REQUESTS, MAX_MANIFEST_BLUEPRINTS, MAX_PEER_BLOB_LEN, Manifest, Message, NodeId, NodeToClient,
-    PROGRAM_BURST_MS, PROGRAM_BYTES_PER_S, PROGRAM_MESSAGES_PER_S, PeerBlob, PeerDatagram, PeerKey, PeerReliable, Pose,
-    Transform, Vec3, VisitRefusal, cell_owner, chunk_values, is_initiator,
+    BLOB_CHUNK_LEN, BlobRef, Block, BlockBounds, ByeReason, CELL_SIZE_M, Cell, ClaimRefusal, ClientToNode,
+    MAX_BLOB_REQUESTS, MAX_PEER_BLOB_LEN, Manifest, Message, NodeId, NodeToClient, PROGRAM_BURST_MS,
+    PROGRAM_BYTES_PER_S, PROGRAM_MESSAGES_PER_S, PeerBlob, PeerDatagram, PeerKey, PeerReliable, Pose, Transform, Vec3,
+    VisitRefusal, cell_owner, chunk_values, is_initiator,
 };
 
 use crate::config::{
@@ -539,38 +539,22 @@ fn scene_blob(seed: u64, client: u32, place: u32, version: u32, len: u32) -> Vec
     bytes
 }
 
-/// The scene a client serves, as a block folder's loader would make it: the manifest, and the
-/// bytes of every blob it lists, in its order. See [`SceneSpec`].
+/// The scene a client serves, as a host would pack it: the manifest, and the bytes of every blob
+/// it lists, in its order. See [`SceneSpec`].
 fn generate_scene(seed: u64, client: u32, spec: &SceneSpec, versions: &[u32]) -> (Manifest, Vec<Vec<u8>>) {
-    let mut manifest = Manifest::default();
+    let mut names = Vec::new();
     let mut blobs = Vec::new();
     let mut listed = BTreeSet::new();
     for (place, (len, version)) in spec.blob_lens.iter().zip(versions).enumerate() {
         let bytes = scene_blob(seed, client, place as u32, *version, *len);
         let name = BlobRef::of(&bytes).expect("a scene's blobs are of lengths a blob may have");
         // Two equal files are one blob.
-        if !listed.insert(name.hash) {
-            continue;
-        }
-        let index = manifest.blobs.len();
-        manifest.blobs.push(name);
-        blobs.push(bytes);
-        if index < MAX_MANIFEST_BLUEPRINTS {
-            // One thing for each blob, a metre apart in rows, all inside the box a manifest is
-            // checked against.
-            manifest.blueprints.push(Blueprint { render: index as u16, assets: Vec::new() });
-            manifest.entities.push(Entity {
-                id: index as u32 + 1,
-                blueprint: index as u16,
-                position: [1.0 + (index % 58) as f32, 0.0, 1.0 + (index / 58) as f32],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                scale: 1.0,
-                size: [1.0, 1.0, 1.0],
-                params: version.to_le_bytes().to_vec(),
-            });
+        if listed.insert(name.hash) {
+            names.push(name);
+            blobs.push(bytes);
         }
     }
-    (manifest, blobs)
+    (Manifest::numbered(names), blobs)
 }
 
 /// A notable thing that happened to a client. See [`Sim::events`].
@@ -1524,9 +1508,9 @@ impl Sim {
         }
     }
 
-    /// Gives a host's content machine the scene it serves as it now stands, as a block folder's
-    /// loader would after reading the folder: the manifest, and the blobs the machine does not
-    /// hold from the scene before.
+    /// Gives a host's content machine the scene it serves as it now stands, as a host does after
+    /// packing its program: the manifest, and the blobs the machine does not hold from the scene
+    /// before.
     fn put_scene_in_force(&mut self, c: u32) {
         let now = self.now;
         let unix = self.unix();
@@ -1595,7 +1579,7 @@ impl Sim {
         }
         self.record(c, What::Online);
         self.note(b'J', u64::from(c), 0, &[]);
-        // A host reads its block folder as it starts.
+        // A host packs its program as it starts.
         self.put_scene_in_force(c);
         for node in nodes {
             self.connect(c, node);

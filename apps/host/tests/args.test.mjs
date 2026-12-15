@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { USAGE, parseArgs, parseBind, thisMachine } from '../src/args.ts';
+import { USAGE, claimedBox, parseArgs, parseBind, standingPlace, thisMachine } from '../src/args.ts';
 import { Refusal } from '../src/errors.ts';
 
 const ID = 'ab'.repeat(32);
@@ -13,8 +13,8 @@ const NODE = `${ID}@ws://127.0.0.1:7700`;
 const MACHINE = { addresses: ['127.0.0.1', '::1', '100.84.1.52', 'fd7a:115c:a1e0:0:0:0:0:1'] };
 
 const parse = (...words) => parseArgs(words, MACHINE);
-/** `mv-host run my-block --node <a node> --box 2,2,10,10,10 <rest>`, read. */
-const run = (...rest) => parse('run', 'my-block', '--node', NODE, '--box', '2,2,10,10,10', ...rest);
+/** `mv-host run my-block --node <a node> --corner 2,2 <rest>`, read. */
+const run = (...rest) => parse('run', 'my-block', '--node', NODE, '--corner', '2,2', ...rest);
 
 /** The call is refused with status 2 and exactly `message`. */
 function refused(words, message) {
@@ -30,20 +30,19 @@ function refused(words, message) {
   );
 }
 const runRefused = (rest, message) =>
-  refused(['run', 'my-block', '--node', NODE, '--box', '2,2,10,10,10', ...rest], message);
+  refused(['run', 'my-block', '--node', NODE, '--corner', '2,2', ...rest], message);
 
 test('run with only what it needs gets every default', () => {
   assert.deepEqual(run(), {
     command: 'run',
     folder: 'my-block',
     nodes: [{ id: ID, url: 'ws://127.0.0.1:7700' }],
-    box: [2, 2, 10, 10, 10],
-    at: [7, 7],
+    corner: [2, 2],
+    at: undefined,
     maxVisitors: 16,
     key: undefined,
     rtcBind: { address: '127.0.0.1', port: undefined },
     uploadBytesPerSecond: undefined,
-    check: { kind: 'find' },
     json: false,
     control: undefined,
   });
@@ -52,53 +51,57 @@ test('run with only what it needs gets every default', () => {
 test('run reads every flag, in any order, with the folder anywhere', () => {
   const other = `${'CD'.repeat(32)}@wss://node.example/ws`;
   const call = parse(
-    'run', '--json', '--node', NODE, '--at', '-33.5,7e1', '--box', '-62, 66 ,40,56,48', '--max-visitors', '2',
+    'run', '--json', '--node', NODE, '--at', '-33.5,7e1', '--corner', '-62, 66 ', '--max-visitors', '2',
     'blocks/my block', '--key', 'keys/a.key', '--rtc-bind', '100.84.1.52:47711', '--upload', '512',
-    '--check', '/opt/mv-bot', '--control', '/tmp/c.sock', '--node', other,
+    '--control', '/tmp/c.sock', '--node', other,
   );
   assert.deepEqual(call, {
     command: 'run',
     folder: 'blocks/my block',
     nodes: [{ id: ID, url: 'ws://127.0.0.1:7700' }, { id: 'cd'.repeat(32), url: 'wss://node.example/ws' }],
-    box: [-62, 66, 40, 56, 48],
+    corner: [-62, 66],
     at: [-33.5, 70],
     maxVisitors: 2,
     key: 'keys/a.key',
     rtcBind: { address: '100.84.1.52', port: 47711 },
     uploadBytesPerSecond: 524288,
-    check: { kind: 'path', path: '/opt/mv-bot' },
     json: true,
     control: '/tmp/c.sock',
   });
-  assert.deepEqual(run('--no-check').check, { kind: 'none' });
 });
 
-test('run without a folder, a node or a box is refused', () => {
-  refused(['run', '--node', NODE, '--box', '2,2,10,10,10'], 'run needs a folder');
-  refused(['run', 'my-block', '--box', '2,2,10,10,10'], 'at least one --node is needed');
-  refused(['run', 'my-block', '--node', NODE], '--box is needed');
-  refused(['run', 'a', 'b', '--node', NODE, '--box', '2,2,10,10,10'], 'unexpected argument b');
-  refused(['run', '', '--node', NODE, '--box', '2,2,10,10,10'], "a folder's path must not be empty");
+test('run without a folder, a node or a corner is refused', () => {
+  refused(['run', '--node', NODE, '--corner', '2,2'], 'run needs a folder');
+  refused(['run', 'my-block', '--corner', '2,2'], 'at least one --node is needed');
+  refused(['run', 'my-block', '--node', NODE], '--corner is needed: where the block stands, as the x,z of its corner');
+  refused(['run', 'a', 'b', '--node', NODE, '--corner', '2,2'], 'unexpected argument b');
+  refused(['run', '', '--node', NODE, '--corner', '2,2'], "a folder's path must not be empty");
 });
 
 test('a flag that is unknown, has no value or comes twice is refused by name', () => {
   runRefused(['--max-visitor', '2'], 'unknown argument --max-visitor');
   runRefused(['-x'], 'unknown argument -x');
-  runRefused(['--box=2,2,10,10,10'], 'unknown argument --box=2,2,10,10,10');
-  for (const flag of ['--node', '--box', '--at', '--max-visitors', '--key', '--rtc-bind', '--upload', '--check', '--control']) {
+  runRefused(['--corner=2,2'], 'unknown argument --corner=2,2');
+  for (const flag of ['--node', '--corner', '--at', '--max-visitors', '--key', '--rtc-bind', '--upload', '--control']) {
     refused(['run', 'my-block', flag], `${flag} needs a value`);
   }
-  runRefused(['--box', '2,2,10,10,10'], '--box is given twice');
+  runRefused(['--corner', '2,2'], '--corner is given twice');
   runRefused(['--json', '--json'], '--json is given twice');
   runRefused(['--key', 'a', '--key', 'b'], '--key is given twice');
   runRefused(['--key', ''], '--key must not be empty');
   runRefused(['--control', ''], '--control must not be empty');
-  runRefused(['--check', ''], '--check must not be empty');
-  runRefused(['--check', 'mv-bot', '--no-check'], '--check and --no-check cannot both be given');
+});
+
+test('the flags of the host that asked another program to check its folder are gone, and so is the box written whole', () => {
+  runRefused(['--check', '/opt/checker'], 'unknown argument --check');
+  runRefused(['--no-check'], 'unknown argument --no-check');
+  runRefused(['--box', '2,2,10,10,10'], 'unknown argument --box');
+  refused(['validate', 'my-block', '--check', '/opt/checker'], 'unknown argument --check');
+  assert.doesNotMatch(USAGE, /--check|--no-check|--box/);
 });
 
 test('--node is an id of 64 hex digits, an @ and a ws or wss address, and no node comes twice', () => {
-  const node = (text) => ['run', 'my-block', '--box', '2,2,10,10,10', '--node', text];
+  const node = (text) => ['run', 'my-block', '--corner', '2,2', '--node', text];
   refused(node('ws://127.0.0.1:7700'), '--node is written <64 hex digits>@<ws url>');
   refused(node(`${'ab'.repeat(31)}@ws://127.0.0.1:7700`), "--node: a node's name is 64 hex digits");
   refused(node(`${'zz'.repeat(32)}@ws://127.0.0.1:7700`), "--node: a node's name is 64 hex digits");
@@ -109,40 +112,73 @@ test('--node is an id of 64 hex digits, an @ and a ws or wss address, and no nod
   runRefused(['--node', `${ID.toUpperCase()}@ws://other:1`], `--node: the node ${ID} is given twice`);
 });
 
-test('--box is five whole numbers that make a box a block may have', () => {
-  const box = (text) => ['run', 'my-block', '--node', NODE, '--box', text];
-  const form = '--box is written x,z,width,depth,height in whole metres';
-  for (const text of ['', '2,2,10,10', '2,2,10,10,10,10', '2.5,2,10,10,10', 'a,2,10,10,10', '2,2,10,10,', '2,2,-1,10,10', '2,2,65536,10,10', '2147483648,2,10,10,10', '0x2,2,10,10,10']) {
-    refused(box(text), form);
+/** What `claimedBox` or `standingPlace` refuses, as the sentence it refuses with. */
+function sentence(call) {
+  try {
+    call();
+  } catch (error) {
+    assert.ok(error instanceof Refusal, `it threw ${error}`);
+    assert.equal(error.status, 2);
+    return error.message;
   }
-  refused(box('2,2,0,10,10'), '--box: a block must be at least a metre each way');
-  refused(box('2,2,10,10,0'), '--box: a block must be at least a metre each way');
-  refused(box('2,2,10,10,65'), '--box: a block may be at most 64 m tall');
-  // Over the edge of a cell, too near its low edge, too near its high edge, and wider than a cell.
-  for (const text of ['-10,2,40,40,10', '1,2,10,10,10', '2,2,61,10,10', '2,53,10,10,10', '2,2,100,10,10']) {
-    refused(box(text), '--box: a block must stay 2 m inside one cell');
+  return undefined;
+}
+
+test('--corner is two whole numbers that a corner can be', () => {
+  const corner = (text) => ['run', 'my-block', '--node', NODE, '--corner', text];
+  const form = '--corner is written x,z in whole metres';
+  for (const text of ['', '2', '2,2,10', '2.5,2', 'a,2', '2,', '2147483648,2', '2,-2147483649', '0x2,2', '2,2,10,10,10']) {
+    refused(corner(text), form);
   }
+  assert.deepEqual(parseArgs(corner('2,2'), MACHINE).corner, [2, 2]);
+  assert.deepEqual(parseArgs(corner('-62, -126'), MACHINE).corner, [-62, -126]);
+  assert.deepEqual(parseArgs(corner('-0,2147483647'), MACHINE).corner, [0, 2147483647]);
+});
+
+test('the box is the corner and the size of block.json: x metres along x, z along z and y high', () => {
+  assert.deepEqual(claimedBox([2, 2], [10, 5, 12]), [2, 2, 10, 12, 5]);
+  assert.deepEqual(claimedBox([25, 25], [10, 5, 10]), [25, 25, 10, 10, 5]);
   // The largest block of a cell, the same in a cell below zero, and the tallest.
-  assert.deepEqual(parseArgs(box('2,2,60,60,64'), MACHINE).box, [2, 2, 60, 60, 64]);
-  assert.deepEqual(parseArgs(box('-62,-126,60,60,1'), MACHINE).box, [-62, -126, 60, 60, 1]);
-  assert.deepEqual(parseArgs(box('2,-58, 40,56,48'), MACHINE).box, [2, -58, 40, 56, 48]);
+  assert.deepEqual(claimedBox([2, 2], [60, 64, 60]), [2, 2, 60, 60, 64]);
+  assert.deepEqual(claimedBox([-62, -126], [60, 1, 60]), [-62, -126, 60, 60, 1]);
+  assert.deepEqual(claimedBox([2, -58], [40, 48, 56]), [2, -58, 40, 56, 48]);
+});
+
+test('a box that does not stay 2 m inside one cell is refused, with the axis and where it would run', () => {
+  const line = (axis, from, to, corner, side) =>
+    `--corner: a block must stay 2 m inside one cell of 64 m, and along ${axis} this one would run from ${from} to ${to} m of its cell ` +
+    `(the corner is at ${corner}, and block.json makes it ${side} m long there)`;
+  // Over the edge of a cell, too near its low edge, too near its high edge.
+  assert.equal(sentence(() => claimedBox([-10, 2], [40, 10, 40])), line('x', 54, 94, -10, 40));
+  assert.equal(sentence(() => claimedBox([1, 2], [10, 10, 10])), line('x', 1, 11, 1, 10));
+  assert.equal(sentence(() => claimedBox([2, 2], [61, 10, 10])), line('x', 2, 63, 2, 61));
+  assert.equal(sentence(() => claimedBox([2, 53], [10, 10, 10])), line('z', 53, 63, 53, 10));
+  assert.equal(sentence(() => claimedBox([2, 0], [10, 10, 10])), line('z', 0, 10, 0, 10));
+  // The height is not held to a cell: it is block.json's own rule.
+  assert.equal(sentence(() => claimedBox([2, 2], [10, 64, 10])), undefined);
 });
 
 test('--at is two numbers, and without it the host stands in the middle of its box', () => {
   assert.deepEqual(run('--at', '6,6').at, [6, 6]);
   assert.deepEqual(run('--at', ' 2.5 , +11.25 ').at, [2.5, 11.25]);
-  assert.deepEqual(parse('run', 'b', '--node', NODE, '--box', '-62,2,5,9,3').at, [-59.5, 6.5]);
-  assert.deepEqual(parse('run', 'b', '--node', NODE, '--box', '-62,2,5,9,3', '--at', '-60.5,3').at, [-60.5, 3]);
+  assert.equal(run().at, undefined);
   for (const text of ['', '6', '6,6,6', '6,x', '6,', 'Infinity,0', 'NaN,0', '1e999,0', '0x10,0']) {
     runRefused(['--at', text], '--at is written x,z in metres');
   }
+  assert.deepEqual(standingPlace(undefined, [2, 2, 10, 10, 10]), [7, 7]);
+  assert.deepEqual(standingPlace(undefined, [-62, 2, 5, 9, 3]), [-59.5, 6.5]);
+  assert.deepEqual(standingPlace([-60.5, 3], [-62, 2, 5, 9, 3]), [-60.5, 3]);
 });
 
 test('--at is a place in the box: a host stands in its own block', () => {
-  // The box of these calls is 2,2,10,10,10: from 2 to 12 along x and along z, its edges included.
-  for (const text of ['2,2', '12,12', '2,12', '7,7.5']) assert.deepEqual(run('--at', text).at, text.split(',').map(Number));
-  for (const text of ['1.99,7', '7,12.01', '-7,7', '7,-7', '0,0', '1e39,7', '7,-1e39', '1e308,1e308']) {
-    runRefused(['--at', text], '--at: a host stands in its own block, and that place is not in the box 2,2,10,10,10');
+  // The box is 2,2,10,12,10: from 2 to 12 along x and from 2 to 14 along z, its edges included.
+  const box = [2, 2, 10, 12, 10];
+  for (const at of [[2, 2], [12, 14], [2, 14], [7, 7.5]]) assert.deepEqual(standingPlace(at, box), at);
+  for (const at of [[1.99, 7], [7, 14.01], [12.01, 7], [-7, 7], [7, -7], [0, 0], [1e39, 7], [7, -1e39], [1e308, 1e308]]) {
+    assert.equal(
+      sentence(() => standingPlace(at, box)),
+      `--at: a host stands in its own block, and ${at[0]},${at[1]} is not in its box, which runs from 2,2 to 12,14`,
+    );
   }
 });
 
@@ -212,24 +248,23 @@ test('--rtc-bind refuses every interface at once, an empty value and an address 
 
 test('the default bind address is one this machine has', () => {
   assert.ok(thisMachine().addresses.includes('127.0.0.1'));
-  assert.deepEqual(parseArgs(['run', 'b', '--node', NODE, '--box', '2,2,10,10,10']).rtcBind, {
+  assert.deepEqual(parseArgs(['run', 'b', '--node', NODE, '--corner', '2,2']).rtcBind, {
     address: '127.0.0.1',
     port: undefined,
   });
-  assert.throws(() => parseArgs(['run', 'b', '--node', NODE, '--box', '2,2,10,10,10', '--rtc-bind', '0.0.0.0']), Refusal);
+  assert.throws(() => parseArgs(['run', 'b', '--node', NODE, '--corner', '2,2', '--rtc-bind', '0.0.0.0']), Refusal);
 });
 
-test('validate takes a folder or --api, and may be told which mv-bot to run', () => {
-  assert.deepEqual(parse('validate', 'my-block'), {
-    command: 'validate', folder: 'my-block', api: false, check: { kind: 'find' },
-  });
-  assert.deepEqual(parse('validate', '--api'), { command: 'validate', folder: undefined, api: true, check: { kind: 'find' } });
-  assert.deepEqual(parse('validate', '--check', 'bin/mv-bot', 'my-block').check, { kind: 'path', path: 'bin/mv-bot' });
-  refused(['validate'], 'validate needs a folder, or --api');
-  refused(['validate', 'my-block', '--api'], 'validate takes a folder or --api, not both');
+test('validate takes one folder, and --api stands alone', () => {
+  assert.deepEqual(parse('validate', 'my-block'), { command: 'validate', folder: 'my-block' });
+  assert.deepEqual(parse('--api'), { command: 'api' });
+  assert.deepEqual(parse('--api', '--help'), { command: 'help' });
+  refused(['validate'], 'validate needs a folder');
   refused(['validate', 'a', 'b'], 'unexpected argument b');
-  refused(['validate', 'a', '--no-check'], 'unknown argument --no-check');
+  refused(['validate', 'my-block', '--api'], 'unknown argument --api');
   refused(['validate', 'a', '--json'], 'unknown argument --json');
+  refused(['--api', 'my-block'], 'unexpected argument my-block');
+  refused(['api'], 'unknown command api');
 });
 
 test('reload, logs and status name their host by its folder or by its control socket', () => {

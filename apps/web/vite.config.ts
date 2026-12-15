@@ -3,12 +3,10 @@ import { defineConfig } from 'vite';
 
 /** This directory, and the directories outside it that the page takes files from. */
 const HERE = fileURLToPath(new URL('.', import.meta.url));
-// What surrounds a blueprint's module (crates/blueprint/js) is one source for the host and the page:
-// the host compiles it in, the page imports the same files as text ('...?raw') and posts them into
-// its sandbox.
-const BLUEPRINT_JS = fileURLToPath(new URL('../../crates/blueprint/js', import.meta.url));
-// The dev world's blocks. A development build reads the files of their programs as text ('...?raw')
-// and runs them behind the wall (see src/dev-program.ts). The page imports none of them as a module.
+// The dev world's block folders. The world's page takes nothing from them: a block's program comes
+// from its host. The dev server serves them for the author's check page alone, which reads a
+// folder's files as text ('...?raw') and runs them behind the wall (runtime-check.html, see
+// src/runtime-check.ts); that page is no part of a build.
 const DEV_BLOCKS = fileURLToPath(new URL('../../dev/blocks', import.meta.url));
 // The engine: the world and its systems, which this page and a block's host both run. It is a package
 // of the same workspace ('mv-engine'), imported by path and served as source.
@@ -23,7 +21,7 @@ export default defineConfig({
     strictPort: true,
     allowedHosts: true,
     // The dev server serves nothing else from outside this directory.
-    fs: { allow: [HERE, ENGINE, BLUEPRINT_JS, DEV_BLOCKS] },
+    fs: { allow: [HERE, ENGINE, DEV_BLOCKS] },
   },
   // The page and the engine are two packages that both import three: the page gets one copy.
   resolve: { dedupe: ['three'] },
@@ -32,7 +30,7 @@ export default defineConfig({
   worker: { format: 'es' },
   build: {
     target: 'es2022',
-    // Two pages: the world, and the check of the sandbox on a headset (decision 42).
-    rolldownOptions: { input: [`${HERE}index.html`, `${HERE}sandbox-check.html`] },
+    // One page: the world. The check page and the tests' pages are served by the dev server only.
+    rolldownOptions: { input: [`${HERE}index.html`] },
   },
 });

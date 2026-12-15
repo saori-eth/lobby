@@ -91,12 +91,12 @@ async fn sign_in(url: &str, seed: u8) -> Client {
     client
 }
 
-/// A node speaks one version. A peer of the version before cannot read every message a peer of
-/// this version may send it (`PeerReliable::Program` came with version 2), so the node does not
+/// A node speaks one version. A peer of the version before cannot read every manifest a peer of
+/// this version may name to it (a manifest is one program since version 3), so the node does not
 /// let it in, and so never introduces it to anybody.
 #[tokio::test]
 async fn a_peer_that_speaks_the_version_before_is_refused_and_one_that_speaks_this_version_is_welcomed() {
-    assert_eq!(PROTOCOL_VERSION, 2);
+    assert_eq!(PROTOCOL_VERSION, 3);
     let options = NodeOptions::new("127.0.0.1:0".parse().unwrap(), node_id([7; 32]));
     let node = NodeServer::bind(options).await.unwrap().spawn();
 

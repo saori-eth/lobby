@@ -1,6 +1,6 @@
 // A block folder on this machine's file system, as a `FolderSource`.
 //
-// The rules are those of `apps/bot/src/folder.rs` (`plain_file`, `unlinked`, `read_file`), kept exactly:
+// The rules are those `FolderSource` of `engine/systems/Hosting.ts` asks a source to keep:
 //
 //   * Every file read is a plain file that lies in the folder itself. A symbolic link is not followed,
 //     whether it stands for the file or for a folder on the way to it, and wherever it points: a folder

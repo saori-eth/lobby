@@ -1,23 +1,49 @@
 // The crash guard for programs: a host whose program ran when the tab died is not run again for ten
 // minutes, so a program that takes all memory kills the tab once and not on every reload.
 //
-// It is the guard of ../blueprint/sandbox.ts (read its account there first) with one difference that a
-// program's life needs. A blueprint's mark is held for the fraction of a second its pass takes; a
-// program's is held from before its frame is made until its worker says 'stopped', which is the whole
-// visit. Today's guard cannot tell a tab that crashed from one that is still open, so with marks held
-// that long a second tab would never be given an interior while the first is open. Here a page that
-// lives holds a Web Lock named by its own key for as long as it lives. The browser gives the lock up
-// when the page dies, however it dies, so a page that starts asks which locks are held: a key whose
-// lock is held belongs to a tab that is open, and is left alone; a key whose lock is free belongs to
-// a page that is gone, and is read as before (left in the ordinary way: its late marks are taken
-// over; else: it crashed, and every host it held a mark for is skipped).
+// WHY. A program can run and take memory, and the page cannot cap memory (./sandboxes.ts has the
+// account of the frame). The worst a program does is a crashed tab. Without a guard it would do that
+// to a visitor every time they came back to the world.
 //
-// The marks are kept under keys of their own ('mv.runtime-guard.'), apart from the blueprints', so
-// the two guards never read each other's. ./sandboxes.ts asks both before it runs a program.
+// THE MARKS. A page that starts and finds a mark knows that a page before it ended while that
+// owner's code ran, or may have run, and runs none of that owner's code for ten minutes.
 //
-// Asking for the locks takes a moment. Until the answer is there, the hosts another page's key names
-// are skipped (`settled` resolves when it is). A browser without Web Locks (a page that is not served
-// securely has none) answers as today's guard does: an open tab's hosts are skipped too.
+// Before a program is given its frame the page writes the identity the block belongs to, and the
+// time, to localStorage. The mark is held from then until the program's worker says 'stopped', which
+// is the whole visit. What becomes of it depends on how the sandbox ends:
+//
+// - Stopped: the worker said so, and the mark is taken out at once. An honest program therefore
+//   leaves no mark behind, and a crash after it is gone is not put down to it.
+// - Ended for cause: the worker may still run, since a browser does not stop a worker that is inside
+//   one long call of the engine's own. The mark is kept as a late mark for `CRASH_SKIP_MS`, ten
+//   minutes, after the frame was removed. No time is long enough for certain, since one call can be
+//   made as slow as its program likes before it takes memory. Ten minutes is the time an owner that
+//   is caught is kept out, so one that waits it out kills the tab no more often than one that is
+//   caught does.
+// - No 'ready' came from the frame: no code of the owner ran, and the mark is taken out at once.
+//
+// A page that is left in the ordinary way did not crash. It takes the marks of its running programs
+// with it and says in its key that it left. Its late marks stay, since after a reload the worker may
+// live on in the same process of the browser: the next page takes them over as its own, and skips
+// nobody for them unless it crashes in turn.
+//
+// Each page writes a key of its own, so two tabs never write over each other's marks. A page that
+// starts reads every key. What it read of a page that is gone it keeps in its own key and removes
+// the other, so a mark is found once.
+//
+// WHICH PAGES LIVE. A mark is held for a whole visit, so a page must tell a tab that crashed from one
+// that is still open, or a second tab would never be given an interior while the first is open. A
+// page that lives holds a Web Lock named by its own key for as long as it lives. The browser gives
+// the lock up when the page dies, however it dies, so a page that starts asks which locks are held:
+// a key whose lock is held belongs to a tab that is open, and is left alone; a key whose lock is free
+// belongs to a page that is gone, and is read as written above (left in the ordinary way: its late
+// marks are taken over; else: it crashed, and every owner it held a mark for is skipped).
+//
+// Asking for the locks takes a moment. Until the answer is there, the owners another page's key
+// names are skipped (`settled` resolves when it is). A browser without Web Locks (a page that is not
+// served securely has none) cannot tell the two apart and reads every other key as a dead page's: an
+// open tab's owners are skipped too. That is the price of using the one store that outlives a
+// crashed tab.
 
 /** What the keys the marks are kept under begin with. Each page has a key of its own, which is also its lock's name. */
 const GUARD_KEY = 'mv.runtime-guard.';
@@ -114,7 +140,7 @@ export const settled: Promise<void> = (async () => {
     void locks.request(ownKey, () => new Promise<void>(() => {}));
     live = new Set((await locks.query()).held?.map((lock) => lock.name ?? '') ?? []);
   } catch {
-    // No Web Locks: every other key is read as a dead page's, as the blueprints' guard does.
+    // No Web Locks: every other key is read as a dead page's (see the top of the file).
   }
 
   let took = false;

@@ -6,24 +6,34 @@ Then run `python3 -m http.server 8858 --bind 127.0.0.1` and open
 Drag to look, use WASD to walk and press H to hide the controls. Each scene has three views
 and optional sound. The preview uses the local Three.js installation and needs no running world.
 
-| Folder | Size in metres (x, y, z) | First view |
-| --- | --- | --- |
-| rainforest | 20, 22, 20 | Boardwalk facing the falls |
-| penthouse | 16, 6, 12 | Lounge facing Midtown |
-| rave | 18, 8, 24 | Dance floor facing the booth |
-| mulholland | 24, 14, 16 | Turnout at sunset |
+| Folder | Size in metres (x, y, z) | First view | Outside: vertices, triangles |
+| --- | --- | --- | --- |
+| rainforest | 20, 22, 20 | Boardwalk facing the falls | 35,324 and 26,168 |
+| penthouse | 16, 6, 12 | Lounge facing Midtown | 11,978 and 7,352 |
+| rave | 18, 8, 24 | Dance floor facing the booth | 24,928 and 19,984 |
+| mulholland | 24, 14, 16 | Turnout at sunset | 27,631 and 19,836 |
 
-Each folder has a static blueprint (`scene.json` and `exterior.js`) and two entry points into the
-same interior model (`scene.js`). Run `cargo run -p mv-bot -- validate dev/blocks/rave`, for example,
-to check a blueprint. The static host only needs the two regular files named above.
+Each folder is one program. Its `block.json` says how large its box is and names its files, and its
+`main.js` exports both halves of the block:
 
-The preview uses `program.js`, which draws the model with the preview's own renderer
-(`lib/interior.js`). The world's page never loads either file. In the world a scene's program is
-`main.js` and the JS modules beside it, and it runs behind the wall: in the worker of a sandboxed
-frame, with the page mirroring its scene. The links to shared code in `lib/` keep those imports
-inside the scene's folder, which is where the web dev server reads a program from. Keep the
-links when moving the scenes together, or dereference them when packaging a scene's folder alone.
-To look at one program behind the wall without the world, open
-`runtime-check.html?program=rave&size=18,8,24` on the web dev server, substituting the name and
-dimensions from the table. All entries face −Z from the middle of the +Z edge. Assigning a hosted
-identity to a scene is separate from previewing it.
+- `outside(mesh, block)`, from `outside.js`: what a passer-by sees, one mesh drawn with the mesh
+  writer. Run `node dev/blocks/check-outside.mjs dev/blocks/rave`, for example, to draw it with Node
+  and see what it measures. The check is for development: it runs the folder's code with your rights.
+- `init`, `enter`, `frame` and `leave`: the inside, made by `sandbox.js` around the scene's model
+  (`scene.js`). In the world it runs behind the wall, in the worker of a sandboxed frame, with the
+  page mirroring its scene. To look at one inside without the world, open
+  `runtime-check.html?program=rave` on the web dev server, or let `apps/web/scripts/look.mjs rave`
+  take a picture of it. The box comes from `block.json`.
+
+The contract both halves are written against is `engine/program.d.ts`.
+
+One file of each folder is not part of its program and is not named in its `block.json`:
+`program.js`, with which the preview draws the same model, using the preview's own renderer
+(`lib/interior.js`). The world's page never loads either file.
+
+`sandbox.js`, `studio.js` and `sound.js` are shared by the scenes. Their masters are in `lib/`, and
+each folder holds a plain copy, because a program's files are plain files of its own folder and a
+link is refused. Change a master and copy it over the copies:
+`node --test dev/blocks/tests/dev-blocks.test.mjs` fails while a copy differs from its master, and
+also holds each outside to the counts of the table above. All entries face −Z from the middle of the
++Z edge. Assigning a hosted identity to a scene is separate from previewing it.

@@ -19,11 +19,12 @@
 //
 //   NODE_PATH=/path/to/node_modules node apps/web/tests/runtime/measure.mjs [program] [--runs 3] [--webgl] [--out dir]
 //
-// Environment: MV_WEB_URL (the dev server, default http://127.0.0.1:7701/).
+// Environment: MV_WEB_URL (the dev server of this tree, which must run: ../web-url.mjs).
 
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { webUrl } from '../web-url.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -34,7 +35,7 @@ const program = argv.find((arg, i) => !arg.startsWith('--') && !['--runs', '--ou
 const runs = Number(value('--runs') ?? 3);
 const out = value('--out');
 if (out) mkdirSync(out, { recursive: true });
-const BASE = process.env.MV_WEB_URL ?? 'http://127.0.0.1:7701/';
+const BASE = await webUrl();
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const thousands = (n) => Math.round(n).toLocaleString('en-US');
 

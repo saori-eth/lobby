@@ -40,22 +40,99 @@
 // - A uniform sent again must keep its type and count: materials already read it.
 // - Dropping a texture or a uniform that the world's tables read takes those tables out of the world.
 //
+// THE CHANNEL AND ACTIONS (the wire's rules 7 and 8). A program's `send` and `share` are the first
+// things of a stranger's that leave the visitor's machine, and an action's label is the first text of
+// a stranger's that the page shows in its own frame. For every field, what the gate does:
+//
+// - `send`.
+//   Breach: a field missing or one too many; `name` that is no text, does not match `EVENT_NAME` or is
+//   a lifecycle name; `json` that is no text, or holds half of a surrogate pair; `to` that is no whole
+//   number from 0 to `MAX_NUMBER`, or is not 0 from a visitor's sandbox (a visitor's copy speaks to
+//   its host and to nobody else).
+//   Dropped with `limit`: `json` of more than `MAX_SEND_BYTES` bytes; a send that would be one more
+//   than `MAX_SENDS_A_SECOND`, or would make more than `MAX_SEND_BYTES_A_SECOND` bytes, among those
+//   taken in the last second; one more than `MAX_WAITING_OUT` waiting for the page.
+//   Dropped with `undelivered`: a send from a visitor's sandbox that is not welcomed (no `welcome`
+//   passed down yet, or an `offline` since).
+// - `share`.
+//   Breach: any `share` from a visitor's sandbox, whatever it holds; a field missing or one too many;
+//   `set` that is no text, or holds half of a surrogate pair; `del` that is no array; a name in `del`
+//   that is no text, or holds half of a pair.
+//   Dropped with `limit`: `set` of more than `MAX_STATE_BYTES` bytes; more than `MAX_SHARE_NAMES`
+//   names; a name of more than `MAX_KEY_CHARS` characters; a share that finds one of the two buckets
+//   of the pace short (the wire, at `SHARE_GAP_MS`); one more than `MAX_WAITING_OUT` waiting.
+// - an `act` item.
+//   Breach: any `act` from the host's sandbox (nobody stands in front of it); a field missing or one
+//   too many; an id that is no whole number from 1 to `MAX_ID`; a label that is no text; `at` that is
+//   not three numbers; `distance` that is no number.
+//   Dropped with `limit`: an action that would be one more than `limits.actions`.
+//   Brought in and reported as `clamped`: a label that `cleanLabel` changes; a coordinate of `at`
+//   outside the box (it is put on the wall; NaN becomes 0); a `distance` outside `ACT_DISTANCE` (NaN
+//   becomes the standard one).
+// - The JSON is never parsed here, nor on the main thread: `json`, `set` and a `state` that comes down
+//   are text of a size, and text that is no JSON at all passes. Only the runtime in the sandbox at
+//   the other end reads it, which is the same author's program. Sizes are UTF-8 bytes. A text with
+//   more UTF-16 units than the limit has bytes is over the limit for sure and is dropped before it is
+//   read, so nothing here loops over more of a stranger's text than a limit of ours.
+// - A dropped message of the channel is reported at most once a second for each sandbox; those
+//   dropped in between are counted, and the next report says how many. A sandbox that sends 600 of
+//   them a second is told once, not 600 times.
+// - `net`, from the page: a `welcome`, `patch`, `event` or `offline` is passed down only if it is as
+//   the wire says at `NetDown` (the role, the numbers, the name, the sizes, text without half pairs).
+//   The main thread is the page's own, but what it hands over was written on another machine, so one
+//   that does not hold, or is no message at all, is dropped: with `limit` for a size, else with
+//   `undelivered`. How many come in a second is not counted here: that is held where they are taken
+//   off the network. Each costs the gate one pass over a text of at most `MAX_PATCH_BYTES`.
+// - `act`, from the page: passed down as the wire says at `ToGate`, else dropped without a word.
+//
+// THE OUTSIDE (the wire's rule 9). A block's outside is one mesh, drawn by its program before `init`
+// if the `start` asked for it. What the gate does with the one `outside` message:
+//
+// - Breach: an `outside` from a sandbox that was not asked for one, or a second one; a field missing
+//   or one too many; `inside` that is not true or false; a `mesh` that is neither null nor a record
+//   of exactly `vertices`, `triangles` and `buffer`; a count that is no whole number from 0 to
+//   `MAX_MESH_VERTICES` or `MAX_MESH_TRIANGLES`; a `buffer` that is no ArrayBuffer, is shared or can
+//   be resized, or is not exactly as long as the two counts say; a `failed` that is neither null nor
+//   a failure as a `fail` carries one; a mesh and a failure together.
+// - `failed` is the sandbox's own word for why it drew no mesh. It is handed on as text, cut like
+//   every text, and nothing here or at the page believes it.
+// - Ended with `clock`: no `outside` within `limits.outsideMs` of the moment `start` went down. The
+//   gate has no timer of its own: it looks at the clock when the page tells it of a frame, which the
+//   page does several times a second for as long as a program runs, and when the `outside` comes.
+//   Limits that name no such time, or one that is no number from 0 up, give the sandbox none at all:
+//   the gate fails shut.
+// - The rule: the mesh is handed to `ops.place` with the box of the `start`, which must be three
+//   whole numbers of metres (else nothing is asked and the answer is the refusal `no-box`). The rule
+//   may change the bytes (it brings normals to one length and moves the mesh to the block's corner),
+//   so what is handed on is two meshes: the one that came and the one the rule made.
+// - Handed over at once, as a message of its own (`FromGate` `outside`), after whatever waited for
+//   this host's next batch. A refusal is also reported down, as `outside-refused`.
+// - The mesh is not counted against the account of what the page holds for the block: it is at most
+//   one mesh of `MAX_MESH_LEN` bytes for each sandbox, twice.
+// - `place`, from the page: a raw mesh it kept, held to the same rule for the size it names. The
+//   main thread is the page's own, but the mesh may come from its disk, so nothing of it is believed:
+//   one that is no mesh at all is refused in the rule's own words, and nothing here throws for it.
+//
 // Batches. What passed waits in one batch for each host. A batch is posted as soon as there is
 // something to hand over, unless one went out since the page's last `frame`; then it waits for the
 // next `frame` and whatever comes meanwhile is folded in: an item sent again replaces the one that
 // waits, a drop takes the waiting make out, and states are merged so that later values win. Items
 // keep the order they were sent in unless a material, object, light or voice replaced one that still
 // waited; then the batch is put in the one order that is always right: drops, then textures,
-// uniforms, geometries, sounds, materials, objects, lights, voices, the world.
+// uniforms, geometries, sounds, materials, objects, lights, voices, the world, actions. What goes to
+// the other end (`out`) is never folded: every `send` and `share` that passed is handed on, in order.
 
 import {
-  ATTRIBUTE_NAME, FOG, LIGHT, MAT_ALL_FLAGS, MAT_COLORS, MAT_MAPS, MAT_NODES, MAT_NUMBERS, MAX_ANISOTROPY, MAX_ATTRIBUTES,
-  MAX_ENV_OBJECTS, MAX_ID, MAX_LOGS_A_SECOND, MAX_MESSAGES_A_SECOND, MAX_TEXT_CHARS, MAX_UNIFORM_COUNT, OBJ, OBJ_ALL_FLAGS,
-  SHADOW, TEX_CHANNELS, TEX_TEXEL_BYTES, UNI_SIZE, WORLD_NUMBERS,
+  ACT_DISTANCE, ATTRIBUTE_NAME, EVENT_NAME, FOG, LABEL_STEERS, LIFECYCLE_NAMES, LIGHT, MAT_ALL_FLAGS, MAT_COLORS, MAT_MAPS, MAT_NODES,
+  MAT_NUMBERS, MAX_ACTS_A_SECOND, MAX_ACT_LABEL_CHARS, MAX_ANISOTROPY, MAX_ATTRIBUTES, MAX_BOX_SIDE, MAX_COUNT_SAID, MAX_ENV_OBJECTS, MAX_ID, MAX_KEY_CHARS,
+  MAX_LOGS_A_SECOND, MAX_MESH_TRIANGLES, MAX_MESH_VERTICES, MAX_MESSAGES_A_SECOND, MAX_NUMBER, MAX_PATCH_BYTES, MAX_SENDS_A_SECOND, MAX_SEND_BYTES,
+  MESH_TRIANGLE_BYTES, MESH_VERTEX_BYTES,
+  MAX_SEND_BYTES_A_SECOND, MAX_SHARE_NAMES, MAX_STATE_BYTES, MAX_TEXT_CHARS, MAX_UNIFORM_COUNT, OBJ, OBJ_ALL_FLAGS, SHADOW,
+  SHARE_BYTES_A_SECOND, SHARE_GAP_MS, SHARE_SLACK_MS, TEX_CHANNELS, TEX_TEXEL_BYTES, UNI_SIZE, WORLD_NUMBERS,
 } from './wire';
 import type {
-  Attr, Down, FromGate, Held, Item, LightKind, LimitName, MatType, NodeTable, ObjKind, ReportKind, Rgb, State, TableUse,
-  TexFormat, ToGate, Tone, UniType, Up, Wrap, Filter,
+  Attr, Down, Failure, FromGate, Held, Item, LightKind, LimitName, MatType, NetDown, NetUp, NodeTable, ObjKind, PlacedMesh, RawMesh, Refused,
+  ReportKind, Rgb, Role, State, TableUse, TexFormat, ToGate, Tone, UniType, Up, Wrap, Filter,
 } from './wire';
 
 /** What the gate needs of ./ops.ts. */
@@ -65,7 +142,23 @@ export interface Ops {
   tableTextures(table: NodeTable): number[];
   /** What a checked table costs. With it, the tables of one material are held against `nodeCost` together. */
   tableCost?(table: NodeTable): number;
+  /**
+   * The rule a block's outside mesh is held to (`mv_mesh::place`), with the limits of whoever runs
+   * this gate: a visitor's at a page (./rule.ts), a host's in a host's check. `bytes` lies over the
+   * whole buffer as it came; `size` is the block's box, three whole numbers from 1 to `MAX_BOX_SIDE`,
+   * which the gate has checked. A mesh that breaks the rule is no error: the answer says which.
+   * The bytes of an answer may lie over any memory, also over the buffer that was handed in: the
+   * gate copies them to a buffer of their own unless they already fill one that is not the mesh's.
+   */
+  place(vertices: number, triangles: number, bytes: Uint8Array, size: [number, number, number]): Placing;
 }
+
+/**
+ * What the rule says of one mesh. `bytes` is the placed mesh, in the frame of the block's corner,
+ * and `reach` how far it reaches there: the lowest x, y, z of its vertices and then the highest.
+ * `code` is the fixed name of the rule the mesh broke and `message` one sentence about it.
+ */
+export type Placing = { ok: true; bytes: Uint8Array; reach: number[] } | { ok: false; code: string; message: string };
 
 /** The worker's own scope, as much of it as the gate uses. */
 export interface GateScope {
@@ -86,13 +179,20 @@ export const MAX_WAITING_TEXTS = 256;
 /** A tick goes out when none is unanswered, or `TICK_AGAIN_MS` after the last if only one is, or `TICK_LOST_MS` after the last whatever is. */
 export const TICK_AGAIN_MS = 100;
 export const TICK_LOST_MS = 1000;
+/** The most `send`s and `share`s of one sandbox that wait for the page in one batch. One more is dropped and reported. */
+export const MAX_WAITING_OUT = 64;
+/** The most UTF-8 bytes one `share` can count: its `set` at its largest and every name of its `del` at its longest. */
+const MAX_SHARE_BYTES = MAX_STATE_BYTES + MAX_SHARE_NAMES * MAX_KEY_CHARS * 3;
+/** What the two buckets of the shared state's pace hold when full (the wire, at `SHARE_GAP_MS`). */
+const SHARE_BUCKET = 1 + SHARE_SLACK_MS / SHARE_GAP_MS;
+const SHARE_BYTES_BUCKET = MAX_SHARE_BYTES + (SHARE_BYTES_A_SECOND * SHARE_SLACK_MS) / 1000;
 /** The range a texture's repeat and offset are clamped to. The wire names none. */
 const TEX_PLACE = 10_000;
 const SHADOW_SIDES = [256, 512, 1024, 2048];
 
 /** Why a sandbox is ended. */
 class Breach extends Error {
-  constructor(readonly why: 'protocol' | 'flood', message: string) {
+  constructor(readonly why: 'protocol' | 'flood' | 'clock', message: string) {
     super(message);
   }
 }
@@ -192,6 +292,50 @@ function tight<T extends TypedArray>(array: T): T {
 
 const isBitmap = (value: unknown): value is ImageBitmap => typeof ImageBitmap !== 'undefined' && value instanceof ImageBitmap;
 
+/**
+ * How many bytes a text is as UTF-8, for a text that may have at most `most`: the count; `most + 1`
+ * for any text that is longer, found without reading more than `most` of it; -1 for one that holds
+ * half of a surrogate pair, which cannot be written as UTF-8 as it is.
+ */
+export function utf8Bytes(text: string, most: number): number {
+  // Every UTF-16 unit is at least one byte, and a pair of two is four.
+  if (text.length > most) return most + 1;
+  let bytes = 0;
+  for (let at = 0; at < text.length; at += 1) {
+    const unit = text.charCodeAt(at);
+    if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit < 0xd800 || unit > 0xdfff) bytes += 3;
+    else {
+      const next = unit < 0xdc00 && at + 1 < text.length ? text.charCodeAt(at + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return -1;
+      bytes += 4;
+      at += 1;
+    }
+  }
+  return bytes;
+}
+
+/** Whether a text may be the name of an event that is sent: it matches `EVENT_NAME` and is none of the names the runtime raises itself. */
+export const isSendableName = (name: unknown): name is string => typeof name === 'string' && name.length <= 32 && EVENT_NAME.test(name) && !LIFECYCLE_NAMES.includes(name);
+
+/**
+ * An action's label as the page may show it: without the characters that steer text (`LABEL_STEERS`), and cut to
+ * `MAX_ACT_LABEL_CHARS` code points. So a label is one line, cannot turn the direction of the text
+ * around it, and is never longer than the page's prompt has room for. What stays is a stranger's
+ * words all the same: the page shows them as text (never as HTML), in an element that clips them and
+ * isolates their direction. Stacked combining marks and the two joiners are not taken out.
+ */
+export function cleanLabel(label: string): string {
+  let out = '';
+  let points = 0;
+  for (const point of label.slice(0, MAX_TEXT_CHARS).replace(LABEL_STEERS, '')) {
+    if ((points += 1) > MAX_ACT_LABEL_CHARS) break;
+    out += point;
+  }
+  return out;
+}
+
 // ---- what the gate keeps for one host ----
 
 interface AttrInfo { kind: unknown; length: number; n: number; inst: boolean }
@@ -214,8 +358,13 @@ type Fail = Extract<Up, { t: 'fail' }>;
 
 interface Host {
   name: string;
+  /** The number this sandbox was opened with, which goes into everything posted of it (the wire, at `ToGate`). */
+  opening: number;
   port: MessagePort;
   limits: Record<LimitName, number>;
+  /** Which end of its block this sandbox is, and the block's box along x, y, z, as its `start` said. */
+  role: Role;
+  size: [number, number, number];
   ended: boolean;
   /** When the last messages came, as a ring: the oldest of the last `MAX_MESSAGES_A_SECOND` is at `at`. */
   stamps: Float64Array;
@@ -229,6 +378,8 @@ interface Host {
   lights: Map<number, { slot: number; shadow: boolean }>;
   sounds: Map<number, { bytes: number; seconds: number }>;
   voices: Map<number, number>;
+  /** The actions that are there, by id. */
+  acts: Set<number>;
   /** Who holds each slot. */
   slots: Map<number, { light: boolean; id: number }>;
   held: Held;
@@ -270,10 +421,37 @@ interface Host {
   /** The ticks sent and not answered, oldest first, and when the last went out. */
   ticks: number[];
   tickAt: number;
+
+  // The channel.
+  /** A visitor's sandbox: a `welcome` was passed down and no `offline` since. */
+  joined: boolean;
+  /** The sends and shares that passed and wait for the next batch, in the order they came. */
+  out: NetUp[];
+  /** When the last `MAX_SENDS_A_SECOND` sends were taken and the bytes of each, as a ring: the oldest is at `sendNext`. */
+  sendAt: Float64Array;
+  sendBytes: Float64Array;
+  sendNext: number;
+  /** What the two buckets of the shared state's pace hold, and when they were last filled up. */
+  shareCount: number;
+  shareBytes: number;
+  shareAt: number;
+  /** When the last `MAX_ACTS_A_SECOND` triggers went down, as a ring: the oldest is at `actNext`. */
+  actAt: Float64Array;
+  actNext: number;
+  /** When a drop of the channel was last reported, and how many were dropped since without a report. */
+  quietAt: number;
+  quiet: number;
+
+  // The outside.
+  /** Whether this sandbox's `start` asked for its block's outside, and whether the answer is still to come or was taken. */
+  outside: 'unasked' | 'owed' | 'taken';
+  /** The milliseconds this sandbox has for an owed answer (`limits.outsideMs`, or 0 if that is no time), and until when it may come, by the gate's clock. */
+  outsideMs: number;
+  outsideBy: number;
 }
 
-const RANK: Record<Item['k'], number> = { drop: 0, tex: 1, uni: 2, geom: 3, sound: 4, mat: 5, obj: 6, light: 7, voice: 8, world: 9 };
-const DROP_ORDER: Dropable[] = ['voice', 'obj', 'light', 'mat', 'sound', 'geom', 'tex', 'uni'];
+const RANK: Record<Item['k'], number> = { drop: 0, tex: 1, uni: 2, geom: 3, sound: 4, mat: 5, obj: 6, light: 7, voice: 8, world: 9, act: 10 };
+const DROP_ORDER: Dropable[] = ['act', 'voice', 'obj', 'light', 'mat', 'sound', 'geom', 'tex', 'uni'];
 const MAT_TYPES: readonly MatType[] = ['standard', 'physical', 'basic', 'points', 'sprite', 'line'];
 const OBJ_KINDS: readonly ObjKind[] = ['mesh', 'inst', 'points', 'line', 'segments', 'sprite'];
 const LIGHT_KINDS: readonly LightKind[] = ['ambient', 'hemisphere', 'directional', 'point', 'spot'];
@@ -282,7 +460,7 @@ const FORMATS: readonly TexFormat[] = ['rgba8', 'r8', 'rgba16f', 'rgba32f'];
 const WRAPS: readonly Wrap[] = ['repeat', 'clamp', 'mirror'];
 const FILTERS: readonly Filter[] = ['nearest', 'linear', 'mip'];
 const UNI_TYPES: readonly UniType[] = ['float', 'vec2', 'vec3', 'vec4'];
-const DROPABLE: readonly Dropable[] = ['geom', 'tex', 'uni', 'mat', 'obj', 'light', 'sound', 'voice'];
+const DROPABLE: readonly Dropable[] = ['geom', 'tex', 'uni', 'mat', 'obj', 'light', 'sound', 'voice', 'act'];
 /** Which materials each kind of object may wear. */
 const WEARS: Record<ObjKind, readonly MatType[]> = {
   mesh: ['standard', 'physical', 'basic'], inst: ['standard', 'physical', 'basic'], points: ['points'], line: ['line'],
@@ -354,7 +532,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     if (at !== undefined) {
       closeBitmap(h.items[at]);
       // A thing that needs no other keeps its place, so what needs it still comes after it.
-      if (item.k === 'tex' || item.k === 'uni' || item.k === 'geom' || item.k === 'sound') {
+      if (item.k === 'tex' || item.k === 'uni' || item.k === 'geom' || item.k === 'sound' || item.k === 'act') {
         h.items[at] = item;
         return;
       }
@@ -402,7 +580,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
   /** Keeps the waiting list from growing without end while the page takes no batch (a hidden tab draws no frames). */
   function compact(h: Host): void {
     if (h.items.length < 4096) return;
-    const alive = h.geoms.size + h.texs.size + h.unis.size + h.mats.size + h.objs.size + h.lights.size + h.sounds.size + h.voices.size;
+    const alive = h.geoms.size + h.texs.size + h.unis.size + h.mats.size + h.objs.size + h.lights.size + h.sounds.size + h.voices.size + h.acts.size;
     if (h.items.length < 4 * (alive + 64)) return;
     h.items = ordered(h);
     h.reorder = false;
@@ -444,6 +622,10 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     }
     if (what === 'voice') {
       if (!h.voices.delete(thing)) return;
+      return note();
+    }
+    if (what === 'act') {
+      if (!h.acts.delete(thing)) return;
       return note();
     }
     if (what === 'sound') {
@@ -922,6 +1104,28 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     push(h, { k: 'voice', id: thing, sound, loop, gain, rate });
   }
 
+  /** An action (the wire's rule 8). What is a breach, what is dropped and what is brought in is written at the top of this file. */
+  function takeAct(h: Host, raw: Record<string, unknown>): void {
+    if (h.role === 'host') throw breach('the host\'s sandbox declared an action: nobody stands in front of it');
+    const thing = id(raw.id, 'an action\'s id');
+    if (typeof raw.label !== 'string') throw breach('an action\'s label is not text');
+    const [x, y, z] = tuple(raw.at, 'an action\'s place', 3);
+    number(raw.distance, 'an action\'s distance');
+    for (const one of [x, y, z]) number(one, 'an action\'s place');
+    if (!h.acts.has(thing) && h.acts.size + 1 > h.limits.actions) throw over(thing, `action ${thing} would be one more than the limit of ${h.limits.actions}`);
+    const label = cleanLabel(raw.label);
+    if (label !== raw.label) report(h, 'clamped', thing, `action ${thing}'s label was cut to ${MAX_ACT_LABEL_CHARS} characters, or characters that steer text were taken out of it`);
+    const [sizeX, sizeY, sizeZ] = h.size;
+    const at: [number, number, number] = [
+      clamp(h, x, -sizeX / 2, sizeX / 2, 0, thing, `action ${thing}'s place along x`),
+      clamp(h, y, 0, sizeY, 0, thing, `action ${thing}'s place along y`),
+      clamp(h, z, -sizeZ / 2, sizeZ / 2, 0, thing, `action ${thing}'s place along z`),
+    ];
+    const distance = clamp(h, raw.distance, ACT_DISTANCE[0], ACT_DISTANCE[1], ACT_DISTANCE[2], thing, `action ${thing}'s distance`);
+    h.acts.add(thing);
+    push(h, { k: 'act', id: thing, label, at, distance });
+  }
+
   const ITEM_FIELDS: Record<Item['k'], readonly string[]> = {
     geom: ['k', 'id', 'attrs', 'index', 'range', 'sphere'],
     tex: ['k', 'id', 'w', 'h', 'format', 'data', 'bitmap', 'wrap', 'filter', 'mips', 'aniso', 'srgb', 'flip', 'repeat', 'offset'],
@@ -932,11 +1136,12 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     world: ['k', 'num', 'tone', 'fog', 'background', 'envBackground', 'backgroundNode', 'env', 'post'],
     sound: ['k', 'id', 'rate', 'channels'],
     voice: ['k', 'id', 'sound', 'loop', 'gain', 'rate'],
+    act: ['k', 'id', 'label', 'at', 'distance'],
     drop: ['k', 'what', 'ids'],
   };
   const TAKE: Record<Item['k'], (h: Host, raw: Record<string, unknown>) => void> = {
     geom: takeGeom, tex: takeTex, uni: takeUni, mat: takeMat, obj: takeObj, light: takeLight, world: takeWorld, sound: takeSound,
-    voice: takeVoice, drop: takeDrop,
+    voice: takeVoice, act: takeAct, drop: takeDrop,
   };
 
   function takeItem(h: Host, value: unknown): void {
@@ -1153,15 +1358,16 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       const said = text(raw.text, 'a log\'s text');
       if (speak(h, at)) h.logs.push({ level, text: said });
     } else if (t === 'fail') {
-      const raw = fields(event.data, 'a fail', ['t', 'kind', 'message'], ['file', 'line', 'column']);
-      const fail: Fail = { t: 'fail', kind: text(raw.kind, 'a failure\'s kind'), message: text(raw.message, 'a failure\'s message') };
-      if (raw.file !== undefined) fail.file = text(raw.file, 'a failure\'s file');
-      const place = (value: unknown, what: string) => (value === undefined ? undefined : Math.max(0, Math.floor(clampQuiet(number(value, what)))));
-      const line = place(raw.line, 'a failure\'s line');
-      const column = place(raw.column, 'a failure\'s column');
-      if (line !== undefined) fail.line = line;
-      if (column !== undefined) fail.column = column;
+      const fail: Fail = { t: 'fail', ...failure(fields(event.data, 'a fail', ['t', 'kind', 'message'], ['file', 'line', 'column'])) };
       if (speak(h, at) && h.fails.length < MAX_WAITING_TEXTS) h.fails.push(fail);
+    } else if (t === 'outside') {
+      takeOutside(h, fields(event.data, 'an outside', ['t', 'mesh', 'failed', 'inside']), at);
+    } else if (t === 'send') {
+      takeSend(h, fields(event.data, 'a send', ['t', 'name', 'json', 'to']), at);
+    } else if (t === 'share') {
+      // The role first: a visitor's sandbox that says `share` at all has left the wire, whatever the message holds.
+      if (h.role !== 'host') throw breach('a visitor\'s sandbox sent a share: only the host\'s writes the shared state');
+      takeShare(h, fields(event.data, 'a share', ['t', 'set', 'del']), at);
     } else throw breach('a message is of no kind the wire names');
     if (h.untold > 0) {
       const said = { kind: 'limit' as const, about: 0, message: `${h.untold} more reports about one message were not written out` };
@@ -1172,6 +1378,147 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
   }
 
   const clampQuiet = (n: number) => (n !== n ? 0 : Math.min(n, 2 ** 31));
+
+  /** A failure as a sandbox names it (the wire's `Failure`), read from a record whose fields are already known to be these. */
+  function failure(raw: Record<string, unknown>): Failure {
+    const said: Failure = { kind: text(raw.kind, 'a failure\'s kind'), message: text(raw.message, 'a failure\'s message') };
+    if (raw.file !== undefined) said.file = text(raw.file, 'a failure\'s file');
+    const place = (value: unknown, what: string) => (value === undefined ? undefined : Math.max(0, Math.floor(clampQuiet(number(value, what)))));
+    const line = place(raw.line, 'a failure\'s line');
+    const column = place(raw.column, 'a failure\'s column');
+    if (line !== undefined) said.line = line;
+    if (column !== undefined) said.column = column;
+    return said;
+  }
+
+  // ---- the channel ----
+
+  /** Reports a dropped message of the channel, at most once a second for each sandbox. Those dropped in between are counted and told with the next. */
+  function quietly(h: Host, at: number, kind: ReportKind, message: string): void {
+    if (at - h.quietAt < 1000) {
+      h.quiet += 1;
+      return;
+    }
+    report(h, kind, 0, h.quiet > 0 ? `${message} (${h.quiet} more messages of the channel were dropped since the last report)` : message);
+    h.quietAt = at;
+    h.quiet = 0;
+  }
+
+  /** Puts a send or a share that passed into the waiting batch, if there is room. */
+  function outgoing(h: Host, at: number, message: NetUp): boolean {
+    if (h.out.length >= MAX_WAITING_OUT) {
+      quietly(h, at, 'limit', `a ${message.t} was dropped: ${MAX_WAITING_OUT} wait for the page already`);
+      return false;
+    }
+    h.out.push(message);
+    h.dirty = true;
+    return true;
+  }
+
+  function takeSend(h: Host, raw: Record<string, unknown>, at: number): void {
+    if (!isSendableName(raw.name)) throw breach('a send\'s name is no name of an event that may be sent');
+    const name = raw.name;
+    if (typeof raw.json !== 'string') throw breach('a send\'s json is not text');
+    const json = raw.json;
+    const to = whole(raw.to, 'a send\'s to', 0, MAX_NUMBER);
+    if (h.role !== 'host' && to !== 0) throw breach('a visitor\'s sandbox named a visitor in a send: its sends go to its host');
+    const bytes = utf8Bytes(json, MAX_SEND_BYTES);
+    if (bytes < 0) throw breach('a send\'s json holds half of a surrogate pair');
+    if (bytes > MAX_SEND_BYTES) return quietly(h, at, 'limit', `a send of '${name}' was dropped: its data is more than ${MAX_SEND_BYTES} bytes`);
+    if (h.role !== 'host' && !h.joined) return quietly(h, at, 'undelivered', `a send of '${name}' was dropped: this copy's host has not welcomed it`);
+    // Among the sends taken in the last second: the ring holds the last `MAX_SENDS_A_SECOND`, so a full second of them at most.
+    let taken = 0;
+    for (let n = 0; n < h.sendAt.length; n += 1) if (at - h.sendAt[n] < 1000) taken += h.sendBytes[n];
+    if (at - h.sendAt[h.sendNext] < 1000) return quietly(h, at, 'limit', `a send of '${name}' was dropped: more than ${MAX_SENDS_A_SECOND} sends in a second`);
+    if (taken + bytes > MAX_SEND_BYTES_A_SECOND) return quietly(h, at, 'limit', `a send of '${name}' was dropped: more than ${MAX_SEND_BYTES_A_SECOND} bytes of sends in a second`);
+    if (!outgoing(h, at, { t: 'send', name, json, to })) return;
+    h.sendAt[h.sendNext] = at;
+    h.sendBytes[h.sendNext] = bytes;
+    h.sendNext = (h.sendNext + 1) % h.sendAt.length;
+  }
+
+  function takeShare(h: Host, raw: Record<string, unknown>, at: number): void {
+    if (typeof raw.set !== 'string') throw breach('a share\'s set is not text');
+    if (!Array.isArray(raw.del)) throw breach('a share\'s del is no array');
+    const set = raw.set;
+    let bytes = utf8Bytes(set, MAX_STATE_BYTES);
+    if (bytes < 0) throw breach('a share\'s set holds half of a surrogate pair');
+    if (bytes > MAX_STATE_BYTES) return quietly(h, at, 'limit', `a share was dropped: its set is more than ${MAX_STATE_BYTES} bytes`);
+    if (raw.del.length > MAX_SHARE_NAMES) return quietly(h, at, 'limit', `a share was dropped: it names ${raw.del.length} keys that are gone, more than ${MAX_SHARE_NAMES}`);
+    // A list of our own: whatever else the array they sent carries is left behind.
+    const del: string[] = [];
+    let long = false;
+    for (let n = 0; n < raw.del.length; n += 1) {
+      const key: unknown = raw.del[n];
+      if (typeof key !== 'string') throw breach('a name in a share\'s del is not text');
+      const length = utf8Bytes(key, MAX_KEY_CHARS * 3);
+      if (length < 0) throw breach('a name in a share\'s del holds half of a surrogate pair');
+      if (key.length > MAX_KEY_CHARS) long = true;
+      bytes += length;
+      del.push(key);
+    }
+    if (long) return quietly(h, at, 'limit', `a share was dropped: a key it names is longer than ${MAX_KEY_CHARS} characters`);
+    // The pace: both buckets are filled up for the time gone, and this share must find one patch and its own bytes in them.
+    const gone = Math.max(0, at - h.shareAt);
+    h.shareAt = at;
+    h.shareCount = Math.min(SHARE_BUCKET, h.shareCount + gone / SHARE_GAP_MS);
+    h.shareBytes = Math.min(SHARE_BYTES_BUCKET, h.shareBytes + (gone * SHARE_BYTES_A_SECOND) / 1000);
+    if (h.shareCount < 1 || h.shareBytes < bytes) return quietly(h, at, 'limit', 'a share was dropped: the shared state changes faster than its pace');
+    if (!outgoing(h, at, { t: 'share', set, del })) return;
+    h.shareCount -= 1;
+    h.shareBytes -= bytes;
+  }
+
+  /** A message of the channel from the page, for this sandbox: passed down if it holds (the wire, at `NetDown`), else dropped and reported. */
+  function takeNet(h: Host, d: NetDown, at: number): void {
+    h.told = 0;
+    // What the page hands over was written on another machine: it may be nothing at all.
+    if (d === null || typeof d !== 'object') return quietly(h, at, 'undelivered', 'a message of the channel for this sandbox was not passed down: it is no message');
+    const refused = (kind: ReportKind, why: string) => quietly(h, at, kind, `a ${cut(String(d.t))} for this sandbox was not passed down: ${why}`);
+    const isWhole = (value: unknown, low: number, high: number): value is number => typeof value === 'number' && Number.isInteger(value) && value >= low && value <= high;
+    /** Whether a text of the channel's may go down. One that may not is refused here. */
+    const sized = (value: unknown, most: number, what: string): value is string => {
+      const bytes = typeof value === 'string' ? utf8Bytes(value, most) : -2;
+      if (bytes === -2) refused('undelivered', `its ${what} is not text`);
+      else if (bytes < 0) refused('undelivered', `its ${what} holds half of a surrogate pair`);
+      else if (bytes > most) refused('limit', `its ${what} is more than ${most} bytes`);
+      return bytes >= 0 && bytes <= most;
+    };
+    if (d.t === 'event') {
+      if (!isSendableName(d.name)) return refused('undelivered', 'its name is no name of an event that may be sent');
+      if (h.role === 'host' ? !isWhole(d.from, 1, MAX_NUMBER) : d.from !== 0) return refused('undelivered', 'it does not come from where an event for this role comes from');
+      if (h.role !== 'host' && !h.joined) return refused('undelivered', 'this copy\'s host has not welcomed it');
+      if (!sized(d.json, MAX_SEND_BYTES, 'data')) return;
+      return down(h, { t: 'event', name: d.name, from: d.from, json: d.json });
+    }
+    if (h.role === 'host') return refused('undelivered', 'it is for a visitor\'s copy, and this is the host\'s');
+    if (d.t === 'offline') {
+      h.joined = false;
+      return down(h, { t: 'offline' });
+    }
+    if (d.t === 'welcome') {
+      if (!isWhole(d.me, 1, MAX_NUMBER)) return refused('undelivered', 'the number it gives this visitor is none');
+      if (!isWhole(d.epoch, 1, 2 ** 32 - 1)) return refused('undelivered', 'its epoch is none');
+      if (!sized(d.state, MAX_STATE_BYTES, 'state')) return;
+      h.joined = true;
+      return down(h, { t: 'welcome', me: d.me, epoch: d.epoch, state: d.state });
+    }
+    if (d.t === 'patch') {
+      if (!h.joined) return refused('undelivered', 'this copy\'s host has not welcomed it');
+      if (!sized(d.state, MAX_PATCH_BYTES, 'state')) return;
+      return down(h, { t: 'patch', state: d.state });
+    }
+    refused('undelivered', 'it is of no kind the wire names');
+  }
+
+  /** The visitor used an action: passed down as the wire says at `ToGate`, else dropped without a word. */
+  function takeTrigger(h: Host, thing: unknown, at: number): void {
+    if (typeof thing !== 'number' || !h.acts.has(thing) || !h.inside) return;
+    if (at - h.actAt[h.actNext] < 1000) return;
+    h.actAt[h.actNext] = at;
+    h.actNext = (h.actNext + 1) % h.actAt.length;
+    down(h, { t: 'act', id: thing });
+  }
 
   /** Whether one more log or failure is taken in this second. Those beyond `MAX_LOGS_A_SECOND` are counted and dropped. */
   function speak(h: Host, at: number): boolean {
@@ -1188,6 +1535,84 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     }
     h.dirty = true;
     return true;
+  }
+
+  // ---- the outside ----
+
+  /** A mesh's buffer as the wire allows one: a plain ArrayBuffer, not shared and not resizable (rule 3). */
+  const isPlainBuffer = (value: unknown): value is ArrayBuffer => value instanceof ArrayBuffer && (value as { resizable?: boolean }).resizable !== true;
+
+  /** A box the rule can be asked about: three whole numbers of metres from 1 to `MAX_BOX_SIDE`. */
+  function isBox(size: unknown): size is [number, number, number] {
+    return Array.isArray(size) && size.length === 3 && size.every((side) => typeof side === 'number' && Number.isInteger(side) && side >= 1 && side <= MAX_BOX_SIDE);
+  }
+
+  /** Holds a mesh to the rule for a box: the placed mesh over a buffer of its own, or why there is none. */
+  function judge(mesh: RawMesh, size: unknown): { placed: PlacedMesh } | { refused: Refused } {
+    if (!isBox(size)) return { refused: { code: 'no-box', message: `the box this mesh was to be held to, ${cut(String(size))}, is not three whole numbers of metres from 1 to ${MAX_BOX_SIDE}` } };
+    const said = ops.place(mesh.vertices, mesh.triangles, new Uint8Array(mesh.buffer), size);
+    if (!said.ok) return { refused: { code: cut(String(said.code)), message: cut(String(said.message)) } };
+    // Whatever the rule's memory is, the page gets these bytes over a buffer of exactly their length
+    // and of their own: the raw mesh's buffer is moved beside it, and one buffer cannot be moved twice.
+    const apart = said.bytes.byteOffset === 0 && said.bytes.byteLength === said.bytes.buffer.byteLength && isPlainBuffer(said.bytes.buffer) && said.bytes.buffer !== mesh.buffer;
+    const bytes = apart ? said.bytes : said.bytes.slice();
+    return { placed: { vertices: mesh.vertices, triangles: mesh.triangles, buffer: bytes.buffer as ArrayBuffer } };
+  }
+
+  /** The one answer of a sandbox's outside phase (the wire's rule 9): its shape, the clock, the rule, and the handing over. */
+  function takeOutside(h: Host, raw: Record<string, unknown>, at: number): void {
+    if (h.outside === 'unasked') throw breach('an outside nobody asked for');
+    if (h.outside === 'taken') throw breach('a second outside');
+    const inside = boolean(raw.inside, 'an outside\'s inside');
+    let mesh: RawMesh | null = null;
+    if (raw.mesh !== null) {
+      const given = fields(raw.mesh, 'an outside\'s mesh', ['vertices', 'triangles', 'buffer']);
+      // Adding 0 makes a count of minus zero the plain one.
+      const vertices = whole(given.vertices, 'a mesh\'s vertices', 0, MAX_MESH_VERTICES) + 0;
+      const triangles = whole(given.triangles, 'a mesh\'s triangles', 0, MAX_MESH_TRIANGLES) + 0;
+      const buffer = given.buffer;
+      if (!isPlainBuffer(buffer)) throw breach('a mesh\'s buffer is no buffer, or one that is shared or can be resized');
+      const length = MESH_VERTEX_BYTES * vertices + MESH_TRIANGLE_BYTES * triangles;
+      if (buffer.byteLength !== length) throw breach(`a mesh's buffer is ${buffer.byteLength} bytes, and its counts say ${length}`);
+      mesh = { vertices, triangles, buffer };
+    }
+    const failed = raw.failed === null ? null : failure(fields(raw.failed, 'an outside\'s failure', ['kind', 'message'], ['file', 'line', 'column']));
+    if (mesh && failed) throw breach('an outside that brings a mesh and says that it failed');
+    if (at > h.outsideBy) throw new Breach('clock', `its outside came later than ${h.outsideMs} ms after its start`);
+    h.outside = 'taken';
+    const said = mesh ? judge(mesh, h.size) : null;
+    const refused = said && 'refused' in said ? said.refused : null;
+    const placed = said && 'placed' in said ? said.placed : null;
+    if (refused) report(h, 'outside-refused', 0, `${refused.code}: ${refused.message}`);
+    // What waits goes first, so that what the program said before it answered is heard before the answer.
+    if (h.dirty) hand(h);
+    const kept = placed ? mesh : null;
+    scope.postMessage({ t: 'outside', host: h.name, opening: h.opening, raw: kept, placed, refused, failed, inside }, kept && placed ? [kept.buffer, placed.buffer] : []);
+  }
+
+  /** A raw mesh from the page's own store, held to the rule again (the wire, at `ToGate`). It is answered whatever it is. */
+  function takePlace(message: Extract<ToGate, { t: 'place' }>): void {
+    const mesh: unknown = message.mesh;
+    const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_COUNT_SAID;
+    let refused: Refused | null = null;
+    let placed: PlacedMesh | null = null;
+    if (typeof mesh !== 'object' || mesh === null) refused = { code: 'mesh-length', message: 'what was kept is no mesh: it has no counts and no buffer' };
+    else {
+      const { vertices, triangles, buffer } = mesh as Record<string, unknown>;
+      if (!isCount(vertices)) refused = { code: 'mesh-vertices', message: 'what was kept is no mesh: its count of vertices is no whole number' };
+      else if (!isCount(triangles)) refused = { code: 'mesh-triangles', message: 'what was kept is no mesh: its count of triangles is no whole number' };
+      else if (!isPlainBuffer(buffer)) refused = { code: 'mesh-length', message: 'what was kept is no mesh: its bytes are no buffer' };
+      else {
+        try {
+          const said = judge({ vertices: vertices + 0, triangles: triangles + 0, buffer }, message.size);
+          if ('placed' in said) placed = said.placed;
+          else refused = said.refused;
+        } catch (error) {
+          refused = { code: 'mesh-length', message: cut(`the rule could not read what was kept: ${String(error)}`) };
+        }
+      }
+    }
+    scope.postMessage({ t: 'placed', id: message.id, placed, refused }, placed ? [placed.buffer] : []);
   }
 
   // ---- handing on ----
@@ -1216,7 +1641,8 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       for (const array of [state.slots, state.m, state.inst, state.im, state.vis, state.uni, state.uv]) move.add(array.buffer as ArrayBuffer);
       for (const attr of state.attrs) move.add(attr.a.buffer as ArrayBuffer);
     }
-    scope.postMessage({ t: 'batch', host: h.name, items, state, built: h.built, logs: h.logs, fails: h.fails, reports: h.reports, held: { ...h.held } }, [...move]);
+    scope.postMessage({ t: 'batch', host: h.name, opening: h.opening, items, state, built: h.built, logs: h.logs, fails: h.fails, reports: h.reports, held: { ...h.held }, out: h.out }, [...move]);
+    h.out = [];
     h.items = [];
     h.waiting.clear();
     h.reorder = false;
@@ -1232,9 +1658,9 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
   }
 
   /** Ends a sandbox for cause: its port is closed and nothing more of it is read. */
-  function end(h: Host, why: 'protocol' | 'flood', message: string): void {
+  function end(h: Host, why: 'protocol' | 'flood' | 'clock', message: string): void {
     forget(h);
-    scope.postMessage({ t: 'ended', host: h.name, why, message: cut(message) }, []);
+    scope.postMessage({ t: 'ended', host: h.name, opening: h.opening, why, message: cut(message) }, []);
   }
 
   function forget(h: Host): void {
@@ -1245,21 +1671,33 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     for (const item of h.items) closeBitmap(item);
     h.items = [];
     h.states = [];
+    h.out = [];
     if (hosts.get(h.name) === h) hosts.delete(h.name);
   }
 
   function open(message: Extract<ToGate, { t: 'open' }>): void {
     const before = hosts.get(message.host);
     if (before) forget(before);
+    const [sizeX, sizeY, sizeZ] = message.start.size;
+    // Limits that name no time for the outside give it none: a sum with what is no number would never run out.
+    const said = message.start.limits.outsideMs;
+    const outsideMs = typeof said === 'number' && Number.isFinite(said) && said >= 0 ? said : 0;
     const h: Host = {
-      name: message.host, port: message.port, limits: message.start.limits, ended: false,
+      name: message.host, opening: message.opening, port: message.port, limits: message.start.limits,
+      // Anything but the word `host` is a visitor's sandbox: the role that may do less.
+      role: message.start.role === 'host' ? 'host' : 'visitor', size: [sizeX, sizeY, sizeZ], ended: false,
       stamps: new Float64Array(MAX_MESSAGES_A_SECOND).fill(-Infinity), at: 0,
       geoms: new Map(), texs: new Map(), unis: new Map(), mats: new Map(), objs: new Map(), lights: new Map(), sounds: new Map(),
-      voices: new Map(), slots: new Map(), held: { bytes: 0, objects: 0, triangles: 0, instances: 0, materials: 0, lights: 0 },
+      voices: new Map(), acts: new Set(), slots: new Map(), held: { bytes: 0, objects: 0, triangles: 0, instances: 0, materials: 0, lights: 0 },
       seconds: 0, shadows: 0, envs: 0, world: null, worldTexs: [], worldUnis: [],
       items: [], waiting: new Map(), reorder: false, states: [], stateBytes: 0, stale: false, built: false, builtTaken: false,
       logs: [], fails: [], reports: [], dirty: false, sent: false, told: 0, untold: 0, logSecond: -1, logCount: 0, logsDropped: 0,
       inside: false, ticks: [], tickAt: -Infinity,
+      joined: false, out: [], sendAt: new Float64Array(MAX_SENDS_A_SECOND).fill(-Infinity), sendBytes: new Float64Array(MAX_SENDS_A_SECOND), sendNext: 0,
+      shareCount: SHARE_BUCKET, shareBytes: SHARE_BYTES_BUCKET, shareAt: now(),
+      actAt: new Float64Array(MAX_ACTS_A_SECOND).fill(-Infinity), actNext: 0, quietAt: -Infinity, quiet: 0,
+      // The clock of the outside starts as `start` goes down, a few lines below.
+      outside: message.start.outside === true ? 'owed' : 'unasked', outsideMs, outsideBy: now() + outsideMs,
     };
     hosts.set(h.name, h);
     h.port.onmessage = (event) => {
@@ -1274,7 +1712,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       }
       if (h.dirty && !h.sent) hand(h);
     };
-    const moved = new Set<Transferable>([message.start.seed.buffer as ArrayBuffer]);
+    const moved = new Set<Transferable>([message.start.seed.buffer as ArrayBuffer, message.start.name.buffer as ArrayBuffer]);
     for (const [, bytes] of message.start.files) moved.add(bytes.buffer as ArrayBuffer);
     down(h, message.start, [...moved]);
   }
@@ -1282,8 +1720,15 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
   scope.onmessage = (event: MessageEvent) => {
     const message = event.data as ToGate;
     if (message.t === 'open') return open(message);
+    if (message.t === 'place') return takePlace(message);
     if (message.t === 'frame') {
-      for (const h of hosts.values()) {
+      const clock = now();
+      for (const h of [...hosts.values()]) {
+        // A sandbox that owes its block's outside and has not answered in time is ended (the wire's rule 9).
+        if (h.outside === 'owed' && clock > h.outsideBy) {
+          end(h, 'clock', `no outside within ${h.outsideMs} ms of its start`);
+          continue;
+        }
         h.sent = false;
         if (h.dirty) hand(h);
       }
@@ -1302,6 +1747,8 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     if (!h) return;
     if (message.t === 'close') return forget(h);
     if (message.t === 'report') return down(h, { t: 'report', kind: message.kind, about: message.about, message: cut(message.message) });
+    if (message.t === 'net') return takeNet(h, message.down, now());
+    if (message.t === 'act') return takeTrigger(h, message.id, now());
     h.inside = message.t === 'enter';
     if (!h.inside) h.ticks = [];
     down(h, { t: message.t });

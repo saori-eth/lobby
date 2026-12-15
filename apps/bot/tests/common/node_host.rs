@@ -1,7 +1,8 @@
 //! A block's host run as a child process: `mv-host`, the host written for Node, started on a block
 //! folder the way its author starts it, watched through the lines it prints and asked through its
-//! control socket. It stands where a hosting bot stands in the other tests, so a case can be written
-//! once against a bot and once against it, and the two compared line by line.
+//! control socket. It stands where a hosting bot stands in the other tests, so a case about serving
+//! a scene can be written once against a bot and once against it. A bot is handed its scene in
+//! memory; this host reads a folder, checks the program in it and watches it, which no bot does.
 //!
 //! Nothing of the host is linked into the test: all that is known of it comes over its standard
 //! output and its control socket, as an author's own tools would learn it.
@@ -11,21 +12,50 @@
 //! * `node`, or the program the variable `MV_HOST_NODE` names;
 //! * `apps/host/bin/mv-host.mjs` of this repository, or the file `MV_HOST_SCRIPT` names, with
 //!   whatever it imports (the built WASM among it);
-//! * the built `mv-bot`, which cargo builds for these tests: it prints the host's key file and is
-//!   the host's check of a folder.
+//! * the built `mv-bot`, which cargo builds for these tests: it prints the host's key file.
 //!
 //! # What is expected of the host
 //!
 //! The host is started as
 //!
 //! ```text
-//! node mv-host.mjs run <folder> --node <id>@<ws url> [--node ...] --box <x,z,width,depth,height>
-//!      --at <x,z> --max-visitors <n> --key <file> --rtc-bind 127.0.0.1 --check <path of mv-bot>
-//!      --json --control <socket path>
+//! node mv-host.mjs run <folder> --node <id>@<ws url> [--node ...] --corner <x,z> --at <x,z>
+//!      --max-visitors <n> --key <file> --rtc-bind 127.0.0.1 --json --control <socket path>
 //! ```
 //!
 //! with the repository as its working directory and nothing on its standard input. Every value is a
 //! word of its own after its flag, and a value may begin with a minus sign, as in `--at -30,30`.
+//!
+//! **The folder** holds a file `block.json` and the files of one program:
+//!
+//! ```json
+//! { "size": [10, 5, 10], "main": "main.js", "files": ["main.js", "parts/lamp.js"] }
+//! ```
+//!
+//! `size` is the block's box in whole metres, wide (x), high (y) and deep (z), and must be there.
+//! `main` is `main.js` if left out, and `files` is the main file alone if left out and must hold it.
+//! Any other member is refused. Only `block.json` and the files it names are read, each a plain file
+//! inside the folder: a link is refused wherever it points.
+//!
+//! **The block** the host claims has the corner `--corner` gives, in whole metres, and from there the
+//! size `block.json` gives: `[x, y, z]` is `x` metres along x, `z` along z and `y` high. `--at` is
+//! where the host stands.
+//!
+//! **The manifest** of a folder that loads has the folder's files in the order of their paths' bytes,
+//! each blob once in the order in which those files first name it, the main file by its place among
+//! the files, and `block.json`'s size.
+//!
+//! **The check.** The host serves a folder only if its program's `outside` runs and what it draws
+//! passes the check every visitor makes. A folder it does not serve it says one line about for each
+//! thing that is wrong:
+//!
+//! * `block.json: <what>` or `<path of a file>: <what>` for a folder that does not load;
+//! * `outside: FAILED while running (<kind>)` for a program whose outside fails, as it is or
+//!   followed by `: <file>:<line>:<column>: <message>`;
+//! * `outside: REFUSED after building (<code>)` for a drawing that does not pass, as it is or
+//!   followed by `: <what the refusal says>`.
+//!
+//! [`Verdict`] reads the last two.
 //!
 //! **Standard output** carries one JSON object a line and nothing else ([`HostEvent`]): a number
 //! `t`, Unix milliseconds, a string `event`, and the event's own members. The harness reads these
@@ -36,7 +66,7 @@
 //! | `started`, `node-ready`, `node-lost`, `block-live`, `block-suspended`, `stopping` | none |
 //! | `block-refused` | `reason`: `out-of-bounds`, `not-owner`, `identity-hosting` or `taken` |
 //! | `scene-loaded` | `manifest`: the name of the manifest now in force, 64 hex digits |
-//! | `folder-failed` | `lines`: strings, what is wrong; `inForce`: the manifest still in force, 64 hex digits, or null or absent if there is none |
+//! | `folder-failed` | `lines`: strings, what is wrong, as above; `inForce`: the manifest still in force, 64 hex digits, or null or absent if there is none |
 //! | `visitor-joined`, `visitor-left` | `peer`: the visitor's key, 64 hex digits |
 //!
 //! **The control socket** is a Unix stream socket at the path given. A request is one connection:
@@ -67,8 +97,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use mv_bot::folder::load_dir;
-use mv_bot::validate::check;
 use mv_bot::{NodeAddr, parse_hex32};
 use mv_proto::mv_identity::{Bytes32, DevicePublicKey, IdentityId};
 use mv_proto::{BlockBounds, PeerKey};
@@ -108,7 +136,7 @@ pub fn host_script() -> PathBuf {
     std::env::var_os(SCRIPT_VARIABLE).map_or_else(|| repository().join("apps/host/bin/mv-host.mjs"), PathBuf::from)
 }
 
-/// The built `mv-bot`: it prints a host's key file, and it is the check the host runs on a folder.
+/// The built `mv-bot`: it prints a host's key file.
 pub fn bot_program() -> &'static str {
     env!("CARGO_BIN_EXE_mv-bot")
 }
@@ -198,7 +226,8 @@ pub struct HostSetup {
     pub seed: u64,
     /// Which bot of the seed.
     pub index: u32,
-    /// The box it claims.
+    /// The box it is to claim: its corner is given to the host, and its size must be the one the
+    /// folder's `block.json` gives.
     pub place: BlockBounds,
     /// Where it stands, as `[x, z]`.
     pub at: [f32; 2],
@@ -209,7 +238,7 @@ pub struct HostSetup {
 impl HostSetup {
     /// A host that is bot `index` of `seed`, stands at `at` and claims a box ten metres on a side
     /// and five high around it, for 16 visitors: the block of a bot made with
-    /// [`hosting_at`](super::hosting_at).
+    /// [`hosting_at`](super::hosting_at). The folder's `block.json` must give the size `[10, 5, 10]`.
     pub fn around(folder: &Path, nodes: &[NodeAddr], seed: u64, index: u32, at: [f32; 2]) -> HostSetup {
         let place = mv_bot::bounds_around(at, [10, 10], 5);
         HostSetup { folder: folder.to_owned(), nodes: nodes.to_vec(), seed, index, place, at, max_visitors: 16 }
@@ -259,8 +288,7 @@ impl HostEvent {
     }
 }
 
-/// What the host says of a scene, as far as a bot's log says it of the bot's own: see
-/// [`NodeHost::scene_log`].
+/// What the host says of its scene: see [`NodeHost::scene_log`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneNote {
     /// `scene-loaded`: the folder was read into a new scene, which is in force. The name of its
@@ -289,8 +317,13 @@ pub struct HostStatus {
     pub block: HostBlock,
     /// The name of the manifest in force, 64 hex digits. Null or absent while there is none.
     pub scene: Option<String>,
-    /// What was wrong with the folder when it was last read, one line for each error. Empty if
-    /// it loaded and passed the check.
+    /// How many files the scene in force holds. 0 while there is none.
+    pub files: u64,
+    /// What the outside of the scene in force draws, as the host's check found it. Null or absent while
+    /// there is none.
+    pub outside: Option<HostOutside>,
+    /// What was wrong with the folder when it was last read, one line for each thing that is
+    /// wrong. Empty if it loaded and passed the check.
     pub folder_errors: Vec<String>,
     /// The visitors of its block: the key of each, 64 hex digits, in any order.
     pub visitors: Vec<String>,
@@ -301,6 +334,20 @@ pub struct HostStatus {
     pub links: HostLinks,
     /// What it counts, each named after the counter of a bot that counts the same.
     pub counters: HostCounters,
+}
+
+/// The outside in a host's status: what the program draws for the street.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct HostOutside {
+    /// Whether the program draws an outside at all. The other members are there only if it does.
+    pub drawn: bool,
+    /// The vertices of what it draws.
+    pub vertices: Option<u64>,
+    /// The triangles of what it draws.
+    pub triangles: Option<u64>,
+    /// The least box that holds what it draws, in metres from the block's corner: the low corner and
+    /// then the high one, each as x, y, z.
+    pub reach: Option<[f64; 6]>,
 }
 
 /// One node in a host's status.
@@ -318,7 +365,8 @@ pub struct HostNode {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostBlock {
-    /// The box it was told to claim, as `--box` writes it: `[x, z, width, depth, height]`.
+    /// The box it claims: `[x, z, width, depth, height]`, the corner it was given and the size
+    /// its folder gives.
     #[serde(rename = "box")]
     pub place: [i32; 5],
     /// The most visitors it says it serves.
@@ -336,14 +384,16 @@ pub struct HostLinks {
     pub opening: u64,
 }
 
-/// The counters in a host's status. Each is a total since the host started, and counts what the
-/// counter of the same name in a bot's [`BotStats`](mv_bot::BotStats) counts.
+/// The counters in a host's status. Each is a total since the host started. All but
+/// `scene_load_failures` count what the counter of the same name in a bot's
+/// [`BotStats`](mv_bot::BotStats) counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostCounters {
     /// `scene_loads`: times the folder was read into a scene other than the one in force.
     pub scene_loads: u64,
-    /// `scene_load_failures`: times the folder was read and could not be used.
+    /// Times the folder was read and could not be used. A bot reads no folder and has no such
+    /// counter.
     pub scene_load_failures: u64,
     /// `scenes_sent`: `Scene` messages that name a manifest, sent to visitors.
     pub scenes_sent: u64,
@@ -446,16 +496,15 @@ impl NodeHost {
         let control = control_path(name);
         let _ = std::fs::remove_file(&control);
         let [x, z] = setup.place.min;
-        let ([width, depth], height) = (setup.place.size, setup.place.height);
         command.arg("run").arg(&setup.folder);
         for node in &setup.nodes {
             command.arg("--node").arg(format!("{}@{}", hex(&node.id.0.0), node.url));
         }
-        command.arg("--box").arg(format!("{x},{z},{width},{depth},{height}"));
+        command.arg("--corner").arg(format!("{x},{z}"));
         command.arg("--at").arg(format!("{},{}", setup.at[0], setup.at[1]));
         command.arg("--max-visitors").arg(setup.max_visitors.to_string());
         command.arg("--key").arg(key_file.path());
-        command.args(["--rtc-bind", "127.0.0.1", "--check", bot_program(), "--json"]);
+        command.args(["--rtc-bind", "127.0.0.1", "--json"]);
         command.arg("--control").arg(&control);
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command
@@ -546,7 +595,11 @@ impl NodeHost {
         let [x, z, width, depth, height] = block.place;
         let side = |side: i32| u16::try_from(side).unwrap_or_else(|_| panic!("a block has no side of {side} m"));
         let place = BlockBounds { min: [x, z], size: [side(width), side(depth)], height: side(height) };
-        assert_eq!(place, self.setup.place, "the host {} shows another box than it was given", self.name);
+        assert_eq!(
+            place, self.setup.place,
+            "the host {} shows another box than the corner it was given and the size of its folder make",
+            self.name
+        );
         assert_eq!(block.max_visitors, self.setup.max_visitors, "the host {} shows another cap", self.name);
         block.live.then_some(place)
     }
@@ -587,8 +640,8 @@ impl NodeHost {
     }
 
     /// What the host has printed of its scene, oldest first: every `scene-loaded` and
-    /// `folder-failed`. It is what a hosting bot's log says with `SceneLoaded` and
-    /// `SceneLoadFailed`.
+    /// `folder-failed`. A hosting bot's log says `SceneLoaded` where this says
+    /// [`SceneNote::Loaded`].
     pub fn scene_log(&self) -> Vec<SceneNote> {
         let note = |event: HostEvent| match event.event.as_str() {
             "scene-loaded" => {
@@ -748,27 +801,44 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What a hosting bot says is wrong with the folder `dir` as it is now, one line for each error:
-/// what is wrong with the folder if it does not load, and else one line for each entity that
-/// `mv-bot validate` does not find ok. Empty for a folder a host serves.
-pub fn what_a_bot_says_of(dir: &Path) -> Vec<String> {
-    match load_dir(dir).scene {
-        Ok(scene) => check(&scene).failures(),
-        Err(errors) => errors.iter().map(ToString::to_string).collect(),
-    }
+/// A line a host says about a folder whose program does not pass its check, taken apart: see
+/// [`Verdict::read`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    /// What became of the outside: `FAILED while running` or `REFUSED after building`.
+    pub what: String,
+    /// The kind of failure, or the code of the refusal: what stands in the brackets.
+    pub code: String,
+    /// What follows the verdict on its line, if anything does: where and why.
+    pub reason: Option<String>,
 }
 
-/// Whether the host's lines about a folder say what a hosting bot's say, line for line.
-///
-/// A line about a file is the same line. A line about an entity that `mv-bot validate` does not
-/// find ok is the bot's whole line, as in `entity 3 (lamp.js): FAILED while running (throw):
-/// lamp.js:2:3: no`, or that line up to where the verdict ends, `entity 3 (lamp.js): FAILED while
-/// running (throw)`: the host takes its lines from the command's report, in which the reason
-/// stands on a line of its own under the verdict.
-pub fn says_what_a_bot_says(host: &[String], bot: &[String]) -> bool {
-    let verdict_alone = |host: &str, bot: &str| {
-        let verdict = host.starts_with("entity ") && (host.contains("): FAILED ") || host.contains("): REFUSED "));
-        verdict && host.ends_with(')') && bot.strip_prefix(host).is_some_and(|reason| reason.starts_with(": "))
-    };
-    host.len() == bot.len() && host.iter().zip(bot).all(|(host, bot)| host == bot || verdict_alone(host, bot))
+impl Verdict {
+    /// Reads a line as `outside: FAILED while running (<kind>)` or `outside: REFUSED after building
+    /// (<code>)`, which may be followed by `: ` and a reason. `None` for any other line.
+    ///
+    /// The check's report has the reason on a line of its own under the verdict, and a host may
+    /// hand on the verdict with it or alone. So a case holds a host to the verdict, and to the
+    /// reason only if there is one.
+    pub fn read(line: &str) -> Option<Verdict> {
+        let rest = line.strip_prefix("outside: ")?;
+        let what =
+            ["FAILED while running", "REFUSED after building"].into_iter().find(|what| rest.starts_with(what))?;
+        let rest = rest[what.len()..].strip_prefix(" (")?;
+        let (code, rest) = rest.split_once(')')?;
+        let reason = match rest {
+            "" => None,
+            rest => Some(rest.strip_prefix(": ").filter(|reason| !reason.is_empty())?.to_owned()),
+        };
+        let a_code = !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'-');
+        a_code.then(|| Verdict { what: what.to_owned(), code: code.to_owned(), reason })
+    }
+
+    /// Whether the reason, if there is one, is `<file>:<line>:<a column>: <message>`.
+    pub fn is_at(&self, file: &str, line: u32, message: &str) -> bool {
+        let Some(reason) = &self.reason else { return true };
+        let column = reason.strip_prefix(&format!("{file}:{line}:")).and_then(|rest| rest.strip_suffix(message));
+        let column = column.and_then(|rest| rest.strip_suffix(": "));
+        column.is_some_and(|column| !column.is_empty() && column.bytes().all(|digit| digit.is_ascii_digit()))
+    }
 }

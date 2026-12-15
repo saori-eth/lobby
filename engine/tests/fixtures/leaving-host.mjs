@@ -24,7 +24,7 @@ await world.init({
   nodes: [{ id, url }],
   tickMs: 10,
   // The folder is empty, so nothing is served: a host stands in its block all the same.
-  hosting: { box: [25, 25, 10, 10, 5], maxVisitors: 4, at: [30, 30], folder: new FakeFolder(), format: fakeFormat(), pollMs: 20 },
+  hosting: { box: [25, 25, 10, 10, 5], maxVisitors: 4, at: [30, 30], folder: new FakeFolder(), format: fakeFormat({ size: [10, 5, 10] }), pollMs: 20 },
 });
 await new Promise((live) => world.network.on('blockLive', live));
 console.log('live');

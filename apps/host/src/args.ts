@@ -1,4 +1,5 @@
-// The command line of `mv-host`, read: which command, and what its flags say. Nothing is done here and
+// The command line of `mv-host`, read: which command, and what its flags say, and the two rules of where a
+// block may stand that need the folder's own word on its size. Nothing is done here and
 // nothing outside the process is touched, except that the addresses of this machine's interfaces are
 // asked for once, to hold `--rtc-bind` to one of them.
 //
@@ -15,24 +16,38 @@ export const USAGE: string = `\
 mv-host: a block's host. It serves one folder as one block of the world.
 
 USAGE:
-    mv-host run <folder> --node <id>@<ws url> [--node ...] --box <x,z,width,depth,height>
+    mv-host run <folder> --node <id>@<ws url> [--node ...] --corner <x,z>
                 [--at <x,z>] [--max-visitors <n>] [--key <file>] [--rtc-bind <address>[:<port>]]
-                [--upload <KiB/s>] [--check <path of mv-bot> | --no-check] [--json] [--control <path>]
-    mv-host validate <folder> [--check <path of mv-bot>]
-    mv-host validate --api [--check <path of mv-bot>]
+                [--upload <KiB/s>] [--json] [--control <path>]
+    mv-host validate <folder>
+    mv-host --api
     mv-host reload <folder> [--control <path>]
     mv-host logs <folder> [-n <count>] [-f] [--json] [--control <path>]
     mv-host status <folder> [--json] [--control <path>]
     mv-host key [--key <file>]
 
+THE FOLDER holds a file block.json and the files of one program, which is JavaScript:
+    { "size": [6, 3, 6], "main": "main.js", "files": ["main.js", "parts/lamp.js"] }
+size is the block's box in whole metres along x, y (up) and z, and is needed. main is main.js
+if left out. files is every file of the program, and the main file alone if left out. Only
+block.json and the files it names are read, each a plain file in the folder: a link is not
+followed, wherever it points. mv-host --api prints what a program may do.
+
 COMMANDS:
-    run          Claim the box and serve the folder in it until told to stop. Exits with 0 after
-                 Ctrl-C or a terminate signal, 2 for a call, key file or bind address that is not
-                 in order, 3 when another host with the same key took its place, 4 when the host
-                 itself broke.
-    validate     Build and check a block folder as a visitor would, as mv-bot validate does (it
-                 runs it): exits with 0 if every entity is ok, 1 if one is not, 2 if the folder
-                 does not load. With --api it prints the contract a module is written against.
+    run          Claim the box and serve the folder in it until told to stop. The box has its
+                 corner at --corner and the size block.json gives. A folder is served only
+                 once its program's outside was run here and what it drew passed the rule every
+                 visitor holds it to; a folder that fails changes nothing, and the last one
+                 that passed stays served. Exits with 0 after Ctrl-C or a terminate signal, 2
+                 for a call, a block.json, a key file or a bind address that is not in order,
+                 3 when another host with the same key took its place, 4 when the host itself
+                 broke.
+    validate     Check a folder as a host checks it before it serves it, and print the one
+                 verdict: exits with 0 if the folder is a program whose outside passes, 1 if
+                 the outside fails or what it draws is refused, 2 if the folder cannot be
+                 used as it lies there (each thing wrong is a line that names its file), 4 if
+                 the check could not be made, which says nothing of the folder.
+    --api        Print the contract a block's program is written against.
     reload       The host that runs for the folder reads it now. Prints what came of it and
                  exits with 0 if the folder is in force, 1 if it is not, 3 if no host runs.
     logs         The last events of the host that runs for the folder. Exits with 3 if none runs.
@@ -44,10 +59,11 @@ OPTIONS:
     --node <id>@<ws url>     A node of the world: its 64 hex digit name, an @, and its address,
                              ws://host:port or wss://host. Give every node of the world: the list
                              decides which node the block is claimed at.
-    --box <x,z,width,depth,height>
-                             The box to claim, in whole metres: the corner with the lowest x and
-                             z, how far it runs along x and along z, and how high it stands. It
-                             must lie inside one 64 m cell, 2 m from the cell's edges.
+    --corner <x,z>           Where the block stands, in whole metres: its corner with the lowest
+                             x and z. The box runs from there as far as block.json's size says,
+                             and must lie inside one 64 m cell, 2 m from the cell's edges. A
+                             host claims its box once: to host the block in another size, stop
+                             the host and start it again.
     --at <x,z>               Where the host stands, in metres: a place in the box [default: its
                              middle]
     --max-visitors <n>       The most visitors the host says it will serve [default: 16]
@@ -58,14 +74,16 @@ OPTIONS:
                              address of one of this machine's interfaces, never every interface at
                              once. Without a port the host takes a free one [default: 127.0.0.1]
     --upload <KiB/s>         The most the host sends of its content, in KiB a second
-    --check <path of mv-bot> The mv-bot whose validate checks the folder before it is served
-                             [default: $MV_BOT, or the mv-bot found on PATH]
-    --no-check               Serve the folder without building it first
     --json                   Print one JSON object a line instead of text
     --control <path>         The control socket, if it is not at its usual place,
                              $XDG_RUNTIME_DIR/mv-host/<name made from the folder>.sock
     -n <count>               How many of the last events logs prints [default: 50]
     -f                       logs goes on printing events as they happen
+
+A HOST RUNS A STRANGER'S CODE only in a child process that may read no file, open no
+connection and start no program, and whose memory it watches. It can watch that only where
+the system shows a process under /proc, which is Linux: anywhere else no program is run,
+so no folder passes its check and the host serves nothing.
 `;
 
 /** A node of the world: its name as 64 lower-case hex digits, and the address of its WebSocket. */
@@ -83,12 +101,6 @@ export interface Bind {
   port: number | undefined;
 }
 
-/**
- * Which `mv-bot` checks the folder. `find`: the one `$MV_BOT` names, or else the one on `PATH`. `path`:
- * the one at `path`. `none`: the folder is served without the check.
- */
-export type CheckChoice = { kind: 'find' } | { kind: 'path'; path: string } | { kind: 'none' };
-
 /** `mv-host run`: every flag as it was given, or its default. */
 export interface RunCall {
   command: 'run';
@@ -96,28 +108,30 @@ export interface RunCall {
   folder: string;
   /** The nodes in the order given, each once. */
   nodes: NodeAddress[];
-  box: Box;
-  /** Where the host stands, as `[x, z]` in metres. */
-  at: [x: number, z: number];
+  /** The corner of the block with the lowest x and z, in whole metres. The rest of the box is the folder's to say: see `claimedBox`. */
+  corner: [x: number, z: number];
+  /** Where the host stands, as `[x, z]` in metres, or `undefined` for the middle of its box: see `standingPlace`. */
+  at: [x: number, z: number] | undefined;
   maxVisitors: number;
   /** The key file, or `undefined` for the default one. */
   key: string | undefined;
   rtcBind: Bind;
   /** `--upload` in bytes a second, or `undefined` if it was not given. */
   uploadBytesPerSecond: number | undefined;
-  check: CheckChoice;
   json: boolean;
   /** The control socket's path, or `undefined` for the usual one. */
   control: string | undefined;
 }
 
-/** `mv-host validate`: a folder to check, or `api` to print the contract; never both. */
+/** `mv-host validate`: the folder to check, as written on the command line. */
 export interface ValidateCall {
   command: 'validate';
-  folder: string | undefined;
-  api: boolean;
-  /** Only `find` or `path`: validate without a check is nothing. */
-  check: CheckChoice;
+  folder: string;
+}
+
+/** `mv-host --api`. */
+export interface ApiCall {
+  command: 'api';
 }
 
 /** `mv-host reload`. One of `folder` and `control` is given, or both. */
@@ -159,7 +173,7 @@ export interface HelpCall {
 }
 
 /** A command line that was read. */
-export type Call = RunCall | ValidateCall | ReloadCall | LogsCall | StatusCall | KeyCall | HelpCall;
+export type Call = RunCall | ValidateCall | ApiCall | ReloadCall | LogsCall | StatusCall | KeyCall | HelpCall;
 
 /** What the reading of a command line needs to know of the machine it runs on. */
 export interface Machine {
@@ -180,8 +194,6 @@ export function thisMachine(): Machine {
 const CELL_SIZE_M = 64;
 /** How far a block stays from each edge of its cell, in metres (`mv_proto::BLOCK_MARGIN_M`). */
 const BLOCK_MARGIN_M = 2;
-/** The tallest a block may be, in metres (`mv_proto::BLOCK_MAX_HEIGHT_M`). */
-const BLOCK_MAX_HEIGHT_M = 64;
 /** The most nodes a world's list holds: a node is counted in 16 bits. */
 const MAX_NODES = 65535;
 
@@ -258,48 +270,67 @@ function decimal(text: string): number | undefined {
   return Number.isFinite(number) ? number : undefined;
 }
 
-/** Reads `--box`, and refuses a box no block may have, by the rules of `mv_proto::BlockBounds::check`. */
-function parseBox(text: string): Box {
-  const form = '--box is written x,z,width,depth,height in whole metres';
+/** Reads `--corner`: two whole numbers that a corner of a block can be, which is counted in 32 bits. */
+function parseCorner(text: string): [number, number] {
+  const form = '--corner is written x,z in whole metres';
   const numbers = text.split(',').map(wholeNumber);
-  if (numbers.length !== 5) throw new Refusal(form);
-  const [x, z, width, depth, height] = numbers;
-  if (x === undefined || z === undefined || width === undefined || depth === undefined || height === undefined) {
-    throw new Refusal(form);
+  const [x, z] = numbers;
+  if (numbers.length !== 2 || x === undefined || z === undefined) throw new Refusal(form);
+  const fits = (corner: number): boolean => corner >= -2147483648 && corner <= 2147483647;
+  if (!fits(x) || !fits(z)) throw new Refusal(form);
+  return [x, z];
+}
+
+/** Reads `--at`: two numbers. Whether they are a place in the block is `standingPlace`'s to say, once the box is known. */
+function parsePoint(text: string): [number, number] {
+  const numbers = text.split(',').map(decimal);
+  const [x, z] = numbers;
+  if (numbers.length !== 2 || x === undefined || z === undefined) {
+    throw new Refusal('--at is written x,z in metres');
   }
-  const fitsCorner = (corner: number): boolean => corner >= -2147483648 && corner <= 2147483647;
-  const fitsSide = (side: number): boolean => side >= 0 && side <= 65535;
-  if (!fitsCorner(x) || !fitsCorner(z) || !fitsSide(width) || !fitsSide(depth) || !fitsSide(height)) {
-    throw new Refusal(form);
-  }
-  if (width === 0 || depth === 0 || height === 0) {
-    throw new Refusal('--box: a block must be at least a metre each way');
-  }
-  if (height > BLOCK_MAX_HEIGHT_M) throw new Refusal(`--box: a block may be at most ${BLOCK_MAX_HEIGHT_M} m tall`);
-  for (const [corner, side] of [[x, width], [z, depth]]) {
+  return [x, z];
+}
+
+/**
+ * The box a host claims: its corner at `corner`, and from there the size the folder's block.json gives,
+ * `size` being the block along x, y (up) and z in whole metres. The command line cannot know the box by
+ * itself, so `run` calls this once it has read block.json.
+ *
+ * It throws a `Refusal` for a box no block may have where it stands, by the rule of
+ * `mv_proto::BlockBounds::check`: along x and along z a block lies inside one cell of the world's grid
+ * and stays `BLOCK_MARGIN_M` from the cell's edges. How long each side may be is block.json's own rule,
+ * which was kept by the time a size reaches here.
+ */
+export function claimedBox(corner: [x: number, z: number], size: [x: number, y: number, z: number]): Box {
+  const [x, z] = corner;
+  const [width, height, depth] = size;
+  for (const [axis, start, side] of [['x', x, width], ['z', z, depth]] as const) {
     // Where the box starts and ends, counted from the lowest edge of the cell its corner is in.
-    const start = corner - Math.floor(corner / CELL_SIZE_M) * CELL_SIZE_M;
-    if (start < BLOCK_MARGIN_M || start + side > CELL_SIZE_M - BLOCK_MARGIN_M) {
-      throw new Refusal(`--box: a block must stay ${BLOCK_MARGIN_M} m inside one cell`);
+    const from = start - Math.floor(start / CELL_SIZE_M) * CELL_SIZE_M;
+    if (from < BLOCK_MARGIN_M || from + side > CELL_SIZE_M - BLOCK_MARGIN_M) {
+      throw new Refusal(
+        `--corner: a block must stay ${BLOCK_MARGIN_M} m inside one cell of ${CELL_SIZE_M} m, and along ${axis} this one would run ` +
+          `from ${from} to ${from + side} m of its cell (the corner is at ${start}, and block.json makes it ${side} m long there)`,
+      );
     }
   }
   return [x, z, width, depth, height];
 }
 
 /**
- * Reads `--at`: a place in `box`, its edges included. A host stands in its own block, and a place that
- * is not in the box is refused, which also refuses every number too large to be a place at all: a pose is
- * sent as 32-bit numbers, and one that does not fit them is none.
+ * Where a host stands in `box`: at `at` if that was given, and in the middle of the box if not. A host
+ * stands in its own block, its edges included, and a place that is not in the box is refused with a
+ * `Refusal`, which also refuses every number too large to be a place at all: a pose is sent as 32-bit
+ * numbers, and one that does not fit them is none.
  */
-function parsePoint(text: string, box: Box): [number, number] {
-  const numbers = text.split(',').map(decimal);
-  const [x, z] = numbers;
-  if (numbers.length !== 2 || x === undefined || z === undefined) {
-    throw new Refusal('--at is written x,z in metres');
-  }
+export function standingPlace(at: [x: number, z: number] | undefined, box: Box): [x: number, z: number] {
   const [cornerX, cornerZ, width, depth] = box;
+  if (at === undefined) return [cornerX + width / 2, cornerZ + depth / 2];
+  const [x, z] = at;
   if (x < cornerX || x > cornerX + width || z < cornerZ || z > cornerZ + depth) {
-    throw new Refusal(`--at: a host stands in its own block, and that place is not in the box ${box.join(',')}`);
+    throw new Refusal(
+      `--at: a host stands in its own block, and ${x},${z} is not in its box, which runs from ${cornerX},${cornerZ} to ${cornerX + width},${cornerZ + depth}`,
+    );
   }
   return [x, z];
 }
@@ -381,16 +412,6 @@ export function parseBind(text: string, machine: Machine): Bind {
   return { address: spelled, port: port === 0 ? undefined : port };
 }
 
-/** Reads `--check` and `--no-check`. */
-function parseCheck(sorted: Sorted): CheckChoice {
-  const path = pathOf(sorted, '--check');
-  if (sorted.values.has('--no-check')) {
-    if (path !== undefined) throw new Refusal('--check and --no-check cannot both be given');
-    return { kind: 'none' };
-  }
-  return path === undefined ? { kind: 'find' } : { kind: 'path', path };
-}
-
 /** Reads the words after `run`. */
 function parseRun(sorted: Sorted, machine: Machine): RunCall {
   const folder = folderOf(sorted);
@@ -405,12 +426,12 @@ function parseRun(sorted: Sorted, machine: Machine): RunCall {
   if (nodes.length === 0) throw new Refusal('at least one --node is needed');
   if (nodes.length > MAX_NODES) throw new Refusal('too many nodes');
 
-  const boxText = value(sorted, '--box');
-  if (boxText === undefined) throw new Refusal('--box is needed');
-  const box = parseBox(boxText);
+  const cornerText = value(sorted, '--corner');
+  if (cornerText === undefined) throw new Refusal('--corner is needed: where the block stands, as the x,z of its corner');
+  const corner = parseCorner(cornerText);
 
   const atText = value(sorted, '--at');
-  const at: [number, number] = atText === undefined ? [box[0] + box[2] / 2, box[1] + box[3] / 2] : parsePoint(atText, box);
+  const at = atText === undefined ? undefined : parsePoint(atText);
 
   let maxVisitors = 16;
   const visitorsText = value(sorted, '--max-visitors');
@@ -436,13 +457,12 @@ function parseRun(sorted: Sorted, machine: Machine): RunCall {
     command: 'run',
     folder,
     nodes,
-    box,
+    corner,
     at,
     maxVisitors,
     key: pathOf(sorted, '--key'),
     rtcBind: parseBind(value(sorted, '--rtc-bind') ?? '127.0.0.1', machine),
     uploadBytesPerSecond,
-    check: parseCheck(sorted),
     json: sorted.values.has('--json'),
     control: pathOf(sorted, '--control'),
   };
@@ -463,29 +483,32 @@ function target(command: string, sorted: Sorted): { folder: string | undefined; 
  *
  * A call that cannot be read throws a `Refusal` with status 2 whose message says what is wrong with it.
  * A flag that takes a value takes the next word whatever it looks like, so a negative number is written
- * as it is: `--box -62,2,10,10,10`. No flag may be given twice, except `--node`.
+ * as it is: `--corner -62,2`. No flag may be given twice, except `--node`.
  */
 export function parseArgs(words: string[], machine?: Machine): Call {
   const [command, ...rest] = words;
   if (command === undefined) throw new Refusal('no command was given');
   if (command === '-h' || command === '--help' || command === 'help') return { command: 'help' };
+  if (command === '--api') {
+    if (rest.some((word) => word === '-h' || word === '--help')) return { command: 'help' };
+    if (rest.length > 0) throw new Refusal(`unexpected argument ${rest[0]}`);
+    return { command: 'api' };
+  }
 
   switch (command) {
     case 'run': {
       const sorted = sort(rest, {
-        '--node': 'repeat', '--box': 'value', '--at': 'value', '--max-visitors': 'value', '--key': 'value',
-        '--rtc-bind': 'value', '--upload': 'value', '--check': 'value', '--no-check': 'switch',
-        '--json': 'switch', '--control': 'value',
+        '--node': 'repeat', '--corner': 'value', '--at': 'value', '--max-visitors': 'value', '--key': 'value',
+        '--rtc-bind': 'value', '--upload': 'value', '--json': 'switch', '--control': 'value',
       });
       return sorted.help ? { command: 'help' } : parseRun(sorted, machine ?? thisMachine());
     }
     case 'validate': {
-      const sorted = sort(rest, { '--api': 'switch', '--check': 'value' });
+      const sorted = sort(rest, {});
       if (sorted.help) return { command: 'help' };
-      const [folder, api] = [folderOf(sorted), sorted.values.has('--api')];
-      if (folder === undefined && !api) throw new Refusal('validate needs a folder, or --api');
-      if (folder !== undefined && api) throw new Refusal('validate takes a folder or --api, not both');
-      return { command: 'validate', folder, api, check: parseCheck(sorted) };
+      const folder = folderOf(sorted);
+      if (folder === undefined) throw new Refusal('validate needs a folder');
+      return { command: 'validate', folder };
     }
     case 'reload': {
       const sorted = sort(rest, { '--control': 'value' });

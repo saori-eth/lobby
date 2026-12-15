@@ -13,7 +13,7 @@ import * as THREE from 'three/webgpu';
 import { vec3 } from 'three/tsl';
 import { workerSource } from 'mv-engine/sandbox/inside/index.ts';
 import { createMirror } from 'mv-engine/sandbox/mirror.ts';
-import { LIMITS, TICK, MAT } from 'mv-engine/sandbox/wire.ts';
+import { HAND, LIMITS, MAT, PLAYER, TICK } from 'mv-engine/sandbox/wire.ts';
 
 const literal = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
 /** The frame's one script: starts the worker, passes messages both ways, reads none. */
@@ -95,7 +95,17 @@ let nextSession = 1;
 window.mvTest = {
   /**
    * Starts a sandbox with a program and waits until it is built or failed (or `waitMs` went by).
-   * spec: { files: { path: text }, main, size, plain, waitMs, keep }. Returns what came up.
+   * spec: { files: { path: text }, main, size, plain, waitMs, keep, role, early, outside, init, name }. `early` is messages of the wire's
+   * Down that are posted right behind 'start', so that they come while init still runs. Returns what came up.
+   *
+   * `outside` asks for the outside phase (the wire's rule 9), `init` is whether the inside is wanted
+   * (it is, unless this says false) and `name` is the name of the program's version as plain numbers
+   * (32 zeros without it). With the phase asked for, the answer comes back as `outside`: whether an
+   * inside follows, the mesh (its bytes as base64) and the failure of the phase, if it says one. The
+   * start is then over when the answer says that no inside follows or none was wanted ('outside',
+   * or 'failed' if the answer or a message before it said a failure), and a failure before the
+   * answer does not end it. `order` is what came up, in order, as far as the order of a start goes:
+   * the answer, each failure, 'built', and every line of the log that begins with 'order '.
    */
   async start(spec) {
     const sandbox = await openSandbox();
@@ -105,6 +115,10 @@ window.mvTest = {
     const session = {
       id: nextSession++, sandbox, logs: [], fails: [], reports: [], others: [], kinds: {}, bytes: { copied: 0, moved: 0 }, makes: 0, states: 0, built: null, applyMs: 0,
       waiters: [], lastState: null, stateBytes: 0, errors: [],
+      // What the program said to the other end of its block, and the actions it declared, each with the moment it came up.
+      sends: [], shares: [], acts: [],
+      // The answer of the outside phase, or null while there is none, and the order of what came up.
+      outside: null, outsides: 0, order: [],
     };
     session.mirror = createMirror({
       buildMaterial: materials.buildMaterial, buildUniform: materials.buildUniform,
@@ -120,20 +134,50 @@ window.mvTest = {
     sandbox.port.onmessage = (event) => {
       const up = event.data;
       try {
-        if (up.t === 'make') { session.makes++; for (const item of up.items) session.kinds[item.k] = (session.kinds[item.k] || 0) + 1; bytesOf(up.items, session.bytes); const t0 = performance.now(); session.mirror.apply(up.items); session.applyMs += performance.now() - t0; }
+        if (up.t === 'make') {
+          session.makes++;
+          // Actions are no things of the scene: as the page does (engine/sandbox/program.ts), they are taken out before the mirror.
+          const drawn = [];
+          for (const item of up.items) {
+            if (item.k === 'act') session.acts.push({ id: item.id, label: item.label, at: item.at, distance: item.distance });
+            else if (item.k === 'drop' && item.what === 'act') session.acts.push({ drop: item.ids });
+            else drawn.push(item);
+          }
+          for (const item of drawn) session.kinds[item.k] = (session.kinds[item.k] || 0) + 1;
+          bytesOf(drawn, session.bytes); const t0 = performance.now(); session.mirror.apply(drawn); session.applyMs += performance.now() - t0;
+        }
+        else if (up.t === 'send') session.sends.push({ name: up.name, json: up.json, to: up.to, at: performance.now() })
+        else if (up.t === 'share') session.shares.push({ set: up.set, del: up.del, at: performance.now() })
         else if (up.t === 'state') {
           session.states++;
           session.stateBytes = up.s.m.byteLength + up.s.slots.byteLength + up.s.im.byteLength + up.s.uv.byteLength + up.s.attrs.reduce((sum, a) => sum + a.a.byteLength, 0);
           session.lastState = { n: up.n, slots: up.s.slots.length, inst: Array.from(up.s.inst), vis: Array.from(up.s.vis), uni: up.s.uni.length / 2, attrs: up.s.attrs.map((a) => `${a.geom}.${a.name}`), bytes: session.stateBytes };
           const t0 = performance.now(); session.mirror.applyState(up.s); session.lastState.applyMs = performance.now() - t0;
           for (const waiter of session.waiters.splice(0)) waiter(up.n);
-        } else if (up.t === 'log') session.logs.push({ level: up.level, text: up.text });
-        else if (up.t === 'fail') { session.fails.push(up); if (session.built === null) session.settle('failed'); }
-        else if (up.t === 'built') { session.built = up.ms; session.builtAt = performance.now(); session.settle('built'); }
+        } else if (up.t === 'log') { session.logs.push({ level: up.level, text: up.text }); if (up.text.startsWith('order ')) session.order.push(up.text.slice(6)); }
+        else if (up.t === 'fail') {
+          session.fails.push(up);
+          session.order.push(`fail ${up.kind}`);
+          // While the answer of the outside phase is owed, the start is not over: the answer comes whatever failed.
+          if (session.built === null && !(spec.outside && session.outside === null)) session.settle('failed');
+        } else if (up.t === 'outside') {
+          session.outsides++;
+          session.order.push('outside');
+          let base64 = null;
+          if (up.mesh) {
+            const bytes = new Uint8Array(up.mesh.buffer);
+            let binary = '';
+            for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+            base64 = btoa(binary);
+          }
+          session.outside = { inside: up.inside, failed: up.failed, mesh: up.mesh && { vertices: up.mesh.vertices, triangles: up.mesh.triangles, bytes: up.mesh.buffer.byteLength, base64 }, keys: Object.keys(up).sort().join(), atMs: performance.now() - t0 };
+          if (!up.inside || spec.init === false) session.settle(session.fails.length > 0 || up.failed ? 'failed' : 'outside');
+        } else if (up.t === 'built') { session.built = up.ms; session.builtAt = performance.now(); session.order.push('built'); session.settle('built'); }
       } catch (error) { session.errors.push(String(error && error.stack || error)); }
     };
     const t0 = performance.now();
-    sandbox.port.postMessage({ t: 'start', main: spec.main, files, size: spec.size || [24, 22, 19], limits: { ...LIMITS, ...(spec.limits || {}) }, backend: 'webgpu', immersive: false, seed: crypto.getRandomValues(new Uint8Array(32)) }, files.map((f) => f[1].buffer));
+    sandbox.port.postMessage({ t: 'start', main: spec.main, files, size: spec.size || [24, 22, 19], limits: { ...LIMITS, ...(spec.limits || {}) }, backend: 'webgpu', immersive: false, seed: crypto.getRandomValues(new Uint8Array(32)), role: spec.role || 'visitor', outside: spec.outside === true, init: spec.init !== false, name: Uint8Array.from(spec.name || new Array(32).fill(0)) }, files.map((f) => f[1].buffer));
+    for (const message of spec.early || []) sandbox.port.postMessage(message);
     const outcome = await done;
     // 'built' comes after the make and the state of init, in order, so everything is applied by now.
     return { session: session.id, outcome, readyMs: sandbox.readyMs, startToAppliedMs: performance.now() - t0, materialsUsed, ...this.read(session.id) };
@@ -153,7 +197,48 @@ window.mvTest = {
     return {
       logs: s.logs.slice(), fails: s.fails.slice(), reports: s.reports.slice(), others: s.others.slice(), kinds: { ...s.kinds }, bytes: { ...s.bytes }, makes: s.makes, states: s.states, builtMs: s.built,
       applyMs: s.applyMs, lastState: s.lastState, errors: s.errors.slice(), mirror: { drawnThings, lights, triangles, envThings: s.mirror.envRoot.children.length, lightsVersion: s.mirror.lightsVersion }, fromFrame: s.sandbox.fromFrame.slice(),
+      sends: s.sends.slice(), shares: s.shares.slice(), acts: s.acts.slice(), now: performance.now(),
+      outside: s.outside, outsides: s.outsides, order: s.order.slice(),
     };
+  },
+
+  /** Posts one message of the wire's Down to the worker as it is: there is no gate here to hold it to anything. */
+  down(id, message) { sessions.get(id).sandbox.port.postMessage(message); },
+
+  /**
+   * Sends one tick and waits for its answer. spec: { n, time, hands: [hand, hand], others: [{ id, position, head, rotation, left, right }] },
+   * a hand being { position, rotation } or null. Returns the round trip in ms, or -1 if no answer came.
+   */
+  async tick(id, spec) {
+    const s = sessions.get(id);
+    const others = spec.others || [];
+    const f = new Float32Array(TICK.OTHERS + 1 + others.length * PLAYER.LENGTH);
+    f[TICK.TIME] = spec.time || 0; f[TICK.DELTA] = 1 / 60; f[TICK.HEAD + 1] = 1.6; f[TICK.HEAD_ROTATION + 3] = 1; f[TICK.GROUNDED] = 1;
+    const hand = (at, h) => { if (!h) return; f[at + HAND.TRACKED] = 1; f.set(h.position, at + HAND.POSITION); f.set(h.rotation || [0, 0, 0, 1], at + HAND.ROTATION); };
+    (spec.hands || []).forEach((h, which) => hand(TICK.HANDS + which * HAND.LENGTH, h));
+    f[TICK.OTHERS] = spec.count === undefined ? others.length : spec.count;
+    others.forEach((o, n) => {
+      const at = TICK.OTHERS + 1 + n * PLAYER.LENGTH;
+      f[at + PLAYER.ID] = o.id; f.set(o.position || [0, 0, 0], at + PLAYER.POSITION); f.set(o.head || [0, 1.6, 0], at + PLAYER.HEAD); f.set(o.rotation || [0, 0, 0, 1], at + PLAYER.HEAD_ROTATION);
+      hand(at + PLAYER.LEFT, o.left); hand(at + PLAYER.RIGHT, o.right);
+    });
+    const t0 = performance.now();
+    const answered = new Promise((resolve) => s.waiters.push(resolve));
+    s.sandbox.port.postMessage({ t: 'tick', n: spec.n, f });
+    const n = await Promise.race([answered, new Promise((resolve) => setTimeout(() => resolve(-1), 5000))]);
+    return n === -1 ? -1 : performance.now() - t0;
+  },
+
+  /** Ticks for `ms` milliseconds at about sixty a second, all with this time. Returns how many were answered. */
+  async ticksFor(id, ms, startN, time) {
+    const until = performance.now() + ms;
+    let n = 0;
+    while (performance.now() < until) {
+      if ((await this.tick(id, { n: startN + n, time })) < 0) break;
+      n++;
+      await new Promise((resolve) => setTimeout(resolve, 12));
+    }
+    return n;
   },
 
   enter(id) { sessions.get(id).sandbox.port.postMessage({ t: 'enter' }); },

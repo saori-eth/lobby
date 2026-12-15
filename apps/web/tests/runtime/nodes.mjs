@@ -38,11 +38,12 @@
 //
 // --gl draws with WebGL 2 (a WebGPURenderer made with forceWebGL). --only=kind,kind measures only those
 // kinds of table. --out is where the picture goes
-// (default: the system's temporary directory). MV_WEB_URL is where the page is served (default
-// http://127.0.0.1:7701/).
+// (default: the system's temporary directory). MV_WEB_URL is the dev server of this tree,
+// which must run (../web-url.mjs).
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { webUrl } from '../web-url.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -50,7 +51,7 @@ const { chromium } = require('playwright');
 const args = process.argv.slice(2), GL = args.includes('--gl');
 const out = (args.find((a) => a.startsWith('--out=')) ?? `--out=${tmpdir()}`).slice(6);
 const cases = args.filter((a) => !a.startsWith('--')); if (cases.length === 0) cases.push('check', 'surfaces', 'measure', 'cold');
-const base = process.env.MV_WEB_URL ?? 'http://127.0.0.1:7701/';
+const base = await webUrl();
 let failed = 0; const fail = (text) => { failed++; console.log(`FAIL ${text}`); };
 
 const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--ignore-gpu-blocklist'] });

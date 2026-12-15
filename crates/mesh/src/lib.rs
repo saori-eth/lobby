@@ -1,20 +1,18 @@
-//! The rule a built mesh is held to, the same at a host and at a visitor.
+//! The rule the mesh of a block's outside is held to, the same at a host and at a visitor.
 //!
-//! A blueprint's module builds a mesh inside an engine nobody trusts: QuickJS at the host, the
-//! browser's own engine in a sandboxed frame at a visitor. What comes out is bytes and two counts.
-//! This crate is everything that is decided about those bytes outside the engine, in one place, so
-//! that `mv-bot validate` and a visitor's page give the same verdict on the same mesh:
+//! What a block looks like from outside is one mesh, which the block's program draws when it is
+//! run. A program runs in an engine nobody trusts, so what comes out of it is taken for no more
+//! than bytes and two counts. This crate is everything that is decided about those bytes outside
+//! the engine, in one place, so that a host's check and a visitor's page give the same verdict on
+//! the same mesh:
 //!
 //! * the shape of a mesh in bytes (below);
 //! * every limit, as a named constant, and the two sets of them a check runs with ([`Limits`]);
-//! * the build key, which says when two entities share one build ([`build_key`]);
-//! * the check, which also moves a mesh into its block's frame ([`place()`]);
-//! * the merger, which joins the placed meshes of a block into a few chunks and keeps the
-//!   block's budget ([`Block`]).
+//! * the check, which also moves a mesh into the frame it is drawn in ([`place()`]).
 //!
-//! It holds no engine and no `unsafe`, and it uses only arithmetic that every machine rounds the
-//! same way (see [`place()`]), so the native build and the `wasm32` build (`mv-mesh-web`) agree to
-//! the bit.
+//! It holds no engine and no `unsafe`, it depends on nothing, and it uses only arithmetic that
+//! every machine rounds the same way (see [`place()`]), so the native build and the `wasm32` build
+//! (`mv-mesh-web`) agree to the bit.
 //!
 //! # A mesh in bytes
 //!
@@ -33,35 +31,40 @@
 //! of four bytes and holds one type, so the page wraps each in a typed array and hands it to the
 //! GPU without a copy.
 //!
-//! The same shape is used three times: out of a build, in the entity's own frame ([`RawMesh`]);
-//! out of the check, in the block's frame ([`Placed`]); and as a chunk of many entities' meshes,
-//! in the block's frame ([`Chunk`]).
+//! The same shape is used twice: out of a program, in the program's frame ([`RawMesh`]), and out
+//! of the check, in the block's corner frame ([`Placed`]).
 //!
 //! # Frames
 //!
-//! A module builds in its entity's own frame: metres, +Y up, the origin at the middle of the
-//! bottom of the entity's box. The block's frame is the one a manifest's entities stand in
-//! (`mv_proto::Entity::position`). [`place()`] takes a vertex from the first to the second: times
-//! the entity's scale, turned by its rotation, plus its position.
+//! Both frames are in metres with the world's axes, +Y up, and both belong to the block's box,
+//! which is `size[0]` along x, `size[1]` high and `size[2]` along z.
+//!
+//! * A program draws in the **program's frame**: the origin is in the middle of the box's floor.
+//!   The box runs from `-size[0] / 2` to `size[0] / 2` along x, from 0 to `size[1]` along y and
+//!   from `-size[2] / 2` to `size[2] / 2` along z.
+//! * A placed mesh is in the **corner frame**: the origin is the corner of the box with the lowest
+//!   x and z, on the ground. The box runs from 0 to `size` along every axis. A point `[x, y, z]`
+//!   of this frame is at `[min[0] + x, y, min[1] + z]` in the world, where `min` is the lowest
+//!   corner of the block as its node describes it, so a block that moves needs no new mesh.
+//!
+//! [`place()`] takes a vertex from the first to the second: plus half of `size[0]` along x and
+//! half of `size[2]` along z.
 
-mod key;
 mod layout;
 mod limits;
-mod merge;
 mod place;
 
-pub use key::*;
 pub use layout::*;
 pub use limits::*;
-pub use merge::*;
 pub use place::*;
+
+/// A point or a direction: x, y and z.
+pub type Vec3 = [f32; 3];
 
 /// What the tests of this crate build their meshes with.
 #[cfg(test)]
 mod testing {
-    use mv_proto::{Entity, Vec3};
-
-    use crate::{KIND_MATTE, RawMesh};
+    use crate::{KIND_MATTE, RawMesh, Vec3};
 
     /// One vertex: where it is, its normal, its kind and its paint.
     pub type Vertex = (Vec3, [i8; 3], u8, [u8; 4]);
@@ -83,8 +86,8 @@ mod testing {
         (position, [0, 127, 0], KIND_MATTE, [position[0] as u8, position[1] as u8, position[2] as u8, 128])
     }
 
-    /// The eight corners of the box an entity of this size is handed, as built in the entity's own
-    /// frame, and twelve triangles between them.
+    /// The eight corners of a box of this size as a program draws it, in the program's frame, and
+    /// twelve triangles between them.
     pub fn slab(size: Vec3) -> (Vec<Vertex>, Vec<[u16; 3]>) {
         let [x, y, z] = [size[0] / 2.0, size[1], size[2] / 2.0];
         let corners =
@@ -97,11 +100,6 @@ mod testing {
     /// The bytes with their counts.
     pub fn raw(vertices: usize, triangles: usize, bytes: &[u8]) -> RawMesh<'_> {
         RawMesh { vertices: vertices as u32, triangles: triangles as u32, bytes }
-    }
-
-    /// An entity that stands here, as large as this, not turned and not scaled.
-    pub fn entity(position: Vec3, size: Vec3) -> Entity {
-        Entity { id: 1, blueprint: 0, position, rotation: [0.0, 0.0, 0.0, 1.0], scale: 1.0, size, params: Vec::new() }
     }
 
     /// The positions of a mesh in bytes.

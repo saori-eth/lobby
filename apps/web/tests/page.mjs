@@ -2,54 +2,56 @@
 //
 // Launches headless Chromium, a private node with nobody on it and a dev server of its own on a free port,
 // and opens the page as that server serves it: the checks reach into the page through `window.mv`, which
-// only a dev build has (see src/main.ts). The cases that need what a block holds start a bot that hosts
-// one, and have it serve a copy of dev/blocks/sample, so that a case can edit the folder.
+// only a dev build has (see src/main.ts). The cases that need what a block holds start a host of their
+// own, `mv-host` (apps/host), run with the Node that runs this test, and have it serve a copy of
+// dev/blocks/sample, so that a case can edit the folder.
 //
 // Cases:
 //   text      A second page sends the first one text message on each channel of their link. Every message is
 //             to be binary, and a text is taken for its UTF-8 bytes (engine/transport/browser.ts). It must
 //             never be taken for a number of bytes to make: the first page's WASM memory may not grow by it,
 //             and since the text decodes to nothing the link is closed and opened again.
-//   boxes     A made-up scene in a made-up block (engine/systems/Content.ts): a thing lying flat on the
-//             ground still gets a box, nothing is drawn outside the block, and when no node lists the block
-//             any more no box counts as drawn.
 //   player    Two visitors switch cameras, crouch and wave. The other sees the same pose.
-//   arrivals  An avatar, a block and its content arrive in an empty world and leave again, three times. The
+//   arrivals  An avatar, a block and its outside arrive in an empty world and leave again, three times. The
 //             renderer builds nothing for them and gives nothing up (`Graphics.keep` in
 //             engine/systems/Graphics.ts): its count of shader programs stays what it was before the first of
 //             them came. The longest frame of each arrival is printed and not judged, since it depends on the
 //             machine.
-//   geometry  The sample block, served by a real host: every entity is built in the sandbox and drawn as
-//             triangles, as many vertices and triangles as `mv-bot validate` counts for the same folder. No
-//             box of a drawn entity shows, the panel says so, and nothing is drawn outside the block: with
-//             the block's box made narrower, a picture of the part that was cut off is the same with the
-//             meshes and without them.
-//   reload    The host's folder is edited while the page is inside. In every frame until the new meshes are
-//             in, all that was drawn before is still drawn, and afterwards no sandbox frame is left in the
-//             document.
-//   safemode  With `?safemode` no blueprint's code runs: no worker, no frame, every entity keeps its box,
-//             and the panel says why.
+//   geometry  The sample block, served by a real host: its program's `outside` is run in the sandbox and
+//             drawn as one mesh, of as many vertices and triangles as the authoring kit's own check
+//             (dev/blocks/check-outside.mjs) counts for the same folder. The panel says so, and no sandbox
+//             is left, since the sample has no inside. Told of a narrower box for the block, as a node
+//             would tell it, the page draws nothing of a program that was made for another box. And
+//             nothing is drawn outside a block: the same mesh, handed to a made-up block with a narrower
+//             box, shows nothing beyond it. A picture of the part that is cut off is the same with the
+//             mesh and without it.
+//   reload    The host's folder is edited while the page is inside. In every frame until the new mesh is
+//             in, the old one is still drawn, and afterwards no sandbox frame is left in the document.
+//   cache     With `?webgl`: the first approach makes one sandboxed frame, which is gone within a second
+//             of the outside being drawn. The person walks away and back: the outside is drawn again and
+//             no frame is made. Nor is one made after the page is loaded anew.
+//   safemode  With `?safemode` no program runs: no worker, no frame, no mesh, and the panel says why.
 //
-// Run from the repository root, after building the node, the bot and what the page runs as WebAssembly:
+// What the page makes of a program is checked without a node and without a host, case by case, by
+// tests/programs.mjs.
 //
-//   cargo build -p mv-node -p mv-bot && scripts/build-wasm.sh
+// Run from the repository root, after building the node and what the page runs as WebAssembly:
+//
+//   cargo build -p mv-node && scripts/build-wasm.sh
 //   node apps/web/tests/page.mjs [case ...]
 //
 // With no case named, all of them run.
 //
 // Environment:
-//   MV_WEB_URL    where a dev server that already runs serves the page, e.g. http://127.0.0.1:7701/. Without
-//                 it the test starts a server of its own, which is the way to run it beside the dev world.
+//   MV_WEB_URL    where a dev server of this tree that already runs serves the page, e.g.
+//                 http://127.0.0.1:<port>/ (never the dev world's, which serves another tree). Without it
+//                 the test starts a server of its own, which is the way to run it beside the dev world.
 //   MV_WEB_QUERY  what to add to the page's address, e.g. `webgl` to have the page draw with WebGL 2 where
 //                 the browser has WebGPU.
 //   MV_NODE       path of the built node. Default: target/debug/mv-node under CARGO_TARGET_DIR or the
 //                 repository root.
-//   MV_BOT        path of the built bot, likewise. Only the cases with a real host need it.
-//   MV_HOST       `node` to have the real host be `mv-host` (apps/host), run with the Node that runs this
-//                 test, in place of a hosting bot. The built bot is still needed: it writes the host's key
-//                 file and is the host's check of the folder.
 //   MV_SHOTS      a directory. If set, the case `geometry` saves pictures there, at two device pixels to a
-//                 CSS pixel: from outside the block, from inside it, and with the block cut narrower.
+//                 CSS pixel: from outside the block, from inside it, and of the mesh in a narrower box.
 //   NODE_PATH     must lead to a `playwright` package if Node cannot find one from this directory.
 //   CHROMIUM_ARGS extra Chromium flags, space separated, e.g. --enable-unsafe-webgpu --use-angle=vulkan
 //
@@ -75,11 +77,17 @@ if (!existsSync(nodeBin)) {
   console.error(`node not found at ${nodeBin}; run: cargo build -p mv-node`);
   process.exit(1);
 }
-const botBin = process.env.MV_BOT ?? resolve(targetDir, 'debug/mv-bot');
+const hostBin = resolve(root, 'apps/host/bin/mv-host.mjs');
 const shots = process.env.MV_SHOTS;
 
 // How long the page may take to come up, and a link to open.
 const WAIT_MS = 30_000;
+// How long the sandbox of a program without an inside may stay once its outside is drawn.
+const SANDBOX_GONE_MS = 1000;
+// Where the host's block lies: the corner of lowest x and z, in whole metres. The sample's box is 6 m
+// wide and deep, so the block is around the middle of the cell the page starts at a corner of, which
+// is where the host stands when it is not told where (`--at`).
+const CORNER = '29,29';
 const NODE_ID = 'cd'.repeat(32);
 
 function check(condition, message) {
@@ -148,49 +156,29 @@ async function startWeb() {
 
 /** What the case that is running has started besides pages: each is a function that ends one of them. */
 const started = [];
+/** How the host of the case that is running ended, if it ended by itself: a case that waits for it in vain says so. */
+let hostEnded;
 
 /**
- * Starts a host that stands still and hosts a block around itself, serving a copy of dev/blocks/sample.
- * Gives the copy's directory, which the case may edit: the host looks at it once a second. The host
- * stands in the middle of the cell the page starts at a corner of, so that the block, which must lie
- * within one cell, is not pushed off the host.
- *
- * The host is a bot, or with MV_HOST=node it is `mv-host`: the same folder, served by the host written
- * for Node, with the key file of the bot of seed 1, in a box ten metres on a side and five high around
- * where it stands.
+ * Starts `mv-host` on a copy of dev/blocks/sample, and gives the copy's directory, which the case may
+ * edit: the host watches it. The host claims the box the folder's block.json names, with its corner at
+ * CORNER. Its key file, which it makes, and its control socket lie in a directory of their own, which
+ * goes when the case ends. Its one UDP socket is bound on 127.0.0.1.
  */
 function startHost(node) {
-  check(existsSync(botBin), `bot not found at ${botBin}; run: cargo build -p mv-bot`);
+  check(existsSync(hostBin), `the host is not at ${hostBin}`);
   const dir = mkdtempSync(join(tmpdir(), 'mv-page-test-block-'));
   cpSync(resolve(root, 'dev/blocks/sample'), dir, { recursive: true });
-  if (process.env.MV_HOST === 'node') return startNodeHost(node, dir);
-  check(!process.env.MV_HOST, `MV_HOST is ${process.env.MV_HOST}; the only host it names is: node`);
-  const args = ['--node', node, '--count', '1', '--area', '10', '--center', '32,32', '--speed', '0', '--stats', '0', '--host', '1', '--max-visitors', '8', '--block-dir', dir];
-  const child = spawn(botBin, args, { stdio: ['ignore', 'ignore', 'inherit'] });
-  started.push(() => {
-    child.kill();
-    rmSync(dir, { recursive: true, force: true });
-  });
-  return dir;
-}
-
-/**
- * Starts `mv-host` on the folder `dir`, and gives `dir`. Its key file and its control socket lie in a
- * directory of their own, which goes when the case ends; the key file is one only this user can read. Its
- * one UDP socket is bound on 127.0.0.1.
- */
-function startNodeHost(node, dir) {
   const own = mkdtempSync(join(tmpdir(), 'mv-page-test-host-'));
-  const key = spawnSync(botBin, ['key', '--seed', '1'], { encoding: 'utf8' });
-  check(key.status === 0, `mv-bot key ended with ${key.status}: ${key.stderr}`);
-  writeFileSync(join(own, 'host.key'), key.stdout, { mode: 0o600 });
   const args = [
-    resolve(root, 'apps/host/bin/mv-host.mjs'), 'run', dir, '--node', node, '--box', '27,27,10,10,5', '--at', '32,32',
-    '--max-visitors', '8', '--key', join(own, 'host.key'), '--rtc-bind', '127.0.0.1', '--check', botBin,
-    '--control', join(own, 'control.sock'),
+    hostBin, 'run', dir, '--node', node, '--corner', CORNER, '--max-visitors', '8',
+    '--key', join(own, 'host.key'), '--rtc-bind', '127.0.0.1', '--control', join(own, 'control.sock'),
   ];
   const child = spawn(process.execPath, args, { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
+  hostEnded = undefined;
+  child.on('exit', (code, signal) => (hostEnded ??= code ?? signal));
   started.push(() => {
+    hostEnded = 'the end of the case';
     child.kill();
     rmSync(dir, { recursive: true, force: true });
     rmSync(own, { recursive: true, force: true });
@@ -198,19 +186,16 @@ function startNodeHost(node, dir) {
   return dir;
 }
 
-/** What `mv-bot validate` counts for a block folder: its entities, and the vertices and triangles the block draws. */
-function validated(dir) {
-  const { status, stdout } = spawnSync(botBin, ['validate', dir], { encoding: 'utf8' });
-  check(status === 0, `mv-bot validate ${dir} ended with ${status}:\n${stdout}`);
-  const found = /(\d+) entities: (\d+) ok.* draws (\d+) of \d+ vertices and (\d+) of \d+ triangles/.exec(stdout);
-  check(found, `the last line of mv-bot validate is not understood:\n${stdout}`);
-  const [entities, ok, vertices, triangles] = found.slice(1).map(Number);
-  check(entities === ok, `validate found ${ok} of ${entities} entities ok`);
-  return { entities, vertices, triangles };
+/** What the authoring kit's own check, run by Node, counts for a block folder: the vertices and triangles of its outside. */
+function counted(dir) {
+  const { status, stdout, stderr } = spawnSync(process.execPath, [resolve(root, 'dev/blocks/check-outside.mjs'), dir], { encoding: 'utf8' });
+  const found = /(\d+) of \d+ vertices, (\d+) of \d+ triangles/.exec(stdout);
+  check(status === 0 && found, `check-outside.mjs ${dir} ended with ${status}:\n${stdout}${stderr}`);
+  return { vertices: Number(found[1]), triangles: Number(found[2]) };
 }
 
 // Runs in the page before anything of its own: keeps every data channel and the client's WASM memory within
-// reach of the checks.
+// reach of the checks, and counts the sandboxes' frames.
 function reachIn() {
   window.__links = [];
   const make = RTCPeerConnection.prototype.createDataChannel;
@@ -230,6 +215,15 @@ function reachIn() {
     const original = WebAssembly[name];
     WebAssembly[name] = (...args) => original.apply(WebAssembly, args).then(stash);
   }
+  // A sandbox's frame may come and go within one frame of the picture, so the document is watched for it:
+  // how many were made since the page was loaded, how many are there now, and the most at once.
+  window.__sandboxes = { made: 0, now: 0, most: 0 };
+  new MutationObserver(() => {
+    const now = document.querySelectorAll('iframe').length;
+    if (now > window.__sandboxes.now) window.__sandboxes.made += now - window.__sandboxes.now;
+    window.__sandboxes.now = now;
+    window.__sandboxes.most = Math.max(window.__sandboxes.most, now);
+  }).observe(document, { childList: true, subtree: true });
 }
 
 /** The browser contexts the case that is running has opened, which are closed when it ends. */
@@ -294,66 +288,6 @@ async function text(browser, node) {
   await Promise.all([linked(taker), linked(sender)]);
   check(taker.errors.length === 0, `the page threw: ${taker.errors.join('; ')}`);
   return report.join(', ');
-}
-
-async function boxes(browser, node) {
-  const { page, errors } = await openPage(browser, node);
-  const seen = await page.evaluate(async () => {
-    const { content, blocks, world } = window.mv;
-    const frames = async (count) => {
-      for (let frame = 0; frame < count; frame += 1) await new Promise(requestAnimationFrame);
-    };
-    const host = 'b1'.padEnd(64, '0');
-    // A block of 10 by 8 metres, 4 high, with its lowest corner at (2, -12).
-    blocks.seen(host, '10'.padEnd(64, '0'), Int32Array.from([2, -12, 10, 8, 4, 8]));
-    const entity = (id, low, high) => ({
-      id,
-      blueprint: 0,
-      position: [(low[0] + high[0]) / 2, low[1], (low[2] + high[2]) / 2],
-      rotation: [0, 0, 0, 1],
-      scale: 1,
-      size: high.map((value, axis) => value - low[axis]),
-      low,
-      high,
-      params: new Uint8Array(),
-    });
-    const entities = [
-      entity(1, [1, 0, 1], [2, 1, 2]), // inside
-      entity(2, [1, 0, 3], [6, 0.02, 7]), // a rug two centimetres thick, on the ground
-      entity(3, [1, 0, 3], [6, 0.01, 7]), // one a centimetre thick
-      entity(4, [8, 0, 6], [14, 9, 12]), // reaches out of the block on three sides
-      entity(5, [20, 0, 20], [21, 1, 21]), // wholly outside
-    ];
-    content.known(host, { manifest: '1'.padStart(64, '0'), blobs: [], blueprints: [], entities }, new Uint8Array(5));
-    await frames(3);
-    const object = world.scene.getObjectByName(`content ${host}`);
-    object.geometry.computeBoundingBox();
-    const { min, max } = object.geometry.boundingBox;
-    const drawn = {
-      count: content.list()[0].drawn,
-      corners: object.geometry.getAttribute('position').count,
-      low: min.toArray(),
-      high: max.toArray(),
-    };
-    // The node no longer lists the block while the scene is still known. The blocks tell the content of it
-    // themselves (`placed` in engine/systems/Blocks.ts), so the call after it places the same once more.
-    blocks.gone(host);
-    content.placed(host);
-    await frames(2);
-    const unlisted = { count: content.list()[0].drawn, object: Boolean(world.scene.getObjectByName(`content ${host}`)) };
-    content.gone(host);
-    return { drawn, unlisted, left: content.list().length };
-  });
-  const { drawn, unlisted } = seen;
-  check(drawn.count === 4, `4 of the 5 entities lie in the block, and ${drawn.count} have a box`);
-  check(drawn.corners === 4 * 24, `4 boxes are 96 corners, and ${drawn.corners} are drawn`);
-  const inside = drawn.low.every((value) => value >= 0) && drawn.high.every((value, axis) => value <= [10, 4, 8][axis]);
-  check(inside, `the boxes reach from ${drawn.low} to ${drawn.high}, out of a block of 10, 4, 8`);
-  check(Math.abs(drawn.low[1] - 0.02) < 1e-6, `the lowest edges are at ${drawn.low[1]} m, not lifted off the ground`);
-  check(unlisted.count === 0 && !unlisted.object, `with the block unlisted, ${unlisted.count} boxes count as drawn`);
-  check(seen.left === 0, 'a scene that is gone is still listed');
-  check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
-  return `${drawn.count} boxes from ${drawn.low} to ${drawn.high}, none once the block is unlisted`;
 }
 
 /** Both clients start at the origin. The eye, never the follow camera, drives the network pose. */
@@ -436,7 +370,7 @@ async function player(browser, node) {
 async function arrivals(browser, node) {
   const { page, errors } = await openPage(browser, node);
   const rounds = await page.evaluate(async () => {
-    const { world, avatars, blocks, content } = window.mv;
+    const { world, avatars, blocks, outsides } = window.mv;
     const frame = () => new Promise(requestAnimationFrame);
     const hex = (head) => head.padEnd(64, '0');
     const counts = () => {
@@ -448,9 +382,18 @@ async function arrivals(browser, node) {
     pose.set([0, 0, -4], 0);
     pose.set([0, 1.6, -4], 6);
     pose[12] = 1;
-    const thing = { id: 1, blueprint: 0, position: [1.5, 0, 1.5], rotation: [0, 0, 0, 1], scale: 1 };
-    const entity = { ...thing, size: [1, 1, 1], low: [1, 0, 1], high: [2, 1, 2], params: new Uint8Array() };
-    const scene = { manifest: hex('5c'), blobs: [], blueprints: [], entities: [entity] };
+    // A placed mesh as the sandbox hands one over (engine/outside/material.ts): a square a metre above
+    // the ground, facing up. Twelve bytes of position a vertex, four of normal and kind, four of paint,
+    // and then three indices a triangle.
+    const square = () => {
+      const [vertices, triangles] = [4, 2];
+      const buffer = new ArrayBuffer(vertices * 20 + triangles * 6);
+      new Float32Array(buffer, 0, vertices * 3).set([1, 1, 1, 3, 1, 1, 3, 1, 3, 1, 1, 3]);
+      for (let vertex = 0; vertex < vertices; vertex += 1) new Int8Array(buffer, vertices * 12 + vertex * 4, 4).set([0, 127, 0, 0]);
+      new Uint8Array(buffer, vertices * 16, vertices * 4).fill(255);
+      new Uint16Array(buffer, vertices * 20, triangles * 3).set([0, 2, 1, 0, 3, 2]);
+      return { vertices, triangles, buffer };
+    };
     const rounds = [];
     for (let round = 0; round < 3; round += 1) {
       for (let count = 0; count < 30; count += 1) await frame();
@@ -459,7 +402,8 @@ async function arrivals(browser, node) {
       avatars.pose(hex('01'), pose, performance.now(), 100);
       avatars.pose(hex('01'), pose, performance.now() + 100, 100);
       blocks.seen(hex('b1'), hex('10'), Int32Array.from([-6, -14, 12, 8, 4, 8]));
-      content.known(hex('b1'), scene, new Uint8Array([1]));
+      outsides.set(hex('b1'), square());
+      const drawn = outsides.list().length;
       let longest = 0;
       let last = performance.now();
       for (let count = 0; count < 20; count += 1) {
@@ -470,14 +414,15 @@ async function arrivals(browser, node) {
       }
       const full = counts();
       avatars.leave(hex('01'));
-      content.gone(hex('b1'));
+      outsides.gone(hex('b1'));
       blocks.gone(hex('b1'));
       for (let count = 0; count < 5; count += 1) await frame();
-      rounds.push({ empty, full, after: counts(), longest: Math.round(longest) });
+      rounds.push({ empty, full, after: counts(), drawn, left: outsides.list().length, longest: Math.round(longest) });
     }
     return rounds;
   });
-  for (const [round, { empty, full, after }] of rounds.entries()) {
+  for (const [round, { empty, full, after, drawn, left }] of rounds.entries()) {
+    check(drawn === 1 && left === 0, `in round ${round} ${drawn} outsides were drawn and ${left} left behind`);
     check(
       full.programs === empty.programs && after.programs === empty.programs,
       `in round ${round} the renderer held ${empty.programs} programs, ${full.programs} with the arrivals and ${after.programs} after them`,
@@ -519,33 +464,39 @@ async function walkIn(page, depth) {
 }
 
 /**
- * Waits until every blob of the host's scene has arrived and every entity's build has ended one way or
- * another. `not` is the name of a manifest that does not count: the scene before an edit.
+ * Waits until the outside of the host's program is drawn: every file has arrived, the outside was made
+ * or found, and its mesh is in the scene. `not` is the name of a version that does not count: the one
+ * before an edit.
  */
-function settled(page, not = '') {
+function outsideDrawn(page, not = '') {
   const done = (not) => {
-    const [info] = window.mv.content.list();
-    if (!info?.scene || !info.complete || info.scene.manifest === not) return false;
-    const { waiting, building, drawn, failed, over } = info.states;
-    return waiting + building === 0 && drawn + failed + over === info.scene.entities.length;
+    const { programs, outsides } = window.mv;
+    const [program] = programs.list();
+    return program !== undefined && program.name !== not && program.outside === 'drawn' && outsides.of(program.host) !== undefined;
   };
   return page.waitForFunction(done, not, { timeout: WAIT_MS });
 }
 
-/** What the page knows and draws of the one visited block's content. */
-function seenInside(page) {
+/** Waits until no sandbox's frame is in the document, for at most `within` milliseconds, and gives how long it took. */
+async function sandboxesGone(page, within = WAIT_MS) {
+  const from = Date.now();
+  await page.waitForFunction(() => window.__sandboxes.now === 0, null, { timeout: within });
+  return Date.now() - from;
+}
+
+/** What the page knows and draws of the one visited block's program. */
+function seenOutside(page) {
   return page.evaluate(() => {
-    const { content, blocks, world } = window.mv;
+    const { content, programs, outsides, blocks, world } = window.mv;
     const [info] = content.list();
+    const [program] = programs.list();
     const [block] = blocks.list();
-    const group = world.scene.getObjectByName(`inside ${info.host}`);
-    const boxes = group?.getObjectByName(`content ${info.host}`);
-    const lights = boxes ? Array.from(boxes.geometry.getAttribute('light').array) : [];
-    // How far the chunks' vertices reach, in the block's frame.
+    const mesh = world.scene.getObjectByName(`outside ${block?.host}`)?.getObjectByName('mesh');
+    // How far the mesh's vertices reach, in the block's frame.
     const low = [Infinity, Infinity, Infinity];
     const high = [-Infinity, -Infinity, -Infinity];
-    for (const chunk of group?.children.filter((child) => child.name.startsWith('chunk ')) ?? []) {
-      const { array, count } = chunk.geometry.getAttribute('position');
+    if (mesh) {
+      const { array, count } = mesh.geometry.getAttribute('position');
       for (let at = 0; at < count * 3; at += 1) {
         low[at % 3] = Math.min(low[at % 3], array[at]);
         high[at % 3] = Math.max(high[at % 3], array[at]);
@@ -553,22 +504,20 @@ function seenInside(page) {
     }
     return {
       backend: world.backend,
-      manifest: info.scene?.manifest,
-      entities: info.scene?.entities.length,
-      blobs: info.scene?.blobs.length,
-      states: info.states,
-      failures: info.failures,
-      chunks: info.chunks,
-      vertices: info.vertices,
-      triangles: info.triangles,
-      boxes: info.drawn,
-      // A box has 24 corners, all as bright as each other.
-      lit: lights.filter((light) => light > 0).length / 24,
+      host: block?.host,
+      complete: info?.complete ?? false,
+      files: info?.files,
+      filesTotal: info?.filesTotal,
+      program,
+      note: program ? programs.note(program.host) : '',
+      outside: block ? outsides.of(block.host) : undefined,
+      // What the renderer is handed: the mesh in the scene, by its own counts.
+      drawn: mesh ? { vertices: mesh.geometry.getAttribute('position').count, triangles: mesh.geometry.getIndex().count / 3 } : null,
       low,
       high,
-      size: [block.size.x, block.size.y, block.size.z],
+      size: block ? [block.size.x, block.size.y, block.size.z] : [],
       panel: document.getElementById('hud').textContent.split('\n').find((line) => line.startsWith('content')) ?? '',
-      frames: document.querySelectorAll('iframe').length,
+      sandboxes: { ...window.__sandboxes },
     };
   });
 }
@@ -605,38 +554,9 @@ async function differing(context, first, second, margin) {
   return counted;
 }
 
-/**
- * One more picture for a person to look at: the sign's face, which is turned to the block's lowest
- * corner. The pointer is locked with a real click, and the view is then turned round with mouse moves
- * that are made up in the page, since how far a locked pointer moves when Playwright moves the mouse
- * is the browser's business. Where the browser does not lock the pointer no picture is taken.
- */
-async function shootSign(page, shoot) {
-  await page.mouse.click(640, 360);
-  const locked = await page.waitForFunction(() => document.pointerLockElement !== null, null, { timeout: 2000 }).then(() => true, () => false);
-  if (!locked) return;
-  for (let step = 0; step < 3; step += 1) {
-    await page.evaluate(() => {
-      const { world, blocks } = window.mv;
-      const [block] = blocks.list();
-      for (const id of ['hud', 'hint']) document.getElementById(id).style.visibility = 'hidden';
-      world.rig.position.set(block.min.x + 2.0, 0, block.min.z + 0.2);
-      // Facing +x and +z, and a little down: 0.0022 radians to a pixel (engine/systems/Controls.ts).
-      const { x, y, z } = world.camera.getWorldDirection(world.camera.position.clone());
-      const turn = Math.atan2(-x, -z) + 0.75 * Math.PI;
-      const tilt = Math.asin(y) + 0.25;
-      const move = { movementX: Math.atan2(Math.sin(turn), Math.cos(turn)) / 0.0022, movementY: tilt / 0.0022 };
-      document.dispatchEvent(new MouseEvent('mousemove', move));
-    });
-    await page.evaluate(() => new Promise(requestAnimationFrame));
-  }
-  await page.waitForTimeout(300);
-  await shoot('sign');
-}
-
 async function geometry(browser, node) {
   const dir = startHost(node);
-  const expected = validated(dir);
+  const expected = counted(dir);
   // Keep the stars still for the exact pixel comparison across frames.
   const { page, errors, complaints, context } = await openPage(browser, node, { scale: shots ? 2 : 1, reducedMotion: 'reduce' });
   const shoot = async (name) => {
@@ -646,22 +566,24 @@ async function geometry(browser, node) {
     await page.screenshot({ path: join(shots, `${name}-${backend}.png`) });
   };
   await standBefore(page, 4);
-  await settled(page);
-  // The panel is written twice a second. A partial count also ends in "drawn".
-  await page.waitForFunction((total) => document.getElementById('hud').textContent.includes(`${total} of ${total} drawn`),
-    expected.entities, { timeout: WAIT_MS });
-  const seen = await seenInside(page);
-  const { entities, vertices, triangles } = expected;
-  check(seen.entities === entities, `the scene has ${seen.entities} entities, and validate counts ${entities}`);
-  check(seen.states.drawn === entities, `${seen.states.drawn} of ${entities} entities are drawn: ${JSON.stringify(seen.states)} ${JSON.stringify(seen.failures)}`);
-  check(seen.chunks > 0, 'no chunk is drawn');
-  check(seen.vertices === vertices && seen.triangles === triangles, `${seen.vertices} vertices and ${seen.triangles} triangles are drawn, and validate counts ${vertices} and ${triangles}`);
-  check(seen.boxes === entities && seen.lit === 0, `${seen.lit} of ${seen.boxes} boxes still show`);
+  await outsideDrawn(page);
+  // The sample has no inside, so its sandbox goes once that is known.
+  await sandboxesGone(page);
+  // The panel is written twice a second.
+  await page.waitForFunction(() => /content.* outside \d+ vertices/.test(document.getElementById('hud').textContent), null, { timeout: WAIT_MS });
+  const seen = await seenOutside(page);
+  const { vertices, triangles } = expected;
+  check(seen.complete && seen.files === seen.filesTotal, `${seen.files} of ${seen.filesTotal} files have arrived`);
+  check(seen.program.from === 'sandbox', `the outside of a first visit came from: ${seen.program.from}`);
+  check(seen.program.vertices === vertices && seen.program.triangles === triangles, `the outside has ${seen.program.vertices} vertices and ${seen.program.triangles} triangles, and the kit's check counts ${vertices} and ${triangles}`);
+  check(seen.outside?.vertices === vertices && seen.outside.triangles === triangles, `the outside that is set has ${seen.outside?.vertices} vertices and ${seen.outside?.triangles} triangles`);
+  check(seen.drawn?.vertices === vertices && seen.drawn.triangles === triangles, `the mesh in the scene has ${JSON.stringify(seen.drawn)}`);
   const within = seen.low.every((value) => value >= -0.001) && seen.high.every((value, axis) => value <= seen.size[axis] + 0.001);
   check(within, `the sample reaches from ${seen.low} to ${seen.high}, out of a block of ${seen.size}`);
-  const line = new RegExp(`^content\\s+\\S+ ${seen.blobs} of ${seen.blobs} blobs, .*, ${entities} of ${entities} drawn$`);
+  const line = new RegExp(`^content\\s+\\S+ ${seen.filesTotal} of ${seen.filesTotal} files, .* KiB, outside ${vertices} vertices$`);
   check(line.test(seen.panel), `the panel says: ${seen.panel}`);
-  check(page.workers().length > 0, 'the page has no worker');
+  check(seen.sandboxes.made === 1 && seen.sandboxes.most === 1, `${seen.sandboxes.made} sandbox frames were made, ${seen.sandboxes.most} at once`);
+  check(seen.program.inside === false, `the sample has no inside, and the page holds: ${seen.program.inside}`);
   await shoot('outside');
 
   await walkIn(page, 0.6);
@@ -670,61 +592,80 @@ async function geometry(browser, node) {
   check(visiting === 'visiting', `the person walked in, and their visit stands at: ${visiting}`);
   await shoot('inside');
 
-  // Nothing is drawn outside the block. The page is told of a narrower box for the same block, as a
-  // node would tell it, which cuts the sample through its middle. Seen from in front of the cut, all
-  // that was cut off lies right of the middle of the picture, and there the picture must be the same
-  // with the meshes and without them. The panel and the host's avatar change by themselves, so the one
-  // is hidden and the other is taken out as if the host had left.
-  // The follow view includes the local player's breathing animation. Use the eye for pixel comparisons.
-  await page.keyboard.press('KeyV');
-  await page.waitForFunction(() => !window.mv.world.scene.getObjectByName('local player').visible);
-  const cut = 3;
-  await standBefore(page, 4, cut);
-  await page.evaluate(() => window.mv.avatars.leave(window.mv.blocks.list()[0].host));
-  const frames = (count) => page.evaluate(async (count) => {
-    for (let frame = 0; frame < count; frame += 1) await new Promise(requestAnimationFrame);
-  }, count);
-  const narrow = (wide) => page.evaluate(([wide, width]) => {
-    const { blocks, content } = window.mv;
+  // The page is told of a narrower box for the same block, as a node would tell it. The program was
+  // made for the box its manifest names, so nothing of it is drawn or run while the two differ
+  // (engine/systems/Programs.ts), and with the box it was made for it is drawn again, from the cache.
+  const boxed = (wide) => page.evaluate((wide) => {
+    const { blocks } = window.mv;
     const [block] = blocks.list();
     window.__whole ??= { ...block.size };
     const { x, y, z } = window.__whole;
-    blocks.seen(block.host, block.owner, Int32Array.from([block.min.x, block.min.z, wide ? x : width, z, y, block.maxVisitors]));
-    content.placed(block.host);
+    blocks.seen(block.host, block.owner, Int32Array.from([block.min.x, block.min.z, wide ?? x, z, y, block.maxVisitors]));
+  }, wide);
+  await boxed(3);
+  await page.waitForFunction(() => window.mv.outsides.list().length === 0 && window.mv.programs.list()[0]?.waits === 'box', null, { timeout: WAIT_MS });
+  const narrowed = await seenOutside(page);
+  check(narrowed.drawn === null && narrowed.note === 'made for another box', `with a narrower box the page draws ${JSON.stringify(narrowed.drawn)} and says: ${narrowed.note}`);
+  await boxed();
+  await outsideDrawn(page);
+  const again = await seenOutside(page);
+  check(again.program.from === 'cache' && again.drawn?.vertices === vertices, `with its own box again the outside came from ${again.program.from}, as ${JSON.stringify(again.drawn)}`);
+  check(again.sandboxes.made === 1, `${again.sandboxes.made - 1} sandbox frames were made for the change of box`);
+
+  // Nothing is drawn outside a block's box, whatever the mesh holds. The placed mesh is handed to a
+  // made-up block near where the page started, six metres wide and then three, as a fault of the page's
+  // own might hand it over. The person stands before it and looks along the side of the narrower box:
+  // all that is cut off lies right of the middle of the picture, and there the picture must be the same
+  // with the mesh and without it. The panel changes by itself, so it is hidden, and so is the person's
+  // own figure: the eye's view is used, which the figure is not drawn in.
+  await page.keyboard.press('KeyV');
+  await page.waitForFunction(() => !window.mv.world.scene.getObjectByName('local player').visible);
+  const other = 'b7'.padEnd(64, '0');
+  await page.evaluate((host) => {
+    const { world, controls } = window.mv;
+    const mesh = world.scene.getObjectByName(`outside ${host}`).getObjectByName('mesh');
+    const position = mesh.geometry.getAttribute('position');
+    window.__placed = { vertices: position.count, triangles: mesh.geometry.getIndex().count / 3, buffer: position.array.buffer.slice(0) };
+    // Away from the host's block, which ends the visit: its outside goes and its box is behind the eye.
+    world.rig.position.set(0, 0, 0);
+    controls.velocity.set(0, 0, 0);
     for (const element of document.querySelectorAll('#hud, #hint, #notice, header')) element.style.visibility = 'hidden';
-  }, [wide, cut]);
-  const meshes = (visible) => page.evaluate((visible) => {
-    const { content, world } = window.mv;
-    const group = world.scene.getObjectByName(`inside ${content.list()[0].host}`);
-    for (const child of group.children) if (child.name.startsWith('chunk ')) child.visible = visible;
-  }, visible);
+  }, seen.host);
+  const made = (wide) => page.evaluate(([other, wide]) => {
+    const { blocks, outsides } = window.mv;
+    blocks.seen(other, 'c2'.padEnd(64, '0'), Int32Array.from([-3, -12, wide, 6, 3, 8]));
+    if (!outsides.of(other)) outsides.set(other, { ...window.__placed, buffer: window.__placed.buffer.slice(0) });
+  }, [other, wide]);
+  const shown = (visible) => page.evaluate(([other, visible]) => {
+    window.mv.world.scene.getObjectByName(`outside ${other}`).getObjectByName('mesh').visible = visible;
+  }, [other, visible]);
   const picture = async () => {
-    // A block's box takes on a new look over a moment.
-    await frames(60);
+    // A block's box takes on a new look over a moment, and the person comes to rest.
+    await page.evaluate(async () => {
+      for (let frame = 0; frame < 60; frame += 1) await new Promise(requestAnimationFrame);
+    });
     return page.screenshot({ scale: 'css' });
   };
-  await narrow(true);
+  await made(6);
   const whole = await picture();
-  await meshes(false);
+  await shown(false);
   const wholeWithout = await picture();
-  await narrow(false);
+  await made(3);
   const without = await picture();
-  await meshes(true);
+  await shown(true);
   const cutOff = await picture();
   await shoot('cut');
-  await narrow(true);
   const MARGIN = 12;
-  // The check can fail: in the whole block the meshes do show right of the middle.
+  // The check can fail: in the whole box the mesh does show right of the middle.
   const control = await differing(context, whole, wholeWithout, MARGIN);
   const outside = await differing(context, cutOff, without, MARGIN);
-  check(control.right > 500, `only ${control.right} pixels of the meshes show right of the middle in the whole block: the check sees nothing`);
-  check(outside.left > 500, `only ${outside.left} pixels of the meshes show left of the cut`);
-  check(outside.right === 0, `${outside.right} pixels of the meshes are drawn outside the narrowed block`);
-  if (shots) await shootSign(page, shoot);
+  check(control.right > 500, `only ${control.right} pixels of the mesh show right of the middle in the whole box: the check sees nothing`);
+  check(outside.left > 500, `only ${outside.left} pixels of the mesh show left of the cut`);
+  check(outside.right === 0, `${outside.right} pixels of the mesh are drawn outside the narrower box`);
 
   check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
   check(complaints.length === 0, `the page's console has errors: ${complaints.join('; ')}`);
-  return `${seen.backend}: ${seen.states.drawn} of ${entities} drawn as ${seen.chunks} chunk of ${seen.vertices} vertices and ${seen.triangles} triangles, as validate counts; no box shows; cut narrower, ${outside.left} pixels of it show inside and 0 outside (${control.right} there in the whole block)`;
+  return `${seen.backend}: one mesh of ${seen.drawn.vertices} vertices and ${seen.drawn.triangles} triangles, as the kit's check counts; one sandbox made and gone; nothing drawn while the block's box is another; in a narrower box ${outside.left} pixels of the mesh show inside and 0 outside (${control.right} there in the whole box)`;
 }
 
 async function reload(browser, node) {
@@ -732,95 +673,117 @@ async function reload(browser, node) {
   const { page, errors, complaints } = await openPage(browser, node);
   await standBefore(page, 2);
   await walkIn(page, 0.6);
-  await settled(page);
-  const before = await seenInside(page);
-  check(before.states.drawn === before.entities, `before the edit ${before.states.drawn} of ${before.entities} entities are drawn`);
+  await outsideDrawn(page);
+  await sandboxesGone(page);
+  const before = await seenOutside(page);
+  const first = counted(dir);
+  check(before.drawn?.vertices === first.vertices && before.drawn.triangles === first.triangles, `before the edit the mesh has ${JSON.stringify(before.drawn)}, and the kit's check counts ${JSON.stringify(first)}`);
 
-  // Every frame from here on is written down: what is drawn, how the builds stand and how many frames the
-  // document holds.
-  await page.evaluate(() => {
+  // Every frame from here on is written down: what is drawn of the block's outside.
+  await page.evaluate((host) => {
     window.__frames = [];
     const note = (time) => {
-      const [info] = window.mv.content.list();
-      if (info) {
-        const { chunks, vertices, triangles, states } = info;
-        window.__frames.push({ time, chunks, vertices, triangles, bad: states.failed + states.over });
-      }
+      const mesh = window.mv.world.scene.getObjectByName(`outside ${host}`)?.getObjectByName('mesh');
+      window.__frames.push({ time, vertices: mesh ? mesh.geometry.getAttribute('position').count : 0, triangles: mesh ? mesh.geometry.getIndex().count / 3 : 0 });
       requestAnimationFrame(note);
     };
     requestAnimationFrame(note);
-    // A sandbox's frame may come and go within one frame of the picture, so the document is watched for it.
-    window.__sandboxes = { made: 0, most: 0 };
-    const count = () => {
-      const now = document.querySelectorAll('iframe').length;
-      if (now > window.__sandboxes.now) window.__sandboxes.made += now - window.__sandboxes.now;
-      window.__sandboxes.now = now;
-      window.__sandboxes.most = Math.max(window.__sandboxes.most, now);
-    };
-    window.__sandboxes.now = document.querySelectorAll('iframe').length;
-    new MutationObserver(count).observe(document.documentElement, { childList: true, subtree: true });
-  });
+  }, before.host);
   // The pillar gets a band around its middle: one more box in each of the four pillars.
   const file = join(dir, 'pillar.js');
   const source = readFileSync(file, 'utf8');
   const edited = source.replace('  mesh.push(0, 0, 0,', '  mesh.box(0, h / 2, 0, w, foot, d, { colour: 0xffb000, kind: \'glow\' });\n  mesh.push(0, 0, 0,');
   check(edited !== source, 'pillar.js of the sample is no longer what this case edits');
   writeFileSync(file, edited);
-  const expected = validated(dir);
-  check(expected.vertices > before.vertices, 'the edit adds no vertices');
+  const expected = counted(dir);
+  check(expected.vertices > first.vertices, 'the edit adds no vertices');
 
-  await settled(page, before.manifest);
-  // The states of the scene before the edit stand until the worker reports on the new one, so the new
-  // meshes are waited for by their size as well. The sandbox's frame is taken away when the worker
-  // says the pass is done, a moment after the last state.
-  const arrived = (vertices) => window.mv.content.list()[0].vertices === vertices && document.querySelectorAll('iframe').length === 0;
-  await page.waitForFunction(arrived, expected.vertices, { timeout: WAIT_MS }).catch(() => {});
-  await settled(page, before.manifest);
-  const after = await seenInside(page);
+  await outsideDrawn(page, before.program.name);
+  // The sandbox's frame is taken away a moment after the mesh is placed.
+  await sandboxesGone(page);
+  const after = await seenOutside(page);
   const frames = await page.evaluate(() => window.__frames);
-  const sandboxes = await page.evaluate(() => window.__sandboxes);
-  check(after.states.drawn === after.entities, `after the edit ${after.states.drawn} of ${after.entities} entities are drawn: ${JSON.stringify(after.failures)}`);
-  check(after.vertices === expected.vertices && after.triangles === expected.triangles, `after the edit ${after.vertices} vertices and ${after.triangles} triangles are drawn, and validate counts ${expected.vertices} and ${expected.triangles}`);
-  check(after.lit === 0, `${after.lit} boxes show after the edit`);
+  check(after.program.from === 'sandbox', `the outside of the new version came from: ${after.program.from}`);
+  check(after.drawn?.vertices === expected.vertices && after.drawn.triangles === expected.triangles, `after the edit the mesh has ${JSON.stringify(after.drawn)}, and the kit's check counts ${JSON.stringify(expected)}`);
   // The old mesh stays until the new one is in: no frame draws less than was drawn before, or less than the frame before it.
-  let last = before;
+  let last = first;
   for (const [at, frame] of frames.entries()) {
-    check(frame.chunks >= 1 && frame.vertices >= last.vertices && frame.triangles >= last.triangles, `frame ${at} of ${frames.length} after the edit draws ${frame.vertices} vertices in ${frame.chunks} chunks, after ${last.vertices}`);
-    check(frame.bad === 0, `in frame ${at} after the edit a build had failed`);
+    check(frame.vertices >= last.vertices && frame.triangles >= last.triangles, `frame ${at} of ${frames.length} after the edit draws ${frame.vertices} vertices, after ${last.vertices}`);
     last = frame;
   }
-  check(sandboxes.made >= 1, 'no sandbox frame was made for the edited module');
-  check(sandboxes.most <= 1, `${sandboxes.most} sandbox frames were in the document at once`);
-  check(after.frames === 0, `${after.frames} frames are left in the document`);
+  const made = after.sandboxes.made - before.sandboxes.made;
+  check(made === 1, `${made} sandbox frames were made for the edited program`);
+  check(after.sandboxes.most <= 1, `${after.sandboxes.most} sandbox frames were in the document at once`);
+  check(after.sandboxes.now === 0, `${after.sandboxes.now} frames are left in the document`);
   const steps = [...new Set(frames.map((frame) => frame.vertices))];
   const took = Math.round(frames[frames.length - 1].time - frames[0].time);
   check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
   check(complaints.length === 0, `the page's console has errors: ${complaints.join('; ')}`);
-  return `${after.backend}: over ${frames.length} frames (${took} ms) the vertices drawn went ${steps.join(', ')}, never fewer; ${sandboxes.made} sandbox frame made, none left`;
+  return `${after.backend}: over ${frames.length} frames (${took} ms) the vertices drawn went ${steps.join(', ')}, never fewer; ${made} sandbox frame made, none left`;
+}
+
+async function cache(browser, node) {
+  startHost(node);
+  const { page, errors, complaints } = await openPage(browser, node, { query: 'webgl' });
+  await standBefore(page, 4);
+  await outsideDrawn(page);
+  // Under WebGL 2 the sandbox is opened for the outside alone, and is closed on its answer.
+  const gone = await sandboxesGone(page, SANDBOX_GONE_MS).catch(() => undefined);
+  check(gone !== undefined, `a sandbox frame is still in the document ${SANDBOX_GONE_MS} ms after the outside was drawn`);
+  const first = await seenOutside(page);
+  check(first.backend === 'webgl2', `the page draws with ${first.backend}, and was asked for WebGL 2`);
+  check(first.program.from === 'sandbox', `the outside of a first visit came from: ${first.program.from}`);
+  check(first.sandboxes.made === 1 && first.sandboxes.most === 1, `${first.sandboxes.made} sandbox frames were made for the first approach, ${first.sandboxes.most} at once`);
+
+  // The person walks away, far enough for the visit to end, and comes back to where they stood.
+  const stood = await page.evaluate(() => window.mv.world.rig.position.toArray());
+  const away = () => page.evaluate(() => window.mv.world.rig.position.set(-300, 0, -300));
+  const back = (stood) => page.evaluate((stood) => window.mv.world.rig.position.fromArray(stood), stood);
+  await away();
+  await page.waitForFunction(() => window.mv.content.list().length === 0 && window.mv.outsides.list().length === 0, null, { timeout: WAIT_MS });
+  await back(stood);
+  await outsideDrawn(page);
+  const second = await seenOutside(page);
+  check(second.program.from === 'cache', `the outside of the second visit came from: ${second.program.from}`);
+  check(second.drawn?.vertices === first.drawn.vertices && second.drawn.triangles === first.drawn.triangles, `the second visit draws ${JSON.stringify(second.drawn)}, and the first drew ${JSON.stringify(first.drawn)}`);
+  await page.waitForTimeout(500);
+  const settled = await seenOutside(page);
+  check(settled.sandboxes.made === 1, `${settled.sandboxes.made - 1} sandbox frames were made for the second visit`);
+
+  // The page is loaded anew: what it remembered is gone, and what it stored is not.
+  await page.reload();
+  await page.waitForFunction(() => window.mv && document.getElementById('hud').textContent.includes('fps'), null, { timeout: WAIT_MS });
+  await standBefore(page, 4);
+  await outsideDrawn(page);
+  await page.waitForTimeout(500);
+  const third = await seenOutside(page);
+  check(third.program.from === 'cache' && third.drawn?.vertices === first.drawn.vertices, `after the page was loaded anew the outside came from ${third.program.from}, as ${JSON.stringify(third.drawn)}`);
+  check(third.sandboxes.made === 0, `${third.sandboxes.made} sandbox frames were made after the page was loaded anew`);
+  check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
+  check(complaints.length === 0, `the page's console has errors: ${complaints.join('; ')}`);
+  return `one sandbox frame for the first approach, gone ${gone} ms after the outside (${first.drawn.vertices} vertices) was drawn; away and back: drawn from the cache, no frame made; the page loaded anew: drawn from the store, no frame made`;
 }
 
 async function safemode(browser, node) {
-  const dir = startHost(node);
-  const { entities } = validated(dir);
+  startHost(node);
   const { page, errors, complaints } = await openPage(browser, node, { query: 'safemode' });
   await standBefore(page, 2);
   await walkIn(page, 0.6);
   await page.waitForFunction(() => window.mv.content.list()[0]?.complete, null, { timeout: WAIT_MS });
   await page.waitForFunction(() => /content.* safe mode/.test(document.getElementById('hud').textContent), null, { timeout: WAIT_MS });
-  // Long enough for a build to have been made, if one were.
+  // Long enough for a sandbox to have been made, if one were.
   await page.waitForTimeout(1000);
-  const seen = await seenInside(page);
-  const reported = Object.values(seen.states).reduce((sum, count) => sum + count, 0);
-  check(reported === 0 && seen.chunks === 0, `in safe mode ${reported} builds are reported and ${seen.chunks} chunks drawn`);
-  check(seen.boxes === entities && seen.lit === entities, `in safe mode ${seen.lit} of ${entities} boxes show`);
-  check(seen.frames === 0 && page.workers().length === 0, `in safe mode the page has ${seen.frames} frames and ${page.workers().length} workers`);
+  const seen = await seenOutside(page);
+  check(seen.program?.outside === 'safemode', `in safe mode the program stands as: ${JSON.stringify(seen.program)}`);
+  check(seen.drawn === null && seen.outside === undefined, `in safe mode a mesh is drawn: ${JSON.stringify(seen.drawn)}`);
+  check(seen.sandboxes.made === 0 && page.workers().length === 0, `in safe mode ${seen.sandboxes.made} frames were made and the page has ${page.workers().length} workers`);
   check(/, safe mode$/.test(seen.panel), `the panel says: ${seen.panel}`);
   check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
   check(complaints.length === 0, `the page's console has errors: ${complaints.join('; ')}`);
-  return `${seen.lit} of ${entities} boxes show, no worker, no frame, and the panel ends "safe mode"`;
+  return `all ${seen.filesTotal} files held, no mesh, no worker, no frame, and the panel ends "safe mode"`;
 }
 
-const cases = { text, boxes, player, arrivals, geometry, reload, safemode };
+const cases = { text, player, arrivals, geometry, reload, cache, safemode };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {
@@ -840,11 +803,13 @@ for (const [name, run] of Object.entries(cases)) {
     console.log(`ok    ${name}: ${await run(browser, node.address)}`);
   } catch (error) {
     failed = true;
-    console.log(`FAIL  ${name}: ${error.message}`);
+    const host = hostEnded === undefined ? '' : ` (the host ended by itself: ${hostEnded})`;
+    console.log(`FAIL  ${name}: ${error.message}${host}`);
   }
   // A page left open goes on drawing, and would slow the frames of the next case.
   for (const context of opened.splice(0)) await context.close();
   for (const end of started.splice(0)) end();
+  hostEnded = undefined;
 }
 await browser.close();
 await web.close();

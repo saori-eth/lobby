@@ -8,6 +8,14 @@
 
 import type { Box } from './types.ts';
 
+/**
+ * What a host says of the outside of a scene, as its check found it: `drawn: false` for a program that
+ * draws none, so that the block has no look from the street; otherwise the counts of the one mesh, the
+ * milliseconds the program took to load and to draw it, and how far the mesh reaches, as the lowest
+ * corner of the box around its vertices and the highest, six numbers in metres from the block's corner.
+ */
+export type OutsideSaid = { drawn: false } | { drawn: true; vertices: number; triangles: number; ms: number; reach: number[] };
+
 /** How many events a journal keeps: the newest. */
 export const JOURNAL_LENGTH: number = 2000;
 
@@ -27,9 +35,13 @@ export const JOURNAL_LENGTH: number = 2000;
  * * `block-suspended`: the node that held the claim is gone, and the block with it until the host has
  *   signed in and claimed again.
  * * `scene-loaded`: a reading of the folder is in force as a new scene. `manifest` is the scene's name,
- *   `entities` how many entities it has and `files` how many files the scene file names.
+ *   `files` how many files its program has, and `outside` what the check found its outside to be.
  * * `folder-failed`: a reading of the folder cannot be served. `lines` says what is wrong, one line
- *   each, and `inForce` names the scene that stays in force, or is `null` if there is none.
+ *   each, and `inForce` names the scene that stays in force, or is `null` if there is none. A line is
+ *   `block.json: <what>` or `<path of a file>: <what>` for a folder that does not load,
+ *   `outside: FAILED while running (<kind>): <where and why>` or `outside: REFUSED after building
+ *   (<code>): <why>` for a program that does not pass the check (`./check.ts`), and `the check could not
+ *   be made: <why>` for a check that gave no verdict and is made again later.
  * * `visitor-joined`, `visitor-left`: the peer `peer` was admitted to the block, or is no longer in it.
  * * `stopping`: the host is about to leave. `reason` is `signal` when it was told to stop, and then
  *   `signal` names the signal; `retired` when another host with the same key took its place; or
@@ -43,7 +55,7 @@ export type HostEvent =
   | { event: 'block-live' }
   | { event: 'block-refused'; reason: string; retryMs: number | null }
   | { event: 'block-suspended' }
-  | { event: 'scene-loaded'; manifest: string; entities: number; files: number }
+  | { event: 'scene-loaded'; manifest: string; files: number; outside: OutsideSaid }
   | { event: 'folder-failed'; lines: string[]; inForce: string | null }
   | { event: 'visitor-joined'; peer: string }
   | { event: 'visitor-left'; peer: string }
@@ -59,7 +71,7 @@ const MEMBERS: Record<HostEvent['event'], string[]> = {
   'block-live': [],
   'block-refused': ['reason', 'retryMs'],
   'block-suspended': [],
-  'scene-loaded': ['manifest', 'entities', 'files'],
+  'scene-loaded': ['manifest', 'files', 'outside'],
   'folder-failed': ['lines', 'inForce'],
   'visitor-joined': ['peer'],
   'visitor-left': ['peer'],

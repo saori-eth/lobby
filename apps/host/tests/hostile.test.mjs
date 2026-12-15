@@ -10,7 +10,8 @@
 // any time. So that it is, the host is given a key file made here, of seeds that are no secret: of a
 // handful of seeds, the host has those with the highest key and the stranger those with the lowest.
 //
-// Each test starts a private `mv-node` and is skipped if the node is not built.
+// Each test starts a private `mv-node`, and fails if the node is not built: only MV_NO_NODE=1 skips it
+// (engine/tests/node.mjs).
 
 import assert from 'node:assert/strict';
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -37,7 +38,8 @@ const MAX_SIGNAL = 16 * 1024;
  * that does not grows by what a process grows by when it has run a path of its code for the first time.
  */
 const MAY_GROW_MIB = 40;
-const BOX = [27, 27, 10, 10, 5];
+/** Where the host's block stands. The sample folder it serves makes the block 6 m along x and z. */
+const CORNER = [27, 27];
 
 /** The seeds of the host and of the stranger: of eight that are no secret, the two whose keys lie furthest apart. */
 const SEEDS = await (async () => {
@@ -69,8 +71,8 @@ async function host(t, node) {
   const { rootSeed, deviceSeed } = SEEDS.host.seeds;
   await writeFile(join(top, 'host.key'), `root ${hex(rootSeed)}\ndevice ${hex(deviceSeed)}\n`, { mode: 0o600 });
   const running = start(t, BIN, [
-    'run', folder, '--node', `${node.id}@${node.url}`, '--box', BOX.join(','), '--key', join(top, 'host.key'),
-    '--rtc-bind', '127.0.0.1', '--no-check', '--json', '--control', control,
+    'run', folder, '--node', `${node.id}@${node.url}`, '--corner', CORNER.join(','), '--key', join(top, 'host.key'),
+    '--rtc-bind', '127.0.0.1', '--json', '--control', control,
   ], { HOME: top });
   const started = JSON.parse(await running.line((line) => JSON.parse(line).event === 'started', 15_000));
   assert.equal(started.key, SEEDS.host.key);

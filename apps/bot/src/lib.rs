@@ -4,8 +4,7 @@
 //! `mv-client-core` and the content state machine of `mv-content`, WebSocket connections to nodes
 //! (`mv-ws`), WebRTC links to peers (`mv-rtc`) and a made-up avatar that stands or walks. All
 //! protocol behaviour is in the two state machines; this crate only carries bytes to and from
-//! them and between them, tells them the time, moves the avatar, and reads a hosting bot's block
-//! folder.
+//! them and between them, tells them the time and moves the avatar.
 //!
 //! * [`Bot::spawn`] starts one bot on a task of its own and returns a [`BotHandle`] to watch it,
 //!   move it and stop it.
@@ -14,10 +13,9 @@
 //!   the bot's index, so runs can be repeated. [`bot_seeds`] gives the two secrets they are made
 //!   from, which the command `mv-bot key` prints as a host's key file: a host that is given that
 //!   file is the bot of that seed to everybody else.
-//! * [`folder`] says what a block folder is, and reads one into the manifest and blobs a host
-//!   serves, or into a list of what is wrong with it.
-//! * [`validate`] builds and places every entity of a folder as a visitor would, with no
-//!   browser, and is the command `mv-bot validate`.
+//! * [`MemoryScene`] is what a hosting bot serves in its block: a manifest and the bytes of the
+//!   blobs it lists, made up by whoever starts the bot. A bot reads no folder and runs no
+//!   program: a block that is written as files on disk is served by a host that can check it.
 //!
 //! # What one bot does
 //!
@@ -53,20 +51,12 @@
 //!   writes to the link and when `mv-rtc` says the queue has run low, which is all the pacing
 //!   there is. As a visitor the bot fetches the scene of every block it visits and keeps it in
 //!   memory; nothing is drawn. [`BotHandle::scenes`] shows how far each has got.
-//! * **A block folder.** A hosting bot given one ([`BotConfig::block_dir`]) serves what the
-//!   folder declares: a scene file and the files it names, as the [`folder`] module describes.
-//!   It looks at the folder once a second and reads it again when one of those files has
-//!   changed. Looking and reading wait for the file system, so they run on a thread for blocking
-//!   work and the bot's own task goes on meanwhile; one look runs at a time. A folder that loads
-//!   is then checked as `mv-bot validate` checks it ([`validate`]): every entity is built and
-//!   placed as a visitor would. A folder that passes becomes the block's scene and every visitor
-//!   is pointed at it. One that does not load or does not pass leaves the last good scene in
-//!   force, and what is wrong with it is written to standard error, once for each state of the
-//!   folder, and shown by [`BotHandle::folder_errors`].
-//! * **A scene in memory.** A bot can also be handed its scene as a [`MemoryScene`], a manifest
-//!   and the bytes of its blobs: at its start ([`BotConfig::scene`]) and while it runs
-//!   ([`BotHandle::set_scene`]). Nothing is read from disk and nothing is built or checked: the
-//!   scene is in force as it is given, if the content machine takes it.
+//! * **A scene in memory.** A hosting bot's block has content only if the bot is handed a scene
+//!   as a [`MemoryScene`], a manifest and the bytes of its blobs: at its start
+//!   ([`BotConfig::scene`]) and while it runs ([`BotHandle::set_scene`]). Nothing is read from
+//!   disk and nothing of the scene is run or checked beyond the rules of the manifest: the scene
+//!   is in force as it is given, if the content machine takes it, and every visitor is pointed
+//!   at it. The bots the command line starts are given none, so their blocks are empty.
 //! * **What a handle shows.** The task writes everything a [`BotHandle`] reads at the end of each
 //!   pass of its loop, in one go: the counters, the lists and the log are handed over as one value
 //!   and written under one hold of the lock, and the task has no other way to write them. So they
@@ -76,14 +66,11 @@
 
 mod bot;
 mod clock;
-pub mod folder;
 mod hosting;
 mod links;
 mod movement;
 mod stats;
 mod swarm;
-pub mod validate;
-mod watch;
 
 pub use bot::{Bot, BotConfig, BotHandle, MemoryScene, NodeAddr, Vanish, bot_identity, bot_seeds, parse_hex32};
 pub use hosting::{HostPlan, bounds_around};

@@ -32,13 +32,49 @@
 //    written here. Bulk arrays (vertices, matrices, texels, uniform values) are not scanned: the worst
 //    they do is make the block's own picture wrong for a visitor who chose to step in.
 // 6. Text. The only strings taken are names from the fixed sets here, attribute names matching
-//    `ATTRIBUTE_NAME`, swizzles matching `SWIZZLE`, and free text (`name`, `log`, `fail`) cut to
-//    `MAX_TEXT_CHARS` and only ever shown as text. No string becomes HTML, a URL, code or shader source.
+//    `ATTRIBUTE_NAME`, swizzles matching `SWIZZLE`, event names matching `EVENT_NAME`, free text
+//    (`name`, `log`, `fail`) cut to `MAX_TEXT_CHARS` and only ever shown as text, an action's label
+//    (rule 8), and the JSON of the channel (rule 7), which is carried and never read. No string
+//    becomes HTML, a URL, code or shader source.
+//
+// 7. The channel. A program speaks with the other end of its block: a visitor's copy with the block's
+//    host, the host's copy with every visitor. This is the one way anything a program writes leaves
+//    the machine it runs on, so its width is held here and its meaning is nobody's to check: `send`
+//    and `share` go up, `welcome`, `patch`, `event` and `offline` come down, and what they carry is
+//    JSON as text (`json`, `set`, `state`) that the gate and the page NEVER parse. They carry it as a
+//    string from one sandbox to another, and only the runtime inside a sandbox reads it. The gate
+//    checks the shape, the names (`EVENT_NAME`, and never one of `LIFECYCLE_NAMES`), the sizes in
+//    UTF-8 bytes, the rates, that the text can be written as UTF-8 at all (no half of a surrogate
+//    pair), and the role: only a host's sandbox may `share` or name one visitor in `to`.
+// 8. Actions. A program may declare up to `LIMITS.actions` places where the visitor can do something
+//    (an `act` item: a label, a place in the box, a distance). The label is the one text of a program
+//    that the page shows in its own frame, so the gate cuts it to `MAX_ACT_LABEL_CHARS` and takes out
+//    every character that steers text instead of being text (`cleanLabel` in ./checks.ts). A program
+//    never triggers an action itself: only the page says `act`, and the gate passes it down only for
+//    an action that is there, to the sandbox the visitor is inside, `MAX_ACTS_A_SECOND` times a second.
+// 9. The outside. What a block looks like from the street is one mesh that its program draws in the
+//    same sandbox, before `init`, if the page asked for it at the start. It is no item: it belongs
+//    neither to the interior's mirror nor to its account, and it crosses in a message of its own,
+//    `outside`, once. The gate holds its shape, holds the mesh to the rule every visitor and the
+//    block's host hold it to (`mv_mesh::place`: counts, length, finite places, known kinds, indices
+//    that exist, nothing outside the block's box), and hands the main thread the mesh as it came and
+//    as the rule placed it. A mesh the rule refuses is reported (`outside-refused`) and the program
+//    goes on to its `init`. An `outside` nobody asked for, a second one, or one of the wrong shape
+//    ends the sandbox, and so does none within `LIMITS.outsideMs` of the start (`clock`).
+//    The phase is handed nothing of the visit, but it runs where the rest of the program runs and
+//    can read what any code in that worker can: the browser's name, the clock, chance. So that one
+//    version draws one mesh for everybody is a property of honest programs only. Nothing here
+//    relies on it: every mesh passes the rule on its own, at the visitor who draws it, and a raw
+//    mesh that came out of one visitor's sandbox is never handed to another visitor.
+//
+// What goes DOWN is the page's choice of what a program may know (see `TICK` and `PLAYER`): never a
+// key, an identity, a name or an address. The people inside a box are numbers that the block's host
+// engine gives out, one for each visit, derived from nothing.
 //
 // The page makes every GPU object itself from what passed, with three's own constructors and never
 // with three's loaders, which fetch whatever URLs their data names.
 //
-// This file imports nothing, so the gate, the page and the tests read one text.
+// This file imports nothing, so the gate, the page, the host's process and the tests read one text.
 
 // ------------------------------------------------------------------------------------------
 // Limits
@@ -46,7 +82,8 @@
 
 export type LimitName =
   | 'objects' | 'triangles' | 'instances' | 'bytes' | 'textureSide' | 'lights' | 'shadowLights' | 'shadowSide'
-  | 'materials' | 'nodes' | 'nodeCost' | 'materialTextures' | 'frameBytes' | 'programBytes' | 'soundSeconds' | 'voices';
+  | 'materials' | 'nodes' | 'nodeCost' | 'materialTextures' | 'frameBytes' | 'programBytes' | 'soundSeconds' | 'voices'
+  | 'actions' | 'outsideMs';
 
 /**
  * What the page will hold and draw for one block, on a desktop. The program's own time and memory are
@@ -65,6 +102,11 @@ export type LimitName =
  *   colour 840, its longest table has 215 entries.
  * - `frameBytes`: the bytes of one `state`.
  * - `soundSeconds`: seconds of sound held, all channels of all sounds together.
+ * - `actions`: `act` items held: the places where the page may show the visitor a prompt.
+ * - `outsideMs`: the milliseconds a sandbox that was asked for its block's outside has to answer,
+ *   from the moment the gate sends it its `start`. They cover the loading of every file of the
+ *   program (code at the top level of a file runs then) and the one call of `outside`. It equals
+ *   `mv_mesh::VISITOR_OUTSIDE_MS`; a block's host allows its own check less (`HOST_OUTSIDE_MS`).
  */
 export const LIMITS: Readonly<Record<LimitName, number>> = {
   objects: 1000,
@@ -83,6 +125,8 @@ export const LIMITS: Readonly<Record<LimitName, number>> = {
   programBytes: 16 * 1024 * 1024,
   soundSeconds: 120,
   voices: 8,
+  actions: 32,
+  outsideMs: 4000,
 };
 
 export const MAX_MESSAGES_A_SECOND = 600;
@@ -95,8 +139,129 @@ export const SWIZZLE = /^[xyzwrgba]{1,4}$/;
 export const MAX_ATTRIBUTES = 16;
 export const MAX_LOGS_A_SECOND = 20;
 
-/** What the page says of one thing while the program goes on (the contract's ReportKind). */
-export type ReportKind = 'limit' | 'material-refused' | 'material-failed' | 'not-mirrored' | 'threw' | 'clamped';
+// ---- the outside of a block (rule 9) ----
+
+/**
+ * The version of what `outside` is handed and of how its mesh is laid out. Whoever keeps a raw mesh
+ * to draw a block from when it is seen again keeps it under the name of the program's version and
+ * this number, so that a mesh made by another runtime is made again.
+ */
+export const OUTSIDE_API = 1;
+/**
+ * The most vertices and triangles of one mesh, and the bytes each takes in its buffer (the layout is
+ * written at the top of ./inside/writer.js). They equal `mv_mesh::MAX_MESH_VERTICES` and
+ * `MAX_MESH_TRIANGLES`: the rule refuses more, and the gate takes a count above them for a breach
+ * before it asks the rule. So the longest buffer is 2,097,120 bytes (`mv_mesh::MAX_MESH_LEN`).
+ */
+export const MAX_MESH_VERTICES = 65_535;
+export const MAX_MESH_TRIANGLES = 131_070;
+export const MESH_VERTEX_BYTES = 20;
+export const MESH_TRIANGLE_BYTES = 6;
+/** The longest side of a box a mesh can be held to, in whole metres: the rule takes a box as three whole numbers of 16 bits. */
+export const MAX_BOX_SIDE = 65_535;
+/**
+ * The highest count a mesh that was kept may say of its vertices or of its triangles and still be
+ * handed to the rule, which then refuses it by its own limits. The rule takes a count as a whole
+ * number of 32 bits and would cut a higher one to that without a word, so the gate refuses it first.
+ */
+export const MAX_COUNT_SAID = 2 ** 32 - 1;
+/**
+ * How long the gate's rule for meshes may take to load, in milliseconds, from the moment the gate's
+ * worker runs. It is one small file from the page's own origin. A gate whose rule is not there by
+ * then fails as one whose rule could not be loaded: it judges nothing, and the page ends what
+ * stands behind it and makes a new gate for the next sandbox (./rule.ts, ./sandboxes.ts).
+ */
+export const RULE_LOAD_MS = 10_000;
+
+// ---- the channel between a block's host and its visitors (rule 7) ----
+//
+// engine/systems/programs/frames.ts, which writes these messages as the bytes that travel between two
+// machines, mirrors `EVENT_NAME`, `LIFECYCLE_NAMES`, `MAX_SEND_BYTES`, `MAX_STATE_BYTES`,
+// `MAX_PATCH_BYTES` and `MAX_NUMBER`. On this side of that seam this file is the single source: a
+// number changed here must be changed there, or a message that passes one of the two is refused by the
+// other.
+
+/** The name of an event: what `send` and `event` carry beside their data. A letter, then up to 31 letters, digits and `_ . : -`. */
+export const EVENT_NAME = /^[A-Za-z][A-Za-z0-9_.:-]{0,31}$/;
+/**
+ * The names the runtime inside raises by itself: someone came into the box, someone left it, the
+ * shared state changed. They match `EVENT_NAME`, a program listens for them like for any other name,
+ * and they are never sent: a `send` or an `event` that carries one would pass for something the
+ * runtime saw.
+ */
+export const LIFECYCLE_NAMES: readonly string[] = ['enter', 'leave', 'state'];
+/** The most UTF-8 bytes of the `json` of one `send` or `event`. The name is not counted. */
+export const MAX_SEND_BYTES = 4096;
+/**
+ * How many `send`s the gate takes from one sandbox, and how many bytes of `json` in them, in any one
+ * second. The runtime inside counts the same two over `SEND_WINDOW_MS`, a little more than a second,
+ * because its clock is another worker's and a message takes a moment to arrive.
+ */
+export const MAX_SENDS_A_SECOND = 20;
+export const MAX_SEND_BYTES_A_SECOND = 8192;
+export const SEND_WINDOW_MS = 1100;
+/**
+ * What a visitor's copy holds of its own `send`s while its host has not welcomed it: this many
+ * messages and this many bytes of `json`. They go up in order after the welcome, within the rates.
+ * One more is refused (`app.send` gives false).
+ */
+export const MAX_HELD_SENDS = 32;
+export const MAX_HELD_SEND_BYTES = 16384;
+/** The most UTF-8 bytes of the shared state as JSON: of a `welcome`'s `state`, and of a `share`'s `set`. */
+export const MAX_STATE_BYTES = 12288;
+/** The most UTF-8 bytes of a `patch`'s `state`: what one message of the far side can carry. */
+export const MAX_PATCH_BYTES = 16375;
+/** The most names in a `share`'s `del`, and the most characters (UTF-16 units) of one: of any top-level key of the shared state. */
+export const MAX_SHARE_NAMES = 256;
+export const MAX_KEY_CHARS = 64;
+/**
+ * The pace of the shared state. The runtime at the host sends no `share` sooner than
+ * `SHARE_GAP_MS` after the last one, nor sooner than the last one's bytes (its `set` and its `del`
+ * names, as UTF-8) take at `SHARE_BYTES_A_SECOND`: at most 8 patches and 6 KiB a second, however
+ * large one patch is. The gate counts the same two as buckets that are filled at these rates and hold
+ * `SHARE_SLACK_MS` of them more than a runtime at this pace can ever need (one patch, and the bytes
+ * of the largest), so that a runtime that keeps the pace loses no patch unless its messages arrive
+ * more than that late. So the most the gate lets through at once is 9 patches and 66 KiB, and after
+ * that 8 patches and 6 KiB a second.
+ */
+export const SHARE_GAP_MS = 125;
+export const SHARE_BYTES_A_SECOND = 6144;
+export const SHARE_SLACK_MS = 1000;
+/**
+ * The numbers the people inside a box go by: whole, from 1 to this, given out by the block's host
+ * engine, one for each visit and never again. Exact as a 32-bit float, which is how a tick carries
+ * them. 0 is nobody: the host itself in `from` and `me`, every visitor in `to`.
+ */
+export const MAX_NUMBER = 2 ** 24 - 1;
+/** The most people a tick tells a program of beside the local visitor. */
+export const MAX_PLAYERS = 64;
+/** The most characters (code points) of an action's label that the page shows. */
+export const MAX_ACT_LABEL_CHARS = 40;
+/**
+ * The characters that are taken out of an action's label, because they steer text instead of being
+ * text: controls (Cc); formatting characters (Cf: the marks, embeddings, overrides and isolates of
+ * text direction, zero-width spaces, the byte order mark, soft hyphens, tags) except the two joiners
+ * U+200C and U+200D, which scripts and emoji are written with; line and paragraph separators; halves
+ * of surrogate pairs.
+ */
+export const LABEL_STEERS = /[\p{Cc}\p{Zl}\p{Zp}\p{Cs}]|(?![\u200c\u200d])\p{Cf}/gu;
+/** How near, in metres, the visitor must be for an action's prompt: the range it is clamped to, and what a number that is none becomes. */
+export const ACT_DISTANCE: readonly [low: number, high: number, standard: number] = [0.5, 8, 2];
+/** How many triggers of the page's the gate passes down to one sandbox in any one second. */
+export const MAX_ACTS_A_SECOND = 5;
+/** An action whose place is an object is sent again when that object has moved by more than this, in metres. */
+export const ACT_MOVED = 0.01;
+
+/**
+ * What the page says of one thing while the program goes on (the contract's ReportKind).
+ * `outside-refused`: the mesh of the block's outside broke the rule (rule 9). The message is the
+ * rule's code and its sentence, which names the vertex and by how much it is out.
+ * `undelivered`: a message of the channel was not passed on although nothing in it is over a limit: a
+ * `send` from a visitor's copy that its host has not welcomed, or a `welcome`, `patch` or `event`
+ * handed to the gate for a sandbox it is not for, with a value the wire does not allow, or that is no
+ * message at all.
+ */
+export type ReportKind = 'limit' | 'material-refused' | 'material-failed' | 'not-mirrored' | 'threw' | 'clamped' | 'undelivered' | 'outside-refused';
 
 // ------------------------------------------------------------------------------------------
 // Down: gate to sandbox
@@ -104,15 +269,60 @@ export type ReportKind = 'limit' | 'material-refused' | 'material-failed' | 'not
 
 /** The sandbox is not trusted to read these correctly and nothing depends on it doing so. */
 export type Down =
-  /** Once, first. `files` is every file of the program by its path; their buffers are moved. `size` is the block's box along x, y, z in metres. */
+  /**
+   * Once, first. `files` is every file of the program by its path; their buffers are moved. `size` is
+   * the block's box along x, y, z in metres. `role` says which end of the block this copy is: the one
+   * `host`, which alone writes the shared state, or one of the `visitor`s. The gate keeps the role and
+   * holds the sandbox to it (rule 7).
+   *
+   * `outside` asks for the outside phase (rule 9): after every file is loaded and before `init`, the
+   * program's `outside` is called once and an `outside` message answers, whatever came of it. `init`
+   * says whether the inside is wanted: without it the sandbox does nothing after the outside phase and
+   * the page closes it. `name` is the name of the program's version (the manifest's name, 32 bytes):
+   * its first four bytes start the numbers `outside` is given in place of chance, and it is handed
+   * to nothing else of the program.
+   */
   | { t: 'start'; main: string; files: [path: string, bytes: Uint8Array][]; size: [number, number, number];
-      limits: Record<LimitName, number>; backend: 'webgpu' | 'webgl2'; immersive: boolean; seed: Uint8Array }
+      limits: Record<LimitName, number>; backend: 'webgpu' | 'webgl2'; immersive: boolean; seed: Uint8Array; role: Role;
+      outside: boolean; init: boolean; name: Uint8Array }
   | { t: 'enter' }
   | { t: 'leave' }
   /** One for each picture while the visitor is inside. `f` is laid out as `TICK` says. */
   | { t: 'tick'; n: number; f: Float32Array }
   /** What the page refused or could not do, for the author's tools. `about` is the id or slot it is about, or 0. */
-  | { t: 'report'; kind: ReportKind; about: number; message: string };
+  | { t: 'report'; kind: ReportKind; about: number; message: string }
+  | NetDown
+  /** The visitor used the action `id`. Only the page says so, and the gate passes it on only as rule 8 says. */
+  | { t: 'act'; id: number };
+
+export type Role = 'host' | 'visitor';
+
+/**
+ * What comes down the channel (rule 7), handed to the gate by the page, which has it from the other
+ * end of the block. The gate passes one on only if it holds; one that does not is dropped and reported
+ * (`limit` for a size, else `undelivered`), and the sandbox goes on. One that comes while the
+ * program's `init` still runs waits inside until `init` has returned (./inside/boot.js).
+ *
+ * - `welcome`, to a visitor's sandbox only: the host has taken this copy in. `me` is the number this
+ *   visitor goes by, 1 to `MAX_NUMBER`. `epoch` counts the host half's starts, 1 to 2^32 - 1: a
+ *   welcome with another epoch than the last is another run of the host's program. `state` is the
+ *   whole shared state as the JSON of one object, at most `MAX_STATE_BYTES` bytes. A copy may be
+ *   welcomed again; each welcome replaces the state whole.
+ * - `patch`, to a welcomed visitor's sandbox only: the shared state changed. `state` is the JSON of
+ *   `{"set":{...},"del":[...]}`, at most `MAX_PATCH_BYTES` bytes: top-level keys with their new values,
+ *   and top-level keys that are gone.
+ * - `event`: a `send` of the other end. `name` matches `EVENT_NAME` and is no lifecycle name; `json` is
+ *   its data, at most `MAX_SEND_BYTES` bytes, empty for none. At the host `from` is the number of the
+ *   visitor whose copy sent it, 1 to `MAX_NUMBER`, which the host's engine knows from the link the
+ *   message came on and no program can choose. At a visitor it is 0, and the copy must be welcomed.
+ * - `offline`, to a visitor's sandbox only: the host is not there any more. Until the next welcome
+ *   the gate takes no `send` of this sandbox and passes no `patch` and no `event` down to it.
+ */
+export type NetDown =
+  | { t: 'welcome'; me: number; epoch: number; state: string }
+  | { t: 'patch'; state: string }
+  | { t: 'event'; name: string; from: number; json: string }
+  | { t: 'offline' };
 
 /**
  * The places in a tick's floats, all in the block's frame: metres, +Y up, the origin at the middle of
@@ -121,8 +331,31 @@ export type Down =
  * is a quaternion x, y, z, w. What goes down is the page's choice of what a program may know: never a
  * key, an identity, a name, an address, the page's URL, anything of another block, or the visitor's
  * pose while they are outside the box (ticks stop at the wall).
+ *
+ * `HANDS` is the visitor's two hands, the left at `HANDS` and the right at `HANDS + HAND.LENGTH`, each
+ * laid out as `HAND`. A page without tracked hands leaves both at 0.
+ *
+ * The first `LENGTH` floats are the local visitor. A tick may be longer: the float at `OTHERS` is how
+ * many other people follow, at most `MAX_PLAYERS`, and after it comes one record for each, laid out as
+ * `PLAYER`. A tick of exactly `LENGTH` floats tells of nobody else. At the host there is no local
+ * visitor: the first `LENGTH` floats hold the time alone, and the records are everyone inside.
  */
-export const TICK = { TIME: 0, DELTA: 1, FEET: 2, VELOCITY: 5, HEAD: 8, HEAD_ROTATION: 11, GROUNDED: 15, LENGTH: 32 } as const;
+export const TICK = { TIME: 0, DELTA: 1, FEET: 2, VELOCITY: 5, HEAD: 8, HEAD_ROTATION: 11, GROUNDED: 15, HANDS: 16, LENGTH: 32, OTHERS: 32 } as const;
+/** The places in one hand's floats: `TRACKED` is above 0.5 if the hand is there at all, then where it is and how it is turned (a quaternion x, y, z, w). */
+export const HAND = { TRACKED: 0, POSITION: 1, ROTATION: 4, LENGTH: 8 } as const;
+/**
+ * The places in one other person's floats in a tick, in the block's frame. `ID` is the number they go
+ * by for this visit (1 to `MAX_NUMBER`), `POSITION` where their feet are, `HEAD` and `HEAD_ROTATION`
+ * their head, `LEFT` and `RIGHT` their hands, each laid out as `HAND`.
+ *
+ * Which people a tick names is the page's choice, and its promise: only those whose pose the page
+ * holds and whose feet are inside this box at this moment. Where the tick is made (./program.ts) a
+ * record whose feet are outside is left out, and a head or a hand that reaches over a wall is held at
+ * the wall, so a place outside the box never crosses. The values are the ones the page draws that
+ * person from. While the local visitor is outside there are no ticks, and a visitor's copy knows of
+ * nobody.
+ */
+export const PLAYER = { ID: 0, POSITION: 1, HEAD: 4, HEAD_ROTATION: 7, LEFT: 11, RIGHT: 19, LENGTH: 27 } as const;
 
 // ------------------------------------------------------------------------------------------
 // Up: sandbox to gate
@@ -137,7 +370,51 @@ export type Up =
   | { t: 'built'; ms: number }
   | { t: 'log'; level: 0 | 1 | 2; text: string }
   /** The program failed: `init` threw (no interior), or a later call did (reported, and the calls go on). */
-  | { t: 'fail'; kind: string; message: string; file?: string; line?: number; column?: number };
+  | ({ t: 'fail' } & Failure)
+  /**
+   * The answer of the outside phase (rule 9), once, and only if `start` asked for it. `mesh` is the
+   * mesh as the writer finished it: `vertices` whole, 0 to `MAX_MESH_VERTICES`; `triangles` whole, 0
+   * to `MAX_MESH_TRIANGLES`; `buffer` a plain ArrayBuffer (not shared, not resizable) of exactly
+   * `MESH_VERTEX_BYTES` x vertices + `MESH_TRIANGLE_BYTES` x triangles bytes, moved.
+   *
+   * `failed` is why the phase gave no mesh although one was to be drawn: the program did not load,
+   * it is none at all (`no-program`), or its `outside` failed. This failure comes in this message
+   * alone and never as a `fail` of its own, so that whoever reads the answer need not guess which of
+   * the failures a program raised was the outside's. A mesh and a failure together are a breach.
+   * Both null: the main file exports no `outside`. `inside` says whether an inside follows: the
+   * program loaded and its main file exports a function `init`.
+   */
+  | { t: 'outside'; mesh: { vertices: number; triangles: number; buffer: ArrayBuffer } | null; failed: Failure | null; inside: boolean }
+  | NetUp;
+
+/**
+ * What goes up the channel (rule 7). The page hands what passed to whoever carries it to the other
+ * end, in the order it was sent, and reads none of the JSON.
+ *
+ * - `send`: an event for the other end. `name` matches `EVENT_NAME` and is no lifecycle name. `json`
+ *   is its data as JSON text, empty for none, at most `MAX_SEND_BYTES` UTF-8 bytes. `to` is 0 from a
+ *   visitor's sandbox, where it means the host. From the host's sandbox 0 means every visitor and
+ *   1 to `MAX_NUMBER` the one visitor who goes by that number. The gate takes `MAX_SENDS_A_SECOND` and
+ *   `MAX_SEND_BYTES_A_SECOND` in any one second, and none from a visitor's sandbox that is not welcomed.
+ * - `share`, from the host's sandbox only: a change of the shared state. `set` is the JSON of one
+ *   object, the top-level keys that changed with their new values (`{}` for none), at most
+ *   `MAX_STATE_BYTES` UTF-8 bytes. `del` is the top-level keys that are gone: at most
+ *   `MAX_SHARE_NAMES`, each at most `MAX_KEY_CHARS` characters. Values are absolute, so a patch taken
+ *   twice changes nothing. The gate holds shares to the pace written at `SHARE_GAP_MS`.
+ *
+ * What is a breach and what is dropped is written at the top of ./checks.ts.
+ */
+export type NetUp =
+  | { t: 'send'; name: string; json: string; to: number }
+  | { t: 'share'; set: string; del: string[] };
+
+/**
+ * A failure as the runtime inside a sandbox names it. `kind` is one of the contract's failure kinds
+ * if the runtime is honest, and any text if it is not: it is a stranger's word like `message`, cut to
+ * `MAX_TEXT_CHARS` and only ever shown or compared, never believed. `file`, `line` and `column` are
+ * the place in the program's files, where the engine wrote one.
+ */
+export interface Failure { kind: string; message: string; file?: string; line?: number; column?: number }
 
 /** A colour as three holds it: red, green, blue in the linear working space. May be above 1. Each is clamped to 0..1000. */
 export type Rgb = [number, number, number];
@@ -198,8 +475,21 @@ export type Item =
   | { k: 'sound'; id: number; rate: number; channels: Float32Array[] }
   /** A playing sound, heard while the visitor is inside and stopped when they step out. `gain` 0 to 1, `rate` 0.25 to 4. Dropping it stops it. */
   | { k: 'voice'; id: number; sound: number; loop: boolean; gain: number; rate: number }
+  /**
+   * A place where the visitor can do something (rule 8): the page may show `label` as a prompt while
+   * the visitor is inside the box and within `distance` metres of `at`, and says `act` with this id
+   * when the visitor uses it. `label` is cut to `MAX_ACT_LABEL_CHARS` and cleaned, `at` is a place in
+   * the block's frame brought inside the box, `distance` is clamped to `ACT_DISTANCE`. Sent again with
+   * the same id it replaces the one before. At most `LIMITS.actions` are held. From a visitor's sandbox
+   * only. The page keeps these apart from everything it draws: an `act` never reaches the mirror.
+   */
+  | { k: 'act'; id: number; label: string; at: [number, number, number]; distance: number }
   /** Unknown ids are ignored. Dropping a thing something else still uses drops that too. */
-  | { k: 'drop'; what: 'geom' | 'tex' | 'uni' | 'mat' | 'obj' | 'light' | 'sound' | 'voice'; ids: number[] };
+  | { k: 'drop'; what: 'geom' | 'tex' | 'uni' | 'mat' | 'obj' | 'light' | 'sound' | 'voice' | 'act'; ids: number[] };
+
+/** An action as the page is handed it, and the drop of some. */
+export type Act = Extract<Item, { k: 'act' }>;
+export interface ActDrop { k: 'drop'; what: 'act'; ids: number[] }
 
 export interface Attr {
   a: Float32Array | Uint8Array | Int8Array | Uint16Array | Int16Array | Uint32Array;
@@ -344,24 +634,97 @@ export type TableUse = 'surface' | 'background' | 'post';
 // ------------------------------------------------------------------------------------------
 
 export type ToGate =
-  /** A new sandbox's port. `start` is sent down it at once. */
-  | { t: 'open'; host: string; port: MessagePort; start: Extract<Down, { t: 'start' }> }
+  /**
+   * A new sandbox's port. `start` is sent down it at once. `opening` is a number the page chooses
+   * for this sandbox and no other: the gate writes it into everything it posts of the sandbox, so
+   * that the page can tell a late word of a sandbox it has closed from one of the sandbox that
+   * took its place for the same host.
+   */
+  | { t: 'open'; host: string; port: MessagePort; start: Extract<Down, { t: 'start' }>; opening: number }
   | { t: 'enter' | 'leave' | 'close'; host: string }
   /** Once for each animation frame of the page. The gate ticks the entered sandbox with `f`, if its last tick was answered or 100 ms have gone, so a slow program gets the newest pose and never a queue. */
   | { t: 'frame'; n: number; entered: string | null; f: Float32Array }
-  | { t: 'report'; host: string; kind: ReportKind; about: number; message: string };
+  | { t: 'report'; host: string; kind: ReportKind; about: number; message: string }
+  /**
+   * A message of the channel for this host's sandbox, as it came from the other end. The main thread
+   * is believed in what it is, not in what a far machine wrote into it: the gate holds `down` to what
+   * is written at `NetDown` before it passes it on. The gate does not count these: how many a far
+   * machine may send in a second is held by whoever takes them off the network, before they are here.
+   */
+  | { t: 'net'; host: string; down: NetDown }
+  /**
+   * The visitor used an action. Passed down as `act` only if the sandbox holds an action of this id,
+   * the visitor is inside it, and fewer than `MAX_ACTS_A_SECOND` went down in the last second. One
+   * that is not passed is dropped without a word: it is the visitor's doing and no fault of the program.
+   */
+  | { t: 'act'; host: string; id: number }
+  /**
+   * A raw mesh the page kept from an earlier visit, to be held to the rule again for a box of this
+   * `size` (rule 9): the page believes its own disk no more than a stranger. No sandbox is part of
+   * it. The mesh is copied to the gate, so the page keeps its own. It is answered by `placed` with
+   * the same `id`, which is the page's to choose.
+   */
+  | { t: 'place'; id: number; size: [number, number, number]; mesh: RawMesh };
+
+/** A mesh as a program's writer finished it, in the block's frame (the origin in the middle of the box's floor). Nothing has checked it. */
+export interface RawMesh { vertices: number; triangles: number; buffer: ArrayBuffer }
+/** A mesh that passed the rule (`mv_mesh::place`), in the frame of the block's corner, which is the frame the world's one material for outsides cuts at the box in. */
+export interface PlacedMesh { vertices: number; triangles: number; buffer: ArrayBuffer }
+/**
+ * Why the rule gave no placed mesh: the fixed name of the rule the mesh broke (`mesh-vertices`,
+ * `mesh-triangles`, `mesh-length`, `mesh-not-finite`, `mesh-kind`, `mesh-index` or `mesh-outside`)
+ * and the rule's sentence about it. One more code is the gate's own, `no-box`: the size the mesh was
+ * to be held to is not three whole numbers of metres from 1 to `MAX_BOX_SIDE`, which is no box a
+ * program's version declares, so the rule was not asked.
+ */
+export interface Refused { code: string; message: string }
 
 /**
  * What the gate hands the main thread. A batch is posted when something that passed is there to hand
  * over, at most one for each host between two `frame`s (what comes meanwhile is folded in: later
  * values win), and without waiting for the next `frame`, so a state is drawn in the page's next
  * picture. `items` have passed every check and keep the order they were sent in. Buffers are moved.
+ *
+ * `out` is what the sandbox said to the other end of its block and the gate let through: every `send`
+ * and `share`, in the order they were sent, none merged with another (the gate reads no JSON, so it
+ * cannot lay one patch over another). At most `MAX_WAITING_OUT` wait in one batch (./checks.ts).
+ *
+ * `opening`, in everything that is of one sandbox, is the number its `open` came with.
  */
 export type FromGate =
-  | { t: 'batch'; host: string; items: Item[]; state: State | null; built: boolean;
+  | { t: 'batch'; host: string; opening: number; items: Item[]; state: State | null; built: boolean;
       logs: { level: number; text: string }[]; fails: Extract<Up, { t: 'fail' }>[];
-      reports: { kind: ReportKind; about: number; message: string }[]; held: Held }
-  | { t: 'ended'; host: string; why: 'protocol' | 'flood'; message: string };
+      reports: { kind: ReportKind; about: number; message: string }[]; held: Held; out: NetUp[] }
+  /**
+   * The answer of a sandbox's outside phase (rule 9), posted at once and never folded into a batch.
+   * Whatever of this host waited for a batch is handed over first, so what the program said before
+   * it answered is heard before this. `raw` is the mesh as it came up and `placed` what the rule
+   * made of it, both moved, and both there or neither. `refused`: the rule refused the mesh, which
+   * was also reported down. `failed`: the sandbox's own word for why it drew none (`Up`, at
+   * `outside`). At most one of a mesh, `refused` and `failed` is there; none of them: the program
+   * has no outside. `inside` is the sandbox's word for whether an `init` follows.
+   */
+  | { t: 'outside'; host: string; opening: number; raw: RawMesh | null; placed: PlacedMesh | null; refused: Refused | null; failed: Failure | null; inside: boolean }
+  /** The answer to `place`: the mesh as the rule placed it, moved, or why it gave none. Neither: the mesh was not judged, because the gate failed. */
+  | { t: 'placed'; id: number; placed: PlacedMesh | null; refused: Refused | null }
+  /** `clock`: the sandbox was asked for its block's outside and did not answer within `LIMITS.outsideMs`. */
+  | { t: 'ended'; host: string; opening: number; why: 'protocol' | 'flood' | 'clock'; message: string };
 
 /** What the gate counts for one host. */
 export interface Held { bytes: number; objects: number; triangles: number; instances: number; materials: number; lights: number }
+
+// ------------------------------------------------------------------------------------------
+// The tables the runtime inside reads
+// ------------------------------------------------------------------------------------------
+
+/**
+ * The numbers and names of the channel as plain data, for whoever puts the inside of a sandbox
+ * together: ./inside/assemble.ts for a visitor's worker, and the host's process for the child its
+ * half runs in. ./inside/app.js is handed this object as `wire`. A pattern goes as its source.
+ */
+export const APP_TABLES = {
+  EVENT_NAME: EVENT_NAME.source, LIFECYCLE_NAMES, MAX_SEND_BYTES, MAX_SENDS_A_SECOND, MAX_SEND_BYTES_A_SECOND, SEND_WINDOW_MS,
+  MAX_HELD_SENDS, MAX_HELD_SEND_BYTES, MAX_STATE_BYTES, MAX_SHARE_NAMES, MAX_KEY_CHARS, SHARE_GAP_MS, SHARE_BYTES_A_SECOND,
+  MAX_NUMBER, MAX_PLAYERS, MAX_ID, MAX_ACT_LABEL_CHARS, LABEL_STEERS: LABEL_STEERS.source, ACT_DISTANCE, ACT_MOVED, MAX_TEXT_CHARS,
+  HAND, PLAYER,
+} as const;

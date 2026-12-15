@@ -10,6 +10,13 @@ import { CELL_SIZE } from '../lib/grid';
 import type { BlockInfo } from './Blocks';
 import type { VisitStatus } from './Network';
 
+/** How many bytes of how many, both in the unit that suits the larger. */
+function sizes(bytes: number, total: number): string {
+  if (total < 1024) return `${bytes} of ${total} B`;
+  const [unit, name] = total < 1024 * 1024 ? [1024, 'KiB'] : [1024 * 1024, 'MiB'];
+  return `${(bytes / unit).toFixed(1)} of ${(total / unit).toFixed(1)} ${name}`;
+}
+
 /** How wide the column of names is, in characters. */
 const NAMES = 9;
 
@@ -94,7 +101,7 @@ export class Hud extends System {
     this.#frames += 1;
     this.#since += this.world.delta;
     if (this.#since < REFRESH_SECONDS) return;
-    const { graphics, network, avatars, blocks, content } = this.world;
+    const { graphics, network, avatars, blocks } = this.world;
     const { x, z } = graphics.rig.position;
     this.say('fps', (this.#frames / this.#since).toFixed(0));
     this.say('position', `${x.toFixed(1)}, ${z.toFixed(1)}`);
@@ -107,7 +114,7 @@ export class Hud extends System {
       this.say('poses/s', (avatars.takePoseCount() / this.#since).toFixed(0));
       blocks.visits(network.visits());
       this.say('blocks', this.#blocksLine());
-      this.say('content', content.line());
+      this.say('content', this.#contentLine());
     }
     this.#frames = 0;
     this.#since = 0;
@@ -137,6 +144,30 @@ export class Hud extends System {
       if (why) parts.push(`${whose(block)} ${why}`);
     }
     return parts.join(' · ');
+  }
+
+  /**
+   * The panel's text about what is in the visited blocks: a line for each block whose scene is known or
+   * refused, or `none`. A line says whose block it is, how many of its program's files and bytes have
+   * arrived, and what came of its outside, as ./Programs words it:
+   *
+   *     bc945f51's 5 of 5 files, 31.1 of 31.1 KiB, outside 24928 vertices
+   *
+   * and in place of the last part `no outside`, `outside refused`, `outside failed` or `safe mode`, among
+   * others, or nothing while there is nothing to say yet. A scene that is refused has only the reason,
+   * which is the state machine's own sentence. Nothing here is a host's text or its program's.
+   */
+  #contentLine(): string {
+    const { content, programs } = this.world;
+    const lines = content.list().map((known) => {
+      const whose = `${(known.owner ?? known.host).slice(0, 8)}'s`;
+      if (known.refused !== undefined) return `${whose} refused: ${known.refused}`;
+      const { bytes, bytesTotal } = known.progress;
+      const stalled = known.stalled ? ', stalled' : '';
+      const note = programs.note(known.host);
+      return `${whose} ${known.files} of ${known.filesTotal} files, ${sizes(bytes, bytesTotal)}${stalled}${note ? `, ${note}` : ''}`;
+    });
+    return lines.length ? lines.join('\n') : 'none';
   }
 
   /** Keep connection failures and interior loading visible with diagnostics folded away. */

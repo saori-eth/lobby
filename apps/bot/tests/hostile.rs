@@ -10,15 +10,14 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use mv_bot::folder::SCENE_FILE;
-use mv_bot::{BotConfig, BotEvent, BotHandle, HostPlan, LeftCause, NodeAddr, bot_identity};
+use mv_bot::{BotConfig, BotEvent, BotHandle, HostPlan, LeftCause, MemoryScene, NodeAddr, bot_identity};
 use mv_client_core::NodeLostReason;
 use mv_node::node_id;
 use mv_proto::mv_identity::{Bytes32, DeviceIdentity};
 use mv_proto::{
-    BLOB_CHUNK_LEN, BlobRef, Blueprint, ByeReason, ClientToNode, DOMAIN_SIGNAL, Entity, MAX_NODE_MESSAGE_LEN, Manifest,
-    Message, NodeToClient, PeerBlob, PeerReliable, PeerUpdate, SessionParams, Signal, is_initiator, root_from_values,
-    signal_message, verify_chunk,
+    BLOB_CHUNK_LEN, BlobRef, ByeReason, ClientToNode, DOMAIN_SIGNAL, MAX_NODE_MESSAGE_LEN, Manifest, Message,
+    NodeToClient, PeerBlob, PeerReliable, PeerUpdate, ProgramFile, SessionParams, Signal, is_initiator,
+    root_from_values, signal_message, verify_chunk,
 };
 use mv_rtc::{LinkEvent, Links, RtcConfig};
 use mv_ws::{Server, ServerConfig, ServerEvent};
@@ -337,30 +336,17 @@ async fn a_peer_that_talks_nonsense_is_dropped_and_the_bot_carries_on() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_host_serves_its_scene_to_a_visitor_that_checks_every_byte_and_to_nobody_else() {
-    // A folder of one thing whose module reads a file of ten chunks and a bit.
-    let folder = Folder::new("served-by-the-rules");
-    let module = b"// a thing\nexport function build(mesh) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n}\n".to_vec();
+    // A program of one module and a file of ten chunks and a bit, handed to the bot in memory.
+    let module = b"// a thing\nexport function outside(mesh) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n}\n".to_vec();
     let big = noise(6, 10 * BLOB_CHUNK_LEN + 77);
-    folder.write("thing.js", &module);
-    folder.write("big.bin", &big);
-    let scene = br#"{"entities": [{"id": 7, "module": "thing.js", "assets": ["big.bin"], "position": [5, 0, 5], "size": [1, 1, 1]}]}"#;
-    folder.write(SCENE_FILE, scene);
-    // What that folder must load as, worked out by hand.
     let blob_of = |bytes: &[u8]| BlobRef::of(bytes).expect("a blob of an allowed length");
     let (module_blob, big_blob) = (blob_of(&module), blob_of(&big));
-    let entity = Entity {
-        id: 7,
-        blueprint: 0,
-        position: [5.0, 0.0, 5.0],
-        rotation: [0.0, 0.0, 0.0, 1.0],
-        scale: 1.0,
-        size: [1.0, 1.0, 1.0],
-        params: Vec::new(),
-    };
+    let file = |path: &str, blob| ProgramFile { path: path.to_owned(), blob };
     let manifest = Manifest {
+        size: [10, 5, 10],
         blobs: vec![module_blob, big_blob],
-        blueprints: vec![Blueprint { render: 0, assets: vec![1] }],
-        entities: vec![entity],
+        files: vec![file("big.bin", 1), file("main.js", 0)],
+        main: 1,
     };
     let encoded = manifest.encode().expect("a valid manifest");
     let name = blob_of(&encoded);
@@ -368,12 +354,12 @@ async fn a_host_serves_its_scene_to_a_visitor_that_checks_every_byte_and_to_nobo
 
     let mut stage = Stage::with(3200, |config| {
         config.hosting = Some(HostPlan { side: [10, 10], height: [5, 5], ..HostPlan::default() });
-        config.block_dir = Some(folder.path());
+        config.scene = Some(MemoryScene { manifest: manifest.clone(), blobs: vec![module.clone(), big.clone()] });
     })
     .await;
     stage.signed_in(1).await;
     stage
-        .play("the bot hosts and serves the folder", |stage| {
+        .play("the bot hosts and serves its scene", |stage| {
             stage.bot.stats().hosting_now == 1 && stage.bot.scene() == Some(name)
         })
         .await;
@@ -412,7 +398,7 @@ async fn a_host_serves_its_scene_to_a_visitor_that_checks_every_byte_and_to_nobo
     let answers = stage.answers(4).await;
     let PeerBlob::Chunk { id: 4, index: 0, data } = &answers[3] else { panic!("not the manifest: {:?}", answers[3]) };
     assert!(verify_chunk(0, data, &name.hash, name.len));
-    assert_eq!(data, &encoded, "the manifest is the folder's, byte for byte");
+    assert_eq!(data, &encoded, "the manifest is the one handed over, byte for byte");
     assert_eq!(Manifest::decode(data), Ok(manifest));
 
     // The large blob, asked for as a requester may: its values and its bytes back to back. The values
@@ -492,7 +478,7 @@ async fn a_host_serves_its_scene_to_a_visitor_that_checks_every_byte_and_to_nobo
         .collect();
     assert_eq!(causes, [LeftCause::LinkError; 2]);
 
-    // After all that the bot still hosts, still serves its folder, and serves the rogue once it behaves.
+    // After all that the bot still hosts, still serves its scene, and serves the rogue once it behaves.
     stage.open_rogue_link();
     stage.link_open().await;
     assert!(stage.links.send_reliable(bot, &hello));

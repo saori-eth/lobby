@@ -1,5 +1,5 @@
 // How a surface that a mesh writer made is lit: the one formula for avatars (avatar/material.ts) and
-// for what stands in a block (blueprint/material.ts), so that a person and a thing beside them are
+// for what stands in a block (outside/material.ts), so that a person and a thing beside them are
 // in the same light. It needs no textures and no lights in the scene.
 //
 // Three kinds of surface (avatar/writer.ts): matte, lit by a fixed key light from above and in front,

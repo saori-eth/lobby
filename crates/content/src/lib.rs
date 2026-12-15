@@ -230,7 +230,9 @@ pub struct ContentConfig {
     /// mark of `mv-rtc`.
     pub backlog_high_bytes: u32,
     /// The most bytes this client holds for one block: a scene whose blobs add up to more
-    /// ([`Manifest::blobs_len`]) is refused. Default 64 MiB.
+    /// ([`Manifest::blobs_len`]) is refused. A valid manifest lists at most
+    /// [`MAX_PROGRAM_LEN`](mv_proto::MAX_PROGRAM_LEN) bytes, so a budget of that or more
+    /// refuses no scene. Default 64 MiB.
     pub scene_budget_bytes: u64,
     /// How many bytes of blobs the cache keeps beyond the scenes in force (see the crate docs
     /// under *The cache*). Default 256 MiB.

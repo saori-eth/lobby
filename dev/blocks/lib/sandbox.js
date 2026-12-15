@@ -1,7 +1,12 @@
+// The inside of a scene as a block's program: what a scene's main.js exports as init, enter, frame
+// and leave, made around the scene's model (its scene.js).
+//
+// The master of this file is dev/blocks/lib/sandbox.js. Each scene's folder holds a copy of it, because a
+// program's files are plain files of its own folder, named by its block.json. Change the master and
+// copy it over the copies: dev/blocks/tests/dev-blocks.test.mjs holds them equal.
 import { scene, world, audio } from 'mv';
 import { studio } from './studio.js';
 
-// The dev loader reads this module and studio.js by their local names in each scene.
 export function sandbox(model) {
   let animate, clip, voice, start;
   return {

@@ -19,13 +19,15 @@
 //! * A **visitor** of a block is a peer the node has admitted to it ([`ClientToNode::Visit`]). The
 //!   node introduces each visitor to the host, so the two hold a link for as long as the visit
 //!   lasts, wherever the host's own avatar is.
-//! * A block's **content** is what its host declares is in it. It is described by one
-//!   [`Manifest`], which the host names to each visitor on their link ([`PeerReliable::Scene`]).
-//!   The manifest and everything it lists are **blobs**: runs of bytes named by their hash
-//!   ([`BlobRef`]), which a visitor asks the host for and checks as they arrive ([`PeerBlob`]).
-//! * A block's **program** is whatever the engine that shows the block's content runs for it, at
-//!   the host and at each visitor. What its copies say to each other travels on the link between
-//!   the host and a visitor, and the protocol carries it unread ([`PeerReliable::Program`]).
+//! * A block's **content** is what its host declares is in it: one **program**, a set of files
+//!   of which one is run. It is described by one [`Manifest`], which the host names to each
+//!   visitor on their link ([`PeerReliable::Scene`]). The manifest and the files it lists are
+//!   **blobs**: runs of bytes named by their hash ([`BlobRef`]), which a visitor asks the host for
+//!   and checks as they arrive ([`PeerBlob`]).
+//! * The engine that shows a block runs its program, at the host and at each visitor. What the
+//!   files mean is that engine's affair: the protocol carries them unread, and it carries unread
+//!   what the copies of a running program say to each other on the link between the host and a
+//!   visitor ([`PeerReliable::Program`]).
 //!
 //! # Connections and channels
 //!
@@ -69,11 +71,16 @@ pub use manifest::*;
 /// The protocol version a peer offers in [`ClientToNode::Auth`]. A node rejects versions it does
 /// not speak with [`RejectReason::UnsupportedVersion`].
 ///
-/// Version 2 added [`PeerReliable::Program`]. A peer of version 1 cannot decode that message: it
-/// takes it for a protocol error and closes the link. Peers meet only through a node, so a node
-/// that speaks version 2 does not speak version 1 as well: it would introduce peers to each other
-/// that cannot keep a link.
-pub const PROTOCOL_VERSION: u16 = 2;
+/// Peers meet only through a node, and a node speaks one version: were it to speak two, it would
+/// introduce peers to each other that cannot keep a link or cannot read each other's blocks.
+///
+/// * Version 2 added [`PeerReliable::Program`]. A peer of version 1 cannot decode that message:
+///   it takes it for a protocol error and closes the link.
+/// * Version 3 changed what a [`Manifest`] is: one program, as its files, its main file and the
+///   box it is written for, behind a version byte of the manifest's own ([`MANIFEST_VERSION`]).
+///   No message changed. A peer of version 2 cannot decode such a manifest and refuses the scene
+///   of every block, and a peer of version 3 refuses every manifest a peer of version 2 makes.
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// The largest encoded [`ClientToNode`] or [`NodeToClient`] message. A longer one is a protocol
 /// error and the connection is closed.
@@ -1228,7 +1235,7 @@ mod tests {
 
     #[test]
     fn a_peer_of_version_1_reads_what_it_knows_and_cannot_decode_a_program() {
-        assert_eq!(PROTOCOL_VERSION, 2);
+        assert_eq!(PROTOCOL_VERSION, 3);
         let older = |bytes: &[u8]| postcard::from_bytes::<PeerReliableV1>(bytes);
         let device = RootKey::from_seed(&[1; 32]).device(&[2; 32], u64::MAX);
 

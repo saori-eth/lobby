@@ -123,10 +123,13 @@ export class FakeFolder {
   }
 }
 
-/** A scene file of the fake format: one entity for each module named, with ids from 1. */
-export function sceneOf(modules, extra = {}) {
-  const entities = modules.map((module, index) => ({ id: index + 1, module, ...extra }));
-  return JSON.stringify({ entities });
+/** The size the fake format gives a block whose block file names none: the width, height and depth of the box the tests claim. */
+export const FAKE_SIZE = [16, 8, 12];
+
+/** A block file of the fake format: one part for each file named, with ids from 1. `extra` is laid into every part, and `size` is the block's, if given. */
+export function blockOf(files, extra = {}, size = undefined) {
+  const parts = files.map((file, index) => ({ id: index + 1, file, ...extra }));
+  return JSON.stringify(size === undefined ? { parts } : { size, parts });
 }
 
 function whyNot(unusable) {
@@ -134,40 +137,41 @@ function whyNot(unusable) {
 }
 
 /**
- * A `FolderFormat`. Its scene file is JSON, `{ "entities": [{ "id", "module", "assets"? }] }`. Its manifest
- * is JSON too: the entities by id, each with the name of its module's bytes, and the names of the bytes of
- * every file. It holds no file names, so renaming a file changes nothing. `log` is written `['names']`
- * and `['load', paths]` at each call.
+ * A `FolderFormat`. Its block file is JSON, `{ "size"?: [x, y, z], "parts": [{ "id", "file", "assets"? }] }`.
+ * Its manifest is JSON too: the parts by id, each with the name of its file's bytes, and the names of the
+ * bytes of every file. It holds no file names, so renaming a file changes nothing. A block file that
+ * names no size has `size`. `log` is written `['names']` and `['load', paths]` at each call.
  */
-export function fakeFormat({ log = [], sceneFileLimit = 1000, fileLimit = 100 } = {}) {
-  const listed = (sceneFile) => {
+export function fakeFormat({ log = [], blockFileLimit = 1000, fileLimit = 100, totalLimit = 1000, size = FAKE_SIZE } = {}) {
+  const said = (blockFile) => {
     try {
-      const { entities } = JSON.parse(textOf(sceneFile));
-      if (!Array.isArray(entities)) return undefined;
-      return entities;
+      const block = JSON.parse(textOf(blockFile));
+      if (!Array.isArray(block.parts)) return undefined;
+      return block;
     } catch {
       return undefined;
     }
   };
-  const named = (entities) => [...new Set(entities.flatMap((entity) => [entity.module, ...(entity.assets ?? [])]))].sort();
+  const named = (parts) => [...new Set(parts.flatMap((part) => [part.file, ...(part.assets ?? [])]))].sort();
   return {
-    sceneFile: 'scene.json',
-    sceneFileLimit,
+    blockFile: 'block.json',
+    blockFileLimit,
     fileLimit,
-    names(sceneFile) {
+    totalLimit,
+    names(blockFile) {
       log.push(['names']);
-      const entities = listed(sceneFile);
-      return entities ? named(entities) : [];
+      const block = said(blockFile);
+      return block ? named(block.parts) : [];
     },
     load(files) {
       log.push(['load', [...files.keys()]]);
-      const sceneFile = files.get('scene.json');
-      if (!(sceneFile instanceof Uint8Array)) {
-        return { files: [], errors: [`scene.json: ${whyNot(sceneFile)}`], entities: 0 };
+      const blockFile = files.get('block.json');
+      if (!(blockFile instanceof Uint8Array)) {
+        return { files: [], errors: [`block.json: ${whyNot(blockFile)}`] };
       }
-      const entities = listed(sceneFile);
-      if (!entities) return { files: [], errors: ['scene.json: not a scene file'], entities: 0 };
-      const names = named(entities);
+      const block = said(blockFile);
+      if (!block) return { files: [], errors: ['block.json: not a block file'] };
+      const names = named(block.parts);
       const errors = [];
       for (const name of names) {
         const file = files.get(name);
@@ -175,16 +179,16 @@ export function fakeFormat({ log = [], sceneFileLimit = 1000, fileLimit = 100 } 
         else if (!(file instanceof Uint8Array)) errors.push(`${name}: ${whyNot(file)}`);
         else if (file.length === 0) errors.push(`${name}: is empty`);
       }
-      if (errors.length > 0) return { files: names, errors, entities: 0 };
+      if (errors.length > 0) return { files: names, errors };
       const manifest = bytesOf(
         JSON.stringify({
-          entities: [...entities]
+          parts: [...block.parts]
             .sort((one, other) => one.id - other.id)
-            .map((entity) => ({ id: entity.id, at: entity.position, module: nameOf(files.get(entity.module)) })),
+            .map((part) => ({ id: part.id, at: part.position, file: nameOf(files.get(part.file)) })),
           blobs: [...new Set(names.map((name) => nameOf(files.get(name))))],
         }),
       );
-      return { files: names, errors: [], manifest, name: nameOf(manifest), entities: entities.length };
+      return { files: names, errors: [], manifest, name: nameOf(manifest), size: [...(block.size ?? size)], main: names[0] };
     },
   };
 }

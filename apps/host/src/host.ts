@@ -9,22 +9,17 @@
 // Neither function prints, logs, reports or throws a seed: the seeds go to the state machine and nowhere
 // else, and the engine keeps none of them.
 
-import { readFile } from 'node:fs/promises';
-
 import initClient, { ClientOptions, WebClient } from '../../../engine/wasm/mv_client_web.js';
 
 import type { NodeAddress } from './args.ts';
 import { hostWorld } from './engine.ts';
 import { Refusal, messageOf } from './errors.ts';
-import { loadFormat } from './format.ts';
-import type { HostEvent } from './journal.ts';
+import { clientModule, loadFormat } from './format.ts';
+import type { HostEvent, OutsideSaid } from './journal.ts';
 import type { Seeds } from './key.ts';
 import { createTransport } from './transport.ts';
 import type { HostTransport, MakeTransport } from './transport.ts';
-import type { Box, FolderCheck, FolderSource, Outcome } from './types.ts';
-
-/** The client state machine's module, beside its bindings. */
-const CLIENT_MODULE = new URL('../../../engine/wasm/mv_client_web_bg.wasm', import.meta.url);
+import type { Box, FolderCheck, FolderSource, Outcome, Outside } from './types.ts';
 
 /** How long before its certificate runs out a host begins to say so, in milliseconds: three days. */
 const CERTIFICATE_WARNING_MS = 3 * 24 * 60 * 60 * 1000;
@@ -40,13 +35,14 @@ export interface HostOptions {
   /** Where the folder's files are read from, with the rules of `./folder.ts`. */
   source: FolderSource;
   /**
-   * The check a reading must pass before it is served: `mv-bot validate` on the folder. `undefined`
-   * when the host was started with `--no-check`, and then a folder that loads is served as it is.
+   * The check a reading must pass before it is served: its program's outside, run once (`./check.ts`).
+   * `mv-host run` always gives one. Without one a folder that loads is served as it is, which is for a
+   * test that looks at something else.
    */
   check: FolderCheck | undefined;
   /** Every `--node`, in the order given: the world's whole list of nodes. */
   nodes: NodeAddress[];
-  /** The box to claim. It has passed the rules a block's box has. */
+  /** The box to claim: the corner the command line gave and the size the folder's block.json gives. It has passed the rules a block's box has. */
   box: Box;
   /** Where the host stands, as `[x, z]` in metres. */
   at: [x: number, z: number];
@@ -94,7 +90,19 @@ export interface HostStatus {
   block: { box: Box; maxVisitors: number; live: boolean };
   /** The name of the scene in force, or `null` while no reading of the folder has been served. */
   scene: string | null;
-  /** What is wrong with the folder as it lies there now, one line each. None if it is what is in force. */
+  /** How many files the program of the scene in force has. 0 while there is none. */
+  files: number;
+  /**
+   * What the check found the outside of the scene in force to be, the last time a reading of that scene
+   * passed it: the counts of its mesh, or that its program draws none. `null` while no scene is in force,
+   * and for a scene that was served without a check.
+   */
+  outside: OutsideSaid | null;
+  /**
+   * What is wrong with the folder as it lies there now, one line each, in the words of `folder-failed`
+   * (`./journal.ts`): why it does not load, the verdict of a check it did not pass, or that the check
+   * could not be made. None if it is what is in force.
+   */
   folderErrors: string[];
   /** The visitors that are in the block now: the key of each, in no order. */
   visitors: string[];
@@ -150,12 +158,11 @@ export interface Identified {
   key: string;
 }
 
-/** The client state machine's bytes, read once for the process. */
-let clientBytes: Promise<Uint8Array<ArrayBuffer>> | undefined;
-
-function clientModule(): Promise<Uint8Array<ArrayBuffer>> {
-  clientBytes ??= readFile(CLIENT_MODULE).then((bytes) => new Uint8Array(bytes));
-  return clientBytes;
+/** What the engine's check found of an outside, in the words a host says it in. `null` for a scene nothing was found of. */
+function outsideSaid(outside: Outside | null | undefined): OutsideSaid | null {
+  if (outside === undefined) return null;
+  if (outside === null) return { drawn: false };
+  return { drawn: true, vertices: outside.vertices, triangles: outside.triangles, ms: outside.ms, reach: outside.reach };
 }
 
 /**
@@ -194,8 +201,9 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
   hosting.on('claimRefused', (reason, retryMs) => {
     options.report({ event: 'block-refused', reason, retryMs: retryMs ?? null });
   });
-  hosting.on('sceneLoaded', (manifest, reading) => {
-    options.report({ event: 'scene-loaded', manifest, entities: reading.entities, files: reading.files.length });
+  hosting.on('sceneLoaded', (manifest, reading, outside) => {
+    // A scene that was served without a check is said to draw nothing: nothing is known of what it draws.
+    options.report({ event: 'scene-loaded', manifest, files: reading.files.length, outside: outsideSaid(outside) ?? { drawn: false } });
   });
   hosting.on('folderFailed', (lines, inForce) => {
     options.report({ event: 'folder-failed', lines, inForce: inForce ?? null });
@@ -256,6 +264,8 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
         nodes: network.nodes().map(({ id, url, ready }) => ({ id, url, ready })),
         block: { box: now.block.box, maxVisitors: now.block.maxVisitors, live: now.block.live },
         scene: now.scene ?? null,
+        files: now.files,
+        outside: outsideSaid(now.outside),
         folderErrors: now.folderErrors,
         visitors: now.visitors,
         serving: network.serving(),

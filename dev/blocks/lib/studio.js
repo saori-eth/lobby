@@ -1,4 +1,8 @@
 // Only three core here, so the same models can run on either side of the sandbox.
+//
+// The master of this file is dev/blocks/lib/studio.js. Each scene's folder holds a copy of it, because a
+// program's files are plain files of its own folder, named by its block.json. Change the master and
+// copy it over the copies: dev/blocks/tests/dev-blocks.test.mjs holds them equal.
 import * as T from 'three';
 
 export const tau = Math.PI * 2;

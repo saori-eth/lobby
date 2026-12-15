@@ -15,7 +15,7 @@ pub const TRIANGLE_BYTES: usize = 6;
 pub const KIND_MATTE: u8 = 0;
 /// The kind of a surface that shines by itself: the fourth byte of a normal.
 pub const KIND_GLOW: u8 = 1;
-/// The kinds a blueprint's mesh may use. A third kind exists in the page, the look of a person,
+/// The kinds a block's outside may use. A third kind exists in the page, the look of a person,
 /// and content is refused it so that nothing in a block can pass for one.
 pub const KINDS: [u8; 2] = [KIND_MATTE, KIND_GLOW];
 
@@ -24,15 +24,15 @@ pub const fn mesh_len(vertices: usize, triangles: usize) -> usize {
     VERTEX_BYTES * vertices + TRIANGLE_BYTES * triangles
 }
 
-/// A mesh as a build hands it over, in its entity's own frame: nothing about it has been checked.
+/// A mesh as a program hands it over, in the program's frame: nothing about it has been checked.
 ///
-/// The counts are what the build claims and the bytes are whatever arrived. [`place`](fn@crate::place)
-/// is the only reader.
+/// The counts are what the program claims and the bytes are whatever arrived.
+/// [`place`](fn@crate::place) is the only reader.
 #[derive(Clone, Copy, Debug)]
 pub struct RawMesh<'a> {
-    /// How many vertices the build says the mesh has.
+    /// How many vertices the program says the mesh has.
     pub vertices: u32,
-    /// How many triangles the build says the mesh has.
+    /// How many triangles the program says the mesh has.
     pub triangles: u32,
     /// The buffer, which should be [`mesh_len`] bytes of the four sections.
     pub bytes: &'a [u8],

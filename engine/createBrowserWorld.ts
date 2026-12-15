@@ -11,7 +11,9 @@ import { Graphics } from './systems/Graphics';
 import { Hud } from './systems/Hud';
 import { Interiors } from './systems/Interiors';
 import { Network } from './systems/Network';
+import { Outsides } from './systems/Outsides';
 import { Player } from './systems/Player';
+import { Programs } from './systems/Programs';
 
 /**
  * Makes a page's world with every system registered, and neither initialised nor started: `world.init`
@@ -22,10 +24,13 @@ import { Player } from './systems/Player';
  *
  *   * `hud` is first, so that it listens before `graphics` can say that it failed to start;
  *   * `graphics` is before whatever puts things in its scene or hands it spares, and its spares are
- *     compiled in the order the systems after it hand them over: an avatar, a block's box, a scene's
- *     boxes, a chunk;
+ *     compiled in the order the systems after it hand them over: an avatar, a block's box, a block's
+ *     outside;
  *   * within `lateUpdate`, `player` reads the pose and has the network report what has come in, then
  *     `avatars` and `blocks` move what is drawn, then `follow` picks the camera that sees it all;
+ *   * `content` is before `programs`, which hears from it when a program is whole, and `outsides`
+ *     is before `programs` too, which hands it what to draw; `blocks` is before all three, so that a
+ *     block's box and its visit are up to date when they are asked for;
  *   * `interiors` is last, so that it draws an interior after everything else of the tick is done.
  */
 export function createBrowserWorld(): World {
@@ -39,6 +44,8 @@ export function createBrowserWorld(): World {
   world.register('blocks', Blocks);
   world.register('follow', Follow);
   world.register('content', Content);
+  world.register('outsides', Outsides);
+  world.register('programs', Programs);
   world.register('interiors', Interiors);
   return world;
 }

@@ -1,11 +1,10 @@
-// A pillar: an upright prism on a plinth and under a capital, which fills the entity's box. The
-// entity's params say how many sides the shaft has ({"sides": 8}).
+// A pillar: an upright prism on a plinth and under a capital, which fills a box of `size`. `sides`
+// says how many sides the shaft has.
 //
-// Four entities of the scene name this file. Two say 8 sides and two say 4, so build() runs
-// twice and each mesh is drawn in two places.
-export function build(mesh, entity) {
-  const [w, h, d] = entity.size;
-  const sides = entity.params?.sides ?? 8;
+// main.js calls this four times, at four places: twice with 8 sides and twice with 4. Each call
+// writes its own vertices into the one mesh of the block.
+export function pillar(mesh, size, sides = 8) {
+  const [w, h, d] = size;
   const stone = 0x8a8f98;
   const slab = { colour: stone, shade: 0.8 };
   const foot = Math.min(0.12, h / 10);

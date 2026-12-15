@@ -1,30 +1,35 @@
 // The whole command line with the engine behind it, and no network but the loopback connection to a
 // private node. The host is `fixtures/engine-host.mjs`: the real `main`, the real `startHost`, the real
-// client state machine and folder format, and a transport whose links are made of nothing. It is started
-// with the words the bot's tests start a host with (`apps/bot/tests/common/node_host.rs`), and what it
-// prints and answers is read here member for member as those tests read it.
+// client state machine, folder format and check of the outside, and a transport whose links are made of
+// nothing. It is started with the words the bot's tests start a host with
+// (`apps/bot/tests/common/node_host.rs`), and what it prints and answers is read here member for member
+// as those tests read it.
 //
-// Each test starts a private `mv-node` on a loopback port of its own and is skipped if the node is not
-// built. The check of the folder is the built `mv-bot`.
+// Each test starts a private `mv-node` on a loopback port of its own, and fails if the node is not
+// built: only MV_NO_NODE=1 skips it (engine/tests/node.mjs). The check of the folder runs its program in the real child, which needs a system with `/proc`.
 
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import { cp, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { BOT_BIN, NO_NODE, nodeId, startNode } from '../../../engine/tests/node.mjs';
+import { NO_NODE, nodeId, startNode } from '../../../engine/tests/node.mjs';
 import { BIN, SAMPLE, run, start, tempDir, until } from './helpers.mjs';
 
 /** The command with the real host on a transport that needs no network: see the file. */
 const ENGINE_HOST = fileURLToPath(new URL('./fixtures/engine-host.mjs', import.meta.url));
 
-/** What a test that needs the node and the bot is skipped with, or false if both are built. */
-const NOT_BUILT = NO_NODE || (BOT_BIN ? false : 'needs the built mv-bot (cargo build --release -p mv-bot), or MV_BOT');
+/** What a test that needs the node is skipped with, or false if it is to run (engine/tests/node.mjs: it is skipped only when asked). */
+const NOT_BUILT = NO_NODE;
 
-const BOX = [25, 25, 10, 10, 5];
-/** How many files the sample folder's scene file names: three modules at its top, and two and an asset in `parts`. */
-const FILES = 5;
+/** The box of a host of the sample folder at the corner the tests give: the sample's block.json says [6, 3, 6]. */
+const BOX = [25, 25, 6, 6, 3];
+/** How many files the sample folder's block.json names: three at its top and three in `parts`. */
+const FILES = 6;
+/** What the sample's outside draws. */
+const DRAWN = { vertices: 961, triangles: 712 };
 const HEX = /^[0-9a-f]{64}$/;
 const exists = (path) => lstat(path).then(() => true, () => false);
 const said = (...runs) => runs.map((each) => `${[each.out].flat().join('\n')}\n${[each.err].flat().join('\n')}`).join('\n');
@@ -46,8 +51,8 @@ function words({ folder, key, control }, nodes, ...rest) {
   return [
     'run', folder,
     ...nodes.flatMap((node) => ['--node', `${node.id}@${node.url}`]),
-    '--box', BOX.join(','), '--at', '30,30', '--max-visitors', '4', '--key', key, '--rtc-bind', '127.0.0.1',
-    '--check', BOT_BIN, '--json', '--control', control,
+    '--corner', '25,25', '--at', '28,28', '--max-visitors', '4', '--key', key, '--rtc-bind', '127.0.0.1',
+    '--json', '--control', control,
     ...rest,
   ];
 }
@@ -80,18 +85,20 @@ test('the command runs a host as the bot\'s tests start it: its events, its stat
   assert.ok(socket.isSocket());
   assert.equal((socket.mode & 0o777).toString(8), '600');
   const first = await status(t, place);
-  assert.deepEqual(Object.keys(first), ['key', 'identity', 'nodes', 'block', 'scene', 'folderErrors', 'visitors', 'serving', 'links', 'counters']);
+  assert.deepEqual(Object.keys(first), ['key', 'identity', 'nodes', 'block', 'scene', 'files', 'outside', 'folderErrors', 'visitors', 'serving', 'links', 'counters']);
   assert.deepEqual([first.key, first.identity], [started.key, started.identity]);
 
-  // It signs in, its block goes live, and the folder is in force once the bot has passed it.
+  // It signs in, its block goes live, and the folder is in force once its outside was run and passed.
   assert.deepEqual(await event(host, 'node-ready'), { t: (await event(host, 'node-ready')).t, event: 'node-ready', node: node.id });
   const live = await event(host, 'block-live');
   assert.deepEqual(Object.keys(live), ['t', 'event']);
   const loaded = await event(host, 'scene-loaded');
-  assert.deepEqual(Object.keys(loaded), ['t', 'event', 'manifest', 'entities', 'files']);
+  assert.deepEqual(Object.keys(loaded), ['t', 'event', 'manifest', 'files', 'outside']);
   assert.match(loaded.manifest, HEX);
-  assert.equal(loaded.entities, 7);
   assert.equal(loaded.files, FILES);
+  assert.deepEqual(Object.keys(loaded.outside), ['drawn', 'vertices', 'triangles', 'ms', 'reach']);
+  assert.deepEqual([loaded.outside.drawn, loaded.outside.vertices, loaded.outside.triangles], [true, DRAWN.vertices, DRAWN.triangles]);
+  assert.ok(loaded.outside.ms > 0 && loaded.outside.ms <= 500 && loaded.outside.reach.length === 6);
 
   // A visitor walks in and is served the scene.
   const joined = await event(host, 'visitor-joined');
@@ -109,6 +116,8 @@ test('the command runs a host as the bot\'s tests start it: its events, its stat
     nodes: [{ id: node.id, url: node.url, ready: true }],
     block: { box: BOX, maxVisitors: 4, live: true },
     scene: loaded.manifest,
+    files: FILES,
+    outside: loaded.outside,
     folderErrors: [],
     visitors: [visitor],
     serving: 1,
@@ -125,7 +134,7 @@ test('the command runs a host as the bot\'s tests start it: its events, its stat
   assert.ok(text.out.split('\n').includes('visitors   1, serving 1'));
   assert.ok(text.out.split('\n').includes(`visitor    ${visitor}`));
 
-  // reload: unchanged, then a module the bot fails, which leaves the scene in force, then a mended folder.
+  // reload: unchanged, then a file that throws as it loads, which leaves the scene in force, then a mended folder.
   const unchanged = await run(t, BIN, ['reload', '--control', place.control]);
   assert.deepEqual([unchanged.status, unchanged.out], [0, `unchanged ${loaded.manifest}`]);
   const pillar = await readFile(join(place.folder, 'pillar.js'), 'utf8');
@@ -134,7 +143,7 @@ test('the command runs a host as the bot\'s tests start it: its events, its stat
   assert.equal(failed.status, 1, said(failed));
   const failedLines = failed.out.split('\n');
   assert.equal(failedLines.at(-1), `not loaded, in force: ${loaded.manifest}`);
-  assert.ok(failedLines.length > 1 && failedLines[0].includes('pillar.js'), failed.out);
+  assert.deepEqual(failedLines.slice(0, -1), ['outside: FAILED while running (threw): pillar.js:1:7: not today'], failed.out);
   const folderFailed = await event(host, 'folder-failed');
   assert.deepEqual(Object.keys(folderFailed), ['t', 'event', 'lines', 'inForce']);
   assert.deepEqual(folderFailed.lines, failedLines.slice(0, -1));
@@ -142,6 +151,9 @@ test('the command runs a host as the bot\'s tests start it: its events, its stat
   const broken = await status(t, place);
   assert.equal(broken.scene, loaded.manifest);
   assert.deepEqual(broken.folderErrors, folderFailed.lines);
+  // The outside shown is the one of the scene in force. Its milliseconds are those of the last check that passed
+  // it, which the reload that changed nothing made anew.
+  assert.deepEqual([broken.files, { ...broken.outside, ms: 0 }], [FILES, { ...loaded.outside, ms: 0 }], 'the scene in force is no longer shown as it is');
   assert.equal(broken.counters.sceneLoadFailures, 1);
   assert.deepEqual(broken.visitors, [visitor]);
 
@@ -257,18 +269,55 @@ test('a host whose tick throws says so, leaves nothing behind and exits with 4',
   for (const seed of await seedsOf(place.key)) assert.ok(!said(host, next).includes(seed), 'a seed was printed');
 });
 
-test('a host that is told to stop while its folder is being checked ends the check and leaves at once', { skip: NOT_BUILT }, async (t) => {
+/** The children of a process, of all its threads, that run a program: started as the engine starts the child of a check. */
+function checking(pid) {
+  const found = [];
+  let tasks = [];
+  try {
+    tasks = readdirSync(`/proc/${pid}/task`);
+  } catch {
+    return found;
+  }
+  for (const task of tasks) {
+    try {
+      for (const child of readFileSync(`/proc/${pid}/task/${task}/children`, 'utf8').trim().split(' ').filter(Boolean)) {
+        const line = readFileSync(`/proc/${child}/cmdline`, 'utf8').split('\0');
+        if (line.includes('--frozen-intrinsics')) found.push({ pid: Number(child), line, environment: readFileSync(`/proc/${child}/environ`, 'utf8') });
+      }
+    } catch {
+      // It ended meanwhile.
+    }
+  }
+  return found;
+}
+
+test('a host that is told to stop while its folder is being checked ends the check and leaves at once, and the check\'s child was handed nothing of the host', { skip: NOT_BUILT }, async (t) => {
   const node = await startNode(t);
   const place = await world(t);
-  // A check that takes far longer than the test, and that starts a program of its own.
-  const slow = join(place.top, 'slow-bot');
-  await writeFile(slow, `#!/bin/sh\nsleep 60 &\necho $$ $! > "${join(place.top, 'pids')}"\nwait\n`, { mode: 0o755 });
-  const host = start(t, ENGINE_HOST, words(place, [node]).map((word, at, all) => (all[at - 1] === '--check' ? slow : word)), place.env);
+  // The key file is the test's own, so that its seeds are known before the host has run: they are looked
+  // for in everything the child of the check is started with.
+  const seeds = ['5a'.repeat(32), 'c3'.repeat(32)];
+  await writeFile(place.key, `root ${seeds[0]}\ndevice ${seeds[1]}\n`, { mode: 0o600 });
+  const host = start(t, ENGINE_HOST, words(place, [node]), { ...place.env, MV_TEST_SECRET: seeds[0] });
+  await event(host, 'scene-loaded');
   await event(host, 'block-live');
-  await until(() => exists(join(place.top, 'pids')), 15_000);
-  const pids = (await readFile(join(place.top, 'pids'), 'utf8')).trim().split(' ').map(Number);
-  assert.equal(pids.length, 2);
-  t.after(() => pids.forEach((pid) => { try { process.kill(pid, 'SIGKILL'); } catch { /* It is gone, as it should be. */ } }));
+  assert.deepEqual(checking(host.child.pid), [], 'a check that has answered left its child behind');
+
+  // An outside that never returns: its check runs until the clock ends it, half a second after it began.
+  await writeFile(join(place.folder, 'pillar.js'), 'export function pillar() {\n  for (;;) {}\n}\n');
+  let children = [];
+  await until(() => (children = checking(host.child.pid)).length > 0, 15_000);
+  assert.equal(children.length, 1);
+  const [child] = children;
+  t.after(() => { try { process.kill(child.pid, 'SIGKILL'); } catch { /* It is gone, as it should be. */ } });
+  // The child's arguments are the engine's own and its environment is empty: no seed, no key file's
+  // path, no folder's path, and nothing of the environment the host was started in.
+  assert.equal(child.environment, '');
+  assert.deepEqual(child.line.slice(0, 10), ['node', '--permission', '--max-old-space-size=256', '--disallow-code-generation-from-strings', '--frozen-intrinsics', '--no-experimental-sqlite', '--disable-sigusr1', '--no-warnings', '--input-type=module', '-e']);
+  const started = child.line.join('\n');
+  for (const secret of [...seeds, place.key, place.folder, place.top]) {
+    assert.ok(!started.includes(secret), `the child of the check was started with ${secret === place.key || secret === place.folder || secret === place.top ? secret : 'a seed'}`);
+  }
 
   const told = Date.now();
   host.child.kill('SIGTERM');
@@ -278,8 +327,9 @@ test('a host that is told to stop while its folder is being checked ends the che
   assert.ok(!host.err.includes('held open'), 'the check held the process open after the host had left');
   assert.ok(Date.now() - told < 1900, `the host took ${Date.now() - told} ms to leave`);
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  await until(() => !pids.some(alive), 2000);
+  await until(() => !alive(child.pid), 3000);
   assert.equal(await exists(place.control), false);
+  for (const seed of seeds) assert.ok(!said(host).includes(seed), 'a seed was printed');
 });
 
 test('a host of a world of two nodes signs in to both, and a claim another host holds is refused with its reason', { skip: NOT_BUILT }, async (t) => {

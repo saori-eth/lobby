@@ -34,41 +34,35 @@ export type Visits = ReadonlyMap<string, VisitStatus>;
 
 /**
  * What is in a block this client visits, as its host's manifest declares it (`mv_proto::Manifest`, by way
- * of `Scene` in crates/client-web).
+ * of `Scene` in crates/client-web): one program, which is a list of files and the box it is written for.
  */
 export interface Scene {
-  /** The manifest's name in hex. Another manifest is another scene. */
+  /**
+   * The manifest's name in hex. Another manifest is another scene, and the same name is the same program
+   * for the same box, whoever hosts it.
+   */
   manifest: string;
-  /** The name in hex of every blob the scene is made of. `Network.blob` gives the bytes of one that has arrived. */
+  /**
+   * The box the program is written for, in whole metres: its sides along x, y (up) and z. A host claims a
+   * block of exactly this box, and a page shows nothing of the program while the block's box, as
+   * `blockSeen` gave it, is another.
+   */
+  size: [x: number, y: number, z: number];
+  /** The path of the file that is run. It is the path of one of `files`. */
+  main: string;
+  /**
+   * Every file of the program, in ascending order of the bytes of their paths, each with the name in hex
+   * of the blob that holds it. Two files with the same bytes have the same blob. No path is there twice.
+   */
+  files: SceneFile[];
+  /** The name in hex of every blob the scene is made of, each once. `Network.blob` gives the bytes of one that has arrived. */
   blobs: string[];
-  /** For each blueprint, its blobs as places in `blobs`: first the one that draws it, then the ones its code may read. */
-  blueprints: Uint16Array[];
-  /** The things in the block, in ascending order of their ids. */
-  entities: SceneEntity[];
 }
 
-type Vec3 = [number, number, number];
-
-/**
- * One thing in a block (`mv_proto::Entity`). Its place is in metres in the block's own frame, whose origin
- * is the corner of the block's box with the lowest x and z, on the ground.
- */
-export interface SceneEntity {
-  /** Its name within the block, which it keeps when the host reloads. */
-  id: number;
-  /** The blueprint that draws it, as its place in `Scene.blueprints`. */
-  blueprint: number;
-  position: Vec3;
-  /** A quaternion `[x, y, z, w]`. */
-  rotation: [number, number, number, number];
-  scale: number;
-  /** The sides of the box it is drawn in. */
-  size: Vec3;
-  /** That box as its lowest and its highest corner: it stands on `position` and does not turn with `rotation`. */
-  low: Vec3;
-  high: Vec3;
-  /** Bytes for the blueprint's code. */
-  params: Uint8Array;
+/** One file of a program: its path within the program, and the name in hex of the blob that holds its bytes. */
+export interface SceneFile {
+  path: string;
+  blob: string;
 }
 
 /** How much of a scene has arrived (`mv_content::Progress`): whole blobs and checked bytes, and how many in all. */
@@ -170,15 +164,18 @@ export interface NetworkEvents {
    * machine fetches a host's scene by itself while the visit lasts and checks every byte.
    *
    * The host's manifest has arrived: this is what is in its block, in place of whatever was known of it.
-   * `ready` says of each entity, in the order of `scene.entities`, whether every blob of its blueprint is
-   * held (1) or not (0).
+   * Which of its blobs are held is not said here: `blob` gives one that is, and `blobReady` follows for
+   * each one that arrives.
    */
-  sceneKnown: [host: string, scene: Scene, ready: Uint8Array];
+  sceneKnown: [host: string, scene: Scene];
   /** More of the scene has arrived. */
   sceneProgress: [host: string, progress: SceneProgress];
-  /** A blob of the scene has arrived whole, so `ready` may differ from what was last given. */
-  entitiesReady: [host: string, ready: Uint8Array];
-  /** Every blob of the scene has arrived. */
+  /**
+   * A blob of the scene has arrived whole and checked, and `blob` is its name in hex: `Network.blob` gives
+   * its bytes from now on. It can come for a blob that was held already when the scene became known.
+   */
+  blobReady: [host: string, blob: string];
+  /** Every blob of the scene has arrived, so every file of its program is held. */
   sceneComplete: [host: string];
   /** The scene the host named is refused, and `why` says why: nothing of that block is to be shown, also not what was. */
   sceneRefused: [host: string, why: string];
@@ -196,8 +193,6 @@ export interface NetworkEvents {
  * connections: such a transport has one, and leaves the number out of what it reports.
  */
 const NODE = 0;
-/** How many numbers an entity of a scene crosses from the state machine as (`ENTITY_FLOATS` in crates/client-web). */
-const ENTITY_FLOATS = 17;
 /**
  * How long a network that connects to its nodes itself waits before it connects again to one it lost, in
  * milliseconds, if the world says nothing else: `RECONNECT_MIN_MS` at first, and twice as long after each
@@ -348,9 +343,6 @@ export class Network extends System<NetworkEvents> {
 
   /** When `#timer` runs the state machine, if it is set. */
   #timerAt: number | undefined;
-
-  /** The hosts a blob of whose scene arrived since the listeners were last told which of its entities are ready. */
-  readonly #readied = new Set<string>();
 
   /** `destroy` was called. */
   #destroyed = false;
@@ -940,7 +932,7 @@ export class Network extends System<NetworkEvents> {
           break;
         }
         case 'blob-ready':
-          this.#readied.add(peer);
+          this.emit('blobReady', peer, output.text);
           break;
         case 'scene-complete':
           this.emit('sceneComplete', peer);
@@ -958,13 +950,6 @@ export class Network extends System<NetworkEvents> {
       output.free();
     }
     if (visitsChanged) this.emit('visitsChanged', this.#readVisits());
-    // Many blobs can arrive in one go (all of a scene that was held already), so the listeners are told
-    // which entities are ready once for all of them, as things stand now.
-    for (const host of this.#readied) {
-      const ready = client.entities_ready(host);
-      if (ready) this.emit('entitiesReady', host, ready);
-    }
-    this.#readied.clear();
   }
 
   /**
@@ -1013,33 +998,17 @@ export class Network extends System<NetworkEvents> {
   #sceneKnown(host: string): void {
     const scene = this.#client.scene(host);
     if (!scene) return;
-    const floats = scene.entity_floats;
-    const blueprints = scene.entity_blueprints;
-    const vec3 = (at: number): Vec3 => [floats[at], floats[at + 1], floats[at + 2]];
-    const entities = Array.from(scene.entity_ids, (id, index): SceneEntity => {
-      // The layout of an entity as numbers is described in crates/client-web.
-      const at = index * ENTITY_FLOATS;
-      return {
-        id,
-        blueprint: blueprints[index],
-        position: vec3(at),
-        rotation: [floats[at + 3], floats[at + 4], floats[at + 5], floats[at + 6]],
-        scale: floats[at + 7],
-        size: vec3(at + 8),
-        low: vec3(at + 11),
-        high: vec3(at + 14),
-        params: scene.entity_params(index) ?? new Uint8Array(),
-      };
-    });
+    const [x, y, z] = scene.size;
+    const blobs = scene.file_blobs;
     const known: Scene = {
       manifest: scene.manifest,
+      size: [x, y, z],
+      main: scene.main,
+      files: scene.paths.map((path, index): SceneFile => ({ path, blob: blobs[index] })),
       blobs: scene.blobs,
-      blueprints: Array.from({ length: scene.blueprint_count }, (_, index) => scene.blueprint_blobs(index)!),
-      entities,
     };
-    const ready = scene.entities_ready;
     scene.free();
-    this.emit('sceneKnown', host, known, ready);
+    this.emit('sceneKnown', host, known);
   }
 
   /**

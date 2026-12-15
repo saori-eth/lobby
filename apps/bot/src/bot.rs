@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::future::{Future, poll_fn};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::Poll;
@@ -30,7 +29,6 @@ use crate::hosting::{HostPlan, bounds_around};
 use crate::links::{PeerLinks, Signalled};
 use crate::movement::{Movement, Mover, Rng};
 use crate::stats::{BotEvent, BotStats, LeftCause, LogEntry, Pass, PeerInfo, Shared};
-use crate::watch::{Checked, Watcher};
 
 /// The mark the content machine is given for a link's `blob` channel
 /// ([`ContentConfig::backlog_high_bytes`]): it writes to a link only while its count of what the
@@ -80,7 +78,7 @@ impl NodeAddr {
 }
 
 /// A scene given in memory: the manifest a host publishes and the bytes of blobs it lists. It is
-/// what a bot serves in its block without a folder ([`BotConfig::scene`], [`BotHandle::set_scene`]).
+/// the only thing a bot serves in its block ([`BotConfig::scene`], [`BotHandle::set_scene`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MemoryScene {
     /// The manifest. [`Manifest::encode`](mv_proto::Manifest::encode) must accept it.
@@ -108,15 +106,10 @@ pub struct BotConfig {
     pub movement: Movement,
     /// How the bot hosts a block, if it does.
     pub hosting: Option<HostPlan>,
-    /// The block folder a hosting bot serves in its block (see the [`folder`](crate::folder)
-    /// module). The bot reads it when it starts and again whenever it changes. Without one, and for
-    /// as long as the folder has never loaded, the block has no content. A bot that does not host
-    /// does not read it.
-    pub block_dir: Option<PathBuf>,
     /// The scene the bot holds from its start, given in memory: it is in force before the bot
     /// connects to anything, and [`BotHandle::set_scene`] puts another in its place. It is served to
-    /// the visitors of the bot's block, so only a hosting bot has anybody to serve it to. A bot given
-    /// a block folder as well serves this scene until the folder loads.
+    /// the visitors of the bot's block, so only a hosting bot has anybody to serve it to. Without
+    /// one, and until it is given one, the block has no content.
     pub scene: Option<MemoryScene>,
     /// Where to bind the UDP socket peer links use. Port 0 lets the system choose.
     pub rtc_bind: SocketAddr,
@@ -149,7 +142,6 @@ impl BotConfig {
             index,
             movement: Movement::Stand { at: [0.0, 0.0] },
             hosting: None,
-            block_dir: None,
             scene: None,
             rtc_bind: "127.0.0.1:0".parse().expect("a valid address"),
             rtc_advertise: None,
@@ -295,9 +287,8 @@ impl BotHandle {
         self.shared.read().visitors.clone()
     }
 
-    /// The manifest of the scene in force for the bot's own block: what its block folder last
-    /// loaded as, or the scene it was last given in memory. `None` if it was given neither, or was
-    /// given a folder alone that has never loaded.
+    /// The manifest of the scene in force for the bot's own block: the scene it was last given in
+    /// memory. `None` if it was given none.
     pub fn scene(&self) -> Option<BlobRef> {
         self.shared.read().scene
     }
@@ -306,13 +297,6 @@ impl BotHandle {
     /// host: which manifest the host named, and how much of it the bot holds.
     pub fn scenes(&self) -> Vec<SceneView> {
         self.shared.read().scenes.clone()
-    }
-
-    /// What was wrong with the bot's block folder when it was last read, one line for each error.
-    /// Empty if it loaded, and if the bot serves no folder. While this is not empty the scene in
-    /// force is the one the folder last loaded as.
-    pub fn folder_errors(&self) -> Vec<String> {
-        self.shared.read().folder_errors.clone()
     }
 
     /// The bytes of a blob the bot holds whole and checked, by its name: one of its own scene, or
@@ -426,13 +410,11 @@ impl Bot {
         let mut client = Client::new(config.client, identity);
         client.set_world(config.nodes.iter().map(|node| node.id).collect());
         let content = ContentConfig { backlog_high_bytes: BLOB_BACKLOG_HIGH as u32, ..ContentConfig::default() };
-        let folder = config.block_dir.clone().filter(|_| config.hosting.is_some());
         // The bot's task keeps the configuration, and has no use for a second copy of the scene's bytes.
         let scene = config.scene.take();
         let mut driver = Driver {
             client,
             content: Content::new(content),
-            folder: folder.map(|dir| Watcher::new(dir, Instant::now())),
             host: config.hosting.map(|plan| Host { plan, state: HostState::Packed { until: Instant::now() } }),
             clock,
             links: PeerLinks::new(links, keep_offers_for),
@@ -449,7 +431,6 @@ impl Bot {
             lists_changed: true,
             blocks_changed: false,
             scenes_changed: false,
-            folder_errors: None,
             shared: shared.clone(),
             config,
         };
@@ -555,8 +536,6 @@ struct Driver {
     /// What is in blocks: the scene the bot serves in its own, and what it fetches of those it
     /// visits. It runs beside the client, and [`Driver::act`] carries between the two.
     content: Content,
-    /// The block folder the bot serves, if it hosts and was given one.
-    folder: Option<Watcher>,
     /// What the bot is doing about its block, if it hosts.
     host: Option<Host>,
     clock: Clock,
@@ -586,9 +565,6 @@ struct Driver {
     blocks_changed: bool,
     /// Whether the scenes the handle lists may be out of date.
     scenes_changed: bool,
-    /// What was wrong with the block folder when it was read, if it was read since the handle was
-    /// last shown anything.
-    folder_errors: Option<Vec<String>>,
     shared: Arc<Shared>,
 }
 
@@ -606,9 +582,6 @@ impl Driver {
             self.connect_where_due();
             self.advance(now);
             self.host(now);
-            if let Some(folder) = &mut self.folder {
-                folder.look_if_due(Instant::now());
-            }
             self.client.tick(now);
             self.content.tick(now);
             self.act(Acting::Time);
@@ -639,29 +612,19 @@ impl Driver {
                 },
                 event = self.links.next_event() => self.on_link_event(event),
                 input = next_node_input(&mut self.nodes) => self.on_node_input(input),
-                // A look that read nothing still ends here, so that the next one is waited for.
-                read = folder_looked(&mut self.folder) => {
-                    if let Some(read) = read {
-                        self.folder_read(read);
-                    }
-                }
                 () = tokio::time::sleep_until(wake) => {}
             }
         }
     }
 
     /// When the loop must run again if nothing else happens: the next deadline of the client or of
-    /// the content machine, the next step, the next attempt to connect to a node, what the hosting
-    /// plan makes due next, or the next look at the block folder.
+    /// the content machine, the next step, the next attempt to connect to a node, or what the
+    /// hosting plan makes due next.
     fn next_wake(&self) -> Instant {
         let now = Instant::now();
         let mut wake = self.next_step;
         for deadline_ms in [self.client.next_deadline_ms(), self.content.next_deadline_ms()].into_iter().flatten() {
             wake = wake.min(now + Duration::from_millis(deadline_ms.saturating_sub(self.clock.now_ms())));
-        }
-        // While a look at the folder runs, its end wakes the loop.
-        if let Some(look) = self.folder.as_ref().and_then(Watcher::next_look) {
-            wake = wake.min(look);
         }
         for node in &self.nodes {
             if let Conn::Waiting { until } = node.conn {
@@ -684,12 +647,9 @@ impl Driver {
         match host.state {
             HostState::Packed { until } if now >= until => {
                 let plan = host.plan;
-                let bounds = plan.place.unwrap_or_else(|| {
-                    let mut pick =
-                        |[low, high]: [u16; 2]| self.rng.between(f32::from(low), f32::from(high) + 1.0) as u16;
-                    let (size, height) = ([pick(plan.side), pick(plan.side)], pick(plan.height));
-                    bounds_around(self.mover.at(), size, height)
-                });
+                let mut pick = |[low, high]: [u16; 2]| self.rng.between(f32::from(low), f32::from(high) + 1.0) as u16;
+                let (size, height) = ([pick(plan.side), pick(plan.side)], pick(plan.height));
+                let bounds = bounds_around(self.mover.at(), size, height);
                 host.state = HostState::Asking;
                 self.client.claim(bounds, plan.max_visitors, now_ms);
             }
@@ -702,49 +662,10 @@ impl Driver {
         }
     }
 
-    /// Puts what a reading of the block folder gave in force as the block's scene: the content
-    /// machine points every visitor at it. The folder is looked at, and read when it has changed,
-    /// off this task (see [`Watcher`]), so that the bot goes on while the file system is busy.
-    ///
-    /// A folder that cannot be used changes nothing: the scene it last loaded as stays in force,
-    /// and what is wrong with it is written to standard error and shown to the handle. That is so
-    /// for a folder that does not load and for one with an entity that does not build or is
-    /// refused once built: the reading was checked before it got here.
-    fn folder_read(&mut self, read: Checked) {
-        let Some(folder) = &self.folder else { return };
-        let now_ms = self.clock.now_ms();
-        let before = self.content.scene();
-        let put = read.and_then(|scene| {
-            // The loader gives only what the machine takes, so this error is not expected.
-            self.content.set_scene(&scene.manifest, scene.blobs, now_ms).map_err(|error| vec![error.to_string()])
-        });
-        let event = match put {
-            Ok(manifest) => {
-                self.folder_errors = Some(Vec::new());
-                if before == Some(manifest) {
-                    return;
-                }
-                self.stats.scene_loads += 1;
-                // Whom the bot serves is counted with the lists.
-                (self.scenes_changed, self.lists_changed) = (true, true);
-                BotEvent::SceneLoaded { manifest }
-            }
-            Err(errors) => {
-                self.stats.scene_load_failures += 1;
-                for error in &errors {
-                    eprintln!("mv-bot: bot {}: block folder {}: {error}", self.config.index, folder.dir().display());
-                }
-                self.folder_errors = Some(errors);
-                BotEvent::SceneLoadFailed
-            }
-        };
-        self.to_log.push(LogEntry { at: std::time::Instant::now(), event });
-    }
-
-    /// Puts a scene given in memory in force as the block's scene, as [`Driver::folder_read`] does
-    /// with one read from a folder, and returns the name of its manifest. It is counted and logged
-    /// as a scene loaded if it is another than the one in force. A scene the content machine does
-    /// not take changes nothing.
+    /// Puts a scene given in memory in force as the block's scene, and returns the name of its
+    /// manifest: the content machine points every visitor at it. It is counted and logged as a
+    /// scene loaded if it is another than the one in force. A scene the content machine does not
+    /// take changes nothing.
     fn put_scene(&mut self, scene: MemoryScene) -> Result<BlobRef, mv_content::SetSceneError> {
         let before = self.content.scene();
         let manifest = self.content.set_scene(&scene.manifest, scene.blobs, self.clock.now_ms())?;
@@ -760,10 +681,10 @@ impl Driver {
     /// Moves the avatar to where it has walked by now and hands the client its pose.
     ///
     /// This runs on every pass of the loop, and the loop wakes for each of the client's deadlines, so a pose
-    /// the client sends says where the avatar is at that moment: the position is read when the pose is sent,
-    /// as the page reads its own. It matters: a bot that moved on a timer of its own, every 100 ms, and sent
-    /// every 125 ms had three poses in four carry one step and the fourth carry two, which a viewer sees as
-    /// the avatar slowing and then jolting forward.
+    /// the client sends says where the avatar is at that moment: the position is read when it is sent. It
+    /// matters: a bot that moved on a timer of its own, every 100 ms, and sent every 125 ms had three poses
+    /// in four carry one step and the fourth carry two, which a viewer sees as the avatar slowing and then
+    /// jolting forward.
     fn advance(&mut self, now_ms: u64) {
         let now = Instant::now();
         let elapsed = now.duration_since(self.moved_at);
@@ -1250,9 +1171,9 @@ impl Driver {
         let scenes = self.scenes_changed.then(|| (self.content.scene(), self.content.scenes()));
         self.scenes_changed = false;
 
-        let (folder_errors, log) = (self.folder_errors.take(), std::mem::take(&mut self.to_log));
+        let log = std::mem::take(&mut self.to_log);
         let (stats, position) = (self.stats, self.position);
-        self.shared.show(Pass { stats, position, hosting, lists, blocks, scenes, folder_errors, log });
+        self.shared.show(Pass { stats, position, hosting, lists, blocks, scenes, log });
     }
 
     /// Leaves in an orderly way: Bye to every node, every link closed, and both flushed.
@@ -1309,16 +1230,6 @@ impl Driver {
                 }
             }
         }
-    }
-}
-
-/// Waits for the look at the block folder that runs to be over, and returns what it read, if it
-/// read the folder. A bot with no folder waits for ever, as does one whose folder is not being
-/// looked at. Cancel-safe, as [`Watcher::looked`] is.
-async fn folder_looked(folder: &mut Option<Watcher>) -> Option<Checked> {
-    match folder {
-        Some(folder) => folder.looked().await,
-        None => std::future::pending().await,
     }
 }
 

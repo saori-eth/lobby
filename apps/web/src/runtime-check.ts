@@ -4,17 +4,26 @@
 // and what scripts/look.mjs takes its pictures through. A development page: it reads the program's
 // files from the repository through the dev server, and is not part of a production build.
 //
-//   runtime-check.html?program=street     the folder under dev/blocks: main.js and the other .js files
-//                                         beside it (but exterior.js, which is the block's outside, and
-//                                         program.js, which is what the stand-alone preview,
-//                                         dev/blocks/preview.html, shows a block with)
-//   runtime-check.html?test=flood         or a test's program: the folder under tests/runtime/programs
-//   &size=19,22,24                        the block's box along x, y, z in metres
+//   runtime-check.html?program=street     the folder under dev/blocks: the files its block.json names,
+//                                         in the box its block.json says (so not program.js, which is
+//                                         what the stand-alone preview, dev/blocks/preview.html, shows
+//                                         a block with)
+//   runtime-check.html?test=flood         or a test's program: the folder under tests/runtime/programs,
+//                                         main.js and the other .js files beside it
+//   &size=19,22,24                        the block's box along x, y, z in metres, if not block.json's
+//                                         (a test's program has no block.json: 16,16,16 if not said)
 //   &view=hero                            stands at one of the program's views (the table below)
 //   &eye=x,y,z,yaw,pitch                  or anywhere: metres in the box's frame, degrees (yaw to the
 //                                         left of -Z, pitch up), and a sixth number for the field of view
 //   &outside                              starts outside the box, in front of its south wall
 //   &webgl                                draws with WebGL 2
+//
+// scripts/look.mjs reads a folder from disk and hands it over as `window.mvProgram` before this page's
+// code runs; the page then runs that and reads nothing through the dev server. So a folder anywhere on
+// disk can be looked at, and the page by itself shows the folders under dev/blocks.
+//
+// This page looks at the INSIDE of a program: `init`, `enter`, `frame` and `leave`. A main file may
+// export `outside` as well, which is the block's outside and is not called here.
 //
 // THE FRAME is the box's: the origin in the middle of its floor, +Y up, the axes the world's. The box
 // stands at this page's origin, so the page's frame and the interior's are one, and one camera is both
@@ -37,7 +46,7 @@ import type { Interior, InteriorHost, InteriorState } from 'mv-engine/systems/In
 import { heldFor, sandboxedProgram } from 'mv-engine/sandbox/program';
 
 /** A program's files as `sandboxedProgram` takes them (ProgramFiles in mv-engine/sandbox/host). */
-type Files = Parameters<typeof sandboxedProgram>[0];
+type Files = Parameters<typeof sandboxedProgram>[0]['files'];
 type Vec = [number, number, number];
 /** A place to look from: the eye, what it looks at, the vertical field of view in degrees. In the box's frame. */
 type View = [eye: Vec, at: Vec, fov: number];
@@ -77,24 +86,75 @@ function streetViews(): Record<string, View> {
 
 /** The views of the programs this page knows. A program without any is looked at from the middle of its floor, or from ?eye. */
 const VIEWS: Record<string, Record<string, View>> = { street: streetViews() };
-/** The boxes of the programs this page knows, where ?size does not say. */
-const SIZES: Record<string, Vec> = { street: [19, 22, 24] };
 
-/** The text of every JavaScript file under dev/blocks, each read from the dev server when it is asked for. Nothing in a production build. */
+/**
+ * The text of every file of the folders under dev/blocks, and of every JavaScript file of a test's
+ * program, each read from the dev server when it is asked for. They are read as text, which is what
+ * these folders hold. Nothing in a production build.
+ */
 const SOURCES: Record<string, () => Promise<string>> = import.meta.env.DEV
   ? {
-      ...import.meta.glob<string>('../../../dev/blocks/*/*.js', { query: '?raw', import: 'default' }),
+      ...import.meta.glob<string>('../../../dev/blocks/*/**/*', { query: '?raw', import: 'default' }),
       ...import.meta.glob<string>('../tests/runtime/programs/*/*.js', { query: '?raw', import: 'default' }),
     }
   : {};
 
-/** Reads a program's files as bytes: main.js and every other .js file of its folder that belongs to the program. */
-async function readProgram(name: string, test: boolean): Promise<Files> {
-  const folder = test ? `../tests/runtime/programs/${name}/` : `../../../dev/blocks/${name}/`;
-  const paths = Object.keys(SOURCES).filter((path) => path.startsWith(folder) && !['exterior.js', 'program.js'].includes(path.slice(folder.length)));
-  if (!paths.includes(`${folder}main.js`)) throw new Error(`${folder.replace(/^(\.\.\/)+/, '')}main.js is not there`);
-  const files = await Promise.all(paths.map(async (path): Promise<[string, Uint8Array]> => [path.slice(folder.length), new TextEncoder().encode(await SOURCES[path]())]));
-  return { main: 'main.js', files };
+/** A program to run, and the box its folder says it is written for, if its folder says one. */
+interface Read {
+  files: Files;
+  size?: Vec;
+}
+
+/** A folder that scripts/look.mjs read from disk and handed over: what its block.json says, and each file's bytes in base64. */
+interface Given {
+  size: Vec;
+  main: string;
+  files: [path: string, base64: string][];
+}
+
+/**
+ * What a block.json says, by the rules of the contract (mv-engine/program.d.ts): `size` is needed,
+ * `main` is "main.js" if left out, `files` is the main file alone if left out and must hold it, and no
+ * other member is known. Whether the paths are ones a folder may name is the host's check to make; a
+ * path this page cannot read fails by its name.
+ */
+function readBlockJson(text: string, where: string): { size: Vec; main: string; files: string[] } {
+  const json: unknown = JSON.parse(text);
+  if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new Error(`${where} must hold one object`);
+  const { size, main = 'main.js', files = [main], ...unknown } = json as Record<string, unknown>;
+  if (Object.keys(unknown).length) throw new Error(`${where}: "${Object.keys(unknown)[0]}" is not a member a block.json has, which are size, main and files`);
+  if (!(Array.isArray(size) && size.length === 3 && size.every((side) => Number.isInteger(side) && side >= 1))) throw new Error(`${where}: "size" must be [x, y, z] in whole metres`);
+  if (typeof main !== 'string' || !Array.isArray(files) || !files.every((path) => typeof path === 'string') || !files.includes(main)) {
+    throw new Error(`${where}: "files" must be a list of paths that holds the main file`);
+  }
+  return { size: size as Vec, main, files: files as string[] };
+}
+
+/**
+ * Reads a program's files as bytes. A folder under dev/blocks: the files its block.json names, and its
+ * box. A test's program: main.js and every other .js file of its folder, and no box.
+ */
+async function readProgram(name: string, test: boolean): Promise<Read> {
+  const text = (path: string) => SOURCES[path]().then((source): Uint8Array => new TextEncoder().encode(source));
+  if (test) {
+    const folder = `../tests/runtime/programs/${name}/`;
+    const paths = Object.keys(SOURCES).filter((path) => path.startsWith(folder));
+    if (!paths.includes(`${folder}main.js`)) throw new Error(`tests/runtime/programs/${name}/main.js is not there`);
+    return { files: { main: 'main.js', files: await Promise.all(paths.map(async (path): Promise<[string, Uint8Array]> => [path.slice(folder.length), await text(path)])) } };
+  }
+  const folder = `../../../dev/blocks/${name}/`;
+  if (!SOURCES[`${folder}block.json`]) throw new Error(`dev/blocks/${name}/block.json is not there`);
+  const block = readBlockJson(await SOURCES[`${folder}block.json`](), `dev/blocks/${name}/block.json`);
+  const missing = block.files.find((path) => !SOURCES[folder + path]);
+  if (missing !== undefined) throw new Error(`dev/blocks/${name}/${missing}, which block.json names, is not there`);
+  const files = await Promise.all(block.files.map(async (path): Promise<[string, Uint8Array]> => [path, await text(folder + path)]));
+  return { files: { main: block.main, files }, size: block.size };
+}
+
+/** The program scripts/look.mjs handed over, as `readProgram` gives one. */
+function givenProgram(given: Given): Read {
+  const bytes = (base64: string) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+  return { files: { main: given.main, files: given.files.map(([path, base64]): [string, Uint8Array] => [path, bytes(base64)]) }, size: given.size };
 }
 
 /** `count` numbers from a parameter like "19,22,24", or undefined if it is not that. */
@@ -136,7 +196,15 @@ async function main(): Promise<void> {
   const query = new URLSearchParams(location.search);
   const test = query.get('test');
   const name = test ?? query.get('program') ?? 'street';
-  const size = (numbers(query.get('size'), 3) ?? (test === null ? SIZES[name] : undefined) ?? [16, 16, 16]) as Vec;
+  // The program is read first, since its folder says how large the box is. A folder that cannot be
+  // read fails below, where the interior is made, and stands in the box of a program that says none.
+  const given = (window as { mvProgram?: Given }).mvProgram;
+  const reading: Promise<Read> = given ? Promise.resolve().then(() => givenProgram(given)) : readProgram(name, test !== null);
+  const saidSize = await reading.then(
+    (read) => read.size,
+    () => undefined,
+  );
+  const size = (numbers(query.get('size'), 3) ?? saidSize ?? [16, 16, 16]) as Vec;
   const views = (test === null ? VIEWS[name] : undefined) ?? {};
   const said = document.getElementById('say')!;
 
@@ -293,8 +361,8 @@ async function main(): Promise<void> {
   const HOST = 'c0'.repeat(32);
   const OWNER = 'd0'.repeat(32);
   let program: ReturnType<typeof sandboxedProgram> | undefined;
-  readProgram(name, test !== null)
-    .then((files) => (program = sandboxedProgram(files, HOST, OWNER, size)).create(host))
+  reading
+    .then(({ files }) => (program = sandboxedProgram({ files, name: new Uint8Array(32), host: HOST, owner: OWNER, size }, { outside: false, onOutside() {}, hooks: { sends() {}, share() {}, acts() {} } })).create(host))
     .then((made) => {
       made.resize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
       interior = made;

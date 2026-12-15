@@ -3,14 +3,16 @@
 //!
 //! The first cases need nothing but the bot. They are about what the bot does for the hand-over:
 //! the key file `mv-bot key` prints, which makes a host the bot of a seed to everybody else, and
-//! the scene a bot holds from memory, which is how a bot of the swarm hosts once the folder is
+//! the scene a bot holds from memory, which is how a bot of the swarm hosts now that the folder is
 //! the Node host's business.
 //!
 //! The others start the Node host as a child process (see `common/node_host.rs`, whose docs say
-//! what is expected of it) with a node inside the test and bots around it. Each mirrors a case
-//! that a hosting bot passes, named above it, and keeps that case's steps, its names and its
-//! numbers, so the two can be read side by side: where the bot's case asks the host's handle, this
-//! asks the Node host's status or reads the events it printed. They are ignored unless asked for,
+//! what is expected of it) with a node inside the test and bots around it. Most mirror a case that
+//! a hosting bot passes, named above it, and keep that case's steps, its names and its numbers, so
+//! the two can be read side by side: where the bot's case hands its bot a scene, this writes a
+//! folder, and where the bot's case asks the host's handle, this asks the Node host's status or
+//! reads the events it printed. The rest are about what only this host does: it reads a folder,
+//! checks the program in it and reads it again when it changes. They are ignored unless asked for,
 //! because they need Node, the built WASM and `apps/host`:
 //!
 //! ```text
@@ -29,23 +31,56 @@ use std::time::{Duration, Instant};
 
 use common::node_host::*;
 use common::*;
-use mv_bot::folder::SCENE_FILE;
 use mv_bot::{Bot, BotEvent, BotHandle, HostPlan, MemoryScene, Movement, bounds_around, parse_hex32};
 use mv_client_core::{VisitStatus, VisitView};
 use mv_content::{Progress, SceneStatus, SceneView};
 use mv_node::NodeHandle;
 use mv_proto::mv_identity::RootKey;
-use mv_proto::{BLOB_CHUNK_LEN, BlobRef, Block, BlockBounds, Blueprint, Entity, Manifest, PeerKey, VisitRefusal};
+use mv_proto::{BLOB_CHUNK_LEN, BlobRef, Block, BlockBounds, Manifest, PeerKey, ProgramFile, VisitRefusal};
 
-// The folder of `content.rs`, word for word: these cases are held beside the cases there.
-const PILLAR: &[u8] =
-    b"// a pillar\nexport function build(mesh, { size }) {\n  mesh.box(0, size[1] / 2, 0, size[0], size[1], size[2]);\n}\n";
-const LAMP: &[u8] =
-    b"// a lamp\nexport function build(mesh, { size }) {\n  mesh.rod([0, 0, 0], [0, size[1], 0], size[0] / 2, 0xffc040);\n}\n";
-const BRIGHTER_LAMP: &[u8] = b"// a brighter lamp\nexport function build(mesh, { size }) {\n  mesh.rod([0, 0, 0], [0, size[1], 0], size[0] / 2, { colour: 0xffc040, kind: 'glow' });\n}\n";
-/// A lamp whose author made a slip: the module is a file that loads, and its build fails.
+// The program of `content.rs`, word for word: these cases are held beside the cases there. Its frame
+// starts in the middle of the block's floor, and what it draws fits a block eight metres on a side and
+// four high.
+const MAIN: &[u8] = concat!(
+    "// two pillars and a lamp\n",
+    "import { pillar } from './pillar.js';\n",
+    "import { lamp } from './parts/lamp.js';\n",
+    "export function outside(mesh) {\n",
+    "  mesh.push(-3, 0, -3);\n",
+    "  pillar(mesh);\n",
+    "  mesh.pop();\n",
+    "  mesh.push(3, 0, -3);\n",
+    "  pillar(mesh);\n",
+    "  mesh.pop();\n",
+    "  lamp(mesh);\n",
+    "}\n"
+)
+.as_bytes();
+const PILLAR: &[u8] = b"// a pillar\nexport function pillar(mesh) {\n  mesh.box(0, 1.5, 0, 0.5, 3, 0.5);\n}\n";
+const LAMP: &[u8] = b"// a lamp\nexport function lamp(mesh) {\n  mesh.rod([0, 0, 0], [0, 2, 0], 0.5, 0xffc040);\n}\n";
+const BRIGHTER_LAMP: &[u8] = concat!(
+    "// a brighter lamp\n",
+    "export function lamp(mesh) {\n",
+    "  mesh.rod([0, 0, 0], [0, 2, 0], 0.5, { colour: 0xffc040, kind: 'glow' });\n",
+    "}\n"
+)
+.as_bytes();
+/// A lamp whose author made a slip: the file loads, and the outside fails when it runs, in line 4.
 const BROKEN_LAMP: &[u8] =
-    b"// a lamp\nexport function build(mesh, { size }) {\n  mesh.rod([0, 0, 0], [0, size.y, 0], 1);\n}\n";
+    b"// a lamp\nconst size = [1, 2, 1];\nexport function lamp(mesh) {\n  mesh.rod([0, 0, 0], [0, size.y, 0], 1);\n}\n";
+/// What the writer says of the slip in [`BROKEN_LAMP`].
+const BROKEN_LAMPS_MESSAGE: &str = "rod(): b must be [x, y, z] with three finite numbers, and is [0, undefined, 0]";
+/// A lamp that runs and is too tall for a block five metres high: it is drawn, and what is drawn is
+/// refused.
+const TALL_LAMP: &[u8] =
+    b"// a tall lamp\nexport function lamp(mesh) {\n  mesh.rod([0, 0, 0], [0, 7, 0], 0.5, 0xffc040);\n}\n";
+
+/// The file that says what a block folder holds.
+const BLOCK_FILE: &str = "block.json";
+
+/// Where the large file and the lamp are among a scene's blobs.
+const BIG: usize = 1;
+const THE_LAMP: usize = 2;
 
 /// What a folder must load as: its manifest, the manifest's bytes and name, and the bytes of every blob
 /// in the manifest's order.
@@ -76,55 +111,81 @@ impl Expected {
     }
 }
 
-/// What a folder of three things must load as: two pillars, and a lamp at `lamp_at` whose module is
-/// `lamp` and which reads the file `big`. It is worked out by hand, from the bytes alone.
-fn scene_of(lamp: &[u8], big: &[u8], lamp_at: [f32; 3]) -> Expected {
-    let entity = |id, blueprint, position, size, params: &[u8]| Entity {
-        id,
-        blueprint,
-        position,
-        rotation: [0.0, 0.0, 0.0, 1.0],
-        scale: 1.0,
-        size,
-        params: params.to_vec(),
-    };
-    let blobs = vec![PILLAR.to_vec(), lamp.to_vec(), big.to_vec()];
+/// What the folder of a block of `size` must load as, whose lamp is the file `lamp` and whose large
+/// file is `big`. It is worked out by hand, from the bytes alone: the files in the order of their paths'
+/// bytes, the blobs in the order in which those files first name them, and the main file by its place
+/// among the files.
+fn scene_in(size: [u16; 3], lamp: &[u8], big: &[u8]) -> Expected {
+    let blobs = vec![MAIN.to_vec(), big.to_vec(), lamp.to_vec(), PILLAR.to_vec()];
+    let file = |path: &str, blob| ProgramFile { path: path.to_owned(), blob };
     let manifest = Manifest {
+        size,
         blobs: blobs.iter().map(|blob| BlobRef::of(blob).expect("a blob of an allowed length")).collect(),
-        blueprints: vec![Blueprint { render: 0, assets: vec![] }, Blueprint { render: 1, assets: vec![2] }],
-        entities: vec![
-            entity(1, 0, [2.0, 0.0, 2.0], [0.5, 3.0, 0.5], b""),
-            entity(2, 0, [8.0, 0.0, 2.0], [0.5, 3.0, 0.5], b""),
-            entity(3, 1, lamp_at, [1.0, 2.0, 1.0], br#"{"colour":"amber"}"#),
-        ],
+        files: vec![file("main.js", 0), file("parts/big.bin", 1), file("parts/lamp.js", 2), file("pillar.js", 3)],
+        main: 0,
     };
     let encoded = manifest.encode().expect("a valid manifest");
     let name = BlobRef::of(&encoded).expect("a manifest is a blob");
     Expected { manifest, encoded, name, blobs }
 }
 
-/// Writes the folder [`scene_of`] describes and returns what it must load as. Files that are as they
-/// were are not written again.
-fn write_scene(folder: &Folder, lamp: &[u8], big: &[u8], lamp_at: [f32; 3]) -> Expected {
-    let scene = format!(
+/// [`scene_in`] for the block of these cases, ten metres on a side and five high: the scene of
+/// `scene_of` in `content.rs`.
+fn scene_of(lamp: &[u8], big: &[u8]) -> Expected {
+    scene_in([10, 5, 10], lamp, big)
+}
+
+/// What `block.json` says of the folder of a block of `size`. The files are not named in the order a
+/// manifest has them in.
+fn block_file(size: [u16; 3]) -> String {
+    let [x, y, z] = size;
+    format!(
         r#"{{
-  "entities": [
-    {{ "id": 3, "module": "parts/lamp.js", "assets": ["parts/big.bin"], "position": {lamp_at:?},
-      "size": [1, 2, 1], "params": {{ "colour": "amber" }} }},
-    {{ "id": 1, "module": "pillar.js", "position": [2, 0, 2], "size": [0.5, 3, 0.5] }},
-    {{ "id": 2, "module": "pillar.js", "position": [8, 0, 2], "size": [0.5, 3, 0.5] }}
-  ]
-}}"#
-    );
-    for (file, bytes) in [("pillar.js", PILLAR), ("parts/lamp.js", lamp), ("parts/big.bin", big)] {
+  "size": [{x}, {y}, {z}],
+  "main": "main.js",
+  "files": ["pillar.js", "main.js", "parts/lamp.js", "parts/big.bin"]
+}}
+"#
+    )
+}
+
+/// Writes the folder [`scene_in`] describes and returns what it must load as. Files that are as they
+/// were are not written again.
+fn write_scene_in(folder: &Folder, size: [u16; 3], lamp: &[u8], big: &[u8]) -> Expected {
+    let block = block_file(size);
+    // `block.json` last: a host that looks in between sees the old folder with a new file, not a folder
+    // that names a file that is not there yet.
+    let files = [
+        ("pillar.js", PILLAR),
+        ("main.js", MAIN),
+        ("parts/lamp.js", lamp),
+        ("parts/big.bin", big),
+        (BLOCK_FILE, block.as_bytes()),
+    ];
+    for (file, bytes) in files {
         if std::fs::read(folder.path().join(file)).ok().as_deref() != Some(bytes) {
             folder.write(file, bytes);
         }
     }
-    // The scene file last: a host that looks in between sees the old scene with a new file, not a scene
-    // that names a file that is not there yet.
-    folder.write(SCENE_FILE, scene.as_bytes());
-    scene_of(lamp, big, lamp_at)
+    scene_in(size, lamp, big)
+}
+
+/// [`write_scene_in`] for the block of these cases, ten metres on a side and five high.
+fn write_scene(folder: &Folder, lamp: &[u8], big: &[u8]) -> Expected {
+    write_scene_in(folder, [10, 5, 10], lamp, big)
+}
+
+/// The one line `errors` holds, read as the verdict of the host's check. Panics if it is not one line,
+/// or no verdict.
+fn the_verdict(errors: &[String]) -> Verdict {
+    let [line] = errors else { panic!("one line for the one outside: {errors:?}") };
+    Verdict::read(line).unwrap_or_else(|| panic!("no verdict of the check: {line:?}"))
+}
+
+/// Whether `errors` is one line about `file` of the folder: `<file>: <what is wrong with it>`.
+fn is_one_line_about(errors: &[String], file: &str) -> bool {
+    let [line] = errors else { return false };
+    line.strip_prefix(file).and_then(|rest| rest.strip_prefix(": ")).is_some_and(|what| !what.is_empty())
 }
 
 /// Several hundred KiB that are not a whole number of chunks.
@@ -182,7 +243,6 @@ fn scene_log(bot: &BotHandle) -> Vec<BotEvent> {
         matches!(
             event,
             BotEvent::SceneLoaded { .. }
-                | BotEvent::SceneLoadFailed
                 | BotEvent::SceneKnown { .. }
                 | BotEvent::SceneComplete { .. }
                 | BotEvent::SceneRefused { .. }
@@ -277,7 +337,7 @@ async fn a_bot_serves_the_scene_it_is_given_in_memory_and_then_the_one_it_is_han
     let nodes = [addr_of(&node)];
     let big = big_blob(21);
     // What the folder of the other cases loads as, with no folder written.
-    let first = scene_of(LAMP, &big, [5.0, 0.0, 5.0]);
+    let first = scene_of(LAMP, &big);
     let mut config = hosting_at(&nodes, 4800, 0, [30.0, 30.0], 16);
     config.scene = Some(first.in_memory());
     let host = start(config).await;
@@ -291,14 +351,13 @@ async fn a_bot_serves_the_scene_it_is_given_in_memory_and_then_the_one_it_is_han
     holds_all_of(&host, &first).await;
     holds_all_of(&guest, &first).await;
     let served = host.stats();
-    assert_eq!((served.scene_loads, served.scene_load_failures, served.scenes_sent, served.serving_now), (1, 0, 1, 1));
+    assert_eq!((served.scene_loads, served.scenes_sent, served.serving_now), (1, 1, 1));
     assert_eq!(scene_log(&host), [BotEvent::SceneLoaded { manifest: first.name }]);
-    assert_eq!(host.folder_errors(), Vec::<String>::new(), "there is no folder to be wrong");
     let before = guest.stats();
 
-    // Another scene is handed over while the bot runs: the lamp is moved and its module rewritten. Only
-    // the new module is given, since the bot holds the rest from the scene in force.
-    let second = scene_of(BRIGHTER_LAMP, &big, [6.5, 0.25, 4.0]);
+    // Another scene is handed over while the bot runs: the lamp's file is rewritten. Only the new file is
+    // given, since the bot holds the rest from the scene in force.
+    let second = scene_of(BRIGHTER_LAMP, &big);
     let handed = MemoryScene { manifest: second.manifest.clone(), blobs: vec![BRIGHTER_LAMP.to_vec()] };
     assert_eq!(host.set_scene(handed).await.expect("the scene is taken"), second.name);
     // The handle shows it the moment the call returns.
@@ -308,7 +367,7 @@ async fn a_bot_serves_the_scene_it_is_given_in_memory_and_then_the_one_it_is_han
     holds_all_of(&host, &second).await;
     holds_all_of(&guest, &second).await;
 
-    // As with an edit of a folder: the guest fetched the new manifest and the new module, far less than
+    // As with an edit of a folder: the guest fetched the new manifest and the new file, far less than
     // one chunk of the large blob, over the link it had, and was never told the scene was gone.
     let after = guest.stats();
     let fetched = after.blob_bytes_received - before.blob_bytes_received;
@@ -330,7 +389,7 @@ async fn a_bot_serves_the_scene_it_is_given_in_memory_and_then_the_one_it_is_han
             let stats = host.stats();
             host.scene() == Some(second.name)
                 && guest.scenes() == second.complete(host.key())
-                && (stats.scene_loads, stats.scene_load_failures, stats.scenes_sent) == (2, 0, 2)
+                && (stats.scene_loads, stats.scenes_sent) == (2, 2)
         },
         look,
     )
@@ -352,7 +411,9 @@ fn the_harness_reads_a_status_a_verdict_and_an_event_as_the_node_host_is_to_writ
         "nodes": [{ "id": "01".repeat(32), "url": "ws://127.0.0.1:7700", "ready": true }],
         "block": { "box": [25, 25, 10, 10, 5], "maxVisitors": 16, "live": true },
         "scene": scene,
-        "folderErrors": ["scene.json: cannot be read: entity not found"],
+        "files": 4,
+        "outside": { "drawn": true, "vertices": 24, "triangles": 12, "ms": 3.5, "reach": [4.5, 0, 4.5, 5.5, 1, 5.5] },
+        "folderErrors": ["block.json: cannot be read"],
         "visitors": [key],
         "serving": 1,
         "links": { "open": 2, "opening": 0 },
@@ -367,6 +428,9 @@ fn the_harness_reads_a_status_a_verdict_and_an_event_as_the_node_host_is_to_writ
     assert_eq!((read.scene.as_deref(), read.serving, read.links.open), (Some(scene.as_str()), 1, 2));
     assert_eq!((read.counters.scene_load_failures, read.counters.blob_sends_refused), (2, 6));
     assert!(read.nodes[0].ready);
+    let outside = read.outside.expect("the outside of a status");
+    assert_eq!((read.files, outside.drawn, outside.vertices, outside.triangles), (4, true, Some(24), Some(12)));
+    assert_eq!(outside.reach, Some([4.5, 0.0, 4.5, 5.5, 1.0, 5.5]));
     // A host with no scene in force says null, or says nothing of it.
     let (mut null, mut absent) = (status.clone(), status.clone());
     null["scene"] = serde_json::Value::Null;
@@ -374,6 +438,13 @@ fn the_harness_reads_a_status_a_verdict_and_an_event_as_the_node_host_is_to_writ
     for status in [null, absent] {
         assert_eq!(serde_json::from_value::<HostStatus>(status).expect("a status").scene, None);
     }
+    // A scene whose program draws nothing for the street says so and no more, and no scene has no outside.
+    let (mut none, mut null) = (status.clone(), status.clone());
+    none["outside"] = serde_json::json!({ "drawn": false });
+    null["outside"] = serde_json::Value::Null;
+    let none: HostStatus = serde_json::from_value(none).expect("a status");
+    assert_eq!(none.outside.map(|outside| (outside.drawn, outside.vertices, outside.reach)), Some((false, None, None)));
+    assert_eq!(serde_json::from_value::<HostStatus>(null).expect("a status").outside, None);
     // One that leaves a member out that the harness reads is told which.
     let mut short = status.clone();
     short.as_object_mut().unwrap().remove("folderErrors");
@@ -383,7 +454,7 @@ fn the_harness_reads_a_status_a_verdict_and_an_event_as_the_node_host_is_to_writ
     let hash = parse_hex32(&scene).unwrap();
     let loaded = serde_json::json!({ "ok": true, "manifest": scene, "changed": true });
     assert_eq!(Outcome::read(&loaded), Ok(Outcome::Loaded { manifest: hash, changed: true }));
-    let lines = vec!["entity 3 (parts/lamp.js): FAILED while running (not-finite)".to_owned()];
+    let lines = vec!["outside: FAILED while running (not-finite)".to_owned()];
     let refused = serde_json::json!({ "ok": false, "errors": lines, "inForce": scene });
     assert_eq!(Outcome::read(&refused), Ok(Outcome::Refused { errors: lines.clone(), in_force: Some(hash) }));
     let nothing_in_force = serde_json::json!({ "ok": false, "errors": lines });
@@ -405,18 +476,45 @@ fn the_harness_reads_a_status_a_verdict_and_an_event_as_the_node_host_is_to_writ
         assert_eq!(HostEvent::read(line), None, "{line:?}");
     }
 
-    // The host's lines about a folder against a bot's: the same, or for an entity the verdict alone.
-    let bot = vec![
-        "entity 3 (parts/lamp.js): FAILED while running (not-finite): parts/lamp.js:3:27: rod(): b must be".to_owned(),
-    ];
-    assert!(says_what_a_bot_says(&bot, &bot) && says_what_a_bot_says(&lines, &bot));
-    for other in ["entity 3 (parts/lamp.js)", "entity 3 (parts/lamp.js): FAILED while running (throw)", "entity 3"] {
-        assert!(!says_what_a_bot_says(&[other.to_owned()], &bot), "{other:?}");
+    // A verdict of the host's check is read with its reason or alone.
+    let alone = Verdict::read(&lines[0]).expect("a verdict");
+    assert_eq!(
+        (alone.what.as_str(), alone.code.as_str(), &alone.reason),
+        ("FAILED while running", "not-finite", &None)
+    );
+    let message = "rod(): b must be [x, y, z]";
+    let whole = Verdict::read(&format!("{}: parts/lamp.js:4:8: {message}", lines[0])).expect("a verdict");
+    let reason = format!("parts/lamp.js:4:8: {message}");
+    assert_eq!(whole, Verdict { reason: Some(reason), ..alone.clone() });
+    assert!(alone.is_at("parts/lamp.js", 4, message) && whole.is_at("parts/lamp.js", 4, message));
+    assert!(!whole.is_at("parts/lamp.js", 3, message) && !whole.is_at("main.js", 4, message));
+    assert!(!whole.is_at("parts/lamp.js", 4, "another message"));
+    let refused = Verdict::read("outside: REFUSED after building (mesh-outside): a vertex lies outside").unwrap();
+    let reason = Some("a vertex lies outside");
+    assert_eq!(
+        (refused.what.as_str(), refused.code.as_str(), refused.reason.as_deref()),
+        ("REFUSED after building", "mesh-outside", reason)
+    );
+    for other in [
+        "outside: ok",
+        "outside: FAILED while running",
+        "outside: FAILED while running ()",
+        "outside: FAILED while running (not-finite) and more",
+        "outside: FAILED while running (not-finite): ",
+        "outside: BROKEN (not-finite)",
+        "block.json: cannot be read",
+        "FAILED while running (not-finite)",
+    ] {
+        assert_eq!(Verdict::read(other), None, "{other:?}");
     }
-    assert!(!says_what_a_bot_says(&[], &bot) && says_what_a_bot_says(&[], &[]));
+    // A line about a file of the folder is held to the file it names.
+    assert!(is_one_line_about(&["block.json: cannot be read".to_owned()], BLOCK_FILE));
+    for other in [&["parts/lamp.js: is a link".to_owned()][..], &["block.json: ".to_owned()], &lines, &[]] {
+        assert!(!is_one_line_about(other, BLOCK_FILE), "{other:?}");
+    }
 }
 
-// --- The Node host's side: each case mirrors one a hosting bot passes. ---
+// --- The Node host's side. ---
 
 /// A Node host that is bot 0 of `seed`, stands at 30, 30 in a block of ten metres on a side and serves
 /// `folder`, and a guest that stands inside the block and may ask to visit it again after 20 ms. It is
@@ -436,7 +534,7 @@ async fn host_and_guest(name: &str, node: &NodeHandle, seed: u64, folder: &Folde
 async fn a_node_host_starts_claims_its_block_serves_its_folder_answers_and_leaves_when_told() {
     let node = start_node(20).await;
     let folder = Folder::new("nh-starts");
-    let expected = write_scene(&folder, LAMP, &noise(20, 3 * BLOB_CHUNK_LEN), [5.0, 0.0, 5.0]);
+    let expected = write_scene(&folder, LAMP, &noise(20, 3 * BLOB_CHUNK_LEN));
     let setup = HostSetup::around(&folder.path(), &[addr_of(&node)], 4900, 0, [30.0, 30.0]);
     let host = NodeHost::start("starts", setup).await;
     let bounds = BlockBounds { min: [25, 25], size: [10, 10], height: 5 };
@@ -452,6 +550,13 @@ async fn a_node_host_starts_claims_its_block_serves_its_folder_answers_and_leave
         status.nodes.iter().map(|node| (node.id.as_str(), node.url.as_str(), node.ready)).collect();
     assert_eq!(nodes, [(hex(&node.id().0.0).as_str(), node.url().as_str(), true)]);
     assert_eq!((status.key, status.identity), (hex(&host.key().0.0), hex(host.identity().as_bytes())));
+    // The scene is the folder's four files, and its outside, which the host ran before it served them, draws.
+    let outside = status.outside.expect("the outside of the scene in force");
+    assert_eq!((status.files, outside.drawn), (4, true));
+    assert!(outside.vertices > Some(0) && outside.triangles > Some(0), "{outside:?}");
+    let reach = outside.reach.expect("the reach of what was drawn");
+    assert!((0..3).all(|axis| reach[axis] >= 0.0 && reach[axis] < reach[axis + 3]), "{reach:?}");
+    assert!(reach[3] <= 10.0 && reach[4] <= 5.0 && reach[5] <= 10.0, "{reach:?}");
     assert_eq!((status.folder_errors, status.visitors, status.serving), (Vec::<String>::new(), Vec::new(), 0));
     let counted = HostCounters {
         scene_loads: 1,
@@ -494,7 +599,7 @@ async fn a_node_host_given_the_key_file_of_a_seed_is_that_bot_to_its_peers_by_ke
     let node = start_node(1).await;
     let nodes = [addr_of(&node)];
     let folder = Folder::new("nh-identity");
-    write_scene(&folder, LAMP, &noise(1, 100), [5.0, 0.0, 5.0]);
+    write_scene(&folder, LAMP, &noise(1, 100));
     // Who the host must be, worked out from the seed alone.
     let (alice_is, bob_is) = (expected(7004, 0), expected(7004, 1));
 
@@ -533,15 +638,15 @@ async fn a_node_host_given_the_key_file_of_a_seed_is_that_bot_to_its_peers_by_ke
     assert_eq!((bob.stats().left, bob.stats().link_failures, bob.stats().undecodable), (0, 0, 0));
 }
 
-/// Mirrors `a_visitor_ends_up_holding_exactly_the_folders_manifest_and_every_blob_and_a_bystander_nothing`
+/// Mirrors `a_visitor_ends_up_holding_exactly_the_scenes_manifest_and_every_blob_and_a_bystander_nothing`
 /// of `content.rs`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs node, the built WASM (scripts/build-wasm.sh), a built mv-bot and apps/host"]
 async fn a_visitor_of_a_node_host_ends_up_holding_exactly_the_folders_scene_and_a_bystander_nothing() {
     let node = start_node(1).await;
     let folder = Folder::new("nh-visitor-holds-all");
-    let expected = write_scene(&folder, LAMP, &big_blob(1), [5.0, 0.0, 5.0]);
-    assert!(expected.blobs[2].len() > 512 * 1024, "one blob of several hundred KiB");
+    let expected = write_scene(&folder, LAMP, &big_blob(1));
+    assert!(expected.blobs[BIG].len() > 512 * 1024, "one blob of several hundred KiB");
     let (host, guest) = host_and_guest("holds-all", &node, 4000, &folder).await;
     // 20 m from the box: near enough to join the host, too far to visit its block.
     let bystander = start(standing(&[addr_of(&node)], 4000, 2, [30.0, 5.0])).await;
@@ -608,7 +713,7 @@ async fn a_visitor_of_a_node_host_ends_up_holding_exactly_the_folders_scene_and_
     };
     stays("a bot that is no visitor gets nothing", Duration::from_secs(2), nothing_for_the_bystander, look).await;
     assert_eq!(bystander.blob(expected.name.hash).await, None);
-    assert_eq!(bystander.blob(expected.manifest.blobs[2].hash).await, None);
+    assert_eq!(bystander.blob(expected.manifest.blobs[BIG].hash).await, None);
     assert_eq!(scene_log(&bystander), []);
     assert_eq!(host.visitors(), [guest.key()]);
     for bot in bots {
@@ -616,26 +721,27 @@ async fn a_visitor_of_a_node_host_ends_up_holding_exactly_the_folders_scene_and_
     }
 }
 
-/// Mirrors `editing_the_folder_reaches_the_visitor_which_fetches_only_what_changed` of `content.rs`.
+/// Mirrors `a_new_scene_reaches_the_visitor_which_fetches_only_what_changed` of `content.rs`: where the
+/// bot of that case is handed a new scene, a file of this host's folder is edited.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs node, the built WASM (scripts/build-wasm.sh), a built mv-bot and apps/host"]
 async fn editing_a_node_hosts_folder_reaches_the_visitor_which_fetches_only_what_changed() {
     let node = start_node(2).await;
     let folder = Folder::new("nh-edit-reaches-visitor");
     let big = big_blob(2);
-    let first = write_scene(&folder, LAMP, &big, [5.0, 0.0, 5.0]);
+    let first = write_scene(&folder, LAMP, &big);
     let (host, guest) = host_and_guest("edit", &node, 4100, &folder).await;
     let look = || describe_all(&[&guest], &[&host]);
     until("the guest holds the first scene", || guest.scenes() == first.complete(host.key()), look).await;
     let before = guest.stats();
 
-    // The lamp is moved and its module rewritten. The pillars and the large file stay as they are.
-    let second = write_scene(&folder, BRIGHTER_LAMP, &big, [6.5, 0.25, 4.0]);
+    // The lamp's file is rewritten. The main file, the pillar and the large file stay as they are.
+    let second = write_scene(&folder, BRIGHTER_LAMP, &big);
     assert_ne!(second.name, first.name);
-    assert_eq!(
-        (second.manifest.blobs[0], second.manifest.blobs[2]),
-        (first.manifest.blobs[0], first.manifest.blobs[2])
-    );
+    for same in [0, BIG, 3] {
+        assert_eq!(second.manifest.blobs[same], first.manifest.blobs[same]);
+    }
+    assert_ne!(second.manifest.blobs[THE_LAMP], first.manifest.blobs[THE_LAMP]);
     let took = until(
         "the host serves the edited folder and the guest holds it",
         || host.scene() == Some(second.name.hash) && guest.scenes() == second.complete(host.key()),
@@ -645,14 +751,13 @@ async fn editing_a_node_hosts_folder_reaches_the_visitor_which_fetches_only_what
     println!("an edit of the folder had reached the visitor {} after it was written", ms(took));
     holds_all_of(&guest, &second).await;
 
-    // Only the new manifest and the new module were fetched: far less than one chunk, with the large blob
+    // Only the new manifest and the new file were fetched: far less than one chunk, with the large blob
     // 43 chunks long.
     let after = guest.stats();
     let fetched = after.blob_bytes_received - before.blob_bytes_received;
     let changed = (second.encoded.len() + BRIGHTER_LAMP.len()) as u64;
     assert!(fetched >= changed, "{fetched} bytes fetched for {changed} that changed");
-    // The host may have looked between two of the test's writes and served a scene in between for a moment.
-    assert!(fetched < 4 * changed + 1024, "{fetched} bytes fetched for {changed} that changed");
+    assert!(fetched < 2 * changed + 1024, "{fetched} bytes fetched for {changed} that changed");
     assert!(fetched < BLOB_CHUNK_LEN as u64);
     assert_eq!(after.scenes_refused, 0);
     assert_eq!(after.left, 0, "the link stayed open through the reload");
@@ -660,20 +765,16 @@ async fn editing_a_node_hosts_folder_reaches_the_visitor_which_fetches_only_what
     assert_eq!(host.folder_errors(), Vec::<String>::new());
 
     // The guest was told of the first scene and then of the second, and of no scene gone in between.
-    let log = scene_log(&guest);
     assert_eq!(
-        log[..2],
-        [BotEvent::SceneKnown { host: host.key(), manifest: first.name }, BotEvent::SceneComplete { host: host.key() }]
-    );
-    assert_eq!(
-        log[log.len() - 2..],
+        scene_log(&guest),
         [
+            BotEvent::SceneKnown { host: host.key(), manifest: first.name },
+            BotEvent::SceneComplete { host: host.key() },
             BotEvent::SceneKnown { host: host.key(), manifest: second.name },
             BotEvent::SceneComplete { host: host.key() }
         ]
     );
-    assert!(!log.contains(&BotEvent::SceneGone { host: host.key() }), "{log:?}");
-    assert_eq!(host.scene_log().last(), Some(&SceneNote::Loaded(second.name.hash)));
+    assert_eq!(host.scene_log(), [SceneNote::Loaded(first.name.hash), SceneNote::Loaded(second.name.hash)]);
 }
 
 /// Mirrors `a_visitor_that_leaves_and_comes_back_fetches_nothing_it_already_holds` of `content.rs`.
@@ -682,7 +783,7 @@ async fn editing_a_node_hosts_folder_reaches_the_visitor_which_fetches_only_what
 async fn a_visitor_that_leaves_a_node_host_and_comes_back_fetches_nothing_it_already_holds() {
     let node = start_node(3).await;
     let folder = Folder::new("nh-leave-and-return");
-    let expected = write_scene(&folder, LAMP, &big_blob(3), [5.0, 0.0, 5.0]);
+    let expected = write_scene(&folder, LAMP, &big_blob(3));
     let (host, guest) = host_and_guest("return", &node, 4200, &folder).await;
     let look = || describe_all(&[&guest], &[&host]);
     until("the guest holds the scene", || guest.scenes() == expected.complete(host.key()), look).await;
@@ -747,27 +848,25 @@ async fn a_visitor_that_leaves_a_node_host_and_comes_back_fetches_nothing_it_alr
     assert_eq!((guest.stats().blob_sends_refused, host.counters().blob_sends_refused), (0, 0));
 }
 
-/// Mirrors `a_folder_that_stops_loading_keeps_the_last_good_scene_until_it_loads_again` of `content.rs`.
+/// Not mirrored from a case of the bot's, which reads no folder. It is the like of
+/// `a_scene_that_is_not_taken_leaves_the_last_good_scene_until_one_is` of `content.rs`, for a folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs node, the built WASM (scripts/build-wasm.sh), a built mv-bot and apps/host"]
 async fn a_node_hosts_folder_that_stops_loading_keeps_the_last_good_scene_until_it_loads_again() {
     let node = start_node(4).await;
     let folder = Folder::new("nh-corrupted-keeps-last-good");
     let big = big_blob(4);
-    let good = write_scene(&folder, LAMP, &big, [5.0, 0.0, 5.0]);
+    let good = write_scene(&folder, LAMP, &big);
     let (host, guest) = host_and_guest("stops-loading", &node, 4300, &folder).await;
     let look = || describe_all(&[&guest], &[&host]);
     until("the guest holds the scene", || guest.scenes() == good.complete(host.key()), look).await;
-    let good_scene_file = std::fs::read(folder.path().join(SCENE_FILE)).unwrap();
+    let good_block_file = std::fs::read(folder.path().join(BLOCK_FILE)).unwrap();
 
-    // The scene file is cut off in the middle.
-    folder.write(SCENE_FILE, &good_scene_file[..good_scene_file.len() / 2]);
+    // `block.json` is cut off in the middle.
+    folder.write(BLOCK_FILE, &good_block_file[..good_block_file.len() / 2]);
     until("the host says what is wrong", || !host.folder_errors().is_empty(), look).await;
     let errors = host.folder_errors();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].starts_with("scene.json: not a scene file: "), "{errors:?}");
-    // Line for line what a hosting bot says of the folder as it lies there, and `mv-bot validate` with it.
-    assert_eq!(errors, what_a_bot_says_of(&folder.path()));
+    assert!(is_one_line_about(&errors, BLOCK_FILE), "{errors:?}");
     assert_eq!(host.counters().scene_load_failures, 1);
     let failed = SceneNote::Failed { lines: errors, in_force: Some(good.name.hash) };
     assert_eq!(host.scene_log(), [SceneNote::Loaded(good.name.hash), failed]);
@@ -785,17 +884,10 @@ async fn a_node_hosts_folder_that_stops_loading_keeps_the_last_good_scene_until_
     )
     .await;
 
-    // The scene file is whole again but a file it names is gone: another failure, named by that file.
+    // `block.json` is whole again but a file it names is gone: another failure, named by that file.
     folder.remove("parts/lamp.js");
-    folder.write(SCENE_FILE, &good_scene_file);
-    until(
-        "the host says a module is missing",
-        || host.folder_errors().iter().any(|error| error.starts_with("parts/lamp.js: cannot be read")),
-        look,
-    )
-    .await;
-    assert_eq!(host.folder_errors().len(), 1, "{:?}", host.folder_errors());
-    assert_eq!(host.folder_errors(), what_a_bot_says_of(&folder.path()));
+    folder.write(BLOCK_FILE, &good_block_file);
+    until("the host says a file is missing", || is_one_line_about(&host.folder_errors(), "parts/lamp.js"), look).await;
     stays("the last good scene is still served", Duration::from_millis(1500), || the_good_scene_stands(2), look).await;
 
     // Somebody who arrives while the folder is broken gets the last good scene, all of it.
@@ -805,10 +897,10 @@ async fn a_node_hosts_folder_that_stops_loading_keeps_the_last_good_scene_until_
     let look = || describe_all(&[&guest, &late], &[&host]);
     until("a later guest holds the good scene", || late.scenes() == good.complete(host.key()), look).await;
     holds_all_of(&late, &good).await;
-    assert_eq!(host.folder_errors().len(), 1, "the folder is still broken");
+    assert!(is_one_line_about(&host.folder_errors(), "parts/lamp.js"), "the folder is still broken");
 
-    // The module is put back, rewritten: the folder loads again, as a new scene that reaches both guests.
-    let mended = write_scene(&folder, BRIGHTER_LAMP, &big, [5.0, 0.0, 5.0]);
+    // The file is put back, rewritten: the folder loads again, as a new scene that reaches both guests.
+    let mended = write_scene(&folder, BRIGHTER_LAMP, &big);
     until(
         "the mended folder is served and both guests hold it",
         || {
@@ -827,47 +919,61 @@ async fn a_node_hosts_folder_that_stops_loading_keeps_the_last_good_scene_until_
     assert_eq!(host.scene_log().last(), Some(&SceneNote::Loaded(mended.name.hash)));
 }
 
-/// Mirrors `an_edit_that_breaks_a_modules_build_is_not_served_and_the_last_good_scene_stays` of
-/// `content.rs`.
+/// Not mirrored from a case of the bot's, which runs no program: the host's check of the outside.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs node, the built WASM (scripts/build-wasm.sh), a built mv-bot and apps/host"]
-async fn an_edit_that_breaks_a_modules_build_is_not_served_by_a_node_host_and_the_last_good_scene_stays() {
+async fn an_edit_that_breaks_the_outside_is_not_served_by_a_node_host_and_the_last_good_scene_stays() {
     let node = start_node(8).await;
-    let folder = Folder::new("nh-broken-build-keeps-last-good");
+    let folder = Folder::new("nh-broken-outside-keeps-last-good");
     let big = big_blob(8);
-    let good = write_scene(&folder, LAMP, &big, [5.0, 0.0, 5.0]);
-    let (host, guest) = host_and_guest("broken-build", &node, 4700, &folder).await;
+    let good = write_scene(&folder, LAMP, &big);
+    let (host, guest) = host_and_guest("broken-outside", &node, 4700, &folder).await;
     let look = || describe_all(&[&guest], &[&host]);
     until("the guest holds the scene", || guest.scenes() == good.complete(host.key()), look).await;
+    let the_good_scene_stands = |failures: u64| {
+        let counted = host.counters();
+        host.scene() == Some(good.name.hash)
+            && guest.scenes() == good.complete(host.key())
+            && (counted.scene_loads, counted.scene_load_failures, counted.scenes_sent) == (1, failures, 1)
+    };
 
-    // The lamp's module is edited into one that loads as a file and fails when it is built. The folder
-    // is in order as a folder, so only the host's own check can know.
+    // The lamp's file is edited into one that loads as a file and fails when the outside runs. The
+    // folder is in order as a folder, so only the host's own check can know.
     folder.write("parts/lamp.js", BROKEN_LAMP);
     until("the host says what is wrong", || !host.folder_errors().is_empty(), look).await;
     let errors = host.folder_errors();
-    assert_eq!(errors.len(), 1, "one line for the one entity that fails: {errors:?}");
-    // What a hosting bot says of this folder, which is the line `content.rs` holds its bot to.
-    let expected = "entity 3 (parts/lamp.js): FAILED while running (not-finite): parts/lamp.js:3:27: rod(): b must be \
-                    [x, y, z] with three finite numbers, and is [0, undefined, 0]";
-    assert_eq!(what_a_bot_says_of(&folder.path()), [expected]);
-    assert!(says_what_a_bot_says(&errors, &[expected.to_owned()]), "{errors:?}");
+    let verdict = the_verdict(&errors);
+    assert_eq!((verdict.what.as_str(), verdict.code.as_str()), ("FAILED while running", "not-finite"), "{errors:?}");
+    // Where the author's slip is: the line of the lamp's file that calls the writer, and what the writer
+    // says of the call.
+    assert!(verdict.is_at("parts/lamp.js", 4, BROKEN_LAMPS_MESSAGE), "{errors:?}");
     stays(
         "the last good scene is served, to the guest too, and the failure is reported once",
         Duration::from_millis(2500),
-        || {
-            let counted = host.counters();
-            host.scene() == Some(good.name.hash)
-                && guest.scenes() == good.complete(host.key())
-                && (counted.scene_loads, counted.scene_load_failures, counted.scenes_sent) == (1, 1, 1)
-        },
+        || the_good_scene_stands(1),
         look,
     )
     .await;
     let failed = SceneNote::Failed { lines: errors, in_force: Some(good.name.hash) };
-    assert_eq!(host.scene_log(), [SceneNote::Loaded(good.name.hash), failed]);
+    assert_eq!(host.scene_log(), [SceneNote::Loaded(good.name.hash), failed.clone()]);
 
-    // The slip is mended, and the folder is served again as a new scene.
-    let mended = write_scene(&folder, BRIGHTER_LAMP, &big, [5.0, 0.0, 5.0]);
+    // The slip is mended into a lamp that runs and stands two metres out of the block's box: what the
+    // outside draws does not pass the check every visitor makes, and is not served either.
+    folder.write("parts/lamp.js", TALL_LAMP);
+    until("the host says what is wrong now", || host.counters().scene_load_failures == 2, look).await;
+    let errors = host.folder_errors();
+    let verdict = the_verdict(&errors);
+    assert_eq!(
+        (verdict.what.as_str(), verdict.code.as_str()),
+        ("REFUSED after building", "mesh-outside"),
+        "{errors:?}"
+    );
+    stays("the last good scene is still served", Duration::from_millis(1500), || the_good_scene_stands(2), look).await;
+    let refused = SceneNote::Failed { lines: errors, in_force: Some(good.name.hash) };
+    assert_eq!(host.scene_log(), [SceneNote::Loaded(good.name.hash), failed, refused]);
+
+    // The lamp is made to fit, and the folder is served again as a new scene.
+    let mended = write_scene(&folder, BRIGHTER_LAMP, &big);
     until(
         "the mended folder is served",
         || {
@@ -878,46 +984,97 @@ async fn an_edit_that_breaks_a_modules_build_is_not_served_by_a_node_host_and_th
         look,
     )
     .await;
+    holds_all_of(&guest, &mended).await;
 }
 
 /// Not mirrored from a case of the bot's, which has no such command: `reload`, as an author's agent
-/// uses it between two edits. It walks the folder through the states of the two cases above.
+/// uses it between two edits. It walks the folder through the states of the two cases above, and
+/// through the other ways in which a folder does not load.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs node, the built WASM (scripts/build-wasm.sh), a built mv-bot and apps/host"]
 async fn asked_to_reload_a_node_host_reads_its_folder_now_and_gives_the_verdict() {
     let node = start_node(9).await;
     let folder = Folder::new("nh-reload");
     let big = noise(9, 3 * BLOB_CHUNK_LEN);
-    let good = write_scene(&folder, LAMP, &big, [5.0, 0.0, 5.0]);
+    let good = write_scene(&folder, LAMP, &big);
     let (host, guest) = host_and_guest("reload", &node, 4750, &folder).await;
     let look = || describe_all(&[&guest], &[&host]);
     let reload = || tokio::task::block_in_place(|| host.reload());
+    // What the host says of a folder it does not serve, which leaves the good scene in force.
+    let refused = |why: &str| {
+        let Outcome::Refused { errors, in_force } = reload() else { panic!("{why} was served\n{}", look()) };
+        assert_eq!(in_force, Some(good.name.hash), "{why}");
+        assert_eq!((host.scene(), host.folder_errors()), (Some(good.name.hash), errors.clone()), "{why}");
+        errors
+    };
     until("the guest holds the scene", || guest.scenes() == good.complete(host.key()), look).await;
     assert_eq!(reload(), Outcome::Loaded { manifest: good.name.hash, changed: false });
 
-    // A build that breaks: the verdict is what is wrong, and which scene stays.
+    // An outside that fails: the verdict is what is wrong, and which scene stays.
     folder.write("parts/lamp.js", BROKEN_LAMP);
-    let Outcome::Refused { errors, in_force } = reload() else { panic!("a broken build was served\n{}", look()) };
-    assert!(says_what_a_bot_says(&errors, &what_a_bot_says_of(&folder.path())), "{errors:?}");
-    assert_eq!(in_force, Some(good.name.hash));
-    assert_eq!((host.scene(), host.folder_errors()), (Some(good.name.hash), errors));
+    let errors = refused("an outside that fails");
+    let verdict = the_verdict(&errors);
+    assert_eq!((verdict.what.as_str(), verdict.code.as_str()), ("FAILED while running", "not-finite"), "{errors:?}");
+    assert!(verdict.is_at("parts/lamp.js", 4, BROKEN_LAMPS_MESSAGE), "{errors:?}");
+    folder.write("parts/lamp.js", LAMP);
+    assert_eq!(reload(), Outcome::Loaded { manifest: good.name.hash, changed: false });
 
-    // A folder that does not load.
-    let good_scene_file = std::fs::read(folder.path().join(SCENE_FILE)).unwrap();
-    folder.write(SCENE_FILE, &good_scene_file[..good_scene_file.len() / 2]);
-    let refused = Outcome::Refused { errors: what_a_bot_says_of(&folder.path()), in_force: Some(good.name.hash) };
-    assert_eq!(reload(), refused);
+    // A folder that does not load, in four ways. `block.json` is cut off in the middle.
+    let good_block_file = std::fs::read(folder.path().join(BLOCK_FILE)).unwrap();
+    folder.write(BLOCK_FILE, &good_block_file[..good_block_file.len() / 2]);
+    let errors = refused("half a block.json");
+    assert!(is_one_line_about(&errors, BLOCK_FILE), "{errors:?}");
+    // It has a member that is none of `size`, `main` and `files`.
+    folder.write(BLOCK_FILE, br#"{ "size": [10, 5, 10], "things": [] }"#);
+    let errors = refused("a block.json with a member nobody knows");
+    assert!(is_one_line_about(&errors, BLOCK_FILE), "{errors:?}");
+    // It names files and its main file is none of them.
+    folder.write(BLOCK_FILE, br#"{ "size": [10, 5, 10], "files": ["pillar.js", "parts/lamp.js"] }"#);
+    let errors = refused("a block.json whose files do not hold the main file");
+    assert!(is_one_line_about(&errors, BLOCK_FILE), "{errors:?}");
+    // And a file it names is a link, here to a file with the very bytes: no link is followed, wherever
+    // it points.
+    let elsewhere = Folder::new("nh-reload-elsewhere");
+    elsewhere.write("lamp.js", LAMP);
+    folder.write(BLOCK_FILE, &good_block_file);
+    folder.remove("parts/lamp.js");
+    std::os::unix::fs::symlink(elsewhere.path().join("lamp.js"), folder.path().join("parts/lamp.js")).unwrap();
+    let errors = refused("a folder with a link");
+    assert!(is_one_line_about(&errors, "parts/lamp.js"), "{errors:?}");
+    folder.remove("parts/lamp.js");
     assert_eq!(guest.scenes(), good.complete(host.key()), "the guest still holds the good scene");
 
     // Mended: the verdict names the new scene, which is in force when the answer comes. The host may have
     // looked by itself in between, so only a second answer is sure to say that nothing changed.
-    let mended = write_scene(&folder, BRIGHTER_LAMP, &big, [5.0, 0.0, 5.0]);
+    let mended = write_scene(&folder, BRIGHTER_LAMP, &big);
     let Outcome::Loaded { manifest, .. } = reload() else { panic!("the mended folder was refused\n{}", look()) };
     assert_eq!(manifest, mended.name.hash);
     assert_eq!((host.scene(), host.folder_errors()), (Some(mended.name.hash), Vec::new()));
     assert_eq!(reload(), Outcome::Loaded { manifest: mended.name.hash, changed: false });
     until("the guest holds the mended scene", || guest.scenes() == mended.complete(host.key()), look).await;
     assert_eq!(host.scene_log().last(), Some(&SceneNote::Loaded(mended.name.hash)));
+
+    // Left to defaults, `block.json` names the main file alone: a folder of one file, whose others are
+    // not read though they lie there.
+    let alone: &[u8] = b"export function outside(mesh) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n}\n";
+    folder.write("main.js", alone);
+    folder.write(BLOCK_FILE, br#"{ "size": [10, 5, 10] }"#);
+    let one_file = Manifest {
+        size: [10, 5, 10],
+        blobs: vec![BlobRef::of(alone).unwrap()],
+        files: vec![ProgramFile { path: "main.js".to_owned(), blob: 0 }],
+        main: 0,
+    };
+    let name = BlobRef::of(&one_file.encode().expect("a valid manifest")).unwrap();
+    let Outcome::Loaded { manifest, .. } = reload() else { panic!("a folder of one file was refused\n{}", look()) };
+    assert_eq!(manifest, name.hash);
+    until(
+        "the guest holds the scene of one file",
+        || guest.scenes().first().map(|scene| scene.manifest) == Some(name),
+        look,
+    )
+    .await;
+    assert_eq!(guest.blob(name.hash).await.map(|bytes| Manifest::decode(&bytes)), Some(Ok(one_file)));
 }
 
 /// Mirrors `a_hosting_bot_claims_the_ground_it_stands_on_and_others_see_its_block_come_and_go` of
@@ -929,7 +1086,7 @@ async fn a_node_host_claims_the_box_it_is_given_and_others_see_its_block_come_an
     let node = start_node(1).await;
     let nodes = [addr_of(&node)];
     let folder = Folder::new("nh-come-and-go");
-    write_scene(&folder, LAMP, &noise(1, 100), [5.0, 0.0, 5.0]);
+    write_scene(&folder, LAMP, &noise(1, 100));
     let hosting = |index: u32, at: [f32; 2]| HostSetup::around(&folder.path(), &nodes, 300, index, at);
 
     let host = NodeHost::start("come-and-go", hosting(0, [30.0, 30.0])).await;
@@ -977,7 +1134,8 @@ async fn a_node_hosts_block_is_claimed_again_when_its_node_comes_back() {
     let node = start_node(1).await;
     let (addr, nodes) = (node.local_addr(), [addr_of(&node)]);
     let folder = Folder::new("nh-claimed-again");
-    write_scene(&folder, LAMP, &noise(1, 100), [4.0, 0.0, 4.0]);
+    // A smaller block than in the other cases: the host claims the size its folder gives.
+    let expected = write_scene_in(&folder, [8, 4, 8], LAMP, &noise(1, 100));
     let mut setup = HostSetup::around(&folder.path(), &nodes, 301, 0, [-30.0, 30.0]);
     setup.place = bounds_around(setup.at, [8, 8], 4);
     let host = NodeHost::start("claimed-again", setup).await;
@@ -985,6 +1143,10 @@ async fn a_node_hosts_block_is_claimed_again_when_its_node_comes_back() {
     let look = || describe_all(&[&visitor], &[&host]);
     until("the visitor sees the block", || visitor.blocks().len() == 1, look).await;
     let bounds = host.hosting().expect("a block others see is live");
+    assert_eq!(bounds, BlockBounds { min: [-34, 26], size: [8, 8], height: 4 });
+    assert_eq!(visitor.blocks()[0].bounds, bounds);
+    // The size is part of what it serves.
+    until("the host serves its folder", || host.scene() == Some(expected.name.hash), look).await;
 
     node.stop().await;
     until("both know the block is down", || host.hosting().is_none() && visitor.blocks().is_empty(), look).await;
@@ -1010,7 +1172,7 @@ async fn a_node_hosts_full_block_refuses_a_second_visitor_and_admits_it_once_the
     let node = start_node(1).await;
     let nodes = [addr_of(&node)];
     let folder = Folder::new("nh-full-block");
-    write_scene(&folder, LAMP, &noise(1, 100), [5.0, 0.0, 5.0]);
+    write_scene(&folder, LAMP, &noise(1, 100));
     // A block for one visitor, and two bots standing in it.
     let mut setup = HostSetup::around(&folder.path(), &nodes, 311, 0, [30.0, 30.0]);
     setup.max_visitors = 1;
@@ -1110,7 +1272,25 @@ async fn a_node_hosts_full_block_refuses_a_second_visitor_and_admits_it_once_the
 fn the_node_host_of_these_cases_is_given_the_box_the_hosting_bot_of_the_mirrored_cases_claims() {
     let setup = HostSetup::around(std::path::Path::new("no folder is read"), &[], 1, 0, [30.0, 30.0]);
     let plan: HostPlan = hosting_at(&[], 1, 0, [30.0, 30.0], 16).hosting.expect("it hosts");
-    assert_eq!((plan.place, plan.side, plan.height, plan.max_visitors), (None, [10, 10], [5, 5], setup.max_visitors));
+    assert_eq!((plan.side, plan.height, plan.max_visitors), ([10, 10], [5, 5], setup.max_visitors));
     assert_eq!(setup.place, bounds_around(setup.at, [plan.side[0], plan.side[0]], plan.height[0]));
     assert_eq!(setup.place, BlockBounds { min: [25, 25], size: [10, 10], height: 5 });
+    // And the folder these cases write says that size, so the scene a Node host serves is the scene the
+    // bot of the mirrored case is handed.
+    let folder = Folder::new("nh-the-box");
+    let written = write_scene(&folder, LAMP, b"big");
+    assert_eq!(written.manifest.size, [setup.place.size[0], setup.place.height, setup.place.size[1]]);
+    let block: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(folder.path().join(BLOCK_FILE)).unwrap()).expect("block.json is JSON");
+    assert_eq!(block["size"], serde_json::json!([10, 5, 10]));
+    assert_eq!(block["main"], "main.js");
+    let mut named: Vec<&str> = block["files"].as_array().unwrap().iter().map(|file| file.as_str().unwrap()).collect();
+    named.sort_unstable();
+    let listed: Vec<&str> = written.manifest.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(named, listed);
+    assert_eq!(written.manifest.main_path(), "main.js");
+    for file in &written.manifest.files {
+        let bytes = std::fs::read(folder.path().join(&file.path)).expect("a file the manifest names is written");
+        assert_eq!(BlobRef::of(&bytes), Some(written.manifest.blobs[usize::from(file.blob)]), "{}", file.path);
+    }
 }

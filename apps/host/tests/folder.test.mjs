@@ -1,5 +1,5 @@
 // A block folder on the file system: which files are read and which are refused, by the rules
-// `apps/bot/src/folder.rs` keeps.
+// `apps/host/src/folder.ts` states.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -10,13 +10,13 @@ import { test } from 'node:test';
 import { createFolderSource } from '../src/folder.ts';
 import { tempDir } from './helpers.mjs';
 
-/** A folder with a scene file, a module in a folder of its own, and a file outside it. */
+/** A folder with a block file, a file in a folder of its own, and a file outside it. */
 async function folder(t) {
   const top = await tempDir(t);
   const dir = join(top, 'block');
   await mkdir(join(dir, 'parts'), { recursive: true });
-  await writeFile(join(dir, 'scene.json'), '{"entities":[]}');
-  await writeFile(join(dir, 'parts', 'lamp.js'), 'export function build() {}\n');
+  await writeFile(join(dir, 'block.json'), '{"size":[6,3,6]}');
+  await writeFile(join(dir, 'parts', 'lamp.js'), 'export function lamp() {}\n');
   await writeFile(join(top, 'secret.txt'), 'not for visitors');
   return { top, dir, source: createFolderSource(dir) };
 }
@@ -36,10 +36,10 @@ async function unusable(source, path, why, limit = 1024) {
 test('a plain file is read with how it looked, at the top of the folder and in a folder of it', async (t) => {
   const { dir, source } = await folder(t);
   assert.equal(source.label, dir);
-  for (const path of ['scene.json', 'parts/lamp.js']) {
+  for (const path of ['block.json', 'parts/lamp.js']) {
     const read = await source.read(path, 1024);
     assert.ok(read.bytes instanceof Uint8Array);
-    assert.equal(text(read.bytes), path === 'scene.json' ? '{"entities":[]}' : 'export function build() {}\n');
+    assert.equal(text(read.bytes), path === 'block.json' ? '{"size":[6,3,6]}' : 'export function lamp() {}\n');
     assert.deepEqual(read.look, await lookAt(join(dir, path)));
     assert.deepEqual(await source.look(path), read.look);
     assert.equal(read.look.length, read.bytes.length);
@@ -48,9 +48,9 @@ test('a plain file is read with how it looked, at the top of the folder and in a
 
 test('a file that was written again looks different', async (t) => {
   const { dir, source } = await folder(t);
-  const before = await source.look('scene.json');
-  await writeFile(join(dir, 'scene.json'), '{"entities":[ ]}');
-  const after = await source.look('scene.json');
+  const before = await source.look('block.json');
+  await writeFile(join(dir, 'block.json'), '{"size":[6,3, 6]}');
+  const after = await source.look('block.json');
   assert.notDeepEqual(after, before);
   assert.equal(after.length, before.length + 1);
 });
@@ -58,7 +58,7 @@ test('a file that was written again looks different', async (t) => {
 test('a link as the file is refused, whether it points into the folder or out of it', async (t) => {
   const { top, dir, source } = await folder(t);
   await symlink(join(top, 'secret.txt'), join(dir, 'out.txt'));
-  await symlink('scene.json', join(dir, 'in.json'));
+  await symlink('block.json', join(dir, 'in.json'));
   await symlink('parts', join(dir, 'folder-link'));
   await symlink('nowhere', join(dir, 'dangling'));
   for (const path of ['out.txt', 'in.json', 'folder-link', 'dangling']) {
@@ -83,7 +83,7 @@ test('the folder itself may be reached through a link', async (t) => {
   const { top, dir } = await folder(t);
   await symlink(dir, join(top, 'current'));
   const source = createFolderSource(join(top, 'current'));
-  assert.equal(text((await source.read('parts/lamp.js', 1024)).bytes), 'export function build() {}\n');
+  assert.equal(text((await source.read('parts/lamp.js', 1024)).bytes), 'export function lamp() {}\n');
 });
 
 test('a directory, a missing file and a file in what is no folder each say what they are', async (t) => {
@@ -92,7 +92,7 @@ test('a directory, a missing file and a file in what is no folder each say what 
   await unusable(source, 'absent.js', { kind: 'not-found' });
   await unusable(source, 'absent/lamp.js', { kind: 'not-found' });
   await unusable(source, 'parts/absent/lamp.js', { kind: 'not-found' });
-  await unusable(source, 'scene.json/lamp.js', { kind: 'not-a-directory' });
+  await unusable(source, 'block.json/lamp.js', { kind: 'not-a-directory' });
   await unusable(source, 'parts/lamp.js/deeper/x', { kind: 'not-a-directory' });
 });
 
@@ -109,7 +109,7 @@ test('a file is read up to its limit, and one byte over is too long', async (t) 
   assert.deepEqual(over.look, await lookAt(join(dir, 'over.bin')));
   assert.deepEqual(await source.look('over.bin'), over.look);
   assert.equal((await source.read('over.bin', 4097)).bytes.length, 4097);
-  assert.deepEqual((await source.read('scene.json', 0)).unusable, { kind: 'too-long', length: 15 });
+  assert.deepEqual((await source.read('block.json', 0)).unusable, { kind: 'too-long', length: 16 });
 });
 
 test('an empty file is read as no bytes', async (t) => {
@@ -151,8 +151,8 @@ test('a path that leaves the folder or is no path of a folder is not looked for'
   await writeFile(join(dir, 'a:b'), 'x');
   await writeFile(join(dir, 'a\\b'), 'x');
   const paths = [
-    '../secret.txt', 'parts/../../secret.txt', join(top, 'secret.txt'), '/etc/hostname', '', '.', '..', './scene.json',
-    'parts//lamp.js', 'parts/', '/scene.json', 'a:b', 'a\\b', 'scene.json\0', 'parts/./lamp.js',
+    '../secret.txt', 'parts/../../secret.txt', join(top, 'secret.txt'), '/etc/hostname', '', '.', '..', './block.json',
+    'parts//lamp.js', 'parts/', '/block.json', 'a:b', 'a\\b', 'block.json\0', 'parts/./lamp.js',
   ];
   for (const path of paths) await unusable(source, path, { kind: 'unreadable' });
 });

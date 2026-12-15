@@ -1,36 +1,28 @@
 //! The mesh rule compiled for the browser.
 //!
-//! This is `mv-mesh` behind a JavaScript-shaped surface and nothing more: the build key, the check
-//! that places a mesh, the merger and the limits. The page's own worker holds it. That worker is
-//! trusted and never runs a blueprint's code: it takes the bytes a sandboxed build posted, asks
-//! here whether they are a mesh, and hands the page the merged chunks.
+//! This is `mv-mesh` behind a JavaScript-shaped surface and nothing more: the limits, and the
+//! check that places the mesh of a block's outside. Whoever takes a mesh from a program holds it:
+//! the gate between a page and the sandbox a program runs in, and a host's check of a folder. It
+//! never runs a program's code. It is handed the bytes a program gave, asks here whether they are
+//! a mesh, and passes on what [`place`] made of them.
 //!
-//! Every check runs with a visitor's limits (`mv_mesh::Limits::visitor`). The verdicts and the
-//! bytes are the ones the native build gives, since `mv-mesh` uses no arithmetic that differs
-//! between the two.
-//!
-//! # An entity as numbers
-//!
-//! Where a function takes an entity it takes 11 floats ([`ENTITY_FLOATS`]), as the page's `Scene`
-//! has them: `position` (3), `rotation` (4, a quaternion `[x, y, z, w]`), `scale` (1), `size` (3).
+//! The verdicts and the bytes are the ones the native build gives, since `mv-mesh` uses no
+//! arithmetic that differs between the two (`tests/same-as-native.mjs` holds the two builds to
+//! that).
 //!
 //! # A mesh as bytes
 //!
 //! A mesh crosses as its two counts and one buffer, in the shape the `mv-mesh` docs give. A
 //! buffer that goes in is copied into this module's memory as it crosses, and one that comes out
-//! is copied once into a `Uint8Array` of its own, whose `buffer` the worker can move to the page.
+//! is copied once into a `Uint8Array` of its own, whose `buffer` its holder can move on.
 
-use mv_mesh::{Limits as MeshLimits, RawMesh};
-use mv_proto::Entity;
+use mv_mesh::{Limits as MeshLimits, Placed, RawMesh, Refusal};
 use wasm_bindgen::prelude::*;
 
-/// How many floats an entity crosses as. See *An entity as numbers*.
-pub const ENTITY_FLOATS: usize = 11;
-
-/// Every limit of `mv-mesh` the page reads, under the names it has there. Times are milliseconds,
-/// lengths bytes and the slack metres.
+/// Every limit of `mv-mesh`, under the names it has there. Times are milliseconds, lengths bytes
+/// and the slacks metres.
 #[wasm_bindgen]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Limits {
     /// `mv_mesh::MAX_MESH_VERTICES`.
     #[wasm_bindgen(readonly, js_name = maxMeshVertices)]
@@ -38,106 +30,52 @@ pub struct Limits {
     /// `mv_mesh::MAX_MESH_TRIANGLES`.
     #[wasm_bindgen(readonly, js_name = maxMeshTriangles)]
     pub max_mesh_triangles: u32,
-    /// `mv_mesh::MAX_MESH_LEN`: the longest buffer a build may post.
+    /// `mv_mesh::MAX_MESH_LEN`: the longest buffer a mesh can have.
     #[wasm_bindgen(readonly, js_name = maxMeshLen)]
     pub max_mesh_len: u32,
-    /// `mv_mesh::MAX_BLOCK_VERTICES`.
-    #[wasm_bindgen(readonly, js_name = maxBlockVertices)]
-    pub max_block_vertices: u32,
-    /// `mv_mesh::MAX_BLOCK_TRIANGLES`.
-    #[wasm_bindgen(readonly, js_name = maxBlockTriangles)]
-    pub max_block_triangles: u32,
-    /// `mv_mesh::MAX_CHUNK_VERTICES`.
-    #[wasm_bindgen(readonly, js_name = maxChunkVertices)]
-    pub max_chunk_vertices: u32,
-    /// `mv_mesh::MAX_MODULE_SOURCE_LEN`.
-    #[wasm_bindgen(readonly, js_name = maxModuleSourceLen)]
-    pub max_module_source_len: u32,
-    /// `mv_mesh::MAX_BLUEPRINT_ASSETS_LEN`.
-    #[wasm_bindgen(readonly, js_name = maxBlueprintAssetsLen)]
-    pub max_blueprint_assets_len: u32,
-    /// `mv_mesh::MAX_BUILD_LOG_LEN`.
-    #[wasm_bindgen(readonly, js_name = maxBuildLogLen)]
-    pub max_build_log_len: u32,
-    /// `mv_mesh::VISITOR_BUILD_MS`.
-    #[wasm_bindgen(readonly, js_name = buildMs)]
-    pub build_ms: u32,
-    /// `mv_mesh::VISITOR_PASS_MS`.
-    #[wasm_bindgen(readonly, js_name = passMs)]
-    pub pass_ms: u32,
-    /// `mv_mesh::VISITOR_HOST_BUDGET_MS`.
-    #[wasm_bindgen(readonly, js_name = hostBudgetMs)]
-    pub host_budget_ms: u32,
-    /// `mv_mesh::VISITOR_HOST_WINDOW_MS`.
-    #[wasm_bindgen(readonly, js_name = hostWindowMs)]
-    pub host_window_ms: u32,
-    /// `mv_mesh::VISITOR_CRASH_SKIP_MS`.
-    #[wasm_bindgen(readonly, js_name = crashSkipMs)]
-    pub crash_skip_ms: u32,
+    /// `mv_mesh::HOST_OUTSIDE_MS`.
+    #[wasm_bindgen(readonly, js_name = hostOutsideMs)]
+    pub host_outside_ms: u32,
+    /// `mv_mesh::VISITOR_OUTSIDE_MS`.
+    #[wasm_bindgen(readonly, js_name = visitorOutsideMs)]
+    pub visitor_outside_ms: u32,
+    /// `mv_mesh::HOST_BOX_SLACK_M`.
+    #[wasm_bindgen(readonly, js_name = hostBoxSlackM)]
+    pub host_box_slack_m: f32,
     /// `mv_mesh::VISITOR_BOX_SLACK_M`.
-    #[wasm_bindgen(readonly, js_name = boxSlackM)]
-    pub box_slack_m: f32,
-    /// `mv_mesh::CONTRACT_VERSION`.
-    #[wasm_bindgen(readonly, js_name = contractVersion)]
-    pub contract_version: u32,
+    #[wasm_bindgen(readonly, js_name = visitorBoxSlackM)]
+    pub visitor_box_slack_m: f32,
 }
 
-/// The limits a visitor keeps.
+/// The limits on the mesh of a block's outside, a host's and a visitor's.
 #[wasm_bindgen]
 pub fn limits() -> Limits {
     Limits {
         max_mesh_vertices: mv_mesh::MAX_MESH_VERTICES,
         max_mesh_triangles: mv_mesh::MAX_MESH_TRIANGLES,
         max_mesh_len: mv_mesh::MAX_MESH_LEN as u32,
-        max_block_vertices: mv_mesh::MAX_BLOCK_VERTICES,
-        max_block_triangles: mv_mesh::MAX_BLOCK_TRIANGLES,
-        max_chunk_vertices: mv_mesh::MAX_CHUNK_VERTICES,
-        max_module_source_len: mv_mesh::MAX_MODULE_SOURCE_LEN as u32,
-        max_blueprint_assets_len: mv_mesh::MAX_BLUEPRINT_ASSETS_LEN as u32,
-        max_build_log_len: mv_mesh::MAX_BUILD_LOG_LEN as u32,
-        build_ms: mv_mesh::VISITOR_BUILD_MS,
-        pass_ms: mv_mesh::VISITOR_PASS_MS,
-        host_budget_ms: mv_mesh::VISITOR_HOST_BUDGET_MS,
-        host_window_ms: mv_mesh::VISITOR_HOST_WINDOW_MS,
-        crash_skip_ms: mv_mesh::VISITOR_CRASH_SKIP_MS,
-        box_slack_m: mv_mesh::VISITOR_BOX_SLACK_M,
-        contract_version: mv_mesh::CONTRACT_VERSION,
+        host_outside_ms: mv_mesh::HOST_OUTSIDE_MS,
+        visitor_outside_ms: mv_mesh::VISITOR_OUTSIDE_MS,
+        host_box_slack_m: mv_mesh::HOST_BOX_SLACK_M,
+        visitor_box_slack_m: mv_mesh::VISITOR_BOX_SLACK_M,
     }
-}
-
-/// The size a module is handed for an entity (`mv_mesh::handed_size`): three floats, from the
-/// three of `size` and the entity's `scale`. It is the `size` of a build's job and of
-/// [`build_key`].
-#[wasm_bindgen(js_name = handedSize)]
-pub fn handed_size(size: &[f32], scale: f32) -> Result<Vec<f32>, JsError> {
-    let size: [f32; 3] = size.try_into().map_err(|_| JsError::new("a size is 3 numbers"))?;
-    Ok(mv_mesh::handed_size(size, scale).to_vec())
-}
-
-/// The key of a build (`mv_mesh::build_key`), as its 32 bytes: the `seed` of a build's job.
-///
-/// `module` is the name of the blob that holds the module's source and `assets` the names of the
-/// blueprint's other blobs in the manifest's order, each as 64 hex digits, as the page's `Scene`
-/// names blobs. `params` is the entity's bytes and `size` what [`handed_size`] gives.
-#[wasm_bindgen(js_name = buildKey)]
-pub fn build_key(module: &str, assets: Vec<String>, params: &[u8], size: &[f32]) -> Result<Vec<u8>, JsError> {
-    let name = || JsError::new("a blob's name is 64 hex digits");
-    let module = unhex(module).ok_or_else(name)?;
-    let assets = assets.iter().map(|asset| unhex(asset)).collect::<Option<Vec<_>>>().ok_or_else(name)?;
-    let size: [f32; 3] = size.try_into().map_err(|_| JsError::new("a size is 3 numbers"))?;
-    Ok(mv_mesh::build_key(&module, &assets, params, size).to_vec())
 }
 
 /// What the check says of one mesh (`mv_mesh::place`).
 #[wasm_bindgen]
 pub struct Verdict {
-    /// The placed mesh, until it is taken, or why there is none.
-    result: Result<Option<mv_mesh::Placed>, mv_mesh::Refusal>,
+    /// The placed mesh's buffer until it is taken and how far the mesh reaches, or why there is
+    /// neither.
+    result: Result<(Option<Vec<u8>>, [f32; 6]), Refusal>,
 }
 
 impl Verdict {
-    fn of(result: Result<Option<mv_mesh::Placed>, mv_mesh::Refusal>) -> Self {
-        Self { result }
+    fn of(result: Result<Placed, Refusal>) -> Self {
+        let kept = |placed: Placed| {
+            let [low, high] = placed.reach();
+            (Some(placed.into_bytes()), [low[0], low[1], low[2], high[0], high[1], high[2]])
+        };
+        Self { result: result.map(kept) }
     }
 }
 
@@ -149,198 +87,122 @@ impl Verdict {
         self.result.is_ok()
     }
 
-    /// The fixed name of the rule the mesh broke (`mv_mesh::Refusal::code`), or nothing if it
-    /// passed.
+    /// The fixed name of the rule the mesh broke (`mv_mesh::Refusal::code`): `mesh-vertices`,
+    /// `mesh-triangles`, `mesh-length`, `mesh-not-finite`, `mesh-kind`, `mesh-index` or
+    /// `mesh-outside`. Nothing if it passed.
     #[wasm_bindgen(getter)]
     pub fn code(&self) -> Option<String> {
         self.result.as_ref().err().map(|refusal| refusal.code().to_owned())
     }
 
-    /// One sentence that says which rule the mesh broke, at which vertex, where that is and by
-    /// how much, or nothing if it passed.
+    /// One sentence that says which rule the mesh broke, at which vertex, where the program
+    /// drew that and by how much it is out, or nothing if it passed.
     #[wasm_bindgen(getter)]
     pub fn message(&self) -> Option<String> {
         self.result.as_ref().err().map(ToString::to_string)
     }
 
-    /// The placed mesh's buffer, in the block's frame, given away: a second call gives nothing.
-    /// Nothing too if the mesh did not pass, or if the verdict came from [`Block::place`], which
-    /// keeps the mesh.
+    /// How far the placed mesh reaches (`mv_mesh::Placed::reach`), as six numbers: the x, y and
+    /// z of the lowest corner of the box around its vertices and then of the highest, in metres
+    /// in the block's corner frame. Six zeros for a mesh of no vertices, and nothing if the mesh
+    /// did not pass.
+    #[wasm_bindgen(getter)]
+    pub fn reach(&self) -> Option<Vec<f32>> {
+        self.result.as_ref().ok().map(|(_, reach)| reach.to_vec())
+    }
+
+    /// The placed mesh's buffer, in the block's corner frame, given away: a second call gives
+    /// nothing. Nothing too if the mesh did not pass. Its counts are the ones [`place`] was
+    /// given.
     pub fn take(&mut self) -> Option<Vec<u8>> {
-        self.result.as_mut().ok().and_then(Option::take).map(mv_mesh::Placed::into_bytes)
+        self.result.as_mut().ok().and_then(|(bytes, _)| bytes.take())
     }
 }
 
-/// Checks a mesh a build handed over and moves it into its block's frame (`mv_mesh::place`, with
-/// a visitor's limits). `entity` is the 11 floats of *An entity as numbers*; anything else is
-/// the caller's fault and throws.
+/// Checks the mesh a program handed over as its block's outside and moves it into the block's
+/// corner frame (`mv_mesh::place`).
+///
+/// `size` is the block's box as its manifest declares it, three whole numbers of metres along x,
+/// y and z. `host` says whose limits the check runs with: `true` for a host's
+/// (`mv_mesh::Limits::host`), which allow less slack outside the box, and `false` for a
+/// visitor's (`mv_mesh::Limits::visitor`).
+///
+/// A mesh that breaks a rule is no error: the [`Verdict`] says which. A `size` that is not
+/// three numbers is the caller's fault and throws.
 #[wasm_bindgen]
-pub fn place(vertices: u32, triangles: u32, bytes: &[u8], entity: &[f32]) -> Result<Verdict, JsError> {
-    let entity = entity_from_floats(entity).ok_or_else(not_an_entity)?;
-    let result = mv_mesh::place(RawMesh { vertices, triangles, bytes }, &entity, &MeshLimits::visitor());
-    Ok(Verdict::of(result.map(Some)))
+pub fn place(vertices: u32, triangles: u32, bytes: &[u8], size: &[u16], host: bool) -> Result<Verdict, JsError> {
+    let size = box_of(size).ok_or_else(|| JsError::new("a size is 3 whole numbers"))?;
+    Ok(check(vertices, triangles, bytes, size, host))
 }
 
-/// The placed meshes of one block and their merged chunks (`mv_mesh::Block`, with a visitor's
-/// limits). The meshes stay in this module's memory, so a mesh is copied out only as part of a
-/// chunk.
-#[wasm_bindgen]
-pub struct Block {
-    inner: mv_mesh::Block,
+/// [`place`] with a size that is one.
+fn check(vertices: u32, triangles: u32, bytes: &[u8], size: [u16; 3], host: bool) -> Verdict {
+    let limits = if host { MeshLimits::host() } else { MeshLimits::visitor() };
+    Verdict::of(mv_mesh::place(RawMesh { vertices, triangles, bytes }, size, &limits))
 }
 
-impl Default for Block {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[wasm_bindgen]
-impl Block {
-    /// A block with no meshes.
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Block {
-        Block { inner: mv_mesh::Block::new(MeshLimits::visitor()) }
-    }
-
-    /// Checks and places the mesh of the entity with this id, as [`place`] does, and keeps it if
-    /// it passed, in place of the one the entity had. A mesh that did not pass changes nothing:
-    /// the entity keeps the mesh it had until it is removed. Nothing is merged until
-    /// [`merge`](Block::merge).
-    pub fn place(
-        &mut self,
-        id: u32,
-        vertices: u32,
-        triangles: u32,
-        bytes: &[u8],
-        entity: &[f32],
-    ) -> Result<Verdict, JsError> {
-        let entity = entity_from_floats(entity).ok_or_else(not_an_entity)?;
-        let result = mv_mesh::place(RawMesh { vertices, triangles, bytes }, &entity, &MeshLimits::visitor());
-        Ok(Verdict::of(result.map(|placed| {
-            self.inner.put(id, placed);
-            None
-        })))
-    }
-
-    /// Forgets the entity with this id. An id the block does not hold is no fault.
-    pub fn remove(&mut self, id: u32) {
-        self.inner.remove(id);
-    }
-
-    /// Works out the block's budget and its chunks again and says what changed since the last
-    /// call (`mv_mesh::Block::merge`).
-    pub fn merge(&mut self) -> Merged {
-        Merged { inner: self.inner.merge() }
-    }
-}
-
-/// What one [`Block::merge`] changed (`mv_mesh::Merged`).
-#[wasm_bindgen]
-pub struct Merged {
-    inner: mv_mesh::Merged,
-}
-
-#[wasm_bindgen]
-impl Merged {
-    /// The ids of every entity that is over the block's budget now, in ascending order.
-    #[wasm_bindgen(getter)]
-    pub fn over(&self) -> Vec<u32> {
-        self.inner.over.clone()
-    }
-
-    /// The ids among `over` that would fit now, but whose meshes the block let go of: place them
-    /// again.
-    #[wasm_bindgen(getter)]
-    pub fn again(&self) -> Vec<u32> {
-        self.inner.again.clone()
-    }
-
-    /// How many chunks changed. The methods below take a place in that list, counted from 0.
-    #[wasm_bindgen(getter)]
-    pub fn chunks(&self) -> u32 {
-        self.inner.chunks.len() as u32
-    }
-
-    /// The number of a changed chunk within its block: the `index` of the page's `chunk` call.
-    pub fn index(&self, at: u32) -> Option<u32> {
-        self.inner.chunks.get(at as usize).map(|chunk| chunk.index)
-    }
-
-    /// How many vertices a changed chunk has now.
-    pub fn vertices(&self, at: u32) -> Option<u32> {
-        self.inner.chunks.get(at as usize).map(|chunk| chunk.vertices)
-    }
-
-    /// How many triangles a changed chunk has now.
-    pub fn triangles(&self, at: u32) -> Option<u32> {
-        self.inner.chunks.get(at as usize).map(|chunk| chunk.triangles)
-    }
-
-    /// A changed chunk's buffer, given away: a second call gives nothing. Nothing too if the
-    /// chunk is empty now.
-    pub fn take(&mut self, at: u32) -> Option<Vec<u8>> {
-        self.inner.chunks.get_mut(at as usize).and_then(|chunk| chunk.bytes.take())
-    }
-}
-
-/// The entity a mesh is placed for, from its 11 floats. Only what `mv_mesh::place` reads is
-/// filled in.
-fn entity_from_floats(floats: &[f32]) -> Option<Entity> {
-    let f: [f32; ENTITY_FLOATS] = floats.try_into().ok()?;
-    Some(Entity {
-        id: 0,
-        blueprint: 0,
-        position: [f[0], f[1], f[2]],
-        rotation: [f[3], f[4], f[5], f[6]],
-        scale: f[7],
-        size: [f[8], f[9], f[10]],
-        params: Vec::new(),
-    })
-}
-
-fn not_an_entity() -> JsError {
-    JsError::new("an entity is 11 numbers")
-}
-
-/// The 32 bytes that 64 hex digits spell.
-fn unhex(hex: &str) -> Option<[u8; 32]> {
-    let hex = hex.as_bytes();
-    if hex.len() != 64 {
-        return None;
-    }
-    let digit = |byte: u8| char::from(byte).to_digit(16).map(|value| value as u8);
-    let mut out = [0; 32];
-    for (byte, pair) in out.iter_mut().zip(hex.as_chunks::<2>().0) {
-        *byte = digit(pair[0])? << 4 | digit(pair[1])?;
-    }
-    Some(out)
+/// The box these numbers say, if there are three of them.
+fn box_of(size: &[u16]) -> Option<[u16; 3]> {
+    size.try_into().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_entity_is_read_from_its_eleven_floats_in_the_order_the_docs_give() {
-        let floats = [1.0, 2.0, 3.0, 0.1, 0.2, 0.3, 0.9, 1.5, 4.0, 5.0, 6.0];
-        let entity = entity_from_floats(&floats).expect("eleven floats");
-        assert_eq!(entity.position, [1.0, 2.0, 3.0]);
-        assert_eq!(entity.rotation, [0.1, 0.2, 0.3, 0.9]);
-        assert_eq!(entity.scale, 1.5);
-        assert_eq!(entity.size, [4.0, 5.0, 6.0]);
-        assert!(entity_from_floats(&floats[..10]).is_none());
-        assert!(entity_from_floats(&[floats.as_slice(), &[0.0]].concat()).is_none());
+    /// One matte vertex that faces up, here in the program's frame.
+    fn one_vertex(at: [f32; 3]) -> Vec<u8> {
+        let mut bytes: Vec<u8> = at.iter().flat_map(|value| value.to_le_bytes()).collect();
+        bytes.extend([0, 127, 0, 0, 9, 9, 9, 128]);
+        bytes
     }
 
     #[test]
-    fn a_name_is_read_from_exactly_64_hex_digits() {
-        let name = "00ff".repeat(16);
-        assert_eq!(unhex(&name), Some([0, 255].repeat(16).try_into().unwrap()));
-        assert_eq!(unhex(&name.to_uppercase()), unhex(&name));
-        assert_eq!(unhex(&name[..62]), None);
-        assert_eq!(unhex(&format!("{name}00")), None);
-        assert_eq!(unhex(&name.replace('f', "g")), None);
-        assert_eq!(unhex(&"é".repeat(32)), None);
+    fn a_size_is_three_numbers() {
+        assert_eq!(box_of(&[4, 3, 4]), Some([4, 3, 4]));
+        assert_eq!(box_of(&[4, 3]), None);
+        assert_eq!(box_of(&[4, 3, 4, 1]), None);
+        assert_eq!(box_of(&[]), None);
+    }
+
+    #[test]
+    fn a_mesh_that_passes_gives_its_bytes_once_and_how_far_it_reaches() {
+        let mut verdict = check(1, 0, &one_vertex([1.0, 2.0, -1.5]), [4, 3, 4], false);
+        assert!(verdict.ok());
+        assert_eq!((verdict.code(), verdict.message()), (None, None));
+        assert_eq!(verdict.reach(), Some(vec![3.0, 2.0, 0.5, 3.0, 2.0, 0.5]));
+        assert_eq!(verdict.take(), Some(one_vertex([3.0, 2.0, 0.5])));
+        assert_eq!(verdict.take(), None);
+        // What was taken is gone, and the rest of the verdict stands.
+        assert!(verdict.ok());
+        assert_eq!(verdict.reach(), Some(vec![3.0, 2.0, 0.5, 3.0, 2.0, 0.5]));
+    }
+
+    #[test]
+    fn a_mesh_that_is_refused_gives_the_code_and_the_sentence_and_nothing_else() {
+        let mut verdict = check(1, 0, &one_vertex([2.01, 1.0, 0.0]), [4, 3, 4], false);
+        assert!(!verdict.ok());
+        assert_eq!(verdict.code().as_deref(), Some("mesh-outside"));
+        let message = verdict.message().expect("a refusal says why");
+        assert!(message.starts_with("vertex 0, drawn at [2.0100, 1.0000, 0.0000], is 0.0100 m beyond the high face"));
+        assert_eq!((verdict.reach(), verdict.take()), (None, None));
+    }
+
+    #[test]
+    fn a_host_allows_less_slack_than_a_visitor() {
+        let bytes = one_vertex([2.0008, 1.0, 0.0]);
+        assert!(check(1, 0, &bytes, [4, 3, 4], false).ok());
+        assert_eq!(check(1, 0, &bytes, [4, 3, 4], true).code().as_deref(), Some("mesh-outside"));
+    }
+
+    #[test]
+    fn the_limits_are_the_ones_of_the_rule() {
+        let limits = limits();
+        assert_eq!(
+            (limits.max_mesh_vertices, limits.max_mesh_triangles, limits.max_mesh_len),
+            (65_535, 131_070, 2_097_120)
+        );
+        assert_eq!((limits.host_outside_ms, limits.visitor_outside_ms), (500, 4_000));
+        assert_eq!((limits.host_box_slack_m, limits.visitor_box_slack_m), (0.0005, 0.001));
     }
 }

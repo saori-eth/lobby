@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { NO_NODE, freePort, nodeId, startNode } from '../../../engine/tests/node.mjs';
+import { createCheck } from '../src/check.ts';
 import { engineImports } from '../src/engine.ts';
 import { Refusal } from '../src/errors.ts';
 import { createFolderSource } from '../src/folder.ts';
@@ -119,6 +120,8 @@ test('a host that has signed in nowhere yet says who it is, answers status and r
     nodes: [{ id: node.id, url: node.url, ready: false }],
     block: { box: BOX, maxVisitors: 4, live: false },
     scene: null,
+    files: 0,
+    outside: null,
     folderErrors: failed.lines,
     visitors: [],
     serving: 0,
@@ -126,15 +129,18 @@ test('a host that has signed in nowhere yet says who it is, answers status and r
     counters: { sceneLoads: 0, sceneLoadFailures: first.counters.sceneLoadFailures, scenesSent: 0, blobBytesSent: 0, blobBytesReceived: 0, blobSendsRefused: 0 },
   });
   assert.ok(first.counters.sceneLoadFailures >= 1);
-  assert.deepEqual(Object.keys(first), ['key', 'identity', 'nodes', 'block', 'scene', 'folderErrors', 'visitors', 'serving', 'links', 'counters']);
+  assert.deepEqual(Object.keys(first), ['key', 'identity', 'nodes', 'block', 'scene', 'files', 'outside', 'folderErrors', 'visitors', 'serving', 'links', 'counters']);
   assert.deepEqual(Object.keys(first.block), ['box', 'maxVisitors', 'live']);
   assert.deepEqual(Object.keys(first.nodes[0]), ['id', 'url', 'ready']);
-  // As a line of JSON, a host with no scene has the member, and it is null.
-  assert.ok(JSON.stringify(first).includes('"scene":null,"folderErrors":['));
+  // As a line of JSON, a host with no scene has the members, and they say so.
+  assert.ok(JSON.stringify(first).includes('"scene":null,"files":0,"outside":null,"folderErrors":['));
+  assert.deepEqual(failed.lines, ['block.json: there is no such file in the folder']);
   assert.deepEqual(await host.reload(), { ok: false, errors: failed.lines });
 
-  // A scene file makes a scene, which is in force with no node anywhere.
-  await writeFile(join(folder, 'scene.json'), '{"entities":[]}');
+  // A block file and the one file it names make a scene, which is in force with no node anywhere. This
+  // host was handed no check, so nothing is known of what the program draws.
+  await writeFile(join(folder, 'main.js'), 'export function outside() {}\n');
+  await writeFile(join(folder, 'block.json'), '{"size":[10,5,10]}');
   const loaded = await host.reload();
   // The host looks at its folder by itself too, so the scene may be in force before it is asked.
   assert.equal(loaded.ok, true);
@@ -142,14 +148,14 @@ test('a host that has signed in nowhere yet says who it is, answers status and r
   assert.deepEqual(Object.keys(loaded), ['ok', 'manifest', 'changed']);
   await until(() => reported.some((event) => event.event === 'scene-loaded'));
   assert.deepEqual(reported.filter((event) => event.event === 'scene-loaded'), [
-    { event: 'scene-loaded', manifest: loaded.manifest, entities: 0, files: 0 },
+    { event: 'scene-loaded', manifest: loaded.manifest, files: 1, outside: { drawn: false } },
   ]);
   assert.deepEqual(await host.reload(), { ok: true, manifest: loaded.manifest, changed: false });
   const second = host.status();
-  assert.deepEqual([second.scene, second.folderErrors, second.counters.sceneLoads], [loaded.manifest, [], 1]);
+  assert.deepEqual([second.scene, second.files, second.outside, second.folderErrors, second.counters.sceneLoads], [loaded.manifest, 1, null, [], 1]);
 
-  // A scene file that is none leaves the scene in force, and the outcome and the event both name it.
-  await writeFile(join(folder, 'scene.json'), '{"entities":');
+  // A block file that is none leaves the scene in force, and the outcome and the event both name it.
+  await writeFile(join(folder, 'block.json'), '{"size":');
   const broken = await host.reload();
   assert.deepEqual(Object.keys(broken), ['ok', 'errors', 'inForce']);
   assert.deepEqual([broken.ok, broken.inForce], [false, loaded.manifest]);
@@ -169,6 +175,94 @@ test('a host that has signed in nowhere yet says who it is, answers status and r
   await new Promise((resolve) => setTimeout(resolve, 700));
   assert.equal(made.connects()[0], connects, 'a host that has stopped connected again');
   noSeed(JSON.stringify([reported, first, second, broken, loaded]), 'what the host reported or answered');
+});
+
+test('a host with its check serves a folder once its outside was run, says what it drew, and keeps the last good scene through what fails', async (t) => {
+  const check = createCheck();
+  const { folder, options, reported } = await handed(t, [await nobody()], { check });
+  const write = (path, text) => writeFile(join(folder, path), text);
+  await write('main.js', 'export function outside(mesh) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n}\n');
+  await write('block.json', '{"size":[10,5,10]}');
+  const host = await startHost(options, () => transport());
+  t.after(async () => {
+    await host.stop();
+    await check.stop();
+  });
+  const good = await host.reload();
+  assert.deepEqual([good.ok, typeof good.manifest], [true, 'string'], JSON.stringify(good));
+  await until(() => reported.some((event) => event.event === 'scene-loaded'));
+  const [loaded] = reported.filter((event) => event.event === 'scene-loaded');
+  // A box is 24 vertices and 12 triangles. A program draws around the middle of its floor, and the reach is told
+  // from the block's corner: from 4.5 to 5.5 along x and z, and one metre up.
+  assert.deepEqual(Object.keys(loaded), ['event', 'manifest', 'files', 'outside']);
+  assert.deepEqual({ ...loaded, outside: { ...loaded.outside, ms: 0 } }, {
+    event: 'scene-loaded', manifest: good.manifest, files: 1,
+    outside: { drawn: true, vertices: 24, triangles: 12, ms: 0, reach: [4.5, 0, 4.5, 5.5, 1, 5.5] },
+  });
+  assert.ok(loaded.outside.ms > 0 && loaded.outside.ms < 500, `it took ${loaded.outside.ms} ms`);
+  const served = host.status();
+  assert.deepEqual([served.scene, served.files, served.outside, served.folderErrors], [good.manifest, 1, loaded.outside, []]);
+
+  // An edit whose outside throws: one line, and the scene, its files and its outside stay as they were.
+  await write('main.js', 'export function outside(mesh) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n  throw new Error("no lamp");\n}\n');
+  const failed = await host.reload();
+  assert.deepEqual(failed, { ok: false, errors: ['outside: FAILED while running (threw): main.js:3:9: no lamp'], inForce: good.manifest });
+  // An edit that draws out of the box: built and refused.
+  await write('main.js', 'export function outside(mesh) {\n  mesh.box(0, 3, 0, 1, 6, 1);\n}\n');
+  const refused = await host.reload();
+  assert.deepEqual([refused.ok, refused.errors.length, refused.inForce], [false, 1, good.manifest]);
+  assert.match(refused.errors[0], /^outside: REFUSED after building \(mesh-outside\): vertex \d+, drawn at \[[-0-9., ]+\], is 1\.0000 m beyond the high face of the block's box along y/);
+  // A change of size: the box was claimed for [10, 5, 10], and is not claimed anew.
+  await write('block.json', '{"size":[10,6,10]}');
+  const resized = await host.reload();
+  assert.deepEqual(resized, {
+    ok: false,
+    errors: ['block.json: its size is now [10, 6, 10], and this host claimed the ground for [10, 5, 10] when it started: stop the host and start it again to host the block in its new size'],
+    inForce: good.manifest,
+  });
+  const still = host.status();
+  assert.deepEqual([still.scene, still.files, still.outside, still.folderErrors], [good.manifest, 1, loaded.outside, resized.errors]);
+  assert.deepEqual(still.block, { box: BOX, maxVisitors: 4, live: false });
+  assert.deepEqual(reported.filter((event) => event.event === 'folder-failed').map((event) => [event.lines, event.inForce]), [
+    [failed.errors, good.manifest], [refused.errors, good.manifest], [resized.errors, good.manifest],
+  ]);
+
+  // Mended, with a program that draws nothing from the street: served, and said to draw none.
+  await write('block.json', '{"size":[10,5,10]}');
+  await write('main.js', 'export function init() {}\n');
+  const mended = await host.reload();
+  assert.deepEqual([mended.ok, mended.changed], [true, true], JSON.stringify(mended));
+  assert.deepEqual(reported.filter((event) => event.event === 'scene-loaded').at(-1), { event: 'scene-loaded', manifest: mended.manifest, files: 1, outside: { drawn: false } });
+  assert.deepEqual(host.status().outside, { drawn: false });
+  noSeed(JSON.stringify([reported, served, still, failed, refused, resized, mended]), 'what the host reported or answered');
+});
+
+test('a host whose check could not be made serves nothing, says why, and makes the check again by itself a little later', async (t) => {
+  // No /proc is where a check cannot be made: the settings name one that is not there, and then the real one.
+  const settings = { proc: '/nonexistent-proc' };
+  const check = createCheck(settings);
+  const { folder, options, reported } = await handed(t, [await nobody()], { check });
+  await writeFile(join(folder, 'main.js'), 'export function outside(mesh) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n}\n');
+  await writeFile(join(folder, 'block.json'), '{"size":[10,5,10]}');
+  const host = await startHost(options, () => transport());
+  t.after(async () => {
+    await host.stop();
+    await check.stop();
+  });
+  const unmade = await host.reload();
+  assert.deepEqual([unmade.ok, unmade.errors.length, unmade.inForce], [false, 1, undefined], JSON.stringify(unmade));
+  assert.match(unmade.errors[0], /^the check could not be made: .*\/nonexistent-proc/);
+  const waiting = host.status();
+  assert.deepEqual([waiting.scene, waiting.files, waiting.outside, waiting.folderErrors], [null, 0, null, unmade.errors]);
+  assert.ok(!reported.some((event) => event.event === 'scene-loaded'), 'a folder that was not checked was served');
+
+  // The folder does not change and nobody asks: the host makes the check again five seconds later.
+  settings.proc = '/proc';
+  await until(() => reported.some((event) => event.event === 'scene-loaded'), 12_000);
+  const loaded = reported.find((event) => event.event === 'scene-loaded');
+  assert.deepEqual([loaded.files, loaded.outside.vertices, loaded.outside.triangles], [1, 24, 12]);
+  const served = host.status();
+  assert.deepEqual([served.scene, served.files, served.folderErrors], [loaded.manifest, 1, []]);
 });
 
 test('a transport that cannot be made is a refusal with status 2, and a host that does not start leaves nothing running', async (t) => {

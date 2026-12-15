@@ -17,6 +17,8 @@ export const STATUS = {
   nodes: [{ id: 'ab'.repeat(32), url: 'ws://127.0.0.1:7700', ready: true }],
   block: { box: [2, 2, 10, 10, 10], maxVisitors: 16, live: true },
   scene: '33'.repeat(32),
+  files: 6,
+  outside: { drawn: true, vertices: 961, triangles: 712, ms: 13.5, reach: [0.5, 0, 0.5, 5.5, 2.5, 5.5] },
   folderErrors: [],
   visitors: ['cd'.repeat(32), 'ef'.repeat(32)],
   serving: 1,
@@ -39,11 +41,11 @@ if (path !== undefined) {
       reload: async () => {
         reloads += 1;
         if (process.env.CONTROL_RELOAD === 'fail') {
-          const lines = ['entity 3 (parts/lamp.js): FAILED while running (threw): parts/lamp.js:3:13: no'];
+          const lines = ['outside: FAILED while running (threw): parts/lamp.js:3:13: no'];
           journal.add({ event: 'folder-failed', lines, inForce: STATUS.scene });
           return { ok: false, errors: lines, inForce: STATUS.scene };
         }
-        journal.add({ event: 'scene-loaded', manifest: '44'.repeat(32), entities: 7, files: 5 });
+        journal.add({ event: 'scene-loaded', manifest: '44'.repeat(32), files: 5, outside: { drawn: false } });
         return { ok: true, manifest: '44'.repeat(32), changed: reloads === 1 };
       },
       logs: (query) => journal.answer(query),

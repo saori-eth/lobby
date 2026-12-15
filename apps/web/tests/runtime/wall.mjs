@@ -30,7 +30,7 @@
 //
 //   NODE_PATH=/path/to/node_modules node apps/web/tests/runtime/wall.mjs [case ...] [--out dir]
 //
-// Environment: MV_WEB_URL (the dev server, default http://127.0.0.1:7701/), MV_DEBUG (print the page's console).
+// Environment: MV_WEB_URL (the dev server of this tree, which must run: ../web-url.mjs), MV_DEBUG (print the page's console).
 // Exits 0 if every case passes, 1 otherwise.
 
 import { execFileSync } from 'node:child_process';
@@ -39,11 +39,12 @@ import { createServer } from 'node:http';
 import { createSocket } from 'node:dgram';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { webUrl } from '../web-url.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 
-const BASE = process.env.MV_WEB_URL ?? 'http://127.0.0.1:7701/';
+const BASE = await webUrl();
 const PORT = 47391;
 const MARK = 'mv-wall-test-mark';
 const argv = process.argv.slice(2);

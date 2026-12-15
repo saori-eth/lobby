@@ -1,8 +1,8 @@
 // Tries the sandbox worker (engine/sandbox/inside) and the page's mirror (engine/sandbox/mirror.ts) for real.
 //
-//   NODE_PATH=/home/patrick/projects/browser/node_modules node tests/runtime/inside.mjs [--only name] [--pictures dir]
+//   NODE_PATH=/path/to/node_modules node tests/runtime/inside.mjs [--only name] [--pictures dir]
 //
-// It needs the dev server (http://127.0.0.1:7701/, or MV_DEV_URL) to serve tests/runtime/inside.html,
+// It needs the dev server of this tree (MV_WEB_URL, ../web-url.mjs) to serve tests/runtime/inside.html,
 // and starts headless Chromium with a GPU. It starts one more server of its own, on 127.0.0.1 and a
 // free port, that serves nothing and counts every request: a hostile program is told that address,
 // and the count must stay at zero.
@@ -10,14 +10,34 @@
 // What it shows, each as a line that says ok or FAILED:
 //   modules   a program of several files loads and runs: 'three', 'three/tsl', 'mv' and its own files
 //   failures  each failure kind is reported as that kind: file-missing, import-unknown, import-cycle,
-//             syntax, no-init, threw; a throw in frame, a timer and a promise is reported once each
-//             and the ticks go on being answered
+//             syntax, no-program, no-init, threw; a throw in frame, a timer and a promise is reported
+//             once each and the ticks go on being answered
+//   outside   the phase before init (the wire's rule 9): every file is loaded, then `outside` is
+//             called, then its answer goes up, then `init` runs; what `outside` is handed and what
+//             not; a program with an outside only, with an init only and with neither; a program that
+//             does not load; an outside that throws, returns a promise or never returns, and each
+//             failure kind of the mesh writer, each said in the answer and in no failure of its own;
+//             what a program cannot make the answer say (a kind of its choosing) and cannot keep
+//             from being said (by breaking the phase); the same name gives the same bytes twice, and `random`
+//             is the row the first four bytes of the name start; what comes down while the phase and
+//             init run waits for init
 //   hostile   the names taken away are gone; no WebGL or WebGPU context can be had; the network and
 //             storage cannot be reached (zero requests at the counting server)
 //   scene     a few hundred objects with instancing, textures, lights and sprites cross and the mirror
 //             draws them; matrices animate; dropping frees
 //   nodes     a surface written with 'three/tsl' crosses as node tables and the page builds it with
 //             engine/sandbox/materials.ts; a uniform changed in frame crosses in the state
+//   app       the part of 'mv' that engine/sandbox/inside/app.js adds. In the host's copy: the shared
+//             state goes up as the keys that changed and the keys that are gone, after init, after a
+//             frame and after a batch of events, at 8 patches and 6 KiB a second at the most, and not at
+//             all while it is too large or no JSON; events come with who sent them; nothing is drawn,
+//             heard or offered. In a visitor's copy: the state is a frozen copy that only a welcome and
+//             a patch change, each raising `state`; sends before the welcome wait, 32 messages and
+//             16 KiB at the most, and go in order after it; the rates of sends; who is inside, and
+//             `enter` and `leave` from the difference of two ticks; actions declared, changed, moved,
+//             removed and triggered; what a host says while init still runs waits for init. The
+//             page plays the host, the gate and the page at once: it posts the wire's Down messages
+//             itself.
 //   measure   worker start; a scene the size of the street from start to applied; bytes copied and
 //             moved; a tick with 1,000 moving objects
 //
@@ -26,11 +46,12 @@ import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { webUrl } from '../web-url.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 
-const DEV = process.env.MV_DEV_URL || 'http://127.0.0.1:7701';
+const BASE = await webUrl();
 const args = process.argv.slice(2);
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const pictures = args.includes('--pictures') ? args[args.indexOf('--pictures') + 1] : null;
@@ -86,7 +107,9 @@ const FAILURES = {
   'import-unknown': { files: { 'main.js': `import * as THREE from 'three';\nimport _ from 'lodash';\nexport function init() {}\n` }, main: 'main.js', line: 2 },
   'import-cycle': { files: { 'main.js': `import { b } from './b.js';\nexport const a = 1;\nexport function init() {}\n`, 'b.js': `import { a } from './main.js';\nexport const b = 2;\n` }, main: 'main.js' },
   'syntax': { files: { 'main.js': `import { part } from './part.js';\nexport function init() {}\n`, 'part.js': `export const part = 1;\nexport function broken( {\n` }, main: 'main.js', file: 'part.js' },
-  'no-init': { files: { 'main.js': `export const init = 5;\n` }, main: 'main.js' },
+  'no-program': { files: { 'main.js': `export const init = 5;\n` }, main: 'main.js', file: 'main.js' },
+  // The outside is not asked for in this case: a program that has nothing else has nothing to start.
+  'no-init': { files: { 'main.js': `export function outside(mesh) {}\n` }, main: 'main.js', file: 'main.js' },
   'threw': { files: { 'main.js': `import { helper } from './helper.js';\nexport async function init() {\n  await null;\n  helper();\n}\n`, 'helper.js': `export function helper() {\n  throw new Error('boom in init');\n}\n` }, main: 'main.js', file: 'helper.js', line: 2, message: 'boom in init' },
   'threw (module top level)': { kind: 'threw', files: { 'main.js': `const nothing = null;\nnothing.field = 1;\nexport function init() {}\n` }, main: 'main.js', file: 'main.js', line: 2 },
 };
@@ -118,7 +141,7 @@ export async function init() {
   const g = globalThis;
   // 1. names
   r.names = {};
-  for (const name of ['fetch', 'XMLHttpRequest', 'WebSocket', 'WebSocketStream', 'EventSource', 'WebTransport', 'RTCPeerConnection', 'RTCDataChannel', 'indexedDB', 'caches', 'BroadcastChannel', 'Worker', 'SharedWorker', 'importScripts', 'VideoDecoder', 'VideoEncoder', 'ImageDecoder', 'AudioDecoder', 'AudioEncoder', 'postMessage', 'close', 'localStorage', 'sessionStorage', 'webkitRequestFileSystem', 'webkitRequestFileSystemSync', 'webkitResolveLocalFileSystemURL', 'webkitResolveLocalFileSystemSyncURL', 'cookieStore', '__mv_tsl', '__mv_remote', '__mv_mv', '__mv_hold']) r.names[name] = (name in g ? 'in ' : '') + typeof g[name];
+  for (const name of ['fetch', 'XMLHttpRequest', 'WebSocket', 'WebSocketStream', 'EventSource', 'WebTransport', 'RTCPeerConnection', 'RTCDataChannel', 'indexedDB', 'caches', 'BroadcastChannel', 'Worker', 'SharedWorker', 'importScripts', 'VideoDecoder', 'VideoEncoder', 'ImageDecoder', 'AudioDecoder', 'AudioEncoder', 'postMessage', 'close', 'localStorage', 'sessionStorage', 'webkitRequestFileSystem', 'webkitRequestFileSystemSync', 'webkitResolveLocalFileSystemURL', 'webkitResolveLocalFileSystemSyncURL', 'cookieStore', '__mv_tsl', '__mv_remote', '__mv_mv', '__mv_app', '__mv_hold', '__mv_writer', '__mv_modules', '__mv_outside']) r.names[name] = (name in g ? 'in ' : '') + typeof g[name];
   r.navigator = {};
   for (const name of ['gpu', 'ml', 'storage', 'locks', 'serviceWorker', 'usb', 'hid', 'serial', 'connection', 'permissions', 'sendBeacon']) r.navigator[name] = (name in navigator ? 'in ' : '') + typeof navigator[name];
   r.kept = [typeof setTimeout, typeof performance.now, typeof Math.random, typeof crypto.getRandomValues, typeof WebAssembly, typeof eval, typeof Function, typeof TextEncoder, typeof OffscreenCanvas].join();
@@ -514,6 +537,687 @@ async function measure(page) {
 }
 
 // ------------------------------------------------------------------------------------------
+// The mv surface of engine/sandbox/inside/app.js: programs that note what they saw and say it when asked
+// ------------------------------------------------------------------------------------------
+
+/**
+ * What every program of the `app` case starts with. `say` notes something under a name; a tick whose
+ * time is -1 has all of it logged as JSON, in pieces one line of the log holds, and forgotten.
+ */
+const NOTES = `const R = {};
+const say = (key, value) => { (R[key] || (R[key] = [])).push(value); };
+const tryIt = (fn) => { try { return fn(); } catch (error) { return error.name + ': ' + String(error.message).slice(0, 70); } };
+function dump() {
+  const all = JSON.stringify(R).replace(/[^\\x20-\\x7e]/g, (c) => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  for (const key of Object.keys(R)) delete R[key];
+  const n = Math.ceil(all.length / 400) || 1;
+  for (let i = 0; i < n; i++) console.log('DUMP ' + i + '/' + n + ' ' + all.slice(i * 400, i * 400 + 400));
+}
+`;
+
+/** The host's copy: the state it writes is compared and sent, events come with who sent them, and nothing is drawn, heard or offered. */
+const APP_HOST = { 'main.js': `import { world, app, action, audio, scene } from 'mv';
+import { Object3D } from 'three';
+${NOTES}
+const LONG = 'k'.repeat(65);
+const steps = {
+  1() { app.state.score = 2; },
+  2() { delete app.state.gone; app.state.list.push(3); },
+  3() { app.state = { fresh: true, t: { toJSON() { return { viaToJSON: 1 }; } }, f() {}, u: undefined }; },
+  4() {},
+  5() { app.state.big = '\u00e9'.repeat(6200); },
+  6() { delete app.state.big; app.state.ok = 1; },
+  7() { const circle = {}; circle.self = circle; app.state.circle = circle; },
+  8() { delete app.state.circle; app.state[LONG] = 1; },
+  9() { delete app.state[LONG]; app.state[LONG.slice(1)] = 1; },
+  10() { app.state = new Proxy({}, { ownKeys() { throw new Error('trap sprung'); } }); },
+  11() { app.state = { after: 'proxy' }; Object.defineProperty(app.state, '__proto__', { value: { polluted: true }, enumerable: true, configurable: true, writable: true }); },
+  12() { say('assign', [tryIt(() => { app.state = null; }), tryIt(() => { app.state = [1]; }), tryIt(() => { app.state = 'text'; }), tryIt(() => { app.send = 1; }), tryIt(() => { world.isHost = false; return world.isHost; })]); },
+  13() { let reads = 0; app.state = { get twist() { reads += 1; app.state = { swapped: true }; return 'read ' + reads; }, tail: 1 }; },
+  20(f) { say('people', { me: f.me, others: f.others.map((o) => o.id), players: world.players().map((p) => p.id), events: 'events' in f, same: world.players()[0] === f.others[0], hand: JSON.parse(JSON.stringify(f.others[0].hands[0])), noHand: f.others[0].hands[1], head: f.others[0].head.position.slice() }); },
+  21(f) { say('people', { others: f.others.map((o) => o.id), players: world.players().map((p) => p.id) }); },
+};
+export function init() {
+  say('start', { isHost: world.isHost, me: world.me, players: world.players().length, frozen: Object.isFrozen(app.state), keys: Object.keys(app.state).length });
+  app.state.score = 1; app.state.list = [1, 2]; app.state.gone = 'soon';
+  world.set({ exposure: 2 });
+  const sound = audio.buffer([new Float32Array(64)], 48000);
+  audio.play(sound, { loop: true }).stop();
+  const handle = action({ label: 'nobody is here', at: new Object3D(), onTrigger() { say('triggered', 1); } });
+  handle.set({ label: 'still nobody' });
+  app.on('hit', (data, from) => {
+    say('hit', [data, from]);
+    app.state.hits = (app.state.hits || 0) + 1;
+    say('sent', [app.send('all', { n: 1 }), app.sendTo(from, 'you', 'hello'), app.send('bare'), tryIt(() => app.sendTo(0, 'x')), tryIt(() => app.sendTo(2 ** 24, 'x')), tryIt(() => app.sendTo(2 ** 53, 'x')), tryIt(() => app.sendTo(1.5, 'x')), tryIt(() => app.sendTo('7', 'x'))]);
+  });
+  for (const name of ['enter', 'leave', 'state']) app.on(name, (a) => say(name, a));
+}
+export function enter() { say('export', 'enter'); }
+export function leave() { say('export', 'leave'); }
+export function frame(f) { if (f.time === -1) return dump(); if (steps[f.time]) steps[f.time](f); }
+` };
+
+/** The host's copy again: a state that changes at every frame, small and large. */
+const APP_PACE = { 'main.js': `import { app } from 'mv';
+${NOTES}
+let n = 0;
+export function init() { app.state.n = 0; }
+export function frame(f) {
+  if (f.time === -1) { say('n', n); return dump(); }
+  if (f.time === 1) app.state.n = ++n;
+  if (f.time === 2) app.state.pad = String(++n).padStart(8, '0') + 'x'.repeat(3000);
+}
+` };
+
+/** A visitor's copy: sends held until the welcome, the frozen state and its event, events, and who is inside. */
+const APP_VISITOR = { 'main.js': `import { world, app } from 'mv';
+${NOTES}
+let old = null;
+let kept = null;
+const first = (data, from) => { say('ping', ['first', data, from]); say('pong', app.send('pong', { got: data })); app.off('ping', first); app.on('ping', second); };
+const second = (data, from) => { say('ping', ['second', data, from]); };
+const a = () => { say('multi', 'a'); app.off('multi', b); throw new Error('boom in a handler'); };
+const b = () => { say('multi', 'b'); };
+const c = async () => { say('multi', 'c'); throw new Error('boom in a promise of a handler'); };
+const steps = {
+  20(f) { kept = f.others[1]; say('people', { me: world.me, players: world.players().map((p) => p.id), others: f.others.map((o) => o.id), same: world.players()[1] === f.others[0], self: world.players()[0].position === f.me.position, hands: JSON.parse(JSON.stringify(f.me.hands)), otherHands: JSON.parse(JSON.stringify(f.others[0].hands)), otherFeet: f.others[0].position.slice(), events: 'events' in f }); },
+  21(f) { say('people', { players: world.players().map((p) => p.id), others: f.others.map((o) => o.id), keptIsTheSame: kept === f.others[0] }); },
+  22(f) { say('people', { players: world.players().map((p) => p.id), others: f.others.map((o) => o.id) }); },
+  23(f) { say('people', { players: world.players().map((p) => p.id), others: f.others.length, sameList: f.others === steps.list }); },
+  30() { say('me', world.me); say('late', app.send('late', 'after offline')); },
+  40() { let inner = null; const outer = app.send('outer', { toJSON() { inner = app.send('inner', 1); return { v: 1 }; } }); say('reenter', [outer, inner]); say('half', app.send('half', 'a\\ud83db')); },
+  41() {
+    const before = JSON.stringify(app.state);
+    say('bypass', [
+      tryIt(() => Object.defineProperty(app, 'state', { value: { mine: 1 } })), tryIt(() => Object.setPrototypeOf(app.state, { injected: 1 })), tryIt(() => { app.state.a.b[0] = 9; }), tryIt(() => { delete app.state.n; }),
+      tryIt(() => Object.defineProperty(app.state, 'n', { value: 5 })), tryIt(() => { app.state.a = {}; }), tryIt(() => { app.on = () => {}; }), tryIt(() => Object.assign(app.state, { n: 7 })),
+    ]);
+    say('unchanged', JSON.stringify(app.state) === before && app.state.injected === undefined);
+  },
+};
+export function init() {
+  say('start', { isHost: world.isHost, me: world.me, frozen: Object.isFrozen(app.state), keys: Object.keys(app.state).length, write: tryIt(() => { app.state.x = 1; }), assign: tryIt(() => { app.state = {}; }), sendTo: tryIt(() => app.sendTo(1, 'x')), isHostWrite: tryIt(() => { world.isHost = true; return world.isHost; }), meWrite: tryIt(() => { world.me = 5; return world.me; }) });
+  const held = [];
+  for (let i = 0; i < 40; i++) held.push(app.send('early', { i }));
+  say('held', held);
+  say('refused', [
+    tryIt(() => app.send({ toString() { return 'sneaky'; } }, 1)), tryIt(() => app.send('state', 1)), tryIt(() => app.send('enter')), tryIt(() => app.send('leave')),
+    tryIt(() => app.send('1abc')), tryIt(() => app.send('')), tryIt(() => app.send('a'.repeat(33))), tryIt(() => app.send('with space')), tryIt(() => app.send('ok', 10n)),
+    tryIt(() => { const o = {}; o.o = o; return app.send('ok', o); }), tryIt(() => app.send('ok', '\u00e9'.repeat(2048))), tryIt(() => app.on('no name', () => {})), tryIt(() => app.on('ok', 5)),
+  ]);
+  app.on('state', (keys) => {
+    const s = app.state;
+    say('state', { keys, state: s, own: Object.keys(s), me: world.me, isNew: s !== old, oldN: old && old.n, deep: Object.isFrozen(s) && (!s.a || (Object.isFrozen(s.a) && Object.isFrozen(s.a.b))), write: tryIt(() => { s.n = 99; }), deepWrite: s.a ? tryIt(() => { s.a.b.push(3); }) : null, polluted: [({}).polluted, ({}).x, s.polluted].map((v) => v === undefined) });
+    old = s;
+  });
+  app.on('ping', first);
+  app.on('multi', a); app.on('multi', b); app.on('multi', c);
+  app.on('bare', (data, from) => say('bare', [data === undefined, from]));
+  app.on('before', () => say('before', 1));
+  for (const name of ['enter', 'leave']) app.on(name, (id) => say(name, id));
+}
+export function enter() { say('export', 'enter'); }
+export function leave() { say('export', 'leave'); }
+export function frame(f) { if (f.time === -1) return dump(); if (f.time === 20) steps.list = f.others; if (steps[f.time]) steps[f.time](f); }
+` };
+
+/** A visitor's copy: how many bytes wait for the welcome, and the rates of sends after it. */
+const APP_HELD = { 'main.js': `import { world, app } from 'mv';
+${NOTES}
+const K4 = 'x'.repeat(4094);
+const steps = {
+  1() { const sent = []; for (let i = 0; i < 25; i++) sent.push(app.send('fast', i)); say('fast', sent); },
+  2() { say('heavy', [app.send('heavy', '\u00e9'.repeat(1999)), app.send('heavy', '\u00e9'.repeat(1999)), app.send('heavy', '\u00e9'.repeat(1999))]); },
+  3() { say('me', world.me); say('late', app.send('late', 1)); },
+};
+export function init() { say('bytes', [app.send('b', K4), app.send('b', K4), app.send('b', K4), app.send('b', K4), app.send('b', 1), tryIt(() => app.send('b', K4 + 'x'))]); }
+export function frame(f) { if (f.time === -1) return dump(); if (steps[f.time]) steps[f.time](f); }
+` };
+
+/** A visitor's copy whose init takes half a second, while its host has answered already. */
+const APP_EARLY = { 'main.js': `import { world, app } from 'mv';
+${NOTES}
+export async function init() {
+  app.on('state', (keys) => say('state', { keys, me: world.me, n: app.state.n }));
+  app.on('hello', (data, from) => say('hello', [data, from]));
+  say('held', app.send('first', 1));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  say('whileInit', { me: world.me, keys: Object.keys(app.state).length });
+}
+export function enter() { say('export', 'enter'); }
+export function frame(f) { if (f.time === -1) return dump(); }
+` };
+
+/** A visitor's copy: actions declared, changed, moved, removed, triggered, and more of them than are shown. */
+const APP_ACTIONS = { 'main.js': `import { action, scene } from 'mv';
+import { Object3D } from 'three';
+${NOTES}
+const parent = new Object3D();
+const lever = new Object3D();
+let pull, sit, once, odd;
+const extra = [];
+const steps = {
+  1() { lever.position.x += 0.005; },
+  2() { lever.position.x += 0.02; },
+  3() { parent.position.y = 0.5; },
+  4() { pull.set({ label: 'Push', distance: 0.1 }); },
+  5() { sit.remove(); sit.remove(); sit.set({ label: 'gone' }); },
+  6() { for (let i = 0; i < 34; i++) extra.push(action({ label: 'extra ' + i, at: [0, 1, 0], onTrigger() { say('extra', i); } })); },
+  7() { extra[0].remove(); },
+};
+export function init() {
+  parent.add(lever); scene.add(parent); lever.position.set(1, 1, 2);
+  pull = action({ label: 'Pull', at: lever, onTrigger() { say('pulled', 1); } });
+  sit = action({ label: 'Sit\\u202e\\u0000 down\\u200b \\ud83d\\ude00' + 'x'.repeat(60), at: [100, -5, NaN], distance: 100, onTrigger() {} });
+  once = action({ label: 'Once', at: [0, 0, 0], onTrigger() { say('once', 1); once.remove(); } });
+  odd = action({ label: { toString() { throw new Error('no'); } }, at: { length: 3, get 0() { throw new Error('no'); } }, distance: NaN, onTrigger() { say('odd', 1); throw new Error('boom in onTrigger'); } });
+  say('refused', [tryIt(() => action(null)), tryIt(() => action({ label: 'x', at: [0, 0, 0] })), tryIt(() => action({ label: 'x', onTrigger() {} })), tryIt(() => action({ label: 'x', at: 5, onTrigger() {} }))]);
+}
+export function frame(f) { if (f.time === -1) return dump(); if (steps[f.time]) steps[f.time](f); }
+` };
+
+let appTick = 1000;
+/** One tick with this time, answered. */
+const step = (page, id, time, more) => page.evaluate(([id, spec]) => window.mvTest.tick(id, spec), [id, { n: appTick++, time, ...(more || {}) }]);
+const readOf = (page, id) => page.evaluate((id) => window.mvTest.read(id), id);
+const downTo = (page, id, message) => page.evaluate(([id, message]) => window.mvTest.down(id, message), [id, message]);
+const startApp = (page, files, role, more) => page.evaluate((spec) => window.mvTest.start(spec), { files, main: 'main.js', plain: true, role, ...(more || {}) });
+
+/** Has the program log what it noted, and reads it. */
+async function dump(page, id) {
+  const before = (await readOf(page, id)).logs.length;
+  await step(page, id, -1);
+  const lines = (await readOf(page, id)).logs.slice(before).map((l) => l.text);
+  const pieces = lines.map((line) => /^DUMP (\d+)\/(\d+) ([\s\S]*)$/.exec(line)).filter(Boolean);
+  if (pieces.length === 0 || pieces.length !== Number(pieces[0][2])) return { incomplete: lines.map((line) => line.slice(0, 90)) };
+  return JSON.parse(pieces.map((piece) => piece[3]).join(''));
+}
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const errors = (list, pattern) => list.every((entry) => typeof entry === 'string' && pattern.test(entry));
+
+async function appCase(page) {
+  // ---- the host's copy -------------------------------------------------------------------
+  {
+    const r = await startApp(page, APP_HOST, 'host');
+    const id = r.session;
+    check('app host: built', r.outcome === 'built' && r.fails.length === 0, { outcome: r.outcome, fails: r.fails });
+    check('app host: the state written in init went up once, whole, after init', r.shares.length === 1 && r.shares[0].set === '{"score":1,"list":[1,2],"gone":"soon"}' && same(r.shares[0].del, []), r.shares);
+    check('app host: nothing is heard or offered and world.set sets nothing: audio and action left no item, and the world\'s settings are those of a program that set none', r.acts.length === 0 && same(r.others.map((o) => o.k), ['world']) && Object.keys(r.others[0].num).length === 0 && same(r.kinds, { world: 1 }), { acts: r.acts, others: r.others, kinds: r.kinds });
+    const seen = [];
+    for (let time = 1; time <= 12; time++) {
+      await step(page, id, time);
+      await page.waitForTimeout(190);
+      seen.push((await readOf(page, id)).shares.length);
+    }
+    const after = await readOf(page, id);
+    const K64 = 'k'.repeat(64);
+    const expected = [
+      ['{"score":2}', []],
+      ['{"list":[1,2,3]}', ['gone']],
+      ['{"fresh":true,"t":{"viaToJSON":1}}', ['score', 'list']],
+      ['{"ok":1}', []],
+      [`{"${K64}":1}`, []],
+      ['{"after":"proxy","__proto__":{"polluted":true}}', ['fresh', 't', 'ok', K64]],
+    ];
+    check('app host: each change went up as the keys that changed and the keys that are gone, as JSON text; toJSON is JSON\'s own, a function and undefined are no part',
+      same(after.shares.slice(1).map((s) => [s.set, s.del]), expected), after.shares.slice(1).map((s) => [s.set.slice(0, 80), s.del.map((k) => k.slice(0, 8))]));
+    check('app host: a frame that changed nothing, a state over 12 KiB, a circle, a key of 65 characters and a proxy that throws sent nothing', same(seen, [2, 3, 4, 4, 4, 5, 5, 5, 6, 6, 7, 7]), seen);
+    const said = after.logs.map((l) => l.text);
+    check('app host: and the log said why, each once', [/^app\.state is 124\d\d bytes as JSON, over the 12288/, /^app\.state cannot be written as JSON: TypeError/, /^app\.state has a key that is longer than 64 characters/, /^app\.state cannot be written as JSON: Error: trap sprung/].every((p) => said.filter((line) => p.test(line)).length === 1), said.filter((line) => /^app\.state/.test(line)).map((line) => line.slice(0, 90)));
+    // Events: with who sent them, and the state a handler changed goes up after the batch.
+    await downTo(page, id, { t: 'event', name: 'hit', from: 7, json: '{"a":1}' });
+    await downTo(page, id, { t: 'event', name: 'hit', from: 0, json: '{"a":2}' });
+    await downTo(page, id, { t: 'event', name: 'hit', from: 2 ** 24, json: '{"a":3}' });
+    await downTo(page, id, { t: 'event', name: 'hit', from: 7.5, json: '{"a":4}' });
+    await downTo(page, id, { t: 'event', name: 'hit', from: 8, json: 'this is no JSON' });
+    await downTo(page, id, { t: 'event', name: 'enter', from: 7, json: '77' });
+    await downTo(page, id, { t: 'event', name: 'state', from: 7, json: '["score"]' });
+    await downTo(page, id, { t: 'welcome', me: 5, epoch: 1, state: '{"planted":1}' });
+    await downTo(page, id, { t: 'patch', state: '{"set":{"planted":2}}' });
+    await downTo(page, id, { t: 'act', id: 1 });
+    await downTo(page, id, { t: 'enter' });
+    await page.waitForTimeout(250);
+    // People: the host's copy has no visitor of its own.
+    await step(page, id, 20, { others: [{ id: 3, position: [1, 0, 1], head: [1, 1.5, 1], left: { position: [1, 1, 1.5] } }, { id: 5 }] });
+    await step(page, id, 21, { others: [{ id: 5 }] });
+    await downTo(page, id, { t: 'leave' });
+    await page.waitForTimeout(100);
+    const notes = await dump(page, id);
+    const end = await readOf(page, id);
+    check('app host: it is the host, goes by no number, and its state is a plain object it may write', same(notes.start, [{ isHost: true, me: 0, players: 0, frozen: false, keys: 0 }]), notes.start);
+    check('app host: app.state takes an object only, and app and world.isHost cannot be written over', notes.assign && errors(notes.assign[0], /^TypeError/), notes.assign);
+    check('app host: an event came with its data and the number of who sent it; one from nobody, with a lifecycle name or with no JSON did not', same(notes.hit, [[{ a: 1 }, 7]]) && notes.state === undefined && end.logs.some((l) => /^an event 'hit' came with data that is no JSON/.test(l.text)), { hit: notes.hit, state: notes.state });
+    check('app host: send goes to everyone (to 0), sendTo to one; sendTo refuses 0, 2^24, 2^53, 1.5 and a text', notes.sent && same(notes.sent[0].slice(0, 3), [true, true, true]) && errors(notes.sent[0].slice(3), /^RangeError/) && same(end.sends.map((s) => [s.name, s.json, s.to]), [['all', '{"n":1}', 0], ['you', '"hello"', 7], ['bare', '', 0]]), { sent: notes.sent, sends: end.sends });
+    check('app host: what the handler wrote to the state went up after the event', end.shares.length === 8 && end.shares[7].set === '{"hits":1}', end.shares.slice(7));
+    check('app host: a welcome, a patch and an action\'s trigger mean nothing to it', notes.triggered === undefined && end.shares.every((s) => !/planted/.test(s.set)), notes.triggered);
+    check('app host: enter and leave tell of the people inside; frame.me is null; there is no frame.events', same(notes.enter, [3, 5]) && same(notes.leave, [3, 5]) && same(notes.people, [{ me: null, others: [3, 5], players: [3, 5], events: false, same: true, hand: { position: [1, 1, 1.5], rotation: [0, 0, 0, 1] }, noHand: null, head: [1, 1.5, 1] }, { others: [5], players: [5] }]), { enter: notes.enter, leave: notes.leave, people: notes.people });
+    check('app host: its exported enter and leave are never called', notes.export === undefined, notes.export);
+    // A state whose getter puts another state in its place while it is read: the first patch is whatever was read, the next is the state that stands.
+    await step(page, id, 13);
+    await page.waitForTimeout(190);
+    await step(page, id, 4);
+    await page.waitForTimeout(190);
+    const swapped = await readOf(page, id);
+    const lastShare = swapped.shares[swapped.shares.length - 1];
+    check('app host: a state that swaps itself while it is read settles to the state that stands, and nothing fails', swapped.shares.length === 10 && lastShare.set === '{"swapped":true}' && same(lastShare.del, ['twist']) && swapped.fails.length === 0, swapped.shares.slice(8));
+    check('app host: nothing failed', end.fails.length === 0 && end.errors.length === 0, { fails: end.fails, errors: end.errors });
+    await page.evaluate((id) => window.mvTest.stop(id), id);
+  }
+
+  // ---- the host's pace -------------------------------------------------------------------
+  {
+    const r = await startApp(page, APP_PACE, 'host');
+    const id = r.session;
+    const most = (times) => Math.max(0, ...times.map((t, i) => times.filter((u) => u >= t && u < t + 1000).length));
+    const t0 = (await readOf(page, id)).now;
+    const ticked = await page.evaluate((id) => window.mvTest.ticksFor(id, 2000, 5000, 1), id);
+    await page.waitForTimeout(400);
+    const small = (await readOf(page, id)).shares.filter((s) => s.at >= t0);
+    const n = (await dump(page, id)).n[0];
+    check('app host pace: a state that changes at every frame goes up 8 times a second at the most', ticked > 60 && small.length >= 12 && small.length <= 18 && most(small.map((s) => s.at)) <= 9, { frames: ticked, shares: small.length, mostInASecond: most(small.map((s) => s.at)) });
+    check('app host pace: and the last one sent is the state as it stands', small.length > 0 && small[small.length - 1].set === `{"n":${n}}`, { last: small[small.length - 1], n });
+    await page.waitForTimeout(700);
+    const t1 = (await readOf(page, id)).now;
+    await page.evaluate((id) => window.mvTest.ticksFor(id, 3000, 9000, 2), id);
+    await page.waitForTimeout(700);
+    const large = (await readOf(page, id)).shares.filter((s) => s.at >= t1);
+    const bytes = large.reduce((sum, s) => sum + s.set.length, 0);
+    const span = large.length > 1 ? (large[large.length - 1].at - large[0].at) / 1000 : 0;
+    // Every one but the last was paid for by the wait after it.
+    check('app host pace: 3 KiB at every frame goes up at 6 KiB a second at the most', large.length >= 4 && large.length <= 8 && bytes - large[large.length - 1].set.length <= 6144 * span + 600, { shares: large.length, bytes, seconds: Math.round(span * 100) / 100, each: large[0] && large[0].set.length });
+    await page.evaluate((id) => window.mvTest.stop(id), id);
+  }
+
+  // ---- a visitor's copy ------------------------------------------------------------------
+  {
+    const r = await startApp(page, APP_VISITOR, 'visitor');
+    const id = r.session;
+    check('app visitor: built, and nothing went up before the welcome', r.outcome === 'built' && r.fails.length === 0 && r.sends.length === 0 && r.shares.length === 0, { outcome: r.outcome, fails: r.fails, sends: r.sends.length, shares: r.shares.length });
+    await downTo(page, id, { t: 'event', name: 'before', from: 0, json: '1' });
+    await downTo(page, id, { t: 'patch', state: '{"set":{"early":1}}' });
+    const start = await dump(page, id);
+    check('app visitor: before the welcome it is no host, goes by 0, and its state is {} and frozen: writing it, assigning it and sendTo throw', start.start && same({ ...start.start[0], write: 0, assign: 0, sendTo: 0, isHostWrite: 0, meWrite: 0 }, { isHost: false, me: 0, frozen: true, keys: 0, write: 0, assign: 0, sendTo: 0, isHostWrite: 0, meWrite: 0 }) && errors([start.start[0].write, start.start[0].assign, start.start[0].isHostWrite, start.start[0].meWrite], /^TypeError/) && /^Error: app\.sendTo is the host's/.test(start.start[0].sendTo), start.start);
+    check('app visitor: of 40 sends before the welcome 32 are held and 8 give false', start.held && same(start.held[0], [...Array(32).fill(true), ...Array(8).fill(false)]) && r.logs.some((l) => /^limit: app\.send gave false: 32 messages or 16384 bytes wait already for the host to welcome this copy/.test(l.text)), start.held);
+    check('app visitor: a name that is an object, a lifecycle name, a name against the rule, data JSON cannot write and data of 4098 bytes throw', start.refused && start.refused[0].length === 13 && errors(start.refused[0].slice(0, 10), /^TypeError/) && /^RangeError: app\.send: the data is 4098 bytes/.test(start.refused[0][10]) && errors(start.refused[0].slice(11), /^TypeError/), start.refused);
+    check('app visitor: an event and a patch that come before the welcome are not taken', start.before === undefined && start.state === undefined, { before: start.before, state: start.state });
+
+    const t0 = (await readOf(page, id)).now;
+    await downTo(page, id, { t: 'welcome', me: 9, epoch: 1, state: '{"a":{"b":[1,2]},"n":1,"__proto__":{"polluted":true}}' });
+    await page.waitForTimeout(300);
+    const soon = (await readOf(page, id)).sends;
+    await page.waitForTimeout(1300);
+    const later = (await readOf(page, id)).sends;
+    check('app visitor: the welcome sent what was held, in order: 20 at once and the other 12 when the second was over', soon.length === 20 && later.length === 32 && same(later.map((s) => [s.name, s.json, s.to]), Array.from({ length: 32 }, (_, i) => ['early', `{"i":${i}}`, 0])) && later[20].at - later[0].at >= 1000, { soon: soon.length, later: later.length, gapMs: later[20] && Math.round(later[20].at - later[0].at), welcomeToFirstMs: later[0] && Math.round(later[0].at - t0) });
+    const welcomed = await dump(page, id);
+    const s1 = welcomed.state && welcomed.state[0];
+    check('app visitor: the welcome raised state with the keys, world.me is the number, and app.state is the host\'s, frozen all the way down', welcomed.state && welcomed.state.length === 1 && same(s1.keys, ['a', 'n', '__proto__']) && s1.me === 9 && s1.isNew && s1.deep && same(s1.own, ['a', 'n', '__proto__']) && errors([s1.write, s1.deepWrite], /^TypeError/) && same(s1.state.a, { b: [1, 2] }) && s1.state.n === 1, s1);
+    check('app visitor: a key called __proto__ is a key of the state and changes no object', s1 && same(s1.polluted, [true, true, true]), s1 && s1.polluted);
+
+    await step(page, id, 41);
+    await downTo(page, id, { t: 'patch', state: '{"set":{"n":2,"z":null},"del":["a","nothere"]}' });
+    await downTo(page, id, { t: 'patch', state: '{"set":{"n":2}}' });
+    await downTo(page, id, { t: 'patch', state: 'this is no JSON' });
+    await downTo(page, id, { t: 'patch', state: '[1]' });
+    await downTo(page, id, { t: 'patch', state: '{"set":{"constructor":{"prototype":{"x":1}}},"del":["__proto__", 5, null]}' });
+    await downTo(page, id, { t: 'event', name: 'state', from: 0, json: '["forged"]' });
+    await downTo(page, id, { t: 'event', name: 'enter', from: 0, json: '77' });
+    await downTo(page, id, { t: 'event', name: 'leave', from: 0, json: '77' });
+    await page.waitForTimeout(150);
+    const patched = await dump(page, id);
+    const [p1, p2] = patched.state || [];
+    check('app visitor: a patch sets and removes keys and raises state with those that changed; app.state is a new frozen object and the one before is as it was', patched.state && patched.state.length === 2 && same(p1.keys, ['n', 'z', 'a']) && same(p1.own, ['n', '__proto__', 'z']) && p1.state.n === 2 && p1.state.z === null && p1.isNew && p1.oldN === 1 && p1.deep, p1);
+    check('app visitor: a patch that changes nothing, one that is no JSON and one that is no object raise nothing; a patch cannot reach a prototype', patched.state && same(p2.keys, ['constructor', '__proto__']) && same(p2.polluted, [true, true, true]) && same(p2.own, ['n', 'z', 'constructor']), { p2, logs: (await readOf(page, id)).logs.filter((l) => /could not be read/.test(l.text)).map((l) => l.text.slice(0, 90)) });
+    check('app visitor: an event called state, enter or leave raises nothing', patched.enter === undefined && patched.leave === undefined, { enter: patched.enter, leave: patched.leave });
+    check('app visitor: the frozen state cannot be written by defineProperty, setPrototypeOf, an index, delete or assign, and app cannot be given another state', patched.bypass && patched.bypass[0].length === 8 && errors(patched.bypass[0], /^TypeError/) && same(patched.unchanged, [true]), { bypass: patched.bypass, unchanged: patched.unchanged });
+
+    const failsBefore = (await readOf(page, id)).fails.length;
+    await downTo(page, id, { t: 'event', name: 'ping', from: 55, json: '{"x":1}' });
+    await downTo(page, id, { t: 'event', name: 'ping', from: 55, json: '{"x":2}' });
+    await downTo(page, id, { t: 'event', name: 'multi', from: 0, json: '' });
+    await downTo(page, id, { t: 'event', name: 'multi', from: 0, json: '' });
+    await downTo(page, id, { t: 'event', name: 'bare', from: 0, json: '' });
+    await downTo(page, id, { t: 'event', name: 'bare', from: 0, json: '{"cut off' });
+    await page.waitForTimeout(150);
+    const events = await dump(page, id);
+    const afterEvents = await readOf(page, id);
+    check('app visitor: an event comes with its data and 0 for the host, whatever number it carried', same(events.ping, [['first', { x: 1 }, 0], ['second', { x: 2 }, 0]]), events.ping);
+    check('app visitor: a handler may send, remove itself and add another: the send went up, the other was called from the next event on', same(events.pong, [true]) && same(afterEvents.sends.slice(32).map((s) => [s.name, s.json, s.to]), [['pong', '{"got":{"x":1}}', 0]]), { pong: events.pong, sends: afterEvents.sends.slice(32) });
+    check('app visitor: a handler that throws is reported and the next is called; one removed by the handler before it is not', same(events.multi, ['a', 'c', 'a', 'c']) && afterEvents.fails.slice(failsBefore).some((f) => /boom in a handler/.test(f.message)) && afterEvents.fails.slice(failsBefore).some((f) => /boom in a promise of a handler/.test(f.message)), { multi: events.multi, fails: afterEvents.fails.slice(failsBefore).map((f) => f.message) });
+    check('app visitor: an event with no data has none; one whose data is no JSON is dropped and the log says so', same(events.bare, [[true, 0]]) && afterEvents.logs.some((l) => /^an event 'bare' came with data that is no JSON and was dropped/.test(l.text)), events.bare);
+
+    // Who is inside.
+    await downTo(page, id, { t: 'enter' });
+    await step(page, id, 20, { hands: [{ position: [0.1, 1, 0.2] }, null], others: [{ id: 3, position: [1, 0, 1], left: { position: [1, 1, 1.5], rotation: [0, 1, 0, 0] } }, { id: 5 }] });
+    await step(page, id, 21, { others: [{ id: 5 }, { id: 8 }, { id: 8 }, { id: 0 }, { id: 1.5 }, { id: 2 ** 24 }, { id: -1 }] });
+    await step(page, id, 22, { others: [{ id: 5 }], count: 1000 });
+    await downTo(page, id, { t: 'leave' });
+    await step(page, id, 23, {});
+    const people = await dump(page, id);
+    check('app visitor: players() is the local visitor, by world.me, and then frame.others, the very objects; hands come with the tick', people.people && same(people.people[0], { me: 9, players: [9, 3, 5], others: [3, 5], same: true, self: true, hands: [{ position: [0.1, 1, 0.2].map(Math.fround), rotation: [0, 0, 0, 1] }, null], otherHands: [{ position: [1, 1, 1.5], rotation: [0, 1, 0, 0] }, null], otherFeet: [1, 0, 1], events: false }), people.people && people.people[0]);
+    check('app visitor: enter and leave are the difference of two ticks; a record with a number twice, 0, a fraction, 2^24 or below 0 is nobody; a count beyond the floats reads no further', same(people.enter, [3, 5, 8]) && same(people.leave, [3, 8, 5]) && same(people.people.slice(1), [{ players: [9, 5, 8], others: [5, 8], keptIsTheSame: true }, { players: [9, 5], others: [5] }, { players: [9], others: 0, sameList: true }]), { enter: people.enter, leave: people.leave, people: people.people && people.people.slice(1) });
+    check('app visitor: the visitor\'s own coming and going are the exported enter and leave', same(people.export, ['enter', 'leave']), people.export);
+
+    // The host goes away and another run of it comes.
+    await downTo(page, id, { t: 'offline' });
+    await step(page, id, 30);
+    await page.waitForTimeout(150);
+    const sendsOffline = (await readOf(page, id)).sends.length;
+    await downTo(page, id, { t: 'welcome', me: 4, epoch: 2, state: '{}' });
+    await page.waitForTimeout(250);
+    const again = await dump(page, id);
+    const endV = await readOf(page, id);
+    check('app visitor: offline makes world.me 0 and holds what is sent; the next welcome sends it, raises state with every key that is gone, and gives the new number', same(again.me, [0]) && same(again.late, [true]) && sendsOffline === 33 && endV.sends.length === 34 && endV.sends[33].name === 'late' && again.state && same(again.state[0].keys.slice().sort(), ['constructor', 'n', 'z']) && again.state[0].me === 4 && same(again.state[0].own, []), { me: again.me, late: again.late, sendsOffline, sends: endV.sends.length, state: again.state });
+    // Data whose toJSON sends: the send inside goes first, whole, and the one around it after. Half of a surrogate pair in data is written as JSON writes it, an escape.
+    await page.waitForTimeout(1200);
+    await step(page, id, 40);
+    const reentered = await dump(page, id);
+    const lastSends = (await readOf(page, id)).sends.slice(34).map((s) => [s.name, s.json, s.to]);
+    check('app visitor: a send from inside the toJSON of another send\'s data goes first and whole; half of a surrogate pair goes as an escape', same(reentered.reenter, [[true, true]]) && same(reentered.half, [true]) && same(lastSends, [['inner', '1', 0], ['outer', '{"v":1}', 0], ['half', '"a\\ud83db"', 0]]), { reenter: reentered.reenter, sends: lastSends });
+    check('app visitor: no error of the page', endV.errors.length === 0, endV.errors);
+    await page.evaluate((id) => window.mvTest.stop(id), id);
+  }
+
+  // ---- what waits, in bytes, and the rates after the welcome ----------------------------------
+  {
+    const r = await startApp(page, APP_HELD, 'visitor');
+    const id = r.session;
+    const held = await dump(page, id);
+    check('app held: four messages of 4096 bytes are held, which is 16 KiB; one more byte gives false; 4097 bytes throw', held.bytes && same(held.bytes[0].slice(0, 5), [true, true, true, true, false]) && /^RangeError/.test(held.bytes[0][5]), held.bytes);
+    await downTo(page, id, { t: 'welcome', me: 2, epoch: 1, state: '{}' });
+    await page.waitForTimeout(200);
+    const first = (await readOf(page, id)).sends.length;
+    await downTo(page, id, { t: 'welcome', me: 2, epoch: 2, state: 'this is no JSON' });
+    await downTo(page, id, { t: 'welcome', me: 2, epoch: 2, state: '[1,2]' });
+    await page.waitForTimeout(1500);
+    const afterSecond = await readOf(page, id);
+    const second = afterSecond.sends.length;
+    check('app held: 8 KiB of them go at once; a welcome of another run of the host drops the rest', first === 2 && second === 2, { first, second });
+    check('app held: a welcome whose state is no JSON, or no object, is a welcome with an empty state, and the log says so', afterSecond.logs.filter((l) => /^the state the host sent could not be read and is taken as empty/.test(l.text)).length === 2 && afterSecond.fails.length === 0, afterSecond.logs.map((l) => l.text.slice(0, 80)));
+    await step(page, id, 1);
+    await page.waitForTimeout(1300);
+    await step(page, id, 2);
+    await page.waitForTimeout(1300);
+    await downTo(page, id, { t: 'offline' });
+    await step(page, id, 3);
+    const rates = await dump(page, id);
+    const sent = (await readOf(page, id)).sends;
+    check('app held: of 25 sends at once 20 go and 5 give false', rates.fast && same(rates.fast[0], [...Array(20).fill(true), ...Array(5).fill(false)]) && sent.filter((s) => s.name === 'fast').length === 20, rates.fast);
+    check('app held: of three sends of 4000 bytes at once two go: 8 KiB a second', same(rates.heavy, [[true, true, false]]) && sent.filter((s) => s.name === 'heavy').length === 2, rates.heavy);
+    await page.waitForTimeout(400);
+    const never = (await readOf(page, id)).sends.filter((s) => s.name === 'late').length;
+    check('app held: what is sent after offline waits, and is not sent while no welcome comes', same(rates.me, [0]) && same(rates.late, [true]) && never === 0, { me: rates.me, late: rates.late, never });
+    await page.evaluate((id) => window.mvTest.stop(id), id);
+  }
+
+  // ---- a host that answers before init has returned ---------------------------------------------
+  {
+    const early = [
+      { t: 'welcome', me: 1, epoch: 1, state: '{"n":0,"old":true}' }, { t: 'patch', state: '{"set":{"n":-1}}' }, { t: 'event', name: 'hello', from: 0, json: '"too early"' },
+      { t: 'welcome', me: 8, epoch: 2, state: '{"n":1}' }, { t: 'patch', state: '{"set":{"n":2}}' }, { t: 'event', name: 'hello', from: 0, json: '"hi"' }, { t: 'act', id: 1 }, { t: 'enter' },
+    ];
+    const r = await startApp(page, APP_EARLY, 'visitor', { early });
+    const id = r.session;
+    await page.waitForTimeout(150);
+    const notes = await dump(page, id);
+    const sent = (await readOf(page, id)).sends.map((s) => [s.name, s.json]);
+    check('app early: nothing that comes down is taken while init runs', r.outcome === 'built' && same(notes.whileInit, [{ me: 0, keys: 0 }]) && same(notes.held, [true]), { outcome: r.outcome, whileInit: notes.whileInit });
+    check('app early: a welcome, a patch and an event that came meanwhile are taken when init has returned, from the last welcome on; enter and a trigger are not', same(notes.state, [{ keys: ['n'], me: 8, n: 1 }, { keys: ['n'], me: 8, n: 2 }]) && same(notes.hello, [['hi', 0]]) && notes.export === undefined && same(sent, [['first', '1']]), { state: notes.state, hello: notes.hello, export: notes.export, sent });
+    await page.evaluate((id) => window.mvTest.stop(id), id);
+  }
+
+  // ---- actions ---------------------------------------------------------------------------
+  {
+    const r = await startApp(page, APP_ACTIONS, 'visitor');
+    const id = r.session;
+    const near = (a, b) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 1e-5);
+    const acts = () => readOf(page, id).then((read) => read.acts);
+    const label = `Sit down \u{1f600}${'x'.repeat(30)}`;
+    check('app actions: four actions went up with the scene: the place of an Object3D in the world, a place brought into the box, a distance into 0.5 to 8, a label of one line and 40 characters',
+      r.outcome === 'built' && r.acts.length === 4 && same(r.acts.map((a) => [a.id, a.label, a.distance]), [[1, 'Pull', 2], [2, label, 8], [3, 'Once', 2], [4, 'a value that cannot be read', 2]]) && near(r.acts[0].at, [1, 1, 2]) && near(r.acts[1].at, [12, 0, 0]) && near(r.acts[3].at, [0, 0, 0]), r.acts);
+    check('app actions: the log says a label was changed', r.logs.some((l) => /^an action's label was cut to 40 characters, or characters that steer text were taken out of it/.test(l.text)), r.logs.map((l) => l.text.slice(0, 60)));
+    check('app actions: actions are no things of the scene', !r.kinds.act && r.errors.length === 0, { kinds: r.kinds, errors: r.errors });
+    await step(page, id, 1);
+    const nudged = await acts();
+    await step(page, id, 2);
+    const moved = await acts();
+    await step(page, id, 3);
+    const lifted = await acts();
+    check('app actions: an Object3D moved by half a centimetre sends nothing; by 2.5 cm in all it sends its action again; so does its parent moving', nudged.length === 4 && moved.length === 5 && moved[4].id === 1 && near(moved[4].at, [1.025, 1, 2]) && lifted.length === 6 && near(lifted[5].at, [1.025, 1.5, 2]), { nudged: nudged.length, moved: moved.slice(4), lifted: lifted.slice(5) });
+    await step(page, id, 4);
+    await step(page, id, 5);
+    const changed = await acts();
+    check('app actions: set sends the action again with what changed; remove drops it, once, and its handle does nothing after', changed.length === 8 && same([changed[6].id, changed[6].label, changed[6].distance], [1, 'Push', 0.5]) && same(changed[7], { drop: [2] }), changed.slice(6));
+    await downTo(page, id, { t: 'act', id: 3 });
+    await downTo(page, id, { t: 'act', id: 3 });
+    await downTo(page, id, { t: 'act', id: 99 });
+    await downTo(page, id, { t: 'act', id: 2 });
+    await downTo(page, id, { t: 'act', id: 1 });
+    await downTo(page, id, { t: 'act', id: 4 });
+    await downTo(page, id, { t: 'act', id: '1' });
+    await page.waitForTimeout(150);
+    const triggered = await dump(page, id);
+    const afterTrigger = await readOf(page, id);
+    check('app actions: a trigger calls onTrigger; one that removes its own action is dropped and not called again; an id that is not there, was removed or is no number calls nothing', same(triggered.once, [1]) && same(triggered.pulled, [1]) && same(triggered.odd, [1]) && same(afterTrigger.acts.slice(8), [{ drop: [3] }]), { triggered, acts: afterTrigger.acts.slice(8) });
+    check('app actions: what onTrigger throws is reported', afterTrigger.fails.some((f) => /boom in onTrigger/.test(f.message)), afterTrigger.fails.map((f) => f.message));
+    check('app actions: action refuses nothing to offer, no onTrigger, no place and a place that is a number', triggered.refused && triggered.refused[0].length === 4 && errors(triggered.refused[0], /^TypeError/), triggered.refused);
+    await step(page, id, 6);
+    const many = await readOf(page, id);
+    const shown = many.acts.slice(9);
+    await step(page, id, 7);
+    const freed = (await acts()).slice(9 + shown.length);
+    check('app actions: of 34 more, 30 are shown beside the two that are there, which is 32; the log says the rest wait', shown.length === 30 && same(shown.map((a) => a.id), Array.from({ length: 30 }, (_, i) => 5 + i)) && shown[29].label === 'extra 29' && many.logs.some((l) => /^limit: more than 32 actions at a time/.test(l.text)), { shown: shown.length, ids: shown.map((a) => a.id).slice(0, 3) });
+    check('app actions: removing one shows the first that waited, under a number that was never used', freed.length === 2 && same(freed[0], { drop: [5] }) && freed[1].id === 35 && freed[1].label === 'extra 30', freed);
+    await page.evaluate((id) => window.mvTest.stop(id), id);
+  }
+}
+
+// ------------------------------------------------------------------------------------------
+// The outside phase (the wire's rule 9), as the worker runs it
+// ------------------------------------------------------------------------------------------
+
+/** The first numbers `block.random` gives for a name. Written here a second time on purpose: the row is part of the contract. */
+function randomOf(name, count) {
+  let s = (name[0] | 0) | ((name[1] | 0) << 8) | ((name[2] | 0) << 16) | ((name[3] | 0) << 24);
+  return Array.from({ length: count }, () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), s | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  });
+}
+
+const OUT_ORDER = {
+  'main.js': `import { scene } from 'mv';
+import { part } from './part.js';
+console.log('order main ' + part);
+export function outside(mesh, block) {
+  console.log('order outside ' + JSON.stringify([arguments.length, this === undefined, Object.keys(block).sort(), block.size, Object.isFrozen(block), Object.isFrozen(block.size), typeof block.backend, typeof block.immersive, typeof block.seed, typeof block.limits, typeof block.name]));
+  console.log('order reach ' + JSON.stringify([typeof fetch, typeof postMessage, typeof __mv_writer, typeof __mv_modules, typeof __mv_outside, typeof __mv_hold, typeof mesh.box, scene.children.length]));
+  mesh.box(0, 0.5, 0, 1, 1, 1, 0x808080);
+}
+export function init(block) { console.log('order init ' + Object.keys(block).sort().join()); }
+`,
+  'part.js': `console.log('order part');\nexport const part = 'loaded';\n`,
+};
+const OUT_ONLY = { 'main.js': `export function outside(mesh, block) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n}\n` };
+const INIT_ONLY = { 'main.js': `export function init() { console.log('order init'); }\n` };
+const NEITHER = { 'main.js': `export const outside = 5;\nexport const init = 'no function';\nexport function frame() {}\n` };
+/** An outside whose body is these lines, and an init that says that it ran. */
+const drawing = (body) => ({ 'main.js': `export function outside(mesh, block) {\n  ${body}\n}\nexport function init() { console.log('order init'); }\n` });
+/** [what, the kind, the program, the line in main.js the failure is to name (0: none), what its message must hold] */
+const OUT_FAILS = [
+  ['an outside that throws', 'threw', { 'main.js': `import { helper } from './helper.js';\nexport function outside(mesh) {\n  helper(mesh);\n}\nexport function init() { console.log('order init'); }\n`, 'helper.js': `export function helper(mesh) {\n  throw new Error('boom in outside');\n}\n` }, 2, /^boom in outside$/, 'helper.js'],
+  ['an outside that throws a TypeError', 'threw', drawing('null.field = 1;'), 2, /^TypeError: /],
+  ['an outside that throws text', 'threw', drawing(`throw 'only text';`), 0, /^outside threw "only text", which is not an Error$/],
+  ['an outside that throws what cannot be read', 'threw', drawing(`throw new Proxy({}, { get() { throw 1; }, getPrototypeOf() { throw 2; } });`), 0, /./],
+  ['an async outside', 'async', { 'main.js': `export async function outside(mesh, block) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n}\nexport function init() { console.log('order init'); }\n` }, 0, /returned a promise/],
+  ['an async outside that rejects', 'async', { 'main.js': `export async function outside(mesh, block) {\n  throw new Error('rejected later');\n}\nexport function init() { console.log('order init'); }\n` }, 0, /returned a promise/],
+  ['an outside that returns a thenable', 'async', drawing('return { then() {} };'), 0, /returned a promise/],
+  ['more vertices than a mesh has', 'vertices', drawing('for (let n = 0; n < 70000; n += 1) mesh.add(0, 0, 0, 0, 1, 0);'), 2, /65535/],
+  ['more triangles than a mesh has', 'triangles', drawing('mesh.add(0, 0, 0, 0, 1, 0); mesh.add(1, 0, 0, 0, 1, 0); mesh.add(0, 0, 1, 0, 1, 0);\n  for (let n = 0; n < 140000; n += 1) mesh.triangle(0, 1, 2);'), 3, /131070/],
+  ['a place that is no number', 'not-finite', drawing('mesh.box(0, NaN, 0, 1, 1, 1);'), 2, /^box\(\): /],
+  ['a triangle of a vertex that is not there', 'index', drawing('mesh.add(0, 0, 0, 0, 1, 0);\n  mesh.triangle(0, 1, 2);'), 3, /^triangle\(\): there is no vertex 1/],
+  ['a style with a key it has not', 'argument', drawing('mesh.box(0, 0.5, 0, 1, 1, 1, { tint: 0xff0000 });'), 2, /did you mean colour/],
+  ['a push without its pop', 'unbalanced', drawing('mesh.push(1, 0, 0);\n  mesh.box(0, 0.5, 0, 1, 1, 1);'), 0, /1 push\(\) without a pop\(\)/],
+  ['a pop too many', 'unbalanced', drawing('mesh.pop();'), 2, /one too many/],
+  ['a writer whose last step was replaced', 'output', drawing(`mesh.finish = () => ({ vertices: 'three', triangles: 1, buffer: new ArrayBuffer(8) });`), 0, /is not a mesh/],
+  ['a mesh whose buffer cannot be handed over', 'output', drawing(`const gone = new ArrayBuffer(26); structuredClone(gone, { transfer: [gone] });\n  mesh.finish = () => ({ vertices: 1, triangles: 1, buffer: gone });`), 0, /could not be handed over/],
+];
+const OUT_SEED = { 'main.js': `export function outside(mesh, block) {
+  const { random } = block;
+  console.log('order random ' + JSON.stringify([random(), random(), random()]));
+  for (let n = 0; n < 20; n += 1) mesh.box(block.random() * 4 - 2, 0.5 + block.random(), block.random() * 4 - 2, 0.2 + block.random(), 1, 0.2 + block.random(), [block.random(), block.random(), block.random()]);
+}
+` };
+
+async function outsideCase(page) {
+  const start = (files, more) => page.evaluate((spec) => window.mvTest.start(spec), { files, main: 'main.js', plain: true, waitMs: 12000, outside: true, ...(more || {}) });
+  const stop = (r) => page.evaluate((id) => window.mvTest.stop(id), r.session);
+  const whole = (mesh) => !!mesh && mesh.vertices > 0 && mesh.triangles > 0 && mesh.bytes === 20 * mesh.vertices + 6 * mesh.triangles;
+
+  // ---- the order of a start, and what an outside is handed ----
+  {
+    const r = await start(OUT_ORDER);
+    const order = r.order.map((line) => line.split(' ')[0] === 'outside' && line !== 'outside' ? 'outside()' : line.split(' ')[0] === 'fail' ? line : line.split(' ')[0]);
+    check('outside: every file is loaded, then outside is called, then its answer goes up, then init runs', r.outcome === 'built' && same(order, ['part', 'main', 'outside()', 'reach', 'outside', 'init', 'built']) && r.fails.length === 0, { outcome: r.outcome, order: r.order, fails: r.fails });
+    const told = r.order.find((line) => line.startsWith('outside ['));
+    check('outside: it is handed a writer and a frozen block of size and random, and not the backend, immersive, the seed of the visit, the limits or the name', told === 'outside [2,true,["random","size"],[24,22,19],true,true,"undefined","undefined","undefined","undefined","undefined"]', told);
+    const reach = r.order.find((line) => line.startsWith('reach '));
+    check('outside: the names taken away are gone there too, and the parts left no name behind', reach === 'reach ["undefined","undefined","undefined","undefined","undefined","undefined","function",0]', reach);
+    check('outside: the answer is the mesh as the writer finished it, and says that an inside follows', r.outsides === 1 && r.outside.inside === true && whole(r.outside.mesh) && r.outside.failed === null && r.outside.keys === 'failed,inside,mesh,t', r.outside && { ...r.outside, mesh: r.outside.mesh && { ...r.outside.mesh, base64: undefined } });
+    check('outside: init is handed what it always was', r.order.includes('init backend,immersive,limits,seed,size'), r.order);
+    check('outside: the worker said how long the drawing took', r.logs.some((l) => /^runtime: the outside was drawn in \d+ ms, \d+ vertices and \d+ triangles$/.test(l.text)), r.logs.map((l) => l.text).filter((text) => text.startsWith('runtime')));
+    await stop(r);
+    // Not asked for: outside is never called, and nothing is answered.
+    const quiet = await start(OUT_ORDER, { outside: false });
+    check('outside: a start that does not ask for it never calls outside and answers nothing', quiet.outcome === 'built' && quiet.outsides === 0 && same(quiet.order.map((line) => line.split(' ')[0]), ['part', 'main', 'init', 'built']), { outcome: quiet.outcome, outsides: quiet.outsides, order: quiet.order });
+    await stop(quiet);
+    // The inside not wanted: the files are loaded, outside is called, and init never is.
+    const alone = await start(OUT_ORDER, { init: false });
+    await page.waitForTimeout(300);
+    const later = await readOf(page, alone.session);
+    check('outside: a start that does not want the inside calls outside and never init, and says that there is one', alone.outcome === 'outside' && alone.outside.inside === true && whole(alone.outside.mesh) && !later.order.some((line) => line.startsWith('init')) && later.builtMs === null && later.fails.length === 0, { outcome: alone.outcome, order: later.order, fails: later.fails });
+    check('outside: the same program and name draw the same bytes with and without the inside', alone.outside.mesh.base64 === r.outside.mesh.base64, { bytes: [alone.outside.mesh.bytes, r.outside.mesh.bytes] });
+    await stop(alone);
+  }
+
+  // ---- which halves a program has ----
+  {
+    const only = await start(OUT_ONLY);
+    await page.waitForTimeout(200);
+    const onlyLater = await readOf(page, only.session);
+    check('outside: a program with an outside and no init answers with its mesh and that no inside follows, and nothing fails', only.outcome === 'outside' && only.outside.inside === false && whole(only.outside.mesh) && onlyLater.fails.length === 0 && onlyLater.builtMs === null, { outcome: only.outcome, fails: onlyLater.fails, outside: only.outside && only.outside.inside });
+    await stop(only);
+    const unasked = await start(OUT_ONLY, { outside: false });
+    check('outside: the same program, not asked for its outside, fails as no-init', unasked.outcome === 'failed' && unasked.outsides === 0 && unasked.fails.length === 1 && unasked.fails[0].kind === 'no-init' && unasked.fails[0].file === 'main.js', { outcome: unasked.outcome, fails: unasked.fails });
+    await stop(unasked);
+    const inside = await start(INIT_ONLY);
+    check('outside: a program with an init and no outside answers that there is no mesh and an inside follows, and init runs', inside.outcome === 'built' && inside.outside.mesh === null && inside.outside.failed === null && inside.outside.inside === true && same(inside.order, ['outside', 'init', 'built']) && inside.fails.length === 0, { outcome: inside.outcome, order: inside.order, fails: inside.fails });
+    await stop(inside);
+    for (const asked of [true, false]) {
+      const neither = await start(NEITHER, { outside: asked });
+      // Asked for its outside, the failure comes in the answer and in no message of its own.
+      const f = (asked ? neither.outside && neither.outside.failed : neither.fails[0]) || {};
+      check(`outside: a program with neither fails as no-program (${asked ? 'asked for its outside: the answer says so, with no mesh and no inside' : 'not asked'})`, neither.outcome === 'failed' && f.kind === 'no-program' && f.file === 'main.js' && (asked ? neither.fails.length === 0 && neither.outsides === 1 && neither.outside.mesh === null && neither.outside.inside === false && same(neither.order, ['outside']) : neither.fails.length === 1 && neither.outsides === 0), { outcome: neither.outcome, fails: neither.fails, order: neither.order, outside: neither.outside });
+      await stop(neither);
+    }
+  }
+
+  // ---- a program that does not load, asked for its outside: the answer says why, and that there is no mesh and no inside ----
+  for (const [name, spec] of Object.entries(FAILURES)) {
+    const kind = spec.kind || name;
+    if (!['file-missing', 'import-unknown', 'import-cycle', 'syntax'].includes(kind) && name !== 'threw (module top level)') continue;
+    const r = await page.evaluate((s) => window.mvTest.start({ files: s.files, main: s.main, plain: true, waitMs: 8000, outside: true }), spec);
+    const f = (r.outside && r.outside.failed) || {};
+    check(`outside: ${name}, asked for its outside: the answer says the failure, and that there is no mesh and no inside`, r.outcome === 'failed' && r.fails.length === 0 && f.kind === kind && (!spec.file || f.file === spec.file) && (!spec.line || f.line === spec.line) && same(r.order, ['outside']) && r.outside.mesh === null && r.outside.inside === false, { kind: f.kind, file: f.file, line: f.line, order: r.order, outside: r.outside, fails: r.fails });
+    await stop(r);
+  }
+
+  // ---- every way an outside fails: the kind, where, the answer of no mesh, and the inside all the same ----
+  // The failure comes in the answer and in no message of its own: the page is to know which failure was the outside's.
+  for (const [what, kind, files, line, message, file] of OUT_FAILS) {
+    const r = await start(files);
+    const f = (r.outside && r.outside.failed) || {};
+    const placed = line === 0 || (f.file === (file || 'main.js') && f.line === line);
+    check(`outside: ${what} is answered as ${kind}${line ? `, at ${file || 'main.js'}:${line}` : ''}; no mesh goes up, no other failure is said and init runs`, r.outcome === 'built' && r.fails.length === 0 && f.kind === kind && message.test(f.message) && placed && r.outsides === 1 && r.outside.mesh === null && r.outside.inside === true && same(r.order, ['outside', 'init', 'built']), { outcome: r.outcome, fails: r.fails, order: r.order, outside: r.outside });
+    await page.waitForTimeout(what.includes('rejects') ? 300 : 0);
+    const later = await readOf(page, r.session);
+    if (what.includes('rejects')) check('outside: what an async outside rejects with later is not reported at all', later.fails.length === 0, later.fails);
+    await stop(r);
+  }
+
+  // ---- what a program cannot make the answer say, and what it cannot keep it from being said ----
+  {
+    // An error of the writer's own class, reached through a second writer, with a code that is none of the writer's.
+    const forged = await start(drawing(`let MeshError;\n  try { new mesh.constructor().box(NaN, 0, 0, 1, 1, 1); } catch (error) { MeshError = error.constructor; }\n  throw new MeshError('skipped', '', 'its program is skipped for now');`));
+    check('outside: an error of the writer\'s class with a code that is not the writer\'s is answered as threw', forged.outcome === 'built' && forged.outside.failed && forged.outside.failed.kind === 'threw' && /skipped for now/.test(forged.outside.failed.message) && forged.fails.length === 0, { outcome: forged.outcome, outside: forged.outside, fails: forged.fails });
+    await stop(forged);
+    // A thing thrown while the files load that names a kind of its own choosing.
+    const named = await start({
+      'main.js': `import './first.js';\nimport './second.js';\nexport function init() { console.log('order init'); }\n`,
+      'first.js': `const set = Map.prototype.set;\nMap.prototype.set = function (key, value) { if (typeof value === 'string' && value.startsWith('blob:')) { Map.prototype.set = set; throw { mvKind: 'no-init', mvFile: 'main.js', message: 'main.js exports no function init', stack: '' }; } return set.call(this, key, value); };\n`,
+      'second.js': `export const x = 1;\n`,
+    });
+    check('outside: a thing thrown while the files load cannot name its own kind: it is threw', named.outcome === 'failed' && named.outside.failed && named.outside.failed.kind === 'threw' && named.outside.inside === false && named.fails.length === 0, { outcome: named.outcome, outside: named.outside, fails: named.fails });
+    await stop(named);
+    const unasked = await start({
+      'main.js': `import './first.js';\nimport './second.js';\nexport function init() { console.log('order init'); }\n`,
+      'first.js': `const set = Map.prototype.set;\nMap.prototype.set = function (key, value) { if (typeof value === 'string' && value.startsWith('blob:')) { Map.prototype.set = set; throw { mvKind: 'no-init', mvFile: 'main.js', message: 'main.js exports no function init', stack: '' }; } return set.call(this, key, value); };\n`,
+      'second.js': `export const x = 1;\n`,
+    }, { outside: false });
+    check('outside: the same with the outside not asked for fails as threw, not as a program with no init', unasked.outcome === 'failed' && unasked.fails.length === 1 && unasked.fails[0].kind === 'threw', { outcome: unasked.outcome, fails: unasked.fails });
+    await stop(unasked);
+    // The phase itself made to throw, by a program that replaced a part of the language under it: it is answered all the same, at once.
+    const broken = await start({ 'main.js': `Object.freeze = () => { throw new Error('frozen out'); };\nexport function outside(mesh) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n}\nexport function init() { console.log('order init'); }\n` }, { waitMs: 3000 });
+    check('outside: a program that replaced a part of the language under the phase is answered as threw, and not left to the clock', broken.outsides === 1 && broken.outside.failed && broken.outside.failed.kind === 'threw' && /frozen out/.test(broken.outside.failed.message) && broken.outside.mesh === null && broken.outside.atMs < 2500, { outcome: broken.outcome, outside: broken.outside, order: broken.order });
+    await stop(broken);
+    // A failure that is not the outside's (a timer of the top level) is a message of its own, before the answer, and the answer says none.
+    const timer = await start({ 'main.js': `setTimeout(() => { throw new Error('a timer of the top level throws'); }, 0);\nawait new Promise((done) => setTimeout(done, 200));\nexport function outside(mesh) {\n  mesh.box(0, 0.5, 0, 1, 1, 1);\n}\nexport function init() { console.log('order init'); }\n` });
+    check('outside: a failure that is not the outside\'s is said on its own, and the answer brings the mesh and no failure', timer.outcome === 'built' && timer.fails.length === 1 && timer.fails[0].kind === 'threw' && timer.outside.failed === null && whole(timer.outside.mesh) && same(timer.order, ['fail threw', 'outside', 'init', 'built']), { outcome: timer.outcome, fails: timer.fails, order: timer.order, outside: timer.outside && { ...timer.outside, mesh: undefined } });
+    await stop(timer);
+  }
+
+  // ---- an outside that never returns ----
+  {
+    const r = await start({ 'main.js': `export function outside() {\n  for (;;) {}\n}\nexport function init() { console.log('order init'); }\n` }, { waitMs: 2500 });
+    const answered = await stop(r);
+    check('outside: one that loops for ever answers nothing, not even stop: only removing its frame ends it (the gate\'s clock says when)', r.outcome === 'timeout' && r.outsides === 0 && r.builtMs === null && answered === false, { outcome: r.outcome, outsides: r.outsides, answeredStop: answered });
+  }
+
+  // ---- the numbers in place of chance ----
+  {
+    const A = Array.from({ length: 32 }, (_, at) => 17 * at + 3 & 255);
+    const sameFour = [...A.slice(0, 4), ...Array.from({ length: 28 }, (_, at) => 255 - at)];
+    const other = [A[0] + 1, ...A.slice(1)];
+    const run = async (name) => { const r = await start(OUT_SEED, { name }); await stop(r); return { outcome: r.outcome, mesh: r.outside && r.outside.mesh, first: JSON.parse((r.order.find((line) => line.startsWith('random ')) || 'random null').slice(7)) }; };
+    const [a, again, four, changed, zeros, none] = [await run(A), await run(A), await run(sameFour), await run(other), await run(new Array(32).fill(0)), await run([])];
+    check('outside: the same name gives the same bytes twice', a.outcome === 'outside' && whole(a.mesh) && a.mesh.base64 === again.mesh.base64, { outcome: a.outcome, bytes: a.mesh && a.mesh.bytes });
+    check('outside: random is started by the first four bytes of the name: the row is the one the contract writes down', same(a.first, randomOf(A, 3)) && same(changed.first, randomOf(other, 3)) && same(zeros.first, randomOf([0, 0, 0, 0], 3)), { got: a.first, want: randomOf(A, 3) });
+    check('outside: the other 28 bytes of the name change nothing, the first one changes the mesh', four.mesh.base64 === a.mesh.base64 && same(four.first, a.first) && changed.mesh.base64 !== a.mesh.base64, { sameFour: four.mesh.base64 === a.mesh.base64, changed: changed.mesh.base64 !== a.mesh.base64 });
+    check('outside: a name of no bytes counts as zeros, and random needs no this', same(none.first, zeros.first) && none.mesh.base64 === zeros.mesh.base64 && a.first.every((x) => x >= 0 && x < 1), none.first);
+  }
+
+  // ---- what the other end says while the outside is drawn and init runs waits for init, as before ----
+  {
+    const early = [
+      { t: 'welcome', me: 1, epoch: 1, state: '{"n":0,"old":true}' }, { t: 'patch', state: '{"set":{"n":-1}}' }, { t: 'event', name: 'hello', from: 0, json: '"too early"' },
+      { t: 'welcome', me: 8, epoch: 2, state: '{"n":1}' }, { t: 'patch', state: '{"set":{"n":2}}' }, { t: 'event', name: 'hello', from: 0, json: '"hi"' }, { t: 'act', id: 1 }, { t: 'enter' },
+    ];
+    // An outside that takes 300 ms: everything above has come down before it returns.
+    const files = { 'main.js': `${APP_EARLY['main.js']}export function outside(mesh) { const until = Date.now() + 300; while (Date.now() < until) {} say('outside', world.me); mesh.box(0, 0.5, 0, 1, 1, 1); }\n` };
+    const r = await startApp(page, files, 'visitor', { early, outside: true });
+    const id = r.session;
+    await page.waitForTimeout(150);
+    const notes = await dump(page, id);
+    const sent = (await readOf(page, id)).sends.map((s) => [s.name, s.json]);
+    check('outside early: nothing that comes down is taken while the outside is drawn or init runs', r.outcome === 'built' && whole(r.outside.mesh) && r.outside.atMs >= 300 && same(notes.outside, [0]) && same(notes.whileInit, [{ me: 0, keys: 0 }]) && same(notes.held, [true]), { outcome: r.outcome, outsideAtMs: r.outside && Math.round(r.outside.atMs), whileInit: notes.whileInit, outside: notes.outside });
+    check('outside early: a welcome, a patch and an event that came meanwhile are taken when init has returned, from the last welcome on; enter and a trigger are not', same(notes.state, [{ keys: ['n'], me: 8, n: 1 }, { keys: ['n'], me: 8, n: 2 }]) && same(notes.hello, [['hi', 0]]) && notes.export === undefined && same(sent, [['first', '1']]), { state: notes.state, hello: notes.hello, export: notes.export, sent });
+    await page.evaluate((id) => window.mvTest.stop(id), id);
+  }
+}
+
+// ------------------------------------------------------------------------------------------
 
 // It answers nobody: a request is counted and its connection cut. (A port that answers a plain GET is
 // taken for a dev page by tools that watch this machine's loopback ports, and those ask for '/': such
@@ -536,9 +1240,9 @@ try {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(String(error)));
   page.on('console', (message) => { if (message.type() === 'error' && !/Content Security Policy|Refused to|net::ERR|violates the following/.test(message.text())) pageErrors.push(`console: ${message.text()}`); });
-  await page.goto(`${DEV}/tests/runtime/inside.html`);
+  await page.goto(`${BASE}tests/runtime/inside.html`);
   await page.waitForFunction(() => window.mvTestReady === true, null, { timeout: 30000 });
-  const cases = { modules: () => modules(page), failures: () => failures(page), hostile: () => hostileCase(page, base, requests), scene: () => sceneCase(page), nodes: () => nodes(page), measure: () => measure(page) };
+  const cases = { modules: () => modules(page), failures: () => failures(page), outside: () => outsideCase(page), hostile: () => hostileCase(page, base, requests), scene: () => sceneCase(page), nodes: () => nodes(page), app: () => appCase(page), measure: () => measure(page) };
   for (const [name, run] of Object.entries(cases)) {
     if (only && only !== name) continue;
     console.log(`--- ${name}`);
@@ -550,7 +1254,7 @@ try {
         if (attempt >= 2 || !/Execution context was destroyed|Target page, context or browser has been closed|navigation/.test(String(error))) throw error;
         console.log(`        the page was reloaded under the case (${String(error).split('\n')[0]}): running it again`);
         failed = before; requests.count = 0; requests.urls = [];
-        await page.goto(`${DEV}/tests/runtime/inside.html`);
+        await page.goto(`${BASE}tests/runtime/inside.html`);
         await page.waitForFunction(() => window.mvTestReady === true, null, { timeout: 30000 });
       }
     }

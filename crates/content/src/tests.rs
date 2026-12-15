@@ -2,7 +2,7 @@
 //! several machines back to back through a small world that carries their outputs to each other.
 
 use mv_proto::mv_identity::{Bytes32, DevicePublicKey};
-use mv_proto::{Blueprint, Entity, MAX_BLOB_CHUNKS};
+use mv_proto::{MANIFEST_VERSION, MAX_BLOB_CHUNKS, ProgramFile};
 
 use super::*;
 
@@ -58,24 +58,10 @@ fn name(data: &[u8]) -> BlobRef {
     BlobRef::of(data).expect("a test blob is a blob")
 }
 
-/// A valid manifest that lists these blobs in this order, with one blueprint and one entity
-/// when there is a blob to draw them with.
+/// A valid manifest that lists these blobs in this order, of which there is at least one: a
+/// program with one file for each.
 fn scene(blobs: &[&[u8]]) -> Manifest {
-    let blobs: Vec<BlobRef> = blobs.iter().map(|data| name(data)).collect();
-    if blobs.is_empty() {
-        return Manifest::default();
-    }
-    let assets = (1..blobs.len().min(8)).map(|place| place as u16).collect();
-    let entity = Entity {
-        id: 7,
-        blueprint: 0,
-        position: [1.0, 0.0, 1.0],
-        rotation: [0.0, 0.0, 0.0, 1.0],
-        scale: 1.0,
-        size: [1.0, 1.0, 1.0],
-        params: vec![1, 2, 3],
-    };
-    Manifest { blobs, blueprints: vec![Blueprint { render: 0, assets }], entities: vec![entity] }
+    Manifest::numbered(blobs.iter().map(|data| name(data)).collect())
 }
 
 fn encoded(manifest: &Manifest) -> Vec<u8> {
@@ -324,11 +310,8 @@ fn set_scene_refuses_what_a_visitor_could_not_take_and_changes_nothing() {
 
     // A manifest that is not valid.
     let mut bad = scene(&[&one, &two]);
-    bad.entities[0].scale = 0.0;
-    assert_eq!(
-        host.set_scene(&bad, owned(&[&one, &two]), T),
-        Err(SetSceneError::Manifest(ManifestError::ScaleNotPositive { entity: 0 }))
-    );
+    bad.main = 2;
+    assert_eq!(host.set_scene(&bad, owned(&[&one, &two]), T), Err(SetSceneError::Manifest(ManifestError::NoMain)));
     // A blob the manifest does not list, an empty one, and one listed at another length.
     let listed = scene(&[&one, &two]);
     assert_eq!(host.set_scene(&listed, owned(&[&two, &three]), T), Err(SetSceneError::NotListed { blob: 1 }));
@@ -869,15 +852,23 @@ fn a_manifest_of_no_length_or_over_the_limit_is_refused_before_anything_is_asked
 
 #[test]
 fn bytes_that_are_no_manifest_are_refused_and_nothing_more_is_asked() {
-    // Not an encoding at all, and a manifest that breaks a rule.
-    let mut invalid = scene(&[&blob(1, 10)]);
-    invalid.entities[0].blueprint = 5;
+    // Not an encoding at all, a manifest of another version, and a manifest that breaks a rule.
+    let valid = scene(&[&blob(1, 10)]);
+    let mut noise = vec![0xff; 100];
+    noise[0] = MANIFEST_VERSION;
+    let mut invalid = valid.clone();
+    invalid.files[0].blob = 5;
     let invalid = postcard_of(&invalid);
+    // A valid manifest with the first side of its box written as a varint of two bytes where one
+    // does: not the one encoding.
+    let mut longer = postcard_of(&valid);
+    assert_eq!(longer[1], 1);
+    longer.splice(1..2, [0x81, 0x00]);
     let cases = [
-        (vec![0xff; 100], ManifestError::Malformed),
-        (invalid, ManifestError::NoSuchBlueprint { entity: 0 }),
-        // A valid manifest written with an over-long count: not the one encoding.
-        (vec![0x80, 0x00, 0x00, 0x00], ManifestError::NotCanonical),
+        (noise, ManifestError::Malformed),
+        (vec![0, 0, 0], ManifestError::Version { found: 0 }),
+        (invalid, ManifestError::NoSuchBlob { file: 0 }),
+        (longer, ManifestError::NotCanonical),
     ];
     for (bytes, error) in cases {
         let manifest = name(&bytes);
@@ -899,26 +890,24 @@ fn bytes_that_are_no_manifest_are_refused_and_nothing_more_is_asked() {
     }
 }
 
-/// What postcard makes of a manifest, valid or not, with every list shorter than 128 items.
+/// The encoding of a manifest, valid or not, written out by hand: the version, and then what
+/// postcard makes of the fields. Every side of the box, every count and every place is under
+/// 128, and so one byte.
 fn postcard_of(manifest: &Manifest) -> Vec<u8> {
-    let mut out = vec![manifest.blobs.len() as u8];
+    let mut out = vec![MANIFEST_VERSION];
+    out.extend(manifest.size.map(|side| side as u8));
+    out.push(manifest.blobs.len() as u8);
     for blob in &manifest.blobs {
         out.extend(blob.hash);
         out.extend(PeerBlob::Cancel { id: blob.len }.encode().split_off(1));
     }
-    out.push(manifest.blueprints.len() as u8);
-    for blueprint in &manifest.blueprints {
-        out.extend([blueprint.render as u8, blueprint.assets.len() as u8]);
-        out.extend(blueprint.assets.iter().map(|place| *place as u8));
+    out.push(manifest.files.len() as u8);
+    for file in &manifest.files {
+        out.push(file.path.len() as u8);
+        out.extend(file.path.bytes());
+        out.push(file.blob as u8);
     }
-    out.push(manifest.entities.len() as u8);
-    for entity in &manifest.entities {
-        out.extend([entity.id as u8, entity.blueprint as u8]);
-        let numbers = entity.position.iter().chain(&entity.rotation).chain([&entity.scale]).chain(&entity.size);
-        out.extend(numbers.flat_map(|number| number.to_le_bytes()));
-        out.push(entity.params.len() as u8);
-        out.extend(&entity.params);
-    }
+    out.push(manifest.main as u8);
     out
 }
 
@@ -990,21 +979,6 @@ fn blobs_are_asked_for_in_the_manifests_order_with_at_most_four_requests_open() 
     for data in [&a, &b, &c, &d, &e] {
         assert_eq!(visitor.blob(&name(data).hash), Some(data.as_slice()));
     }
-}
-
-#[test]
-fn a_scene_with_no_blobs_is_complete_when_its_manifest_is_known() {
-    let (store, manifest) = Store::of(&[]);
-    let mut visitor = visitor_of(manifest);
-    let outputs = store.feed(&mut visitor, T);
-    assert_eq!(
-        events(&outputs),
-        vec![
-            ContentEvent::SceneKnown { host: key(H), manifest, scene: Manifest::default() },
-            ContentEvent::SceneProgress { host: key(H), progress: Progress::default() },
-            ContentEvent::SceneComplete { host: key(H) },
-        ]
-    );
 }
 
 #[test]
@@ -2371,11 +2345,10 @@ fn a_scene_of_several_blobs_of_awkward_sizes_arrives_intact() {
 
 #[test]
 fn a_large_manifest_is_fetched_by_its_values_like_any_blob() {
-    // Enough entities to make a manifest of several chunks.
+    // Enough files with long paths, all of the same bytes, to make a manifest of several chunks.
     let data = blob(1, 10);
     let mut manifest = scene(&[&data]);
-    let template = manifest.entities[0].clone();
-    manifest.entities = (0..1500).map(|id| Entity { id, params: vec![id as u8; 20], ..template.clone() }).collect();
+    manifest.files = (0..1000).map(|place| ProgramFile { path: format!("{place:0100}"), blob: 0 }).collect();
     assert!(encoded(&manifest).len() > 4 * C);
     let mut world = world_with(ContentConfig::default(), 1);
     world.machines[0].set_scene(&manifest, vec![data], T).unwrap();
@@ -2596,9 +2569,12 @@ fn a_host_that_learns_of_its_visitor_late_is_asked_again_when_it_says_so() {
 }
 
 /// The scenes of the random run: a pool of blobs of awkward sizes, of which each scene lists a
-/// few in some order.
+/// few in some order, and at least one.
 fn random_scene(rng: &mut Rng, pool: &[Vec<u8>]) -> (Manifest, Vec<Vec<u8>>) {
     let mut picked: Vec<&Vec<u8>> = pool.iter().filter(|_| rng.chance(2)).collect();
+    if picked.is_empty() {
+        picked.push(&pool[rng.below(pool.len())]);
+    }
     for place in (1..picked.len()).rev() {
         picked.swap(place, rng.below(place + 1));
     }

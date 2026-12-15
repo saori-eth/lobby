@@ -2,7 +2,8 @@
 // it with `node --test 'engine/tests/*.test.mjs'`.
 //
 // The state machine here is the real one (../wasm), and it signs in to a real node: each test starts a
-// private `mv-node` on a loopback port of its own (./node.mjs) and is skipped if the node is not built.
+// private `mv-node` on a loopback port of its own (./node.mjs), and fails if the node is not built: only
+// MV_NO_NODE=1 skips it.
 // Only the links are faked (`FakeTransport` in ./fakes.mjs), so a host and its visitors are worlds in this
 // one process that link through nothing, and what crosses between them is everything a real link carries.
 
@@ -23,11 +24,12 @@ const { Hosting } = await import('../systems/Hosting.ts');
 const { Network } = await import('../systems/Network.ts');
 const { Ticker } = await import('../systems/Ticker.ts');
 const { createHostWorld } = await import('../createHostWorld.ts');
-const folderModule = await import('../wasm/mv_folder_web.js');
-await folderModule.default({ module_or_path: readFileSync(new URL('../wasm/mv_folder_web_bg.wasm', import.meta.url)) });
+const { createBlockFormat } = await import('../host/block.ts');
+const clientModule = await import('../wasm/mv_client_web.js');
 
 /** The bytes of the client state machine's module, as a host hands them over. */
 const WASM = new Uint8Array(readFileSync(new URL('../wasm/mv_client_web_bg.wasm', import.meta.url)));
+clientModule.initSync({ module: WASM });
 
 /** A host that leaves and lets its process end: see the file. */
 const LEAVING_HOST = fileURLToPath(new URL('./fixtures/leaving-host.mjs', import.meta.url));
@@ -133,31 +135,14 @@ async function client(t, { hub, nodes, n, host = false, at, options = {} }) {
 }
 
 /**
- * The folder format of the repository's block folders, as apps/host wraps it: what ../wasm/mv_folder_web
- * makes of a folder's files. The real state machine takes only a real manifest, so the tests that put a
- * scene in force use this and not the fake format.
+ * The format of a block's folder (../host/block.ts), packing with the real state machine's module as a
+ * host does. The real state machine takes only a real manifest, so the tests that put a scene in force
+ * use this and not the fake format.
  */
-const FORMAT = {
-  sceneFile: 'scene.json',
-  sceneFileLimit: folderModule.limits()[0],
-  fileLimit: folderModule.limits()[1],
-  names: (sceneFile) => folderModule.folder_names(sceneFile),
-  load(files) {
-    const given = new folderModule.FolderFiles();
-    for (const [path, file] of files) {
-      if (file instanceof Uint8Array) given.file(path, file);
-      else given.unusable(path, file.kind, file.kind === 'too-long' ? file.length : 0);
-    }
-    const reading = folderModule.folder_load(given);
-    const { files: named, errors, manifest, name, entities } = reading;
-    reading.free();
-    given.free();
-    return { files: named, errors, entities, ...(manifest ? { manifest, name } : {}) };
-  },
-};
+const FORMAT = createBlockFormat(clientModule.packProgram);
 
-/** A scene file with one entity, drawn by `module`. */
-const sceneFile = (module) => JSON.stringify({ entities: [{ id: 1, module, position: [2, 0, 2], size: [1, 1, 1] }] });
+/** A block file for the box the tests claim, whose program is the one file `main`. */
+const blockFile = (main) => JSON.stringify({ size: [BOX[2], BOX[4], BOX[3]], main });
 
 /**
  * A host world made by `createHostWorld`, initialised and ended with the test: host number `n` of the
@@ -468,7 +453,7 @@ test('a host takes a visitor, serves it the scene of its folder, counts what it 
   const node = await startNode(t);
   const hub = new FakeHub();
   const lamp = `export default function lamp() {}\n// ${'a line of filler\n// '.repeat(4000)}`;
-  const served = await host(t, { hub, nodes: [node], files: { 'scene.json': sceneFile('lamp.js'), 'lamp.js': lamp } });
+  const served = await host(t, { hub, nodes: [node], files: { 'block.json': blockFile('lamp.js'), 'lamp.js': lamp } });
   await until('the folder is in force', () => served.network.ownScene() !== undefined);
   const scene = served.network.ownScene();
   assert.deepEqual(heard(served.hosted, 'sceneLoaded').map(([manifest]) => manifest), [scene]);
@@ -507,16 +492,16 @@ test('a host takes a visitor, serves it the scene of its folder, counts what it 
 test('a folder that stops loading keeps its last good scene in force, and a mended one reaches the visitor', { skip: NO_NODE }, async (t) => {
   const node = await startNode(t);
   const hub = new FakeHub();
-  const served = await host(t, { hub, nodes: [node], files: { 'scene.json': sceneFile('lamp.js'), 'lamp.js': '// a lamp' } });
+  const served = await host(t, { hub, nodes: [node], files: { 'block.json': blockFile('lamp.js'), 'lamp.js': '// a lamp' } });
   const guest = await client(t, { hub, nodes: [node], n: 1, at: INSIDE });
   await until('the guest holds the first scene', () => heard(guest.log, 'sceneComplete').length === 1);
   const first = served.network.ownScene();
 
-  // The scene file comes to name a file that is not there.
-  served.folder.write('scene.json', sceneFile('gone.js'));
+  // The block file comes to name a file that is not there.
+  served.folder.write('block.json', blockFile('gone.js'));
   await until('the folder is found broken', () => heard(served.hosted, 'folderFailed').length === 1);
   const [lines, inForce] = heard(served.hosted, 'folderFailed')[0];
-  assert.deepEqual(lines, ['gone.js: cannot be read: entity not found']);
+  assert.deepEqual(lines, ['gone.js: there is no such file in the folder']);
   assert.equal(inForce, first);
   assert.equal(served.network.ownScene(), first);
   assert.deepEqual(served.hosting.status().folderErrors, lines);
@@ -545,7 +530,7 @@ test('a folder that stops loading keeps its last good scene in force, and a mend
 test('a blob message the transport does not take is counted as refused and not as sent', { skip: NO_NODE }, async (t) => {
   const node = await startNode(t);
   const hub = new FakeHub();
-  const served = await host(t, { hub, nodes: [node], files: { 'scene.json': sceneFile('lamp.js'), 'lamp.js': '// a lamp' } });
+  const served = await host(t, { hub, nodes: [node], files: { 'block.json': blockFile('lamp.js'), 'lamp.js': '// a lamp' } });
   await until('the folder is in force', () => served.network.ownScene() !== undefined);
   served.transport.refuseBlobs = true;
   const guest = await client(t, { hub, nodes: [node], n: 1, at: INSIDE });
@@ -683,7 +668,7 @@ function findingTransport(node, hub) {
 test('a page gives a seed and a transport that finds its node, and the network runs as it always did', { skip: NO_NODE }, async (t) => {
   const node = await startNode(t);
   const hub = new FakeHub();
-  const served = await host(t, { hub, nodes: [node], files: { 'scene.json': sceneFile('lamp.js'), 'lamp.js': '// a lamp' } });
+  const served = await host(t, { hub, nodes: [node], files: { 'block.json': blockFile('lamp.js'), 'lamp.js': '// a lamp' } });
 
   const world = new World();
   const network = world.register('network', Network);

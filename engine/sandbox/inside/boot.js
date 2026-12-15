@@ -1,10 +1,11 @@
 // The runtime of the sandbox worker: what runs a block's program for the whole visit.
 //
 // This file is one function. ./assemble.ts wraps it and calls it with the texts of the other parts
-// (three core, the node kit, ./remote.js, ./mv.js) and the tables of ../wire.ts, so that nothing of
-// the runtime is a global a program can read by name. The worker is a CLASSIC worker started from a
-// blob: URL by the sandboxed frame (../host.ts): a module worker from a blob: URL does not start
-// inside a sandboxed frame in Chromium. Modules are loaded with import(), which a classic worker has.
+// (three core, the node kit, ./remote.js, ./app.js, ./mv.js, ./writer.js, ./modules.js, ./outside.js)
+// and the tables of ../wire.ts, so that nothing of the runtime is a global a program can read by
+// name. The worker is a CLASSIC worker started from a blob: URL by the sandboxed frame (../host.ts):
+// a module worker from a blob: URL does not start inside a sandboxed frame in Chromium. Modules are
+// loaded with import(), which a classic worker has.
 //
 // WHAT HOLDS THE WALL, AND WHAT THIS FILE HOLDS
 //
@@ -28,24 +29,71 @@
 //    to the frame's thread (which is the page's thread in most browsers) is two short strings.
 //
 // THE START, on the worker's own channel, through the frame, which relays and reads nothing:
-//   up    'ready'                          once, when three core, the kit, remote and mv are evaluated
+//   up    'ready'                          once, when three core, the kit and the other parts are evaluated
 //   down  { t: 'port' } with a MessagePort  from then on everything is on that port (../wire.ts)
 //   down  'stop'                           answered with 'stopped'; the worker then closes itself
 //
-// ON THE PORT, as ../wire.ts says: 'start' loads the program's modules and calls init; 'enter',
-// 'tick' (frame, then what changed is sent: ./remote.js) and 'leave' follow.
+// ON THE PORT, as ../wire.ts says: 'start' loads the program's modules, runs the outside phase if it
+// is asked for, and calls init; 'enter', 'tick' (frame, then what changed is sent: ./remote.js) and
+// 'leave' follow.
+//
+// THE ORDER OF A START, which a program may rely on (the contract, engine/program.d.ts):
+//   1. Every file reachable from the main file is loaded, dependencies first. Code at the top level
+//      of a file runs now, once.
+//   2. If 'start' says `outside`, the outside phase (./outside.js): the main file's `outside` is
+//      called once with a mesh writer (./writer.js) and { size, random }, where `random` is seeded
+//      from the first four bytes of the `name` of 'start' and from nothing else. It is not handed
+//      the backend, `immersive` or the per-visit seed: one version of a program draws one outside
+//      everywhere. The phase is answered with one 'outside' message whatever came of it: the mesh,
+//      or the failure that says why there is none, or neither because the main file exports no
+//      `outside`. A failure of the phase goes up in that message and in no 'fail' of its own, so
+//      that the page knows which failure was the outside's. The same message says whether an
+//      inside follows (the main file exports `init`).
+//   3. If 'start' says `init` and the main file exports one, init(block) is called and awaited,
+//      also after an outside that failed. Then what is there is sent, and 'built'.
+// A main file that exports neither `outside` nor `init` is the failure no-program. One without
+// `init` has no inside, which is no mistake: if the outside was asked for, the 'outside' message has
+// said so and nothing more is sent; if only the inside was, it is the failure no-init. Without `init`
+// in 'start' the worker does nothing after step 2 and waits to be stopped. If the outside was asked
+// for, a program that does not load and one that is none say so in the 'outside' message too: every
+// start that asks is answered, so that the page need not wait for the gate's clock to learn of it.
+//
+// THE CHANNEL AND THE PEOPLE INSIDE are ./app.js, which is the same file at a block's host and at a
+// visitor and says what a program is given. This file hands it what comes down and calls it at the
+// right moments:
+//   'tick'      the visitor's hands and the other people in the box are read from the tick's floats
+//               (TICK, HAND and PLAYER of ../wire.ts); who is new and who is gone since the tick
+//               before is raised as 'enter' and 'leave'; then frame(f) is called, with f.others the
+//               people and f.me.hands the hands. A frame has no `events`.
+//   'leave'     nobody is known any more, then the program's leave.
+//   'welcome', 'patch', 'event', 'offline'
+//               handed to ./app.js, which raises the program's handlers; then the scene is sent
+//               if it changed.
+//   'act'       the visitor used an action: its onTrigger runs, then the scene is sent.
+// After init, after each frame and after each of the messages above, the host's copy sends what
+// changed of the shared state. Nothing that comes down is taken before init has returned: 'enter',
+// a tick and a trigger that come earlier are dropped, and a welcome, a patch, an event and offline
+// wait until the program has had the chance to listen, so a host that answers faster than `init`
+// runs is not missed. A welcome and offline each replace what waited before them, and at most
+// EARLY_MESSAGES wait.
+//
+// THE ROLE comes with 'start'. A page runs visitors' copies, so `role` is 'visitor' here but in a
+// test; the host's process runs the host's copy with ./app.js and a runtime of its own. With the role
+// 'host' this runtime does what that one does: frame's `me` is null, enter and leave are never
+// called, and world.set, audio and action do nothing.
 //
 // MODULES. A program is ES modules as files. Each file's static imports are found by a small scanner
-// (comments, strings, templates and regular expressions are stepped over), every specifier is
-// replaced by the blob: URL of the module it names, and the files are imported one by one,
-// dependencies first, so a failure names its file. 'three', 'three/tsl' and 'mv' are modules made
+// (./modules.js: comments, strings, templates and regular expressions are stepped over), every
+// specifier is replaced by the blob: URL of the module it names, and the files are imported one by
+// one, dependencies first, so a failure names its file. 'three', 'three/tsl' and 'mv' are modules made
 // here. Nothing is fetched from anywhere: a blob: URL is this worker's own memory. import() with a
 // computed name and import.meta are left as written and fail when they run.
 //
 // FAILURES, by the kinds of the contract (FailureKind): file-missing, import-unknown, import-cycle,
-// syntax, no-init, threw. The place (file, line, column) is read from the error's stack where the
-// engine writes one: it does for an error that was thrown, and Chromium writes none for a module
-// that does not parse, so `syntax` names the file only there. A throw in init is one 'fail' and no
+// syntax, no-program, no-init, threw, and of the outside phase async, output and the writer's own
+// (vertices, triangles, not-finite, index, argument, unbalanced). The place (file, line, column) is
+// read from the error's stack where the engine writes one: it does for an error that was thrown,
+// and Chromium writes none for a module that does not parse, so `syntax` names the file only there. A throw in init is one 'fail' and no
 // interior. A throw in frame, enter, leave, a timer or a promise is sent once for each distinct
 // message, and the calls go on.
 //
@@ -66,6 +114,7 @@ function boot(MV_PARTS, MV_WIRE) {
   const forget = URL.revokeObjectURL.bind(URL);
   const BlobOf = Blob;
   const now = performance.now.bind(performance);
+  const later = scope.setTimeout.bind(scope);
   const getter = (holder, name) => Object.getOwnPropertyDescriptor(holder, name).get;
   const dataOf = getter(MessageEvent.prototype, 'data');
   const portsOf = getter(MessageEvent.prototype, 'ports');
@@ -153,17 +202,40 @@ function boot(MV_PARTS, MV_WIRE) {
     return found;
   }
 
+  /** A failure as the wire carries one (Failure in ../wire.ts): its kind, what was thrown as text, and the place in the program's files if the stack names one. */
+  function failureOf(kind, error, extra) {
+    const out = { kind, message: text(error), ...(extra || {}), ...place(error) };
+    for (const key of ['line', 'column']) if (!(Number.isInteger(out[key]) && out[key] >= 0 && out[key] < 2 ** 31)) delete out[key];
+    if (typeof out.file !== 'string') delete out.file;
+    return out;
+  }
+
   /** Sends a failure. `once` drops one whose message was sent before. */
   function fail(kind, error, extra, once) {
-    const message = text(error);
     if (once) {
+      const message = text(error);
       if (told.has(message) || told.size >= 500 || !afford('fail')) return;
       told.add(message);
     }
-    const out = { t: 'fail', kind, message, ...(extra || {}), ...place(error) };
-    for (const key of ['line', 'column']) if (!(Number.isInteger(out[key]) && out[key] >= 0 && out[key] < 2 ** 31)) delete out[key];
-    if (typeof out.file !== 'string') delete out.file;
-    send(out);
+    send({ t: 'fail', ...failureOf(kind, error, extra) });
+  }
+
+  /**
+   * The kinds a failure to load has. What the loader throws names its kind in `mvKind`; a file of
+   * the program can throw anything while it loads, also a thing that names a kind, so any other
+   * word counts as `threw`. The table inherits from nothing, so no program can add to it.
+   */
+  const LOAD_KINDS = Object.freeze({ __proto__: null, 'file-missing': true, 'import-unknown': true, 'import-cycle': true, syntax: true, threw: true });
+
+  /** Why a program did not load, as a failure. What was thrown is a stranger's value: reading it may throw. */
+  function loadFailure(error) {
+    let kind = 'threw';
+    let file;
+    try {
+      if (typeof error.mvKind === 'string' && LOAD_KINDS[error.mvKind] === true) kind = error.mvKind;
+      if (typeof error.mvFile === 'string') file = error.mvFile;
+    } catch (_) { /* a thrown thing that cannot be read */ }
+    return failureOf(kind, error, file === undefined ? null : { file });
   }
 
   // These listeners are the first, so they hear an error before any listener of the program. An
@@ -201,9 +273,23 @@ function boot(MV_PARTS, MV_WIRE) {
     run(MV_PARTS.remote, 'inside/remote.js');
     const makeRemote = scope.__mv_remote;
     delete scope.__mv_remote;
+    run(MV_PARTS.app, 'inside/app.js');
+    const makeApp = scope.__mv_app;
+    delete scope.__mv_app;
     run(MV_PARTS.mv, 'inside/mv.js');
     const makeMv = scope.__mv_mv;
     delete scope.__mv_mv;
+    // The three parts that the host's check of a folder evaluates too: they use nothing but the language.
+    run(MV_PARTS.writer, 'inside/writer.js');
+    const writer = scope.__mv_writer;
+    delete scope.__mv_writer;
+    run(MV_PARTS.modules, 'inside/modules.js');
+    modules = scope.__mv_modules;
+    delete scope.__mv_modules;
+    run(MV_PARTS.outside, 'inside/outside.js');
+    const outsidePhase = scope.__mv_outside;
+    delete scope.__mv_outside;
+    if (!writer || typeof writer.MeshBuilder !== 'function' || !modules || typeof modules.plan !== 'function' || !outsidePhase || typeof outsidePhase.run !== 'function') throw new Error('the writer, the module planner or the outside phase did not leave its name behind');
 
     takeNamesAway();
 
@@ -217,7 +303,12 @@ function boot(MV_PARTS, MV_WIRE) {
     hold.tsl = kit.exports;
     builtin['three/tsl'] = blobOf(`const kit = self.${HOLD}.tsl;\nexport const { ${Object.keys(kit.exports).filter((name) => IDENTIFIER.test(name) && name !== 'default').join(', ')} } = kit;\n`);
 
-    const runtime = { limits: null, remote: null, mv: null, program: null, alive: false, frame: makeFrame() };
+    const runtime = { limits: null, remote: null, mv: null, app: null, host: false, program: null, alive: false, frame: makeFrame() };
+    /** The messages of the channel that came while init still ran, in order. Null once they were handed over. */
+    let early = [];
+    const EARLY_MESSAGES = 64;
+    /** Answers the outside phase, while a start asked for it and it is not answered yet. Null otherwise. */
+    let owed = null;
 
     apply(listen, scope, ['message', (event) => {
       const data = apply(dataOf, event, []);
@@ -233,12 +324,46 @@ function boot(MV_PARTS, MV_WIRE) {
 
     function onDown(d) {
       if (d === null || typeof d !== 'object') return;
-      if (d.t === 'start') { if (runtime.limits === null) begin(d).catch((error) => fail('threw', error)); return; }
-      if (!runtime.alive) return;
-      if (d.t === 'enter') { call('enter'); sync(0); }
-      else if (d.t === 'leave') { call('leave'); sync(0); }
-      else if (d.t === 'tick') { readTick(runtime.frame, d.f); call('frame', runtime.frame); sync(d.n); }
+      if (d.t === 'start') {
+        // A start that fails where nothing foresaw it still answers the outside it was asked for.
+        if (runtime.limits === null) begin(d).catch((error) => { if (owed) owed(null, failureOf('threw', error), false); else fail('threw', error); });
+        return;
+      }
+      if (!runtime.alive) {
+        if (early === null || runtime.limits === null) return;
+        // A welcome is a whole state and offline is none: what waited before either means nothing any more.
+        if (d.t === 'welcome' || d.t === 'offline') early = [d];
+        else if ((d.t === 'patch' || d.t === 'event') && early.length < EARLY_MESSAGES) early.push(d);
+        return;
+      }
+      if (d.t === 'enter') { if (!runtime.host) call('enter'); sync(0); }
+      else if (d.t === 'leave') { guarded(runtime.app.gone); if (!runtime.host) call('leave'); settle(); sync(0); }
+      else if (d.t === 'tick') { readTick(runtime.frame, d.f); readPeople(d.f); call('frame', runtime.frame); settle(); sync(d.n); }
+      else if (d.t === 'welcome' || d.t === 'patch' || d.t === 'event' || d.t === 'offline' || d.t === 'act') {
+        guarded(() => runtime.app.down(d));
+        settle();
+        // A handler may have changed what is drawn. Within the budget of flushes, so that messages from outside cannot make this worker a flood.
+        if (afford('flush')) sync(0);
+      }
       // A 'report' is for the author's tools, which read it at the page. Nothing in here needs it.
+    }
+
+    /** Calls into ./app.js. It catches what a program's handlers throw itself; anything else is the runtime's own fault and is said once. */
+    function guarded(fn) {
+      try { fn(); } catch (error) { fail('threw', new Error(`the runtime could not take a message: ${text(error)}`), null, true); }
+    }
+
+    /** The host's copy sends what changed of the shared state. */
+    function settle() { guarded(runtime.app.settle); }
+
+    /**
+     * The other people of a tick, after its first LENGTH floats. ./app.js raises 'enter' and 'leave'
+     * for the difference to the tick before, so this comes when the rest of the frame is written.
+     */
+    function readPeople(f) {
+      const T = MV_WIRE.TICK;
+      if (!(f instanceof Float32Array) || f.length < T.LENGTH) return;
+      guarded(() => runtime.app.people(f, T.OTHERS + 1, f.length > T.OTHERS ? f[T.OTHERS] : 0, runtime.frame.me));
     }
 
     /** Calls one of the program's functions. A throw is reported and the visit goes on. */
@@ -252,6 +377,8 @@ function boot(MV_PARTS, MV_WIRE) {
     }
 
     function sync(n) {
+      // The actions go with the scene's make: what is new, what changed, what moved, what was removed.
+      guarded(() => { for (const item of runtime.app.items()) runtime.mv.state.items.push(item); });
       try { runtime.remote.sync(n); }
       catch (error) { fail('threw', new Error(`the scene could not be sent: ${text(error)}`), null, true); if (n !== 0) send({ t: 'state', n, s: runtime.remote.emptyState() }); }
     }
@@ -260,23 +387,72 @@ function boot(MV_PARTS, MV_WIRE) {
       const t1 = now();
       runtime.limits = d.limits;
       const files = new Map();
-      for (const pair of d.files) files.set(normal(pair[0]), pair[1]);
-      const made = makeMv(THREE, { files, flush: () => { if (runtime.remote && afford('flush')) sync(0); } });
+      for (const pair of d.files) files.set(modules.normal(pair[0]), pair[1]);
+      const role = d.role === 'host' ? 'host' : 'visitor';
+      runtime.host = role === 'host';
+      const app = makeApp({ role, wire: MV_WIRE, size: [d.size[0], d.size[1], d.size[2]], limits: d.limits, send, log, fail: (error) => fail('threw', error, null, true), now, later });
+      runtime.app = app.runtime;
+      // The people of a frame are the list ./app.js keeps: always the same array.
+      runtime.frame.others = app.runtime.people(new Float32Array(0), 0, 0, null);
+      if (runtime.host) runtime.frame.me = null;
+      const made = makeMv(THREE, { files, flush: () => { if (runtime.remote && afford('flush')) sync(0); }, app: app.mv, role });
       runtime.mv = made;
       runtime.remote = makeRemote(THREE, kit, MV_WIRE, { limits: d.limits, send, log, now, mv: made.state, scene: made.mv.scene });
       hold.mv = made.mv;
       builtin.mv = blobOf(`const mv = self.${HOLD}.mv;\nexport const { ${Object.keys(made.mv).join(', ')} } = mv;\nexport default mv;\n`);
 
+      const asked = d.outside === true;
+      /**
+       * Answers the outside phase, once: with the mesh, or with why there is none (`failed`, as
+       * failureOf makes one), or with neither. A mesh that cannot be sent is a failure too.
+       */
+      const answer = (mesh, failed, inside) => {
+        if (owed === null) return;
+        owed = null;
+        if (port === null || stopped) return;
+        if (mesh !== null) {
+          try { apply(portPost, port, [{ t: 'outside', mesh, failed: null, inside }, [mesh.buffer]]); return; }
+          catch (error) { failed = failureOf('output', `what outside left behind could not be handed over: ${text(error)}`); }
+        }
+        send({ t: 'outside', mesh: null, failed, inside });
+      };
+      if (asked) owed = answer;
       let namespace;
-      try { namespace = await load(files, normal(d.main), builtin); }
-      catch (error) { fail(error && error.mvKind ? error.mvKind : 'threw', error, error && error.mvFile ? { file: error.mvFile } : null); return; }
+      try { namespace = await load(files, modules.normal(d.main), builtin); }
+      catch (error) {
+        // Asked for its outside, a program that does not load says so in the answer, and in a failure of its own otherwise.
+        const failed = loadFailure(error);
+        if (asked) answer(null, failed, false);
+        else send({ t: 'fail', ...failed });
+        return;
+      }
       finally { delete scope[HOLD]; }
-      if (typeof namespace.init !== 'function') { fail('no-init', `${d.main} exports no function init`, { file: text(d.main) }); return; }
+      const has = outsidePhase.exportsOf(namespace);
+      if (asked) {
+        // The outside phase: after every file is loaded, before init.
+        const t2 = now();
+        let drawn;
+        // The phase runs beside the program, which can replace what the phase is made of (./outside.js
+        // says so): if it throws after all, that is a failure of this outside, and it is answered.
+        try { drawn = outsidePhase.run(namespace, writer, { size: [d.size[0], d.size[1], d.size[2]], name: d.name }); }
+        catch (error) { drawn = { mesh: null, fail: { kind: 'threw', message: text(error), error } }; }
+        const failed = drawn.fail ? failureOf(drawn.fail.kind, drawn.fail.message, { ...(drawn.fail.kind === 'no-program' ? { file: text(d.main) } : null), ...place(drawn.fail.error) }) : null;
+        if (!failed && drawn.mesh) send({ t: 'log', level: 0, text: `runtime: the outside was drawn in ${Math.round(now() - t2)} ms, ${drawn.mesh.vertices} vertices and ${drawn.mesh.triangles} triangles` });
+        answer(failed ? null : drawn.mesh, failed, has.init);
+      } else if (!has.outside && !has.init) { fail('no-program', `${d.main} exports neither a function outside nor a function init`, { file: text(d.main) }); return; }
+      // The inside is not wanted, or the program is one with no inside.
+      if (d.init === false) return;
+      if (!has.init) { if (!asked) fail('no-init', `${d.main} exports no function init`, { file: text(d.main) }); return; }
       runtime.program = namespace;
       const block = { size: [d.size[0], d.size[1], d.size[2]], limits: Object.freeze({ ...d.limits }), backend: d.backend, immersive: d.immersive, seed: d.seed };
       try { await namespace.init(Object.freeze(block)); }
       catch (error) { fail('threw', error); return; }
       runtime.alive = true;
+      // What the other end said while init ran, now that the program listens.
+      const waited = early;
+      early = null;
+      for (const one of waited) guarded(() => runtime.app.down(one));
+      settle();
       sync(0);
       send({ t: 'built', ms: Math.round(now() - t1) });
     }
@@ -328,130 +504,29 @@ function boot(MV_PARTS, MV_WIRE) {
   // Modules
   // ------------------------------------------------------------------------------------------
 
-  /** A file's path as the program's files are keyed: no './', no empty parts, '..' resolved. Null if it leaves the folder. */
-  function normal(path) {
-    const out = [];
-    for (const part of `${path}`.split('/')) {
-      if (part === '' || part === '.') continue;
-      if (part === '..') { if (out.length === 0) return null; out.pop(); continue; }
-      out.push(part);
-    }
-    return out.join('/');
-  }
+  /** What ./modules.js left behind: `normal` and `plan`. Set when the parts are evaluated, before any program is. */
+  let modules = null;
 
   const failure = (kind, message, file) => { const error = new Error(message); error.mvKind = kind; error.mvFile = file; return error; };
 
   /**
-   * The static imports of a module's text: for each, where its specifier stands (between the quotes)
-   * and what it says. `import x from 'a'`, `import 'a'`, `export ... from 'a'`. Comments, strings,
-   * templates and regular expressions are stepped over so that a word inside one is not taken for an
-   * import. This is a scanner and no parser: text it misreads is left as it was, and the engine
-   * then refuses the bare name itself, which is reported as import-unknown.
-   */
-  function findImports(source) {
-    const found = [];
-    const n = source.length;
-    const IMPORT = /import\s*(?:[\w$\s{},*]+?\s*from\s*)?(['"])([^'"\n]*)\1/y;
-    const EXPORT = /export\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*(['"])([^'"\n]*)\1/y;
-    const BEFORE_REGEX = '(,=:[!&|?{};+-*%<>~^';
-    const WORDS_BEFORE_REGEX = ['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await'];
-    const templates = [];
-    let braces = 0;
-    let last = '';
-    let lastWord = '';
-    let i = 0;
-    const template = (from) => {
-      let at = from;
-      while (at < n) {
-        const c = source[at];
-        if (c === '\\') { at += 2; continue; }
-        if (c === '`') return at + 1;
-        if (c === '$' && source[at + 1] === '{') { templates.push(braces); braces++; return at + 2; }
-        at++;
-      }
-      return n;
-    };
-    while (i < n) {
-      const c = source[i];
-      if (c === '/' && source[i + 1] === '/') { const end = source.indexOf('\n', i); i = end < 0 ? n : end; continue; }
-      if (c === '/' && source[i + 1] === '*') { const end = source.indexOf('*/', i + 2); i = end < 0 ? n : end + 2; continue; }
-      if (c === '"' || c === "'") {
-        i++;
-        while (i < n && source[i] !== c && source[i] !== '\n') i += source[i] === '\\' ? 2 : 1;
-        i++; last = '"'; lastWord = ''; continue;
-      }
-      if (c === '`') { i = template(i + 1); last = '"'; lastWord = ''; continue; }
-      if (c === '{') { braces++; i++; last = c; lastWord = ''; continue; }
-      if (c === '}') {
-        braces--;
-        if (templates.length > 0 && templates[templates.length - 1] === braces) { templates.pop(); i = template(i + 1); last = '"'; lastWord = ''; continue; }
-        i++; last = c; lastWord = ''; continue;
-      }
-      if (c === '/') {
-        const regexHere = last === '' || BEFORE_REGEX.includes(last) || (lastWord !== '' && WORDS_BEFORE_REGEX.includes(lastWord));
-        if (regexHere) {
-          i++;
-          let inClass = false;
-          while (i < n && source[i] !== '\n' && (inClass || source[i] !== '/')) { if (source[i] === '\\') i++; else if (source[i] === '[') inClass = true; else if (source[i] === ']') inClass = false; i++; }
-          i++; last = '"'; lastWord = ''; continue;
-        }
-        i++; last = c; lastWord = ''; continue;
-      }
-      if (/[A-Za-z_$]/.test(c)) {
-        let end = i + 1;
-        while (end < n && /[\w$]/.test(source[end])) end++;
-        const word = source.slice(i, end);
-        if ((word === 'import' || word === 'export') && last !== '.') {
-          const pattern = word === 'import' ? IMPORT : EXPORT;
-          pattern.lastIndex = i;
-          const hit = pattern.exec(source);
-          if (hit) {
-            const to = pattern.lastIndex - 1;
-            found.push({ from: to - hit[2].length, to, name: hit[2], line: source.slice(0, i).split('\n').length });
-            i = pattern.lastIndex; last = '"'; lastWord = ''; continue;
-          }
-        }
-        i = end; last = 'a'; lastWord = word; continue;
-      }
-      if (c > ' ') { last = /[0-9]/.test(c) ? 'a' : c; lastWord = ''; }
-      i++;
-    }
-    return found;
-  }
-
-  /**
-   * Loads the program: resolves every file reachable from `main`, gives each a blob: URL with its
-   * imports rewritten, and imports them dependencies first. Resolves to the main module's namespace.
-   * Rejects with an error that carries the failure's kind and file.
+   * Loads the program: ./modules.js resolves every file reachable from `main` and says in which order
+   * to load them; here each is given a blob: URL with its imports rewritten, and they are imported
+   * dependencies first. Resolves to the main module's namespace. Rejects with an error that carries
+   * the failure's kind and file.
    */
   async function load(files, main, builtin) {
-    if (main === null || !files.has(main)) throw failure('file-missing', `the program's main file is not among its files`, text(main));
-    const sources = new Map();
-    const imports = new Map();
-    const order = [];
-    const state = new Map();
-    const visit = (path, trail) => {
-      if (state.get(path) === 2) return;
-      if (state.get(path) === 1) throw failure('import-cycle', `${[...trail.slice(trail.indexOf(path)), path].join(' imports ')}: the files of a program may not import each other in a circle`, path);
-      state.set(path, 1);
-      const source = apply(decode, decoder, [files.get(path)]);
-      const list = findImports(source);
-      sources.set(path, source);
-      imports.set(path, list);
-      for (const item of list) {
-        if (Object.prototype.hasOwnProperty.call(builtin, item.name)) { item.url = () => builtin[item.name]; continue; }
-        if (!item.name.startsWith('./') && !item.name.startsWith('../')) throw Object.assign(failure('import-unknown', `'${item.name}' is no module a program can import: 'three', 'three/tsl', 'mv' and its own files by a path that starts with ./ or ../`, path), { mvLine: item.line });
-        const base = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
-        const target = normal(base + item.name);
-        if (target === null || !files.has(target)) throw Object.assign(failure('file-missing', `'${item.name}' is not among the program's files`, path), { mvLine: item.line });
-        visit(target, [...trail, path]);
-        item.url = () => urls.get(target);
-      }
-      state.set(path, 2);
-      order.push(path);
-    };
-    try { visit(main, []); }
-    catch (error) { if (error && error.mvLine) { const told = failure(error.mvKind, error.message, error.mvFile); told.stack = `mv-program:///${error.mvFile}:${error.mvLine}:1`; throw told; } throw error; }
+    const isBuiltin = (name) => Object.prototype.hasOwnProperty.call(builtin, name);
+    let planned;
+    try { planned = modules.plan(files, main, isBuiltin, (bytes) => apply(decode, decoder, [bytes])); }
+    catch (error) {
+      if (!error || !error.mvKind) throw error;
+      const told = failure(error.mvKind, error.message, text(error.mvFile));
+      // The place of an import at fault, in the form a stack has it.
+      if (error.mvLine) told.stack = `mv-program:///${error.mvFile}:${error.mvLine}:1`;
+      throw told;
+    }
+    const { order, sources, imports } = planned;
 
     let namespace;
     try {
@@ -459,7 +534,7 @@ function boot(MV_PARTS, MV_WIRE) {
         let source = sources.get(path);
         const list = imports.get(path);
         // From the last import to the first, so that the places found stay true while text is replaced.
-        for (let k = list.length - 1; k >= 0; k--) source = source.slice(0, list[k].from) + list[k].url() + source.slice(list[k].to);
+        for (let k = list.length - 1; k >= 0; k--) source = source.slice(0, list[k].from) + (list[k].target === null ? builtin[list[k].name] : urls.get(list[k].target)) + source.slice(list[k].to);
         const url = blobOf(`${source}\n//# sourceURL=mv-program:///${path.replace(/[^\w./-]/g, '_')}`);
         urls.set(path, url);
         try { namespace = await import(url); }
@@ -485,28 +560,44 @@ function boot(MV_PARTS, MV_WIRE) {
   // The frame a program is handed
   // ------------------------------------------------------------------------------------------
 
-  /** The object `frame` is called with, reused for every tick (the contract says: copy what you keep). */
+  /**
+   * The object `frame` is called with, reused for every tick (the contract says: copy what you keep).
+   * `me` is the local visitor, null in the host's copy. `others` is the other people inside the box,
+   * as world.players() of ./app.js gives them, and the same objects.
+   */
   function makeFrame() {
     return {
       time: 0, delta: 0,
       me: { position: [0, 0, 0], velocity: [0, 0, 0], head: { position: [0, 0, 0], rotation: [0, 0, 0, 1] }, hands: [null, null], ray: { origin: [0, 0, 0], direction: [0, 0, -1] }, grounded: false },
-      others: [], events: [],
+      others: [],
     };
   }
 
-  /** Writes a tick's floats (TICK in ../wire.ts) into the frame object. */
+  /** One hand of the local visitor from its floats (HAND in ../wire.ts): null if it is not tracked. */
+  function readHand(hands, which, f, at) {
+    const H = MV_WIRE.HAND;
+    if (!(f[at + H.TRACKED] > 0.5)) { hands[which] = null; return; }
+    const hand = hands[which] || (hands[which] = { position: [0, 0, 0], rotation: [0, 0, 0, 1] });
+    for (let k = 0; k < 3; k++) hand.position[k] = f[at + H.POSITION + k];
+    for (let k = 0; k < 4; k++) hand.rotation[k] = f[at + H.ROTATION + k];
+  }
+
+  /** Writes the first LENGTH floats of a tick (TICK in ../wire.ts) into the frame object: the time, and the local visitor if there is one. */
   function readTick(frame, f) {
     const T = MV_WIRE.TICK;
     if (!(f instanceof Float32Array) || f.length < T.LENGTH) return;
     frame.time = f[T.TIME];
     frame.delta = f[T.DELTA];
     const me = frame.me;
+    if (me === null) return;
     for (let k = 0; k < 3; k++) { me.position[k] = f[T.FEET + k]; me.velocity[k] = f[T.VELOCITY + k]; me.head.position[k] = f[T.HEAD + k]; me.ray.origin[k] = f[T.HEAD + k]; }
     const x = f[T.HEAD_ROTATION], y = f[T.HEAD_ROTATION + 1], z = f[T.HEAD_ROTATION + 2], w = f[T.HEAD_ROTATION + 3];
     me.head.rotation[0] = x; me.head.rotation[1] = y; me.head.rotation[2] = z; me.head.rotation[3] = w;
     // The head's forward: (0, 0, -1) turned by its rotation.
     me.ray.direction[0] = -2 * (x * z + w * y); me.ray.direction[1] = -2 * (y * z - w * x); me.ray.direction[2] = -(1 - 2 * (x * x + y * y));
     me.grounded = f[T.GROUNDED] > 0.5;
+    readHand(me.hands, 0, f, T.HANDS);
+    readHand(me.hands, 1, f, T.HANDS + MV_WIRE.HAND.LENGTH);
   }
 
   start().catch((error) => {
