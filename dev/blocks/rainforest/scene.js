@@ -1,11 +1,13 @@
+import { buildField } from './field.js';
+import { arena } from './arena.js';
 import * as T from 'three';
 import { paint, tau, lit } from './studio.js';
 import { ambience } from './sound.js';
 
-export const title = 'Cloud forest', seed = 710, size = [20, 22, 20], exposure = 1.14, strength = 0.27;
+export const title = 'Cascade Paint Club', seed = 710, size = [20, 22, 20], exposure = 1.14, strength = 0.27;
 export const views = {
-  crossing: [[0, 1.62, 7], [0, 2.65, -7], 61],
-  pool: [[-1.42, 1.6, -4.7], [2, 2, -10], 63],
+  crossing: [[0, 1.62, 7], [0, 2.1, -7], 61],
+  field: [[-8, 4.6, 8], [0, 1.3, -2], 69],
   canopy: [[0, 1.62, 0], [4, 16, 3], 74],
 };
 
@@ -17,13 +19,19 @@ export function sound() {
   });
 }
 
-export function build(s) {
-  const { scene, rand, range, pick, part, box, ball, rod, tube, panel, haze, surface, basic, shadow } = s;
+export function build(s, onField) {
+  const { scene, rand, range, pick, part, ball, rod, tube, panel, haze, surface, basic } = s;
   scene.background = new T.Color(0xc5f7d4);
-  scene.fog = new T.FogExp2(0x92cfb7, 0.039);
+  scene.fog = new T.FogExp2(0x92cfb7, 0.022);
   scene.add(new T.HemisphereLight(0xd2fffa, 0x688259, 1.36));
   const sun = new T.DirectionalLight(0xffedab, 2.1);
   sun.position.set(6, 13, -6);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.normalBias = 0.025;
+  sun.shadow.bias = -0.0003;
+  Object.assign(sun.shadow.camera, { left: -14, right: 14, top: 14, bottom: -14, near: 0.5, far: 35 });
+  sun.shadow.camera.updateProjectionMatrix();
   scene.add(sun);
   const bark = surface({ map: paint(256, 512, (g, w, h) => {
     g.fillStyle = '#9b8b70'; g.fillRect(0, 0, w, h);
@@ -69,7 +77,7 @@ export function build(s) {
   for (let i = 0; i < 155; i++) {
     const angle = i * 2.4, dist = range(7, 32);
     const x = Math.sin(angle) * dist, z = Math.cos(angle) * dist;
-    if (Math.abs(x) < 3 && z > -13) continue;
+    if (Math.abs(x) < 11.8 && Math.abs(z) < 11.8) continue;
     const r = range(0.22, 0.94), h = range(9, 23);
     const dx = x + range(-2, 2), dz = z + range(-2, 2);
     rod([x, -1, z], [dx, h, dz], r, 0x725e45, bark, r * 0.53);
@@ -91,6 +99,7 @@ export function build(s) {
   }
   for (let i = 0; i < 620; i++) {
     const x = range(2.2, 18) * pick([-1, 1]), z = range(-16, 17);
+    if (Math.abs(x) < 11 && Math.abs(z) < 11) continue;
     const y = range(-0.82, -0.25);
     boulder(x, y, z, range(0.4, 1.52));
     bromeliad(x, y + 0.54, z, range(0.58, 2.1), 9);
@@ -107,12 +116,12 @@ export function build(s) {
     boulder(x, y, -13.5 - y * 0.35 + rand(), range(1.6, 3.6));
     bromeliad(x, y + 1, -11.7 - y * 0.35, 2);
   }
-  // A rocky lip at the head of the falls, visible from the pool.
+  // A rocky lip at the head of the falls.
   for (let i = -4; i <= 4; i++) {
     boulder(i, 6.86, -12.59, 1.59);
     bromeliad(i, 7.86, -12.42, 1.17, 7);
   }
-  // Waterfall, spray and expanding ripples in the plunge pool.
+  // Waterfall and spray behind the far goal.
   const falls = basic({ transparent: true, opacity: 0.73, depthWrite: false,
     map: paint(256, 512, (g, w, h) => {
       for (let i = 0; i < 1800; i++) {
@@ -126,47 +135,25 @@ export function build(s) {
     panel([x, 3.68, z], range(0.17, 0.62), 8.6, lit(0xddfffb, 1.54), falls, [-0.16, 0, 0]);
     haze([x, 0.12, z + 1.2], range(2, 5), 0xb4f8ee, 0.21);
   }
-  const water = surface({ roughness: 0.21, map: paint(512, 512, (g, w, h) => {
-    g.fillStyle = '#226964'; g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 7800; i++) {
-      g.fillStyle = pick(['#69b8a835', '#052f3666', '#fffed51c']);
-      g.fillRect(rand() * w, rand() * h, range(4, 25), range(0.5, 3));
-    }
-  }) });
-  water.map.repeat.set(5, 8);
-  box([0, -0.33, 0], [65, 0.2, 65], 0xffffff, water);
-  for (let i = 0; i < 60; i++) {
-    s.ring([range(-4, 4), -0.221, range(-10, 9)], range(0.06, 0.75), 0.006, 0x529b87, s.glow, [Math.PI / 2, 0, 0], 24);
-  }
-  for (let j = -19; j <= 38; j++) {
-    const z = j * 0.265;
-    box([0, -0.055, z], [range(1.9, 2.09), 0.11, 0.249], pick([0x91633c, 0xb38355, 0x956d48]), bark, range(-0.01, 0.01));
-    for (const x of [-0.77, 0.77]) ball([x, 0, z], [0.024, 0.012, 0.024], 0x4c4736, s.metal, 0, 7);
-  }
-  for (const x of [-0.89, 0.89]) for (let z = -5; z < 10; z += 2.5) {
-    rod([x, -0.6, z], [x, 1.06, z], 0.077, 0x815e37, bark);
-    for (const y of [0.48, 0.92]) {
-      tube([[x, y, z], [x, y - 0.14, z + 1.25], [x, y, z + 2.5]], 0.029, 0xb39761);
-      for (let i = -1; i <= 1; i++) s.ring([x, y + i * 0.034, z], 0.08, 0.02, 0xb39761, s.matte, [Math.PI / 2, 0, 0], 12);
-    }
-    shadow(x, z, 0.35, 0.35);
-  }
+  const field = buildField(scene);
+  arena(s);
+
   // Shafts from the break in the canopy.
   const rays = basic({ transparent: true, blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide,
     map: paint(128, 256, (g, w, h) => {
       const grad = g.createLinearGradient(0, 0, w, 0);
-      for (const [t, a] of [[0, 0], [0.45, 0.082], [1, 0]]) grad.addColorStop(t, 'rgba(255,255,210,' + a + ')');
+      for (const [t, a] of [[0, 0], [0.45, 0.046], [1, 0]]) grad.addColorStop(t, 'rgba(255,255,210,' + a + ')');
       g.fillStyle = grad; g.fillRect(0, 0, w, h);
     }) });
   for (let j = 0; j < 22; j++) panel([range(-4, 5), 7, range(-8, 2)], range(0.35, 2), 24, 0xfff4b2, rays, [0, 0.4, -0.48]);
-  haze([4, 8, -9], 20, 0xfff3b2, 0.64);
+  haze([4, 8, -9], 20, 0xfff3b2, 0.47);
   s.flush();
   const motes = new T.Group();
   scene.add(motes);
   for (let i = 0; i < 360; i++) ball([range(-8, 8), range(0.25, 8), range(-8, 8)],
     [0.011, 0.011, 0.011], lit(0xffeb88, 2.4), s.glow, 0, 4);
   s.flush(motes);
-  // Move only the UVs. Changing texture offsets would resend both canvases on every tick.
+  // Move only the UVs. Changing the texture offset would resend the canvas on every tick.
   function scrolling(material, axis) {
     const uv = scene.children.find(o => o.material === material).geometry.attributes.uv;
     const base = uv.array.slice();
@@ -175,10 +162,10 @@ export function build(s) {
       uv.needsUpdate = true;
     };
   }
-  const cascade = scrolling(falls, 1), current = scrolling(water, 0);
+  const cascade = scrolling(falls, 1);
+  onField?.(field);
   return t => {
     cascade(t * 0.91 % 1);
-    current(t * 0.013 % 1 / water.map.repeat.x);
     motes.position.set(Math.sin(t * 0.37) * 0.46, Math.sin(t * 0.68) * 0.2, Math.cos(t * 0.35) * 0.4);
   };
 }
