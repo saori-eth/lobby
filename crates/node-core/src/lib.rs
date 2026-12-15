@@ -404,6 +404,7 @@ impl Node {
     /// flush. Safe to call early (nothing happens) or late (everything overdue happens).
     pub fn tick(&mut self, now_ms: u64) {
         let now = self.advance(now_ms);
+        self.expire_blocked(now);
         while let Some(&(deadline_ms, conn)) = self.auth_deadlines.first() {
             if deadline_ms > now {
                 break;
@@ -495,7 +496,7 @@ impl Node {
                 expires_at_ms,
                 place: None,
                 introduced: BTreeMap::new(),
-                quota: relay::Quota::default(),
+                quota: self.relay.resume(peer, now),
                 departed: BTreeSet::new(),
                 cell: None,
                 blocks: BTreeMap::new(),
@@ -565,9 +566,7 @@ impl Node {
         if !knows(&from, &to) || !knows(&to, &from) {
             return;
         }
-        if signal.payload.starts_with(mv_proto::RELAY_PREFIX)
-            && (signal.payload.len() > 128 || !self.admit_handshake(from, to))
-        {
+        if signal.payload.starts_with(mv_proto::RELAY_PREFIX) && !self.route_signal(from, to, &signal) {
             return;
         }
         let conn = self.sessions[&to].conn;
@@ -968,6 +967,7 @@ impl Node {
         self.release(peer, now);
         self.watch(peer, None);
         let Some(session) = self.sessions.remove(&peer) else { return };
+        self.relay.remember(peer, session.quota, now);
         self.members.remove(&session.id);
         self.expiries.remove(&(session.expires_at_ms, peer));
         self.touched.remove(&peer);

@@ -1,6 +1,6 @@
 //! An opt-in relay path for an introduced peer. Both ends arm one attempt on the same
-//! node. Only the usual initiator sends the first message. No incoming frame can create
-//! state, extend the deadline, replace keys, or cause a second simultaneous handshake.
+//! node. Only the usual initiator sends the first message. Keep at most one
+//! verified early request per introduced peer while the other side arms its link.
 //!
 //! Signed Signal payloads are prefix | version | type | previous signature (except
 //! Request) | Noise bytes. Echoing the exact Ed25519 signature binds each step to its
@@ -36,6 +36,7 @@ pub(super) struct Attempt {
     node: NodeSlot,
     pub(super) deadline: Option<u64>,
     previous: Option<[u8; 64]>,
+    id: Option<[u8; 16]>,
     state: State,
 }
 
@@ -201,8 +202,13 @@ impl Client {
         if !route.introductions.contains_key(&peer) || self.peers[&peer].relay.is_some() {
             return false;
         }
-        let mut attempt =
-            Attempt { node, deadline: Some(now.saturating_add(TIMEOUT_MS)), previous: None, state: State::Request };
+        let mut attempt = Attempt {
+            node,
+            deadline: Some(now.saturating_add(TIMEOUT_MS)),
+            previous: None,
+            id: None,
+            state: State::Request,
+        };
         if is_initiator(&self.key, &peer) {
             let Some(mut h) = handshake(self.key, peer, route.id, true) else { return false };
             let mut request = [0; 32];
@@ -211,15 +217,27 @@ impl Client {
             }
             let Some(tag) = self.send_signal(node, peer, payload(REQUEST, None, &request), now) else { return false };
             attempt.previous = Some(tag);
+            attempt.id = Some(tag[..16].try_into().unwrap());
             attempt.state = State::Reply(Box::new(h));
         }
-        self.peers.get_mut(&peer).unwrap().relay = Some(Box::new(attempt));
+        let entry = self.peers.get_mut(&peer).unwrap();
+        entry.relay = Some(Box::new(attempt));
+        if let Some((n, request, until)) = entry.relay_request.take()
+            && n == node
+            && now < until
+        {
+            self.relay_signal(node, peer, &request, now);
+        }
         true
     }
 
     pub(super) fn relay_signal(&mut self, node: NodeSlot, peer: PeerKey, signal: &Signal, now: u64) {
         // accept_signal already checked the route, deadline, binding, type and signature.
         let mut attempt = self.peers.get_mut(&peer).unwrap().relay.take().unwrap();
+        if let Some(mv_proto::RelaySignal::Request(id)) = signal.relay_signal() {
+            attempt.id = Some(id);
+            attempt.deadline = Some(now.saturating_add(TIMEOUT_MS));
+        }
         let Some(answer) = attempt.advance(signal, self.key, peer, self.nodes[&node].id) else {
             self.relay_events.push_back(RelayEvent::Closed(peer));
             return;
@@ -231,11 +249,18 @@ impl Client {
                 return;
             }
         }
+        self.relay_upload.clock = self.relay_upload.clock.max(now);
         if matches!(attempt.state, State::Open(_)) {
             attempt.deadline = None;
             self.relay_events.push_back(RelayEvent::Opened(peer));
         }
         self.peers.get_mut(&peer).unwrap().relay = Some(attempt);
+    }
+
+    /// Enqueue at the driver's current time. Blob traffic shares a paced queue.
+    pub fn send_relay_at(&mut self, peer: PeerKey, class: RelayClass, data: &[u8], now: u64) -> bool {
+        self.relay_upload.clock = self.relay_upload.clock.max(now);
+        self.send_relay(peer, class, data)
     }
 
     /// Seal one message. False means nothing was queued. Never retry a failed
@@ -244,6 +269,21 @@ impl Client {
         if data.is_empty() || data.len() > class.max_plaintext() {
             return false;
         }
+        if class == RelayClass::Blob {
+            if !self.peers.get(&peer).and_then(|p| p.relay.as_ref()).is_some_and(|r| matches!(r.state, State::Open(_)))
+            {
+                return false;
+            }
+            if !self.relay_upload.push(peer, data) {
+                return false;
+            }
+            self.service_relay_upload(self.relay_upload.clock);
+            return true;
+        }
+        self.send_frame(peer, class, data)
+    }
+
+    fn send_frame(&mut self, peer: PeerKey, class: RelayClass, data: &[u8]) -> bool {
         let Some(a) = self.peers.get_mut(&peer).and_then(|p| p.relay.as_mut()) else { return false };
         let State::Open(channel) = &mut a.state else { return false };
         let Some(frame) = channel.seal(class, data) else {
@@ -280,12 +320,23 @@ impl Client {
 
     /// Drop keys, counters and any pending handshake for this peer.
     pub fn close_relay(&mut self, peer: PeerKey) {
-        if self.peers.get_mut(&peer).and_then(|p| p.relay.take()).is_some() {
+        if let Some(attempt) = self.peers.get_mut(&peer).and_then(|p| p.relay.take()) {
+            if let Some(id) = attempt.id
+                && self.nodes.get(&attempt.node).is_some_and(|n| n.introductions.contains_key(&peer))
+            {
+                let _ = self.send_signal(attempt.node, peer, payload(5, None, &id), self.relay_upload.clock);
+            }
+            self.relay_upload.drop_peer(peer);
             self.relay_events.push_back(RelayEvent::Closed(peer));
         }
     }
 
     pub(super) fn stop_relay_on(&mut self, node: NodeSlot, peer: PeerKey) {
+        if let Some(p) = self.peers.get_mut(&peer)
+            && p.relay_request.as_ref().is_some_and(|(slot, _, _)| *slot == node)
+        {
+            p.relay_request = None;
+        }
         if self.peers.get(&peer).and_then(|p| p.relay.as_ref()).is_some_and(|a| a.node == node) {
             self.close_relay(peer);
         }
@@ -302,4 +353,134 @@ pub(crate) fn set_last_nonce(client: &mut Client, peer: PeerKey) {
     let a = client.peers.get_mut(&peer).unwrap().relay.as_mut().unwrap();
     let State::Open(channel) = &mut a.state else { panic!() };
     channel.send[RelayClass::Pose as usize] = LIMIT - 1;
+}
+
+// A shared virtual send clock paces block traffic below the node's 256 KiB/s
+// allowance. Bound pending plaintext and round-robin the active peers.
+#[derive(Default)]
+pub(super) struct Upload {
+    clock: u64,
+    next: u64,
+    pending: std::collections::BTreeMap<PeerKey, std::collections::VecDeque<Vec<u8>>>,
+    order: std::collections::VecDeque<PeerKey>,
+}
+impl Upload {
+    pub(super) fn deadline(&self) -> Option<u64> {
+        (!self.order.is_empty()).then_some(self.next)
+    }
+    fn bytes(&self, peer: PeerKey) -> usize {
+        self.pending.get(&peer).map_or(0, |q| q.iter().map(Vec::len).sum())
+    }
+    fn push(&mut self, peer: PeerKey, data: &[u8]) -> bool {
+        if self.bytes(peer) + data.len() > 256 * 1024 || self.pending.get(&peer).is_some_and(|q| q.len() >= 256) {
+            return false;
+        }
+        self.pending
+            .entry(peer)
+            .or_insert_with(|| {
+                self.order.push_back(peer);
+                Default::default()
+            })
+            .push_back(data.to_vec());
+        true
+    }
+    fn drop_peer(&mut self, peer: PeerKey) {
+        if self.pending.remove(&peer).is_some() {
+            self.order.retain(|p| *p != peer);
+        }
+    }
+}
+impl Client {
+    /// Bytes waiting on the shared relay upload clock.
+    pub fn relay_queued(&self, peer: PeerKey) -> usize {
+        self.relay_upload.bytes(peer)
+    }
+
+    pub(super) fn service_relay_upload(&mut self, now: u64) {
+        let upload = &mut self.relay_upload;
+        upload.clock = upload.clock.max(now);
+        if upload.next > upload.clock {
+            return;
+        }
+        let Some(peer) = upload.order.pop_front() else { return };
+        let queue = upload.pending.get_mut(&peer).unwrap();
+        let bytes = queue.pop_front().unwrap();
+        if queue.is_empty() {
+            upload.pending.remove(&peer);
+        } else {
+            upload.order.push_back(peer);
+        }
+        upload.next = upload.clock.saturating_add(((bytes.len() as u64 + 144) * 1000).div_ceil(192 * 1024));
+        self.send_frame(peer, RelayClass::Blob, &bytes);
+    }
+
+    pub(super) fn relay_busy(&mut self, node: NodeSlot, peer: PeerKey, id: [u8; 16]) {
+        if let Some(p) = self.peers.get_mut(&peer)
+            && p.relay.as_ref().is_some_and(|a| a.node == node && a.id == Some(id))
+        {
+            p.relay = None;
+            self.relay_upload.drop_peer(peer);
+            self.relay_events.push_back(RelayEvent::Closed(peer));
+        }
+    }
+
+    pub(super) fn accept_relay_signal(&mut self, node: NodeSlot, peer: PeerKey, signal: Signal, now: u64) {
+        use mv_proto::RelaySignal;
+        let Some(kind) = signal.relay_signal() else { return };
+        let p = self.peers.get_mut(&peer).unwrap();
+        if !self.nodes[&node].introductions.contains_key(&peer) || p.relay_accepted.is_some_and(|n| signal.counter <= n)
+        {
+            return;
+        }
+        let request = matches!(kind, RelaySignal::Request(_)) && is_initiator(&peer, &self.key);
+        if !request
+            && !matches!(kind, RelaySignal::Close(_))
+            && !p.relay.as_ref().is_some_and(|r| r.expects(node, &signal, now))
+        {
+            return;
+        }
+        if signal.verify(&peer, &self.key).is_err() {
+            return;
+        }
+        p.relay_accepted = Some(signal.counter);
+        if let RelaySignal::Close(id) = kind {
+            if p.relay_request.as_ref().is_some_and(|(n, s, _)| *n == node && s.signature.0.0[..16] == id) {
+                p.relay_request = None;
+            }
+            self.relay_busy(node, peer, id);
+            return;
+        }
+        if request {
+            if let Some(a) = &p.relay
+                && !matches!(a.state, State::Request)
+            {
+                let open = matches!(a.state, State::Open(_));
+                p.relay = None;
+                self.relay_upload.drop_peer(peer);
+                if open {
+                    self.relay_events.push_back(RelayEvent::Closed(peer));
+                } else {
+                    p.relay = Some(Box::new(Attempt {
+                        node,
+                        deadline: Some(now.saturating_add(TIMEOUT_MS)),
+                        id: None,
+                        previous: None,
+                        state: State::Request,
+                    }));
+                }
+            }
+            if let Some(a) = &mut p.relay {
+                a.node = node;
+            } else {
+                p.relay_request = Some((node, signal, now.saturating_add(TIMEOUT_MS)));
+                return;
+            }
+        }
+        self.relay_signal(node, peer, &signal, now);
+    }
+
+    /// A verified request can arrive before the local direct attempt ends.
+    pub fn requested_relay(&self, peer: PeerKey) -> Option<NodeSlot> {
+        self.peers.get(&peer)?.relay_request.as_ref().map(|r| r.0)
+    }
 }

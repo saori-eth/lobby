@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// Binary signal namespace. Invalid UTF-8 by construction, so never a WebRTC JSON signal.
 /// A [`crate::Signal`] payload starts with this prefix, then [`RELAY_VERSION`] and one
-/// type byte. Every message after the first echoes the exact 64-byte device signature
+/// type byte. Handshake messages 2–4 echo the exact 64-byte device signature
 /// of the preceding signal before its body. Verify signatures and rising counters as
 /// usual. Ignore a wrong version, type, route or predecessor. Only one attempt may
 /// be pending per peer. Discard keys on failure, closure or loss of the introduction.
@@ -21,6 +21,35 @@ use serde::{Deserialize, Serialize};
 pub const RELAY_PREFIX: &[u8] = b"\xffmv-relay";
 /// The independent revision of the relay handshake.
 pub const RELAY_VERSION: u8 = 1;
+
+/// The node can infer mutual consent from a request and its matching reply.
+/// Type 5 withdraws that consent. The node checks the signed-in origin, and
+/// peers still verify each signature, the full predecessor and key confirmation.
+pub enum RelaySignal {
+    /// Open a new route named by the first 16 bytes of the request signature.
+    Request([u8; 16]),
+    /// Accept this exact request.
+    Reply([u8; 16]),
+    /// Confirm keys.
+    Confirm,
+    /// Signed withdrawal, carrying the request signature prefix.
+    Close([u8; 16]),
+}
+
+impl crate::Signal {
+    /// Recognize relay framing without authenticating the signal.
+    pub fn relay_signal(&self) -> Option<RelaySignal> {
+        let bytes = self.payload.strip_prefix(RELAY_PREFIX)?;
+        let (&kind, body) = bytes.strip_prefix(&[RELAY_VERSION])?.split_first()?;
+        match (kind, body.len()) {
+            (1, 32) => Some(RelaySignal::Request(self.signature.0.0[..16].try_into().ok()?)),
+            (2, 112) => Some(RelaySignal::Reply(body[..16].try_into().ok()?)),
+            (3 | 4, 80) => Some(RelaySignal::Confirm),
+            (5, 16) => Some(RelaySignal::Close(body.try_into().ok()?)),
+            _ => None,
+        }
+    }
+}
 
 /// The low two bits of a Noise transport nonce. 3 is reserved for key confirmation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -106,13 +106,55 @@ fn different_home_nodes_common_introduction_busy_then_reopen_elsewhere() {
     assert!(clients[0].send_relay(b, RelayClass::Blob, b"chunk"));
     one.pump(&mut clients, T + 801);
     assert_eq!(clients[0].poll_relay(), Some(RelayEvent::Closed(b)));
-    assert_eq!(clients[1].poll_relay(), None);
+    assert_eq!(clients[1].poll_relay(), Some(RelayEvent::Closed(a)));
     // Losing the busy node leaves both peers introduced through the other.
     clients[0].node_disconnected(A, T + 802);
     clients[1].node_disconnected(B, T + 802);
-    assert_eq!(clients[1].poll_relay(), Some(RelayEvent::Closed(a)));
+    assert_eq!(clients[1].poll_relay(), None);
     two.open(&mut clients, T + 803);
     assert!(clients[0].send_relay(b, RelayClass::Blob, b"chunk"));
     two.pump(&mut clients, T + 803);
     assert_eq!(clients[1].poll_relay(), Some(RelayEvent::Message(a, RelayClass::Blob, b"chunk".to_vec())));
+}
+
+#[test]
+fn one_mebibyte_is_paced_without_losing_the_link() {
+    let mut clients = [1, 2].map(|i| {
+        let mut c = Client::new(ClientConfig::default(), mv_sim::device_identity(778, i, 0));
+        c.set_pose(
+            Pose {
+                position: [0.; 3],
+                velocity: [0.; 3],
+                head: Transform::at([0.; 3]),
+                left_hand: None,
+                right_hand: None,
+            },
+            T,
+        );
+        c
+    });
+    let mut r = Route::new(2, [A, A]);
+    r.join(&mut clients, 0);
+    r.join(&mut clients, 1);
+    r.open(&mut clients, T + 800);
+    let b = clients[1].key();
+    let mut received = 0;
+    let mut sent = 0;
+    for i in 0..400 {
+        let now = T + 1000 + i * 20;
+        if sent < 64 && clients[0].relay_queued(b) < 65536 {
+            assert!(clients[0].send_relay_at(b, RelayClass::Blob, &[1; 16384], now));
+            sent += 1;
+        }
+        for c in &mut clients {
+            c.tick(now);
+        }
+        r.pump(&mut clients, now);
+        assert_eq!(clients[0].poll_relay(), None);
+        while let Some(e) = clients[1].poll_relay() {
+            let RelayEvent::Message(_, RelayClass::Blob, bytes) = e else { panic!() };
+            received += bytes.len();
+        }
+    }
+    assert_eq!(received, 1024 * 1024);
 }

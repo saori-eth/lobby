@@ -716,6 +716,7 @@ pub struct Client {
     /// Outputs not yet taken by [`Client::poll_output`].
     outputs: VecDeque<ClientOutput>,
     relay_events: VecDeque<RelayEvent>,
+    relay_upload: relay::Upload,
 }
 
 /// [`ClientConfig`] in the form the state machine uses.
@@ -869,6 +870,8 @@ struct Peer {
     signal_sent: Option<u64>,
     /// The last [`Signal::counter`] accepted from this peer.
     signal_accepted: Option<u64>,
+    relay_accepted: Option<u64>,
+    relay_request: Option<(NodeSlot, Signal, u64)>,
     relay: Option<Box<relay::Attempt>>,
     /// What the client and this peer have left to send each other of [`PeerReliable::Program`].
     /// It is the peer's and not a link's: it stands while no link does, and every link to the
@@ -1130,6 +1133,7 @@ impl Client {
             allowances: BTreeMap::new(),
             outputs: VecDeque::new(),
             relay_events: VecDeque::new(),
+            relay_upload: relay::Upload::default(),
         }
     }
 
@@ -1212,7 +1216,7 @@ impl Client {
             }
             (NodeToClient::Signal { from, signal }, Stage::Ready(_)) => self.accept_signal(node, from, signal, now_ms),
             (NodeToClient::Relay { from, frame }, Stage::Ready(_)) => self.receive_relay(node, from, frame, now_ms),
-            (NodeToClient::RelayBusy { peer }, Stage::Ready(_)) => self.stop_relay_on(node, peer),
+            (NodeToClient::RelayBusy { peer, attempt }, Stage::Ready(_)) => self.relay_busy(node, peer, attempt),
             (NodeToClient::Blocks { updates, gone }, Stage::Ready(_)) => {
                 self.apply_blocks(node, updates, gone);
                 self.service_visits(now_ms);
@@ -1697,6 +1701,7 @@ impl Client {
             visit.over(host, &mut self.outputs);
         }
         self.at_box.clear();
+        self.relay_upload = relay::Upload::default();
         for (key, peer) in std::mem::take(&mut self.peers) {
             if peer.relay.is_some() {
                 self.relay_events.push_back(RelayEvent::Closed(key));
@@ -1721,14 +1726,18 @@ impl Client {
     /// [`PeerReliable::Program`] for each peer that is no longer introduced and whose buckets
     /// would all be full by now. No deadline is set for that: the next call does it.
     pub fn tick(&mut self, now_ms: u64) {
+        self.service_relay_upload(now_ms);
+        let mut expired = Vec::new();
         let pose = self.pose.as_ref();
         for (slot, node) in &mut self.nodes {
             node.service_announce(*slot, pose, &self.timing, now_ms, &mut self.outputs);
         }
         for (key, peer) in &mut self.peers {
+            if peer.relay_request.as_ref().is_some_and(|(_, _, until)| *until <= now_ms) {
+                peer.relay_request = None;
+            }
             if peer.relay.as_ref().is_some_and(|r| r.expired(now_ms)) {
-                peer.relay = None;
-                self.relay_events.push_back(RelayEvent::Closed(*key));
+                expired.push(*key);
             }
             match peer.link {
                 Link::Connecting { deadline_ms, .. } if now_ms >= deadline_ms => {
@@ -1740,6 +1749,9 @@ impl Client {
                 Link::Joined(_) => peer.service_pose(*key, pose, self.pose_at_ms, now_ms, &mut self.outputs),
                 Link::Connecting { .. } | Link::Backoff { .. } => {}
             }
+        }
+        for key in expired {
+            self.close_relay(key);
         }
         self.service_visits(now_ms);
         self.ask_at_ms.retain(|_, at_ms| *at_ms > now_ms);
@@ -1776,7 +1788,7 @@ impl Client {
             (visit.state == VisitState::Waiting && !self.ask_at_ms.contains_key(host)).then_some(0)
         });
         let relays = self.peers.values().filter_map(|p| p.relay.as_ref()?.deadline);
-        nodes.chain(peers).chain(asks).chain(waiting).chain(relays).min()
+        nodes.chain(peers).chain(asks).chain(waiting).chain(relays).chain(self.relay_upload.deadline()).min()
     }
 
     /// Takes the next output, oldest first.
@@ -2198,6 +2210,8 @@ impl Client {
                     link: Link::Backoff { retry_at_ms: now_ms },
                     signal_sent: self.signal_floor,
                     signal_accepted: None,
+                    relay_accepted: None,
+                    relay_request: None,
                     relay: None,
                     // Where the two stood when the peer was forgotten, if that is remembered.
                     allowance: self.allowances.remove(&peer).unwrap_or_else(|| Allowance::full(now_ms)),
@@ -2253,22 +2267,15 @@ impl Client {
             return;
         }
         let Some(entry) = self.peers.get_mut(&from) else { return };
-        if entry.signal_accepted.is_some_and(|last| signal.counter <= last) {
+        if signal.payload.starts_with(mv_proto::RELAY_PREFIX) {
+            self.accept_relay_signal(node, from, signal, now_ms);
             return;
         }
-        if signal.payload.starts_with(mv_proto::RELAY_PREFIX)
-            && !entry.relay.as_ref().is_some_and(|r| r.expects(node, &signal, now_ms))
+        if entry.signal_accepted.is_some_and(|last| signal.counter <= last) || signal.verify(&from, &self.key).is_err()
         {
             return;
         }
-        if signal.verify(&from, &self.key).is_err() {
-            return;
-        }
         entry.signal_accepted = Some(signal.counter);
-        if signal.payload.starts_with(mv_proto::RELAY_PREFIX) {
-            self.relay_signal(node, from, &signal, now_ms);
-            return;
-        }
         if matches!(entry.link, Link::Backoff { .. }) {
             if is_initiator(&self.key, &from) {
                 return;

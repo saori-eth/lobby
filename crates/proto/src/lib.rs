@@ -294,8 +294,10 @@ pub enum NodeToClient {
     },
     /// A reliable frame could not be queued. Abandon the affected link and retry.
     RelayBusy {
-        /// Intended recipient.
+        /// Other endpoint of the refused route.
         peer: PeerKey,
+        /// Request signature prefix. A late report cannot close a newer attempt.
+        attempt: [u8; 16],
     },
 }
 
@@ -730,7 +732,7 @@ pub enum VisitRefusal {
 /// sender's device key, so a node that passes signalling on cannot put itself in the middle.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Signal {
-    /// Rises with every signal one peer sends another. The sender uses its current time, or one
+    /// Rises with every signal one peer sends another. Track received counters separately for WebRTC and relay signals, which can take different paths. The sender uses its current time, or one
     /// more than the last counter it sent that peer if that is larger, so counters keep rising
     /// when a device restarts. A receiver drops a signal whose counter is not higher than the
     /// last it accepted from that sender.

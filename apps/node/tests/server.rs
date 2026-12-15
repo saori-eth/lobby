@@ -202,6 +202,20 @@ async fn node_forwards_an_opaque_relay_frame_on_the_existing_websockets() {
     let to = updates[0].peer;
     let Some(NodeToClient::Peers { updates, .. }) = next_message(&mut b).await else { panic!() };
     let from = updates[0].peer;
+    // The signed-in devices must agree on a route before the node admits traffic.
+    let (first, second, x, y, i, j) =
+        if from < to { (&mut a, &mut b, from, to, 1, 2) } else { (&mut b, &mut a, to, from, 2, 1) };
+    let sign = |seed: u8, x, y, body: Vec<u8>| {
+        let device = RootKey::from_seed(&[seed; 32]).device(&[seed; 32], u64::MAX);
+        let signature = device.key.sign(mv_proto::DOMAIN_SIGNAL, &mv_proto::signal_message(&x, &y, 1, &body));
+        mv_proto::Signal { counter: 1, payload: body, signature }
+    };
+    let request = sign(i, x, y, [mv_proto::RELAY_PREFIX, &[1, 1], &[0; 32]].concat());
+    let reply = sign(j, y, x, [mv_proto::RELAY_PREFIX, &[1, 2], &request.signature.0.0, &[0; 48]].concat());
+    assert!(first.send(ClientToNode::Signal { to: y, signal: request }.encode()));
+    assert!(matches!(next_message(second).await, Some(NodeToClient::Signal { .. })));
+    assert!(second.send(ClientToNode::Signal { to: x, signal: reply }.encode()));
+    assert!(matches!(next_message(first).await, Some(NodeToClient::Signal { .. })));
     let frame = mv_proto::RelayFrame {
         class: mv_proto::RelayClass::Blob,
         sequence: 0,

@@ -143,6 +143,7 @@ impl World {
         let mut delivered = 0;
         for tick in 0..seconds * 8 {
             let now = START + 1000 + tick as u64 * 125;
+
             for (i, c) in self.clients.iter_mut().enumerate() {
                 let message =
                     PeerDatagram::Pose { sequence: tick as u16, time_ms: now, interval_ms: 125, pose: pose(i) };
@@ -151,7 +152,7 @@ impl World {
                 // Spread one 16 KiB chunk per pair per two seconds across ticks.
                 if downloads && i % 2 == 0 && (i / 2) % 16 == tick % 16 {
                     let chunk = PeerBlob::Chunk { id: 1, index: (tick / 16) as u32, data: vec![42; 16384] };
-                    assert!(c.send_relay(self.keys[i ^ 1], RelayClass::Blob, &chunk.encode()));
+                    assert!(c.send_relay_at(self.keys[i ^ 1], RelayClass::Blob, &chunk.encode(), now));
                     expected += 1;
                 }
             }
