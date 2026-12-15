@@ -41,7 +41,7 @@ function particles() {
     const a = angle(), r = Math.sqrt(random()) * (0.62 + 0.66 * random());
     emit(PLUME, random(), r * Math.sin(a), r * Math.cos(a), 1.16, 1.02);
   }
-  for (let i = 0; i < 130; i++) emit(HEART, random(), angle(), random(), 1.2);
+  for (let i = 0; i < 130; i++) emit(HEART, random(), angle(), random(), 1.2, 0.08);
 
   // Blend the eyes last so they stay legible through the moving haze.
   for (const side of SIDES) {
