@@ -4,13 +4,20 @@
 // ../transport/types) and carries out what they ask for: what is I/O it passes to the transport, and
 // what is news it emits. It decides nothing about the protocol.
 //
-// Nothing in this file is a browser's. The transport and the person's seed are options of the world, so
+// Nothing in this file is a browser's. The transport and who the client is are options of the world, so
 // the same system runs in a page and in Node, each with a transport of its own.
+//
+// It runs in two kinds of world, and the options say which. A page gives a `seed` and a transport that
+// finds its node by itself: the state machine is made as the network begins, a failure to make it is an
+// event (`failed`) while the rest of the page goes on, and the transport keeps the one node connection
+// up. A block's host gives its `identity`, the `nodes` of its world and a transport that connects when
+// told: the state machine is made in `init`, which fails if it cannot be made, and this system keeps a
+// connection to every node, connecting again when one is lost.
 
 import { System } from '../core/System';
 import type { WorldOptions } from '../core/World';
-import type { Transport, TransportEvents } from '../transport/types';
-import init, { WebClient } from '../wasm/mv_client_web';
+import type { NodeAddress, Transport, TransportEvents } from '../transport/types';
+import init, { ClientOptions, WebClient } from '../wasm/mv_client_web';
 
 /** Why a node refused a visit to a block (`mv_proto::VisitRefusal`), as crates/client-web spells it. */
 export type VisitRefusal = 'full' | 'too-many' | 'no-block';
@@ -74,9 +81,10 @@ export interface SceneProgress {
 
 /**
  * What the network reports, as the events of `Network`: for each name, what its listeners are given. An
- * event is emitted as the thing happens: from inside `setPose`, which carries out what the state machine
- * has queued, and at any other time, when something arrives from the node or a peer or a deadline of the
- * state machine comes due. None is emitted before every system has been started.
+ * event is emitted as the thing happens: from inside a call that asks something of the state machine
+ * (`setPose`, `claim`, `setScene` and the like), which carries out what the state machine has queued, and
+ * at any other time, when something arrives from a node or a peer or a deadline of the state machine
+ * comes due. None is emitted before every system has been started.
  */
 export interface NetworkEvents {
   /**
@@ -90,13 +98,26 @@ export interface NetworkEvents {
    * `ready`, and nothing follows it.
    */
   failed: [error: unknown];
-  /** This client is signed in to the node. It comes again each time it has signed in anew. */
-  nodeReady: [];
   /**
-   * The connection to the node ended, and `reason` says why, in words for a person to read. Once the
-   * transport has connected again the state machine signs in again by itself, and `nodeReady` follows.
+   * This client is signed in to a node, and `node` is that node's id in hex. It comes again each time it
+   * has signed in anew.
    */
-  nodeLost: [reason: string];
+  nodeReady: [node: string];
+  /**
+   * The connection to the node with the id `node` ended, and `reason` says why, in words for a person to
+   * read. Once the node is connected to again the state machine signs in again by itself, and
+   * `nodeReady` follows. After the reason `bye: Replaced` that depends on who connects: see `nodeRetired`.
+   */
+  nodeLost: [reason: string, node: string];
+  /**
+   * The node with the id `node` ended the connection because another client with this device's key
+   * signed in there (`bye: Replaced`), and this network, which was given its nodes and connects to them
+   * itself, does not connect to that node again: two copies of one host would otherwise take the session
+   * from each other for ever. It comes right after the `nodeLost` that says so. A network whose
+   * transport finds its node by itself never emits it, because that transport connects again whatever
+   * the reason.
+   */
+  nodeRetired: [node: string];
   /** A link to `peer` is open and the peer has proved whom it acts for: `identity`, in hex. It is someone to show from now on. */
   peerJoined: [peer: string, identity: string];
   /**
@@ -124,6 +145,27 @@ export interface NetworkEvents {
    */
   visitsChanged: [visits: Visits];
   /**
+   * What follows is about the block this client hosts itself, after `claim`.
+   *
+   * The claim is granted, also when it is granted again after `blockSuspended`. `bounds` is the block as
+   * the node holds it: the six numbers of `blockSeen`, the sixth being the cap on visitors that was claimed.
+   */
+  blockLive: [bounds: Int32Array];
+  /**
+   * The claim does not stand and the state machine has stopped asking. `bounds` is the box and the cap
+   * that were claimed, and `why` is `out-of-bounds`, `not-owner`, `identity-hosting` or `taken`.
+   */
+  blockRefused: [bounds: Int32Array, why: string];
+  /**
+   * The block is lost with the connection to the node that held it. The state machine claims it again by
+   * itself once it is signed in to that node again, and `blockLive` or `blockRefused` follows then.
+   */
+  blockSuspended: [];
+  /** `peer` has become a visitor of the block this client hosts. */
+  visitorJoined: [peer: string];
+  /** `peer` is no longer a visitor of the block this client hosts. It comes once for each `visitorJoined`, after it. */
+  visitorLeft: [peer: string];
+  /**
    * What follows is about what is in the blocks this client visits, each named by its host. The state
    * machine fetches a host's scene by itself while the visit lasts and checks every byte.
    *
@@ -149,22 +191,110 @@ export interface NetworkEvents {
   sceneGone: [host: string];
 }
 
-/** The one node this client signs in to, as the state machine numbers its node connections. */
+/**
+ * The node connection of a transport that finds its node by itself, as the state machine numbers its node
+ * connections: such a transport has one, and leaves the number out of what it reports.
+ */
 const NODE = 0;
 /** How many numbers an entity of a scene crosses from the state machine as (`ENTITY_FLOATS` in crates/client-web). */
 const ENTITY_FLOATS = 17;
+/**
+ * How long a network that connects to its nodes itself waits before it connects again to one it lost, in
+ * milliseconds, if the world says nothing else: `RECONNECT_MIN_MS` at first, and twice as long after each
+ * attempt that did not end in a sign-in, up to `RECONNECT_MAX_MS`. They are apps/bot's times.
+ */
+const RECONNECT_MIN_MS = 500;
+const RECONNECT_MAX_MS = 10_000;
+/** The shortest wait before connecting again that the world can ask for, in milliseconds: less would be a busy loop at a node that is down. */
+const RECONNECT_FLOOR_MS = 10;
+/**
+ * By how much each wait before connecting again is varied, as a part of itself, either way: a quarter, so
+ * that the hosts a node lost when it went down do not all come back in the same instant.
+ */
+const RECONNECT_JITTER = 0.25;
+/**
+ * What `nodeLost` gives as its reason when the node ended the connection because another client with the
+ * same device key signed in there (`ByeReason::Replaced`, as crates/client-web writes it).
+ */
+const REPLACED = 'bye: Replaced';
+/**
+ * The longest `leave` waits for the transport to say that the goodbyes have gone out, in milliseconds. A
+ * node or a peer that takes nothing any more must not keep a host from ending.
+ */
+const LEAVE_WAIT_MS = 2_000;
+
+/** One node as `Network.nodes` gives it. */
+export interface NodeStatus {
+  /** The node's id in hex. */
+  id: string;
+  /** The node's WebSocket address, or an empty text for a node the transport found by itself. */
+  url: string;
+  /** Whether this client is signed in to the node at this moment. */
+  ready: boolean;
+  /** Whether the network has given the node up for good (see `nodeRetired` in `NetworkEvents`). */
+  retired: boolean;
+}
+
+/** What the network counts, each a total since it began. They are named after apps/bot's counters of the same things. */
+export interface NetworkCounters {
+  /** How many times a visitor of the own block was told the name of the scene in force. */
+  scenesSent: number;
+  /** The bytes of the messages for a `blob` channel that the transport was handed and did not end the link over. */
+  blobBytesSent: number;
+  /** The bytes of the messages that arrived on a `blob` channel. */
+  blobBytesReceived: number;
+  /** How many messages for a `blob` channel the transport did not take, each of which ended its link. */
+  blobSendsRefused: number;
+}
+
+/** One node connection this network keeps up, or knows the node of. */
+interface NodeLink {
+  /** Where the node is. The address is empty for a node the transport found by itself. */
+  address: NodeAddress;
+  /** Whether the state machine is signed in there. */
+  ready: boolean;
+  /** Whether the node said that another client with this device's key took the session: it is not connected to again. */
+  retired: boolean;
+  /** How long to wait before the next attempt to connect, before it is varied, in milliseconds. */
+  waitMs: number;
+  /** The wait before the next attempt, while one runs. */
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
 
 /**
  * The network as a system: the client state machine, begun in `start` and driven from then on by what
- * the transport reports, by `setPose` and by its own deadlines. What it hears it emits (`NetworkEvents`),
- * and it calls no other system.
+ * the transport reports, by what it is asked (`setPose`, `claim`, `setScene` and the like) and by its
+ * own deadlines. What it hears it emits (`NetworkEvents`), and it calls no other system.
+ *
+ * The state machine's deadlines are kept by a timer of this system's own, so nobody has to call it for
+ * time to pass: a world that never calls `setPose` still signs in, announces, serves and times out. What
+ * `setPose` adds is the pose itself and its time. A host, whose figure stands still, hands over the same
+ * pose every tick, and that is all it needs to do to be seen standing there at the present moment.
  */
 export class Network extends System<NetworkEvents> {
   /** The I/O the state machine's messages go through, from `init` on. */
   #transport!: Transport;
 
-  /** The person's root seed, or what gives it when the network begins, from `init` on. */
-  #seed!: Uint8Array | (() => Uint8Array);
+  /**
+   * The person's root seed, or what gives it when the network begins, from `init` on. Undefined in a
+   * world that gave `identity`: its seeds are handed to the state machine in `init` and not kept here.
+   */
+  #seed: Uint8Array | (() => Uint8Array) | undefined;
+
+  /** Whether the state machine is made with a host's settings, and its upload rate if the world named one. */
+  #host = false;
+  #uploadBytesPerSecond: number | undefined;
+
+  /**
+   * Whether this network connects to its nodes itself, because the world gave `nodes`, and the node
+   * connections by their numbers: one for each node given, or the one node a transport found by itself.
+   */
+  #dials = false;
+  readonly #nodes: NodeLink[] = [];
+
+  /** The shortest and the longest wait before connecting again to a node that was lost, in milliseconds. */
+  #reconnectMinMs = RECONNECT_MIN_MS;
+  #reconnectMaxMs = RECONNECT_MAX_MS;
 
   /**
    * The state machine's module being loaded, from `init` on: from the bytes the world was given, or else
@@ -172,14 +302,43 @@ export class Network extends System<NetworkEvents> {
    */
   #module!: Promise<unknown>;
 
-  /** The state machine. It is made in `start`, and is there whenever the transport reports and from `ready` on. */
+  /**
+   * The state machine. It is made as the network begins, or in `init` in a world that gave `identity`,
+   * and is there whenever the transport reports and from `ready` on. `#made` says whether it is there.
+   */
   #client!: WebClient;
+  #made = false;
 
-  /** The identity the state machine acts for, in hex, from `ready` on: until then nothing is asked of it. */
+  /** The identity the state machine acts for, in hex: from `ready` on, or from `init` on in a world that gave `identity`. */
   #identity: string | undefined;
 
-  /** This device's key in hex, from `ready` on. */
+  /** This device's key in hex, from when `#identity` is there. */
   #key: string | undefined;
+
+  /** `ready` has been emitted: the transport is started, and what the state machine queues is carried out. */
+  #ready = false;
+
+  /** Something was asked of the state machine before `ready`, so it may have queued what is carried out then. */
+  #owed = false;
+
+  /** The goodbye that `leave` began, and whether it was begun: from then on the state machine is run no more. */
+  #leaving: Promise<void> | undefined;
+  #left = false;
+
+  /** The peers that are joined now: those `peerJoined` told of and `peerLeft` has not. */
+  readonly #joined = new Set<string>();
+
+  /** What `counters` gives, but for what the state machine counts itself. */
+  #blobBytesSent = 0;
+  #blobBytesReceived = 0;
+  #blobSendsRefused = 0;
+
+  /**
+   * The peer whose `blob` channel is being handed a message at this moment, and whether the transport
+   * reported that link closed meanwhile, which is how it says that it did not take the message.
+   */
+  #blobTo: string | undefined;
+  #blobRefused = false;
 
   /** How the client stands with the node, in the words `stats` gives. */
   #nodeState = 'starting';
@@ -209,6 +368,7 @@ export class Network extends System<NetworkEvents> {
       // its cell (see crates/client-web); an id that is not one is refused here, with a throw, which the
       // transport takes for a node that was not found.
       this.#client.set_world([id], Date.now());
+      this.#nodes[NODE] = { address: { id, url: '' }, ready: false, retired: false, waitMs: 0, timer: undefined };
       this.#pump();
     },
     nodeNotFound: (reason) => {
@@ -217,26 +377,31 @@ export class Network extends System<NetworkEvents> {
     nodeConnecting: () => {
       this.#nodeState = 'connecting';
     },
-    nodeConnected: (id) => {
+    nodeConnected: (id, node = NODE) => {
       this.#nodeState = 'signing in';
-      this.#client.node_connected(NODE, id, Date.now());
+      this.#client.node_connected(node, id, Date.now());
       this.#pump();
     },
-    nodeFrame: (bytes) => {
-      this.#client.node_frame(NODE, bytes, Date.now());
+    nodeFrame: (bytes, node = NODE) => {
+      this.#client.node_frame(node, bytes, Date.now());
       this.#pump();
     },
-    nodeDisconnected: () => {
+    nodeDisconnected: (node = NODE) => {
       // Why the state machine gave the node up says more than that the connection then closed.
       if (!this.#nodeState.startsWith('lost')) this.#nodeState = 'disconnected';
-      this.#client.node_disconnected(NODE, Date.now());
+      const link = this.#nodes[node];
+      if (link) link.ready = false;
+      this.#client.node_disconnected(node, Date.now());
       this.#pump();
+      // A transport that was told its node does nothing more for it: connecting again is decided here.
+      if (this.#dials && link) this.#connectLater(node, link);
     },
     linkOpened: (peer) => {
       this.#client.link_opened(peer, Date.now());
       this.#pump();
     },
     linkClosed: (peer) => {
+      if (peer === this.#blobTo) this.#blobRefused = true;
       this.#client.link_closed(peer, Date.now());
       this.#pump();
     },
@@ -253,6 +418,7 @@ export class Network extends System<NetworkEvents> {
       this.#pump();
     },
     linkBlob: (peer, bytes) => {
+      this.#blobBytesReceived += bytes.length;
       this.#client.link_blob(peer, bytes, Date.now());
       this.#pump();
     },
@@ -268,28 +434,63 @@ export class Network extends System<NetworkEvents> {
     },
   };
 
-  /** This device's key in hex: its name as a peer. Undefined until `ready`. */
+  /**
+   * This device's key in hex: its name as a peer. Undefined until `ready`, or until `init` is done in a
+   * world that gave `identity`.
+   */
   get key(): string | undefined {
     return this.#key;
   }
 
-  /** The identity this client acts for, in hex. Undefined until `ready`. */
+  /**
+   * The identity this client acts for, in hex. Undefined until `ready`, or until `init` is done in a
+   * world that gave `identity`.
+   */
   get identity(): string | undefined {
     return this.#identity;
   }
 
   /**
-   * Keeps what `start` begins with, the world's `transport` and its `seed`, and has the state machine's
-   * module begin to load (from `wasm`, if the world was given it), so that it loads while the systems
-   * after this one are initialised. Nothing else begins here: the transport is not touched and nothing is
-   * emitted before `start`, and a module that cannot be loaded is a failure to start, told of then. A
-   * world that has a network has to be given `transport` and `seed`, and this throws if it was not.
+   * Keeps what `start` begins with and has the state machine's module begin to load (from `wasm`, if the
+   * world was given it). The transport is not touched and nothing is emitted before `start`. A world that
+   * has a network has to be given `transport`, and `seed` or `identity`; one that gives `nodes` has to
+   * give a transport that connects when told, and one that does not a transport that finds its node by
+   * itself. This throws if that does not hold.
+   *
+   * In a world that gave `seed` nothing else begins here: the module loads while the systems after this
+   * one are initialised, and a module that cannot be loaded is a failure to start, told of then.
+   *
+   * In a world that gave `identity` this waits for the module and makes the state machine, so that who
+   * the client is (`key`, `identity`) is known when `init` is done and what is asked of the state machine
+   * from then on (`claim`, `setScene`) is taken. A module that cannot be loaded, seeds that are not 32
+   * bytes each and a node id that is not 64 hex digits fail it, and the world's `init` with it.
    */
-  init(options: WorldOptions): void {
-    if (!options.transport || !options.seed) throw new Error("the network needs the options 'transport' and 'seed'");
-    this.#transport = options.transport;
-    this.#seed = options.seed;
+  override init(options: WorldOptions): void | Promise<void> {
+    const { transport, seed, identity, nodes } = options;
+    if (!transport || (!seed && !identity)) {
+      throw new Error("the network needs the option 'transport', and 'seed' or 'identity'");
+    }
+    if (nodes && !transport.connectNode) {
+      throw new Error("a network that is given 'nodes' needs a transport that connects when it is told");
+    }
+    if (!nodes && transport.connectNode) {
+      throw new Error("a transport that connects when it is told needs a network that is given 'nodes'");
+    }
+    this.#transport = transport;
+    this.#host = options.client === 'host';
+    this.#uploadBytesPerSecond = options.uploadBytesPerSecond;
+    if (nodes) {
+      this.#dials = true;
+      const minMs = Math.max(RECONNECT_FLOOR_MS, options.reconnect?.minMs ?? RECONNECT_MIN_MS);
+      this.#reconnectMinMs = minMs;
+      this.#reconnectMaxMs = Math.max(minMs, options.reconnect?.maxMs ?? RECONNECT_MAX_MS);
+      for (const { id, url } of nodes) {
+        this.#nodes.push({ address: { id, url }, ready: false, retired: false, waitMs: minMs, timer: undefined });
+      }
+    }
     this.#module = init(options.wasm && { module_or_path: options.wasm });
+    if (identity) return this.#makeGiven(identity.rootSeed, identity.deviceSeed);
+    this.#seed = seed;
     // Whether it loaded is asked in `#begin`. Until then a failure is nobody's, and is not to be reported as one.
     this.#module.catch(() => {});
   }
@@ -298,28 +499,28 @@ export class Network extends System<NetworkEvents> {
    * Begins: starts the state machine and has the transport look for the node. It emits nothing before
    * it returns, nor before every system after it has been started: the first event is `ready`, or `failed`.
    */
-  start(): void {
+  override start(): void {
     void this.#begin();
   }
 
   /**
-   * Sets the local avatar's pose (29 floats), and carries out what the state machine has queued: what
-   * that reports is emitted before this returns. Cheap: call it every tick. Until `ready` it does nothing,
-   * and after `destroy` neither.
+   * Sets the pose of the local figure (29 floats), and carries out what the state machine has queued:
+   * what that reports is emitted before this returns. Cheap: call it every tick. Until `ready` it does
+   * nothing, and after `leave` or `destroy` neither.
    */
   setPose(pose: Float32Array): void {
-    if (this.#identity === undefined || this.#destroyed) return;
+    if (!this.#ready || this.#left || this.#destroyed) return;
     this.#client.set_pose(pose, Date.now());
     this.#pump();
   }
 
   /**
    * Where each visit stands now: none until `ready`. A visit comes to be asked for, and to wait, without
-   * `visitsChanged` saying so, so the panel reads this. It makes a new map each time: a few times a
-   * second, not every tick.
+   * `visitsChanged` saying so, so whoever shows the visits reads this. It makes a new map each time: a
+   * few times a second, not every tick.
    */
   visits(): Visits {
-    return this.#identity === undefined ? new Map() : this.#readVisits();
+    return this.#ready ? this.#readVisits() : new Map();
   }
 
   /**
@@ -327,46 +528,263 @@ export class Network extends System<NetworkEvents> {
    * stays held while the scene stands. The bytes are a copy: ask once and keep them.
    */
   blob(hash: string): Uint8Array | undefined {
-    return this.#identity === undefined ? undefined : this.#client.blob(hash);
+    return this.#ready ? this.#client.blob(hash) : undefined;
   }
 
   /**
-   * Counters for the panel: how the client stands with the node, in words, and how many links to peers
-   * are open and how many are on their way. `node` is `starting` until `ready`, or `failed to start: …`
-   * with what `failed` gave; from `ready` on it is one of `finding the node`, `not found (…)`,
-   * `connecting`, `signing in`, `signed in`, `lost (…)` and `disconnected`.
+   * How the network stands, for whoever shows it to a person: how the client stands with its node, in
+   * words, and how many links to peers are open and how many are on their way. `node` is `starting`
+   * until `ready`, or `failed to start: …` with what `failed` gave; from `ready` on it is one of
+   * `finding the node`, `not found (…)`, `connecting`, `signing in`, `signed in`, `lost (…)` and
+   * `disconnected`. With several nodes the words are about the one that was last heard of, and `nodes`
+   * says how each stands.
    */
   stats(): { node: string; links: number; opening: number } {
-    const links = this.#identity === undefined ? { open: 0, opening: 0 } : this.#transport.links();
+    const links = this.#ready ? this.#transport.links() : { open: 0, opening: 0 };
     return { node: this.#nodeState, links: links.open, opening: links.opening };
   }
 
   /**
-   * Ends the network: the transport is stopped, which closes the connection to the node and every link,
-   * and the state machine is run no more, so nothing is emitted from then on, also not if `setPose` is
-   * called again. It says no goodbye first: the node and the peers find the connections closed.
+   * Every node connection, in the order of their numbers: the nodes the world gave, in the order given,
+   * or the one node the transport found, once it has found it.
    */
-  destroy(): void {
-    this.#destroyed = true;
-    clearTimeout(this.#timer);
-    this.#timerAt = undefined;
-    this.#transport?.stop();
+  nodes(): NodeStatus[] {
+    return this.#nodes.map(({ address, ready, retired }) => ({ id: address.id, url: address.url, ready, retired }));
   }
 
   /**
-   * Makes the state machine and starts the transport, then emits `ready`; or emits `failed` with what
-   * went wrong on the way. Either is emitted after `start` has returned, since the module is awaited first.
+   * Hosts a block in this box of ground, for at most `maxVisitors` visitors at once, or changes the block
+   * this client hosts to that. `box` is five whole numbers in metres: the x and z of the corner with the
+   * lowest x and z, the width along x, the depth along z, and the height. The answer is an event:
+   * `blockLive`, or `blockRefused` with the reason. The state machine asks the node that arbitrates the
+   * box's cell as soon as it is signed in there, and again by itself whenever that node was lost. It
+   * throws only for numbers that are no box at all: not five of them, or a side or the height or the cap
+   * outside 0 to 65535.
+   */
+  claim(box: ArrayLike<number>, maxVisitors: number): void {
+    this.#machine().claim(Int32Array.from(box), maxVisitors, Date.now());
+    this.#pump();
+  }
+
+  /**
+   * Gives the block up. Nothing is reported about the block itself, only each of its visitors as having
+   * left. The scene in force stays in force, for the next claim.
+   */
+  release(): void {
+    this.#machine().release(Date.now());
+    this.#pump();
+  }
+
+  /**
+   * The block this client hosts, as the state machine has it: the five numbers of the box, the cap on
+   * visitors, and 1 if a node holds the claim at this moment or else 0. Undefined while nothing is
+   * claimed, which is also after a refusal.
+   */
+  hosting(): Int32Array | undefined {
+    return this.#made ? this.#client.hosting() : undefined;
+  }
+
+  /** The visitors of the block this client hosts at this moment, each by its key in hex. */
+  visitors(): string[] {
+    return this.#made ? this.#client.visitors() : [];
+  }
+
+  /**
+   * How many visitors the scene in force is served to at this moment: the visitors that are joined, which
+   * is those a link is open to and that have proved who they are, or none while no scene is in force.
+   */
+  serving(): number {
+    if (!this.#made || this.#client.own_scene() === undefined) return 0;
+    return this.#client.visitors().filter((peer) => this.#joined.has(peer)).length;
+  }
+
+  /**
+   * Puts a scene in force for the block this client hosts, in place of the one before, and returns its
+   * manifest's name in hex. `manifest` is the encoded manifest (`mv_proto::Manifest`). `blobs` holds the
+   * bytes of the blobs it lists, in any order: one that is held from the scene in force may be left out,
+   * and one may be given more than once. Every visitor is told of the new scene, and fetches of it what
+   * it does not hold. A manifest that is the one in force already changes nothing. It throws if the
+   * manifest cannot be read, a blob is given that it does not list, or one it lists is neither given nor
+   * held; nothing has changed then. The scene does not depend on the claim: it can be set before the
+   * block is live and stays in force while the block is suspended.
+   */
+  setScene(manifest: Uint8Array, blobs: Uint8Array[]): string {
+    const name = this.#machine().set_scene(manifest, blobs, Date.now());
+    this.#pump();
+    return name;
+  }
+
+  /** Takes the scene in force out, so that the block has no content. Every visitor is told. */
+  clearScene(): void {
+    this.#machine().clear_scene(Date.now());
+    this.#pump();
+  }
+
+  /** The name in hex of the scene in force for the block this client hosts, or undefined if there is none. */
+  ownScene(): string | undefined {
+    return this.#made ? this.#client.own_scene() : undefined;
+  }
+
+  /** What the network has counted since it began. */
+  counters(): NetworkCounters {
+    return {
+      scenesSent: this.#made ? this.#client.scenes_sent() : 0,
+      blobBytesSent: this.#blobBytesSent,
+      blobBytesReceived: this.#blobBytesReceived,
+      blobSendsRefused: this.#blobSendsRefused,
+    };
+  }
+
+  /**
+   * When this device's certificate runs out, in milliseconds since 1970, or undefined while the state
+   * machine is not made yet. A certificate does not change while the state machine lives: a page's is
+   * good for a day and a host's for thirty, each counted from when the state machine was made. Once it
+   * has run out, nodes refuse the client's sign-in and peers its links, and only a client that is started
+   * again has another.
+   */
+  certificateExpires(): number | undefined {
+    return this.#made ? this.#client.certificate_expires : undefined;
+  }
+
+  /**
+   * Says goodbye to every node and every peer, so that they drop this client at once instead of timing
+   * it out, and is done when the goodbyes have gone out or it is clear that they will not: when the
+   * transport says so (`Transport.drained`), at once with a transport that does not say, and after
+   * `LEAVE_WAIT_MS` at the latest. What the state machine reports while it leaves is emitted before this
+   * returns: every visitor and every peer as having left, every block as gone.
+   *
+   * From then on the state machine is run no more and no node is connected to again, so all that is
+   * left to do with this network is `destroy`. `destroy` may be called at once: the transport is then
+   * stopped when this is done. Whoever gives a block up for good calls `release` first. A second call
+   * gives the promise of the first, and before `ready` or after `destroy` there is nobody to say goodbye
+   * to and the promise is done at once.
+   */
+  leave(): Promise<void> {
+    if (this.#leaving) return this.#leaving;
+    if (!this.#ready || this.#destroyed) return Promise.resolve();
+    this.#client.leave(Date.now());
+    this.#pump();
+    this.#left = true;
+    this.#stopTimers();
+    for (const link of this.#nodes) link.ready = false;
+    const drained = this.#transport.drained?.() ?? Promise.resolve();
+    this.#leaving = new Promise((done) => {
+      const timer = setTimeout(done, LEAVE_WAIT_MS);
+      const over = (): void => {
+        clearTimeout(timer);
+        done();
+      };
+      drained.then(over, over);
+    });
+    return this.#leaving;
+  }
+
+  /**
+   * Ends the network: the transport is stopped, which closes every node connection and every link, and
+   * the state machine is run no more, so nothing is emitted from then on, also not if `setPose` is called
+   * again. It says no goodbye first: the nodes and the peers find the connections closed. Whoever wants
+   * the goodbye calls `leave` before; the transport is then stopped once that is done, and not before.
+   */
+  override destroy(): void {
+    this.#destroyed = true;
+    this.#stopTimers();
+    if (this.#leaving) void this.#leaving.then(() => this.#transport.stop());
+    else this.#transport?.stop();
+  }
+
+  /** Gives up the timer of the state machine's next deadline and every wait before connecting to a node again. */
+  #stopTimers(): void {
+    clearTimeout(this.#timer);
+    this.#timerAt = undefined;
+    for (const link of this.#nodes) {
+      clearTimeout(link.timer);
+      link.timer = undefined;
+    }
+  }
+
+  /** The state machine, for what cannot be done without it. It throws while there is none. */
+  #machine(): WebClient {
+    if (!this.#made) {
+      throw new Error("the network has no state machine yet: before 'ready' there is one only in a world that gave 'identity'");
+    }
+    return this.#client;
+  }
+
+  /**
+   * Makes the state machine for the identity `rootSeed` names, on the device key `deviceSeed` gives, with
+   * a host's settings or a page's as the world said, and gives it the world's list of nodes if the world
+   * named them. Neither seed is kept, and an error it throws says nothing of them.
+   */
+  #make(rootSeed: Uint8Array, deviceSeed: Uint8Array): WebClient {
+    let client: WebClient;
+    if (this.#host || this.#uploadBytesPerSecond !== undefined) {
+      const settings = this.#host ? ClientOptions.host() : new ClientOptions();
+      try {
+        if (this.#uploadBytesPerSecond !== undefined) settings.upload_bytes_per_s = this.#uploadBytesPerSecond;
+        client = WebClient.with_options(rootSeed, deviceSeed, settings, Date.now());
+      } finally {
+        settings.free();
+      }
+    } else {
+      client = new WebClient(rootSeed, deviceSeed, Date.now());
+    }
+    // With the list the state machine believes a block only from the node that arbitrates its cell, and
+    // sends a claim to that node (see crates/client-web).
+    if (this.#dials) client.set_world(this.#nodes.map((link) => link.address.id), Date.now());
+    this.#client = client;
+    this.#made = true;
+    return client;
+  }
+
+  /** The rest of `init` in a world that gave `identity`: waits for the module and makes the state machine. */
+  async #makeGiven(rootSeed: Uint8Array, deviceSeed: Uint8Array): Promise<void> {
+    await this.#module;
+    const client = this.#make(rootSeed, deviceSeed);
+    this.#identity = client.id;
+    this.#key = client.key;
+  }
+
+  /** Connects to the node with this number, unless it is given up or the network is ending. */
+  #connect(node: number, link: NodeLink): void {
+    if (link.retired || this.#left || this.#destroyed) return;
+    this.#nodeState = 'connecting';
+    this.#transport.connectNode!(node, link.address);
+  }
+
+  /**
+   * Has the node with this number connected to again after its wait, varied by `RECONNECT_JITTER`. The
+   * wait after that is twice as long, up to the longest, until a sign-in makes it the shortest again.
+   */
+  #connectLater(node: number, link: NodeLink): void {
+    if (link.retired || this.#left || this.#destroyed) return;
+    const varied = link.waitMs * (1 - RECONNECT_JITTER + 2 * RECONNECT_JITTER * Math.random());
+    link.waitMs = Math.min(link.waitMs * 2, this.#reconnectMaxMs);
+    clearTimeout(link.timer);
+    link.timer = setTimeout(() => {
+      link.timer = undefined;
+      this.#connect(node, link);
+    }, varied);
+  }
+
+  /**
+   * Makes the state machine, unless `init` made it, and starts the transport, then emits `ready`; or
+   * emits `failed` with what went wrong on the way. Either is emitted after `start` has returned, since
+   * the module is awaited first. A network that connects to its nodes itself does so right after `ready`,
+   * and then carries out what the state machine was asked before.
    */
   async #begin(): Promise<void> {
     let client: WebClient;
     try {
       await this.#module;
       if (this.#destroyed) return;
-      // A seed that is to be read first is read here, so that one that cannot be read is a failure to start.
-      const seed = typeof this.#seed === 'function' ? this.#seed() : this.#seed;
-      // The second seed is this device's own: each client that runs has another, whoever it acts for.
-      client = new WebClient(seed, randomBytes(32), Date.now());
-      this.#client = client;
+      if (this.#made) {
+        client = this.#client;
+      } else {
+        // A seed that is to be read first is read here, so that one that cannot be read is a failure to start.
+        const seed = typeof this.#seed === 'function' ? this.#seed() : this.#seed!;
+        // The second seed is this device's own: each client that runs has another, whoever it acts for.
+        client = this.#make(seed, randomBytes(32));
+      }
       this.#transport.start(this.#events, { blobLowMark: WebClient.blob_low_mark() });
     } catch (error) {
       this.#nodeState = `failed to start: ${error}`;
@@ -376,8 +794,11 @@ export class Network extends System<NetworkEvents> {
     // The transport reports nothing before its `start` has returned, so `ready` is ahead of all it causes.
     this.#identity = client.id;
     this.#key = client.key;
+    this.#ready = true;
     this.#nodeState = 'finding the node';
     this.emit('ready', this.#identity, this.#key);
+    if (this.#dials) this.#nodes.forEach((link, node) => this.#connect(node, link));
+    if (this.#owed) this.#pump();
   }
 
   // ---- the state machine ----
@@ -399,10 +820,15 @@ export class Network extends System<NetworkEvents> {
 
   /**
    * Carries out everything the state machine has queued, then sets the timer for its next deadline. After
-   * `destroy` it does neither, so that no timer outlives the network.
+   * `leave` and after `destroy` it does neither, so that no timer outlives the network. Before `ready` it
+   * does neither either, and what is queued then is carried out as the network begins.
    */
   #pump(): void {
-    if (this.#destroyed) return;
+    if (this.#left || this.#destroyed) return;
+    if (!this.#ready) {
+      this.#owed = true;
+      return;
+    }
     // What is sent on a `blob` channel is followed by a report of the channel's queue, which may let the
     // state machine send more: so round and round until it has nothing left.
     do {
@@ -429,10 +855,10 @@ export class Network extends System<NetworkEvents> {
       const { kind, peer } = output;
       switch (kind) {
         case 'send-node':
-          transport.sendNode(output.bytes);
+          transport.sendNode(output.bytes, output.node);
           break;
         case 'disconnect-node':
-          transport.disconnectNode();
+          transport.disconnectNode(output.node);
           break;
         case 'open-link':
           transport.openLink(peer, output.initiator);
@@ -450,23 +876,30 @@ export class Network extends System<NetworkEvents> {
           transport.sendDatagram(peer, output.bytes);
           break;
         case 'send-blob':
-          transport.sendBlob(peer, output.bytes);
+          this.#sendBlob(peer, output.bytes);
           break;
-        case 'node-ready':
+        case 'node-ready': {
+          const link = this.#nodes[output.node];
+          if (link) {
+            link.ready = true;
+            link.waitMs = this.#reconnectMinMs;
+          }
           this.#nodeState = 'signed in';
-          this.emit('nodeReady');
+          this.emit('nodeReady', link?.address.id ?? '');
           break;
+        }
         case 'node-lost':
-          this.#nodeState = `lost (${output.text})`;
-          this.emit('nodeLost', output.text);
+          this.#nodeLost(output.node, output.text);
           break;
         case 'peer-joined':
+          this.#joined.add(peer);
           this.emit('peerJoined', peer, output.text);
           break;
         case 'peer-pose':
           if (output.pose) this.emit('peerPose', peer, output.pose, output.time, output.interval);
           break;
         case 'peer-left':
+          this.#joined.delete(peer);
           this.emit('peerLeft', peer);
           break;
         case 'block-seen':
@@ -479,6 +912,21 @@ export class Network extends System<NetworkEvents> {
         case 'visit-refused':
         case 'visit-over':
           visitsChanged = true;
+          break;
+        case 'block-live':
+          if (output.bounds) this.emit('blockLive', output.bounds);
+          break;
+        case 'block-refused':
+          if (output.bounds) this.emit('blockRefused', output.bounds, output.text);
+          break;
+        case 'block-suspended':
+          this.emit('blockSuspended');
+          break;
+        case 'visitor-joined':
+          this.emit('visitorJoined', peer);
+          break;
+        case 'visitor-left':
+          this.emit('visitorLeft', peer);
           break;
         case 'scene-known':
           this.#sceneKnown(peer);
@@ -517,6 +965,43 @@ export class Network extends System<NetworkEvents> {
       if (ready) this.emit('entitiesReady', host, ready);
     }
     this.#readied.clear();
+  }
+
+  /**
+   * The state machine lost a node connection, and `reason` says why. After `REPLACED` a network that
+   * connects to its nodes itself gives the node up: the connection is closed by what the state machine
+   * asks next, and is not opened again.
+   */
+  #nodeLost(node: number, reason: string): void {
+    const link = this.#nodes[node];
+    if (link) link.ready = false;
+    this.#nodeState = `lost (${reason})`;
+    const id = link?.address.id ?? '';
+    const retires = this.#dials && link !== undefined && reason === REPLACED && !link.retired;
+    if (retires) {
+      link.retired = true;
+      clearTimeout(link.timer);
+      link.timer = undefined;
+    }
+    this.emit('nodeLost', reason, id);
+    if (retires) this.emit('nodeRetired', id);
+  }
+
+  /**
+   * Hands the transport one message for the `blob` channel to `peer`, and counts it: as sent, or as
+   * refused if the transport reported the link closed before it returned, which is how it says that the
+   * channel did not take the message.
+   */
+  #sendBlob(peer: string, bytes: Uint8Array): void {
+    this.#blobTo = peer;
+    this.#blobRefused = false;
+    try {
+      this.#transport.sendBlob(peer, bytes);
+    } finally {
+      this.#blobTo = undefined;
+    }
+    if (this.#blobRefused) this.#blobSendsRefused += 1;
+    else this.#blobBytesSent += bytes.length;
   }
 
   // ---- content ----
@@ -584,16 +1069,50 @@ declare module '../core/World' {
     transport?: Transport;
     /**
      * The person's root seed, 32 secret random bytes: who this client is. The same seed is always the same
-     * person. A world that has a network has to be given one, or what reads it: that is called once, as the
-     * network begins, and if it throws, the network fails to start with what it threw (`failed` in
-     * `NetworkEvents`) while the rest of the world goes on.
+     * person. A world that has a network has to be given one, or what reads it, or else `identity`. What
+     * reads it is called once, as the network begins, and if it throws, the network fails to start with
+     * what it threw (`failed` in `NetworkEvents`) while the rest of the world goes on. The device's key is
+     * then made anew each time the network begins, which is what a page does.
      */
     seed?: Uint8Array | (() => Uint8Array);
+    /**
+     * Who the client is, given whole from outside, as two secrets of 32 random bytes each: `rootSeed` is
+     * the person, the same in every client of theirs, and `deviceSeed` is this device. A client that keeps
+     * its device seed has the same key each time it runs, so a node takes it for the same device and lets
+     * it take its own session over. It is what a block's host gives, and it is read in place of `seed`.
+     * The state machine is then made in `init` (see `Network.init`).
+     */
+    identity?: { rootSeed: Uint8Array; deviceSeed: Uint8Array };
+    /**
+     * Which settings the state machine is made with. `host` is a block's host: it visits no block, keeps
+     * content by a host's budgets and holds a certificate for thirty days. `page`, or nothing, is a
+     * visitor's page: it visits the blocks its figure is near and holds a certificate for a day.
+     */
+    client?: 'page' | 'host';
+    /**
+     * How many bytes of content a second the client sends to all its visitors together. The state
+     * machine's own rate if left out.
+     */
+    uploadBytesPerSecond?: number;
+    /**
+     * The nodes of the world, each by its id in hex and its WebSocket address, taken to be the world's
+     * whole list. A network that is given them connects to every one itself, the first as node connection
+     * 0 and so on, through a transport that connects when told (`Transport.connectNode`), and connects
+     * again to one it lost. Left out, the transport finds the one node by itself, which is what a page's
+     * does.
+     */
+    nodes?: NodeAddress[];
+    /**
+     * How long a network that was given `nodes` waits before it connects again to a node it lost, in
+     * milliseconds: `minMs` at first and twice as long each time up to `maxMs`, each wait varied by a
+     * quarter either way. From 500 to 10000 if left out.
+     */
+    reconnect?: { minMs: number; maxMs: number };
     /**
      * The bytes of the client state machine's module (mv_client_web_bg.wasm in ../wasm). Left out, the
      * module is fetched from beside the file that loads it, which is what a page does. Where that cannot
      * be fetched, as in Node, the bytes are given here.
      */
-    wasm?: BufferSource;
+    wasm?: ArrayBuffer | ArrayBufferView<ArrayBuffer>;
   }
 }

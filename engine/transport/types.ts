@@ -1,12 +1,19 @@
 // The I/O of the network: what the client state machine (mv-client-core, compiled to WASM and driven by
-// the network system) cannot do itself. A transport holds the one connection to the node and one link
+// the network system) cannot do itself. A transport holds the connections to the nodes and one link
 // to each peer, moves bytes over them and reports what happens to them. It reads none of the bytes and
 // decides nothing about the protocol: the state machine decides, and the transport carries out what it
 // is asked. A page's transport is made of a WebSocket and one RTCPeerConnection for each peer; a host
 // brings its own.
 //
-// The transport finds the node by itself and keeps at it: whenever the node is not found, or the
-// connection to it closes, it looks again a moment later.
+// How a transport comes to its nodes is one of two ways, and a transport keeps to one of them.
+//
+//   * It finds its node by itself and keeps at it, which is what a page's does: whenever the node is not
+//     found, or the connection to it closes, it looks again a moment later. It has one node connection,
+//     and that is number 0.
+//   * It is told (`Transport.connectNode`), which is what a host's does, whose nodes are named on its
+//     command line. It looks for nothing: it connects when it is asked, says once how each connection
+//     ended, and whoever drives it decides whether and when to connect again. It has as many node
+//     connections as it is asked for, each under the number it was asked for with.
 //
 // A link has three channels, as mv-rtc makes them: a reliable one, on which messages arrive whole and in
 // the order sent; one for datagrams, which may be lost or arrive out of order; and `blob`, reliable too,
@@ -21,8 +28,21 @@
 //     attempt up and started again);
 //   * a signal that does not fit the current link is ignored.
 //
-// A peer is named by its key in hex, and a node by its id in hex. Bytes that are handed over, either way,
-// are the receiver's for the length of the call: whoever wants them afterwards copies them.
+// A peer is whoever a node introduces, and signalling costs it nothing. So a transport bounds what a peer
+// can make it keep or make with signalling alone: it takes only so many candidates for a link and none
+// that is too long to be one, and it makes only so many links to one peer in a given time. What is beyond
+// that is ignored, or, where a link was asked for, reported as a link that ended.
+//
+// A peer is named by its key in hex, and a node by its id in hex. A node connection is named by a small
+// whole number, the one the state machine knows it by; wherever that number is left out, it is 0. Bytes
+// that are handed over, either way, are the receiver's for the length of the call: whoever wants them
+// afterwards copies them.
+
+/** Where a node is: the id it has to prove, as 64 hex digits, and its WebSocket address. */
+export interface NodeAddress {
+  id: string;
+  url: string;
+}
 
 /**
  * What a transport reports, to the listener `Transport.start` was given. A report is made as the thing
@@ -31,7 +51,8 @@
  */
 export interface TransportEvents {
   /**
-   * The node to sign in to is found, and `id` is the id it will have to prove. It comes before the
+   * The node to sign in to is found, and `id` is the id it will have to prove. This and the two reports
+   * after it are made only by a transport that finds its node by itself. It comes before the
    * transport connects, every time it has looked for the node. The listener may throw to refuse the id:
    * the transport then connects to nothing, reports `nodeNotFound` with the error's message and looks
    * again as after any other failure to find the node.
@@ -48,20 +69,24 @@ export interface TransportEvents {
   nodeConnecting(): void;
 
   /**
-   * The connection to the node is open, and `id` is the id `nodeFound` was given. What `sendNode` is given
-   * goes out from now on.
+   * The node connection `node` is open, and `id` is the id `nodeFound` or `connectNode` was given for it.
+   * What `sendNode` is given for that connection goes out from now on.
    */
-  nodeConnected(id: string): void;
-
-  /** One binary message from the node, whole. A message that is not binary is dropped and not reported. */
-  nodeFrame(bytes: Uint8Array): void;
+  nodeConnected(id: string, node?: number): void;
 
   /**
-   * The connection to the node has closed, or could not be opened: it comes with or without a
-   * `nodeConnected` before it, and also when `disconnectNode` closed the connection. The transport looks
-   * for the node again by itself in a moment.
+   * One binary message from the node at connection `node`, whole. A message that is not binary is dropped
+   * and not reported.
    */
-  nodeDisconnected(): void;
+  nodeFrame(bytes: Uint8Array, node?: number): void;
+
+  /**
+   * The node connection `node` has closed, or could not be opened: it comes with or without a
+   * `nodeConnected` before it, and also when `disconnectNode` closed the connection. It comes once for a
+   * connection. A transport that finds its node by itself looks for it again in a moment; one that was
+   * told with `connectNode` does nothing more for that number until it is told again.
+   */
+  nodeDisconnected(node?: number): void;
 
   /**
    * Every channel of the link to `peer` is open, so what is sent to the peer goes out from now on. It is
@@ -71,8 +96,8 @@ export interface TransportEvents {
 
   /**
    * The link to `peer` ended on its own, whether it had opened or not: its connection failed or one of its
-   * channels closed, it could not be set up, a `sendBlob` was not taken, or the peer started again on a link
-   * that was open. It is reported once and the link is gone, so that only `openLink` makes another. It is
+   * channels closed, it could not be set up or was not made because too many were made for the peer of
+   * late, a `sendBlob` was not taken, or the peer started again on a link that was open. It is reported once and the link is gone, so that only `openLink` makes another. It is
    * never reported for a link that `closeLink` closed or that `openLink` replaced.
    */
   linkClosed(peer: string): void;
@@ -102,37 +127,56 @@ export interface TransportEvents {
   linkBlobQueued(peer: string, queued: number): void;
 
   /**
-   * This client is about to go away (the page is being closed). It is the last moment to say goodbye, so
-   * that peers drop the avatar at once instead of timing it out, and the transport still sends what it is
-   * given while the listener runs.
+   * This client is about to go away, as far as the transport is the one to notice: a page's transport
+   * reports it when its page is being closed. It is the last moment to say goodbye, so that peers drop
+   * the figure at once instead of timing it out, and the transport still sends what it is given while the
+   * listener runs. A transport that cannot notice, as a host's, never reports it: whoever ends such a
+   * client says goodbye before it stops the transport.
    */
   leaving(): void;
 }
 
-/** The connection to the node and the links to peers, for the network system to drive. */
+/** The connections to the nodes and the links to peers, for the network system to drive. */
 export interface Transport {
   /**
-   * Begins: the transport looks for the node, connects to it, and reports to `events` from then on. It
-   * reports nothing before this has returned. `blobLowMark` is in bytes: when the queue of a `blob` channel
-   * runs down to it, the transport reports `linkBlobQueued`. Call it once.
+   * Begins: the transport reports to `events` from now on, and one that finds its node by itself begins
+   * to look for it. It reports nothing before this has returned. `blobLowMark` is in bytes: when the queue
+   * of a `blob` channel runs down to it, the transport reports `linkBlobQueued`. Call it once.
    */
   start(events: TransportEvents, settings: { blobLowMark: number }): void;
 
-  /** Sends one binary message to the node. While no connection to the node is open the message is dropped. */
-  sendNode(bytes: Uint8Array): void;
+  /**
+   * Connects to the node at `address`, as the node connection `node`. Only a transport that is told its
+   * nodes has this member, and it is called after `start`. What follows is reported with that number:
+   * `nodeConnected` with `address.id` once the connection is open, `nodeFrame` for what arrives, and
+   * `nodeDisconnected`, once, when the connection has closed or could not be opened. An address that no
+   * connection can be made to is reported in that way too, and is not thrown. The report may come before
+   * this has returned. After it the transport does nothing more for that number until this is called
+   * again. A call for a number whose connection has not ended replaces that connection, which is closed
+   * without a report.
+   */
+  connectNode?(node: number, address: NodeAddress): void;
 
   /**
-   * Closes the connection to the node, if there is one. `nodeDisconnected` follows as for any other close,
-   * and the transport looks for the node again.
+   * Sends one binary message to the node at connection `node`. While that connection is not open the
+   * message is dropped.
    */
-  disconnectNode(): void;
+  sendNode(bytes: Uint8Array, node?: number): void;
+
+  /**
+   * Closes the node connection `node`, if there is one. What it was given to send before goes out first.
+   * `nodeDisconnected` follows as for any other close.
+   */
+  disconnectNode(node?: number): void;
 
   /**
    * Starts a link to `peer`, in place of the one there is to that peer, if any, which is closed without a
    * report. The side that is `initiator` makes the offer and the other side waits for it. What follows is
    * reported: `linkSignal` for what the peer's transport has to hear, then `linkOpened`, or `linkClosed`
    * if the link ends first. A side that waits and for which `signal` has kept the peer's offer takes that
-   * offer at once.
+   * offer at once. If more links to the peer were made of late than the transport makes for one peer, none
+   * is made now: `linkClosed` is reported before this returns, and a moment later a link can be asked for
+   * again.
    */
   openLink(peer: string, initiator: boolean): void;
 
@@ -147,7 +191,9 @@ export interface Transport {
    * If the link has not opened yet, the transport replaces it without a report and takes the new offer. If
    * the link is open, the transport ends it and reports `linkClosed` before this returns, and keeps the
    * offer for a few seconds: the `openLink` that follows the report makes a link that takes the kept offer
-   * at once, so the two sides do not wait out a link's timeout before they try again.
+   * at once, so the two sides do not wait out a link's timeout before they try again. A second offer that
+   * would have the transport make more links to the peer than it makes for one peer in a given time is
+   * ignored, and so is every candidate beyond the number a link takes.
    */
   signal(peer: string, payload: Uint8Array): void;
 
@@ -182,8 +228,16 @@ export interface Transport {
   links(): { open: number; opening: number };
 
   /**
-   * Ends the transport: it closes the connection to the node and every link, and stops looking for the
-   * node. It reports nothing from then on, also not what this closes.
+   * Done when everything `sendNode` and `sendReliable` were given so far has gone out, or will not go
+   * out any more because its connection or link has ended. It is how whoever is about to stop the
+   * transport knows that a goodbye it handed over is on its way. A transport whose connections send what
+   * they hold before they close, whatever `stop` does to them, may leave this member out.
+   */
+  drained?(): Promise<void>;
+
+  /**
+   * Ends the transport: it closes every node connection and every link, and stops looking for a node. It
+   * reports nothing from then on, also not what this closes.
    */
   stop(): void;
 }

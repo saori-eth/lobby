@@ -1,0 +1,745 @@
+// Hosting: what makes a world the host of one block. It claims the block's box of ground, stands the
+// host's figure in it, and serves a folder as the block's scene: it watches the folder, reads it again
+// when one of its files has changed, has what it read checked, and puts it in force only if it passed.
+// A folder that cannot be used changes nothing, so the last scene that was good stays in force.
+//
+// This file touches no file system and no clock of its own. The folder is reached only through the
+// `FolderSource` it is given, what a folder's files mean is asked of the `FolderFormat` it is given, and
+// time is the world's, so it is paced by the world's ticks. It runs wherever a world runs: in Node behind
+// a command line, and in a tab if a tab is ever given a folder to serve.
+//
+// It reaches the network system as `world.network` and needs of it exactly what `HostingNet` says.
+
+import { System } from '../core/System';
+import type { WorldOptions } from '../core/World';
+
+/**
+ * The box of ground a block claims: the x and z of its corner with the lowest x and z, then its width
+ * along x, its depth along z and its height, all in whole metres.
+ */
+export type Box = [x: number, z: number, width: number, depth: number, height: number];
+
+/**
+ * What a file of a folder looks like without being read: when it was last written, in milliseconds, and
+ * how many bytes long it is. `null` if it is not there, cannot be looked at, or is not a file that is read
+ * (see `FolderSource`).
+ *
+ * A file that looks the same before and after it was read was not written in between, as far as its
+ * source can tell: a writer that leaves both the time and the length as they were is not seen.
+ */
+export type Look = { modified: number; length: number } | null;
+
+/**
+ * Why a file has no bytes to give.
+ *
+ *   * `link`: it is a symbolic link, or lies in a folder that is one. A link is not followed.
+ *   * `not-a-file`: it is a pipe, a socket or a device, which is not opened.
+ *   * `not-found`: it is not there.
+ *   * `is-a-directory`: it is a folder.
+ *   * `not-a-directory`: a part of its path that has to be a folder is something else.
+ *   * `permission-denied`: the system refuses to show or open it.
+ *   * `unreadable`: it cannot be read for any other reason.
+ *   * `too-long`: it is longer than the limit it was read with, and `length` is its length in bytes as far
+ *     as that is known: the length it had when it was opened, or the bytes that were read of it if it grew
+ *     past the limit while it was read.
+ */
+export type Unusable =
+  | { kind: 'link' | 'not-a-file' | 'not-found' | 'is-a-directory' | 'not-a-directory' | 'permission-denied' | 'unreadable' }
+  | { kind: 'too-long'; length: number };
+
+/**
+ * A folder, as the host reaches it. A path is a path within the folder, with `/` between its parts, as a
+ * scene file names its files; the host hands on the paths the format gives and makes up none.
+ *
+ * The rules for which files are read are the source's to keep, and they are these. Every file read is a
+ * plain file that lies in the folder itself. A symbolic link is not followed, whether it stands for the
+ * file or for a folder on the way to it, and whether it points out of the folder or not: a folder made by
+ * somebody else could otherwise have its host serve any file the host can read. The folder itself is the
+ * host's own choice and may be reached through a link. A pipe, a socket or a device is not opened, because
+ * opening one can wait for ever. No file is read beyond the limit it is read with, so a folder with a huge
+ * file in it costs no more to refuse than any other.
+ *
+ * Neither call fails: whatever goes wrong with a file is a `Look` of `null` or an `Unusable`.
+ */
+export interface FolderSource {
+  /** What the folder is called when a person is told about it: its path, or whatever else names it. */
+  readonly label: string;
+
+  /**
+   * How the file at `path` looks now. `null` if it is not there or is not a file that `read` would give
+   * the bytes of for the rules above, whatever a link points to: a link looks like a file that is not there.
+   */
+  look(path: string): Promise<Look>;
+
+  /**
+   * Reads the file at `path`, of at most `limit` bytes. `look` is how the file looked just before it was
+   * opened, taken by the same rules as `look` takes it, and the file is opened only if that found a file
+   * to read. With it come the file's bytes, or why it has none. A file that is longer than `limit` is
+   * `too-long` and none of it is given. At most `limit` bytes and one more are read, so that a file that
+   * grows while it is read is found too long and still not read beyond the limit.
+   */
+  read(path: string, limit: number): Promise<{ look: Look; bytes: Uint8Array } | { look: Look; unusable: Unusable }>;
+}
+
+/** What a folder's files amount to: the scene they describe, or everything that is wrong with them. */
+export interface FolderReading {
+  /**
+   * The files the scene file names, each once, whether or not they could be used. They and the scene file
+   * are what a host watches for changes. There are none if the scene file itself could not be used.
+   */
+  files: string[];
+
+  /** One line for each thing wrong with the folder, each naming the file it is about. None if it loaded. */
+  errors: string[];
+
+  /** The scene's manifest as the bytes a host publishes, if the folder loaded. */
+  manifest?: Uint8Array;
+
+  /** The manifest's name in hex, if the folder loaded. */
+  name?: string;
+
+  /** How many entities the scene holds: 0 if the folder did not load. */
+  entities: number;
+}
+
+/**
+ * What a folder's files mean. The host reads the files and understands none of them: it asks the format
+ * which files a scene file names and what they all amount to. Neither call reads anything or throws, and
+ * what each gives depends on the bytes alone.
+ */
+export interface FolderFormat {
+  /** The path of the scene file, the one file every folder has. */
+  sceneFile: string;
+
+  /** The longest a scene file may be, in bytes. The host reads the scene file with this limit. */
+  sceneFileLimit: number;
+
+  /** The longest any other file may be, in bytes. The host reads every file a scene file names with this limit. */
+  fileLimit: number;
+
+  /**
+   * The files a scene file with these bytes names, each once: the files `load` will want beside it. None
+   * if the bytes are no scene file.
+   */
+  names(sceneFile: Uint8Array): string[];
+
+  /**
+   * Turns files into a reading. `files` holds the scene file under `sceneFile`, and every file `names` gave
+   * for it under its path, each as its bytes or as why it has none.
+   */
+  load(files: Map<string, Uint8Array | Unusable>): FolderReading;
+}
+
+/**
+ * A check that a folder which loaded is also fit to serve: whether what it holds builds. It gives one
+ * line for each thing wrong, and none if the folder passes. A check may read the folder for itself: the
+ * host puts a reading in force only if no file changed between its own reading and the end of the check.
+ *
+ * A check whose promise fails says that the check could not be made, and its error's message says why: the
+ * program that makes it is not there, or was ended, or took too long. That is no verdict on the folder. The
+ * host does not serve the reading, since nothing unchecked is served, and has the folder checked again a
+ * little later (see `HostingOptions.checkRetryMs`).
+ */
+export type FolderCheck = (reading: FolderReading) => Promise<string[]>;
+
+/** What a host world is told about its block. */
+export interface HostingOptions {
+  /** The box of ground to claim. */
+  box: Box;
+
+  /** How many visitors the block takes at once. */
+  maxVisitors: number;
+
+  /** Where the host's figure stands: x and z in metres, in the world's frame. */
+  at: [x: number, z: number];
+
+  /** The folder to serve. */
+  folder: FolderSource;
+
+  /** What the folder's files mean. */
+  format: FolderFormat;
+
+  /** The check every reading that loaded has to pass before it is put in force. Without one, loading is enough. */
+  check?: FolderCheck;
+
+  /** How long after a look at the folder began the next one is due, in milliseconds. 1000 if left out. */
+  pollMs?: number;
+
+  /** How long after a refusal that may pass the block is claimed again, in milliseconds. 10000 if left out. */
+  claimRetryMs?: number;
+
+  /**
+   * How long after a check that could not be made the folder is read and checked again, in milliseconds:
+   * the first number after the first such check, the next after the one that follows it, and the last
+   * for every one after that, until a check is made. `CHECK_RETRY_MS` if left out.
+   */
+  checkRetryMs?: number[];
+}
+
+/**
+ * What became of one reading of the folder. `ok`: it is in force, `manifest` is its name in hex, and
+ * `changed` says whether another scene, or none, was in force before. Not `ok`: it was not put in force,
+ * `errors` holds a line for each reason, and `inForce` is the name of the scene that stays in force, left
+ * out if there is none.
+ */
+export type Outcome = { ok: true; manifest: string; changed: boolean } | { ok: false; errors: string[]; inForce?: string };
+
+/** How the hosting stands, for whoever shows it to a person. */
+export interface HostingStatus {
+  /** The label of the folder served. */
+  folder: string;
+
+  /**
+   * The block: the box and the cap that are claimed, whether the claim is granted at this moment, and, while
+   * a claim stands refused, why.
+   */
+  block: { box: Box; maxVisitors: number; live: boolean; refused?: string };
+
+  /** The name in hex of the scene in force, left out if there is none. */
+  scene?: string;
+
+  /** What was wrong with the folder at its last reading, one line for each. Empty if that reading is in force. */
+  folderErrors: string[];
+
+  /** The visitors of the block, each by its key in hex. */
+  visitors: string[];
+
+  /** How many times another scene was put in force. */
+  sceneLoads: number;
+
+  /** How many readings were not put in force. */
+  sceneLoadFailures: number;
+}
+
+/** What `Hosting` emits. */
+export interface HostingEvents {
+  /**
+   * Another scene is in force: `manifest` is its name in hex, and `reading` is what the folder gave. A
+   * reading whose scene is the one in force already is not announced.
+   */
+  sceneLoaded: [manifest: string, reading: FolderReading];
+
+  /**
+   * A reading of the folder was not put in force. `lines` says why, a line for each reason, and `inForce`
+   * is the name of the scene that stays in force, if there is one.
+   */
+  folderFailed: [lines: string[], inForce: string | undefined];
+
+  /**
+   * The claim was refused, and `why` is the node's reason. `retryMs` is how long from now the block is
+   * claimed again, or undefined if this refusal cannot pass and the block is not claimed again.
+   */
+  claimRefused: [why: string, retryMs: number | undefined];
+}
+
+/** What the network system emits that a host world goes by: for each name, what its listeners are given. */
+export interface HostingNetEvents {
+  /**
+   * The claim is granted, also when it is granted again after a suspension. `bounds` is the block as the
+   * node holds it: the five numbers of the box, then the cap on visitors.
+   */
+  blockLive: [bounds: Int32Array];
+
+  /**
+   * The claim does not stand and the client has stopped asking. `bounds` is what was claimed, and `why` is
+   * `out-of-bounds`, `not-owner`, `identity-hosting` or `taken`.
+   */
+  blockRefused: [bounds: Int32Array, why: string];
+
+  /** The block was lost with its node. The client claims it again by itself once the node is back. */
+  blockSuspended: [];
+
+  /** The peer with this key in hex has become a visitor of the own block. */
+  visitorJoined: [peer: string];
+
+  /** The peer with this key in hex is no longer a visitor of the own block. */
+  visitorLeft: [peer: string];
+}
+
+/**
+ * What `Hosting` needs of the network system. Each member is one call of the client state machine with
+ * the time filled in, or one kind of its outputs as an event, and nothing is worked out in between.
+ * `Hosting` itself listens to the three events about the block; the two about visitors are named here
+ * because a host goes by them too, so whatever stands in for the network in a host world emits all five.
+ */
+export interface HostingNet {
+  /**
+   * Asks the node for this box of ground, for at most `maxVisitors` visitors at once. It answers nothing:
+   * `blockLive` or `blockRefused` follows. Claiming the box that is held again, with another cap, changes
+   * the cap.
+   */
+  claim(box: Box, maxVisitors: number): void;
+
+  /** Gives the block up. Nothing is reported about the block itself, only each visitor as having left. */
+  release(): void;
+
+  /**
+   * Puts a scene in force for the own block, in place of the one before, and returns its manifest's name
+   * in hex. `manifest` is the encoded manifest. `blobs` holds the bytes of the blobs it lists, in any
+   * order: one that is held from the scene in force may be left out, and one may be given more than once.
+   * Every visitor is told of the new scene. A manifest that is the one in force already changes nothing.
+   * It throws if the manifest cannot be read, a blob is given that it does not list, or one it lists is
+   * neither given nor held; nothing has changed then.
+   */
+  setScene(manifest: Uint8Array, blobs: Uint8Array[]): string;
+
+  /**
+   * Takes the scene in force out, so that the block has no content. `Hosting` does not call it as things
+   * stand: a folder that stops loading keeps its last good scene.
+   */
+  clearScene(): void;
+
+  /** The name in hex of the scene in force for the own block, or undefined if there is none. */
+  ownScene(): string | undefined;
+
+  /**
+   * Sets the pose of the local figure, as the 29 numbers a pose crosses as: the position, the velocity, the
+   * head's position and rotation, and for each hand whether it is tracked and where it is. The numbers are
+   * read before this returns, so the caller may use the array again.
+   */
+  setPose(pose: Float32Array): void;
+
+  /**
+   * Says goodbye to every node and peer, so that they drop this client at once instead of timing it out.
+   * The promise is done when the goodbyes have gone out, or when it is clear that they will not.
+   */
+  leave(): Promise<void>;
+
+  /** The visitors of the own block at this moment, each by its key in hex. */
+  visitors(): string[];
+
+  /** Calls `heard` whenever the network emits `name`. Returns what takes the listener off again. */
+  on<K extends keyof HostingNetEvents>(name: K, heard: (...args: HostingNetEvents[K]) => void): () => void;
+}
+
+/** How many numbers a pose crosses to the network as. */
+const POSE_FLOATS = 29;
+
+/** Where in a pose the position of the head begins, and where the last number of its rotation is. */
+const HEAD_POSITION = 6;
+const HEAD_ROTATION_W = 12;
+
+/** How high above the ground the head of a standing figure is, in metres. */
+const HEAD_HEIGHT = 1.6;
+
+/**
+ * The refusals of a claim that can pass by themselves: the ground is taken by a block that may go, or the
+ * identity is hosting from another device, which may be this host's own session from before a restart.
+ */
+const PASSING = ['taken', 'identity-hosting'];
+
+/**
+ * How long after a check that could not be made the folder is checked again, in milliseconds, if the world
+ * says nothing else: five seconds after the first, which is enough for a program that was being replaced
+ * or a machine that was busy for a moment, and thirty after each one that follows, so that a check that
+ * stays broken costs little.
+ */
+const CHECK_RETRY_MS = [5_000, 30_000];
+
+/** What a reading that reached an end gave: what the folder amounts to, or why it could not be read at all. */
+type Read =
+  | {
+      reading: FolderReading;
+      files: Map<string, Uint8Array | Unusable>;
+      lines: string[];
+      /** The lines say that the check could not be made, and not what is wrong with the folder. */
+      unmade: boolean;
+    }
+  | { broken: string[] };
+
+function sameLook(one: Look, other: Look): boolean {
+  if (one === null || other === null) return one === other;
+  return one.modified === other.modified && one.length === other.length;
+}
+
+function sameLines(one: string[], other: string[]): boolean {
+  return one.length === other.length && one.every((line, index) => line === other[index]);
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * The host of one block. Once the world has started it does the following.
+ *
+ *   * It claims the box. A refusal that can pass (`taken`, `identity-hosting`) is answered by claiming
+ *     again `claimRetryMs` later; any other is reported and left at that.
+ *   * Every tick it hands the network the pose of a figure standing at `at`, so that the pose's time moves.
+ *   * It looks at the folder whenever a look is due and none runs. The first is due at the first tick, and
+ *     each next one `pollMs` after the one before began, or as soon as that one is over if it took longer.
+ *     A look reads the folder only if the scene file, or a file the last reading named, looks different
+ *     from how it looked then; so a folder that stays as it is costs nothing but the looks, and a folder
+ *     that fails is not read, checked and reported again and again.
+ *   * A reading reads the scene file, then every file it names, has the format load them, and, if they
+ *     loaded, has the check run. Then it looks at every file once more. If one looks different from how it
+ *     looked just before it was read, what was read may be half of what was being written: nothing is put
+ *     in force, nothing is reported, and the next look reads again.
+ *   * A reading that loaded and passed is put in force, and `sceneLoaded` is emitted if that changed the
+ *     scene. Any other is reported with `folderFailed`, and the scene in force stays.
+ *   * A reading whose check could not be made is not a folder that failed, though it is reported as one,
+ *     with a line that says so. The folder is read and checked again `checkRetryMs` later although it
+ *     looks the same, and again after that for as long as the check cannot be made. It is reported once,
+ *     and again only when the reason is another, or when a reload asked.
+ *
+ * Looking and reading wait for the folder and the check, and the world ticks on meanwhile.
+ */
+export class Hosting extends System<HostingEvents> {
+  /** What `init` was given, with the two times filled in. Undefined before `init`. */
+  #options: (HostingOptions & { pollMs: number; claimRetryMs: number; checkRetryMs: number[] }) | undefined;
+
+  /** The pose handed to the network every tick. */
+  readonly #pose = new Float32Array(POSE_FLOATS);
+
+  /** What takes this system's listeners off the network. */
+  #offs: (() => void)[] = [];
+
+  /** Whether `start` has run, and whether `destroy` has. */
+  #started = false;
+  #ended = false;
+
+  /** Whether the claim is granted at this moment, and why it stands refused if it does. */
+  #live = false;
+  #refused: string | undefined;
+
+  /** When to claim again, in milliseconds on the world's clock. Undefined while no claim is to be made. */
+  #claimDue: number | undefined;
+
+  /** When the next look is due, in milliseconds on the world's clock. */
+  #lookDue = 0;
+
+  /** Whether a look runs. */
+  #looking = false;
+
+  /**
+   * When the folder is to be read and checked again although it looks the same, in milliseconds on the
+   * world's clock, because its check could not be made. Undefined while no such reading is owed.
+   */
+  #recheckDue: number | undefined;
+
+  /** How many checks in a row could not be made. */
+  #unmade = 0;
+
+  /** The files the last reading named. */
+  #files: string[] = [];
+
+  /**
+   * How the scene file and then each of `#files` looked when the folder was last read. Undefined before the
+   * first reading, and after a reading during which one of them changed.
+   */
+  #seen: Look[] | undefined;
+
+  /** The reloads that wait for a reading to begin: one that begins after they asked. */
+  #asked: ((outcome: Outcome) => void)[] = [];
+
+  /** The reloads that the next reading to reach a verdict answers. */
+  #owed: ((outcome: Outcome) => void)[] = [];
+
+  /** What was wrong at the last reading that reached a verdict. */
+  #folderErrors: string[] = [];
+
+  #sceneLoads = 0;
+  #sceneLoadFailures = 0;
+
+  /** The goodbye that `destroy` began. */
+  #left: Promise<void> | undefined;
+
+  /**
+   * The network system, as far as this system needs it. The network's own file is what adds `network` to
+   * `Systems`, so this compiles only while the network gives what `HostingNet` asks for.
+   */
+  get #net(): HostingNet {
+    return this.world.network;
+  }
+
+  /** The world's clock in whole milliseconds. */
+  get #now(): number {
+    return Math.round(this.world.time * 1000);
+  }
+
+  /** Takes the `hosting` options. It throws if the world was given none. */
+  override init(options: WorldOptions): void {
+    const hosting = options.hosting;
+    if (!hosting) throw new Error('a world that hosts needs the `hosting` options');
+    const checkRetryMs = hosting.checkRetryMs?.length ? hosting.checkRetryMs : CHECK_RETRY_MS;
+    this.#options = { ...hosting, pollMs: hosting.pollMs ?? 1000, claimRetryMs: hosting.claimRetryMs ?? 10_000, checkRetryMs };
+    const [x, z] = hosting.at;
+    this.#pose.set([x, 0, z]);
+    this.#pose.set([x, HEAD_HEIGHT, z], HEAD_POSITION);
+    this.#pose[HEAD_ROTATION_W] = 1;
+  }
+
+  /** Begins to listen to the network, claims the box and makes the first look due. */
+  override start(): void {
+    const options = this.#options!;
+    const net = this.#net;
+    this.#offs = [
+      net.on('blockLive', () => {
+        this.#live = true;
+        this.#refused = undefined;
+        this.#claimDue = undefined;
+      }),
+      net.on('blockSuspended', () => {
+        this.#live = false;
+      }),
+      net.on('blockRefused', (_bounds, why) => {
+        this.#live = false;
+        this.#refused = why;
+        const retryMs = PASSING.includes(why) ? options.claimRetryMs : undefined;
+        this.#claimDue = retryMs === undefined ? undefined : this.#now + retryMs;
+        this.emit('claimRefused', why, retryMs);
+      }),
+    ];
+    this.#started = true;
+    this.#lookDue = -Infinity;
+    net.claim(options.box, options.maxVisitors);
+  }
+
+  /** The tick's step: claims again if that is due, hands on the pose, and starts a look if one is due and none runs. */
+  override update(_delta: number): void {
+    const options = this.#options;
+    if (!options || !this.#started || this.#ended) return;
+    const now = this.#now;
+    if (this.#claimDue !== undefined && now >= this.#claimDue) {
+      this.#claimDue = undefined;
+      this.#net.claim(options.box, options.maxVisitors);
+    }
+    this.#net.setPose(this.#pose);
+    if (!this.#looking && (this.#asked.length > 0 || now >= this.#lookDue)) this.#beginLook();
+  }
+
+  /**
+   * Reads the folder now, whether or not it looks changed, and gives what became of the reading. The
+   * reading begins after this is called: at once, with no tick in between, or as soon as the look that
+   * runs is over. It counts as a look, so the next one is due `pollMs` after it began. It is reported as
+   * any reading is, so a folder that fails is told with `folderFailed` each time it is asked for. If a
+   * file changes while the folder is read, the answer is that of the next reading none changes during,
+   * which the next look makes. On a host that is not running, the answer is that it is not, and nothing
+   * is read.
+   */
+  reload(): Promise<Outcome> {
+    if (!this.#started || this.#ended) return Promise.resolve(this.#failure(['the host is not running']));
+    return new Promise((resolve) => {
+      this.#asked.push(resolve);
+      if (!this.#looking) this.#beginLook();
+    });
+  }
+
+  /** How the hosting stands at this moment. Only for a world that was initialised. */
+  status(): HostingStatus {
+    const options = this.#options!;
+    const scene = this.#net.ownScene();
+    return {
+      folder: options.folder.label,
+      block: {
+        box: options.box,
+        maxVisitors: options.maxVisitors,
+        live: this.#live,
+        ...(this.#refused === undefined ? {} : { refused: this.#refused }),
+      },
+      ...(scene === undefined ? {} : { scene }),
+      folderErrors: [...this.#folderErrors],
+      visitors: this.#net.visitors(),
+      sceneLoads: this.#sceneLoads,
+      sceneLoadFailures: this.#sceneLoadFailures,
+    };
+  }
+
+  /**
+   * Ends the hosting: gives the block up, then says goodbye to the network. Reloads that still wait are
+   * answered that the host is not running, and a look that runs puts nothing in force any more. The
+   * goodbye takes a moment longer than this call: `left` says when it is over.
+   */
+  override destroy(): void {
+    if (this.#ended) return;
+    const started = this.#started;
+    this.#ended = true;
+    for (const off of this.#offs) off();
+    this.#offs = [];
+    this.#claimDue = undefined;
+    const waiting = [...this.#owed, ...this.#asked];
+    this.#owed = [];
+    this.#asked = [];
+    if (waiting.length > 0) {
+      const outcome = this.#failure(['the host is not running']);
+      for (const resolve of waiting) resolve(outcome);
+    }
+    if (!started) return;
+    this.#net.release();
+    this.#left = this.#net.leave().catch(() => {});
+  }
+
+  /**
+   * Done when the goodbye that `destroy` began is over, whether or not it went out. Whoever ends a host
+   * waits for this before it lets the program end. Before `destroy` it is done at once.
+   */
+  left(): Promise<void> {
+    return this.#left ?? Promise.resolve();
+  }
+
+  /** Starts a look. The next is due `pollMs` after this moment. */
+  #beginLook(): void {
+    this.#looking = true;
+    this.#lookDue = this.#now + this.#options!.pollMs;
+    // Whoever asked for a reading before now is answered by this one, or by the next that reaches a verdict.
+    this.#owed.push(...this.#asked);
+    this.#asked = [];
+    // A folder whose check could not be made is read again when that is due, though it looks the same.
+    const again = this.#recheckDue !== undefined && this.#now >= this.#recheckDue;
+    if (again) this.#recheckDue = undefined;
+    void this.#read(this.#owed.length > 0 || again).then((read) => this.#over(read));
+  }
+
+  /**
+   * Looks at the folder, and reads it if it has changed since it was last read or if `forced`. Gives what
+   * the reading came to, or undefined if there is nothing to put in force or report: the folder had not
+   * changed, or a file changed while it was read.
+   */
+  async #read(forced: boolean): Promise<Read | undefined> {
+    const { folder, format, check } = this.#options!;
+    try {
+      if (!forced && this.#seen !== undefined) {
+        const now = await this.#looks(this.#files);
+        if (this.#seen.length === now.length && this.#seen.every((look, index) => sameLook(look, now[index]!))) {
+          return undefined;
+        }
+      }
+
+      // Each file's look is the one its source took just before it opened the file, and each is looked at
+      // once more after the reading and the check. A file that looks the same at both was read as it is
+      // now, and was checked as it was read. That holds for a file the scene file names for the first time
+      // as for any other, which is why the look before is the source's own and not one taken here from the
+      // files the last reading named.
+      const readAs = new Map<string, Look>();
+      const files = new Map<string, Uint8Array | Unusable>();
+      const read = async (path: string, limit: number): Promise<void> => {
+        const got = await folder.read(path, limit);
+        readAs.set(path, got.look);
+        files.set(path, 'bytes' in got ? got.bytes : got.unusable);
+      };
+      await read(format.sceneFile, format.sceneFileLimit);
+      const sceneFile = files.get(format.sceneFile);
+      if (sceneFile instanceof Uint8Array) {
+        for (const name of format.names(sceneFile)) {
+          if (!files.has(name)) await read(name, format.fileLimit);
+        }
+      }
+      const reading = format.load(files);
+      let lines = reading.errors;
+      let unmade = false;
+      if (lines.length === 0 && reading.manifest === undefined) lines = [`${format.sceneFile}: gave no manifest`];
+      if (lines.length === 0 && check && !this.#ended) {
+        try {
+          lines = await check(reading);
+        } catch (error) {
+          lines = [`the check could not be made: ${messageOf(error)}`];
+          unmade = true;
+        }
+      }
+
+      const after = await this.#looks(reading.files);
+      const steady = [format.sceneFile, ...reading.files].every(
+        (file, index) => readAs.has(file) && sameLook(readAs.get(file)!, after[index]!),
+      );
+      this.#seen = steady ? after : undefined;
+      this.#files = reading.files;
+      return steady ? { reading, files, lines, unmade } : undefined;
+    } catch (error) {
+      // A source or a format that keeps its word does not get here. The folder is read again at the next look.
+      this.#seen = undefined;
+      return { broken: [`${folder.label}: ${messageOf(error)}`] };
+    }
+  }
+
+  /** How the scene file and then each of `files` look now. */
+  #looks(files: string[]): Promise<Look[]> {
+    const { folder, format } = this.#options!;
+    return Promise.all([format.sceneFile, ...files].map((file) => folder.look(file)));
+  }
+
+  /**
+   * The end of a look: puts what was read in force or reports it, answers the reloads, and starts the look
+   * that was asked for meanwhile. A listener that throws is not caught here either, and nobody called this
+   * who could catch it: the throw ends up wherever the platform takes a promise that failed unheard.
+   */
+  #over(read: Read | undefined): void {
+    this.#looking = false;
+    if (this.#ended) return;
+    try {
+      if (read !== undefined) this.#judge(read);
+    } finally {
+      if (this.#asked.length > 0 && !this.#looking && !this.#ended) this.#beginLook();
+    }
+  }
+
+  /** Puts a reading in force if it loaded and passed, and tells the reloads and the listeners what became of it. */
+  #judge(read: Read): void {
+    // A folder that could not be read at all is read again at every look, and is not reported again and
+    // again for it: only when what is wrong is something else than at the reading before.
+    if ('broken' in read) return this.#fail(read.broken, sameLines(read.broken, this.#folderErrors));
+    if (read.unmade) {
+      // No verdict: the folder is checked again later, sooner the first time than after that. It is told
+      // again only if the reason is another than last time, or if somebody asked for this reading.
+      const waits = this.#options!.checkRetryMs;
+      this.#recheckDue = this.#now + waits[Math.min(this.#unmade, waits.length - 1)]!;
+      this.#unmade += 1;
+      return this.#fail(read.lines, this.#owed.length === 0 && sameLines(read.lines, this.#folderErrors));
+    }
+    this.#recheckDue = undefined;
+    this.#unmade = 0;
+    if (read.lines.length > 0) return this.#fail(read.lines, false);
+
+    const { reading, files } = read;
+    const blobs: Uint8Array[] = [];
+    for (const file of reading.files) {
+      const bytes = files.get(file);
+      if (bytes instanceof Uint8Array) blobs.push(bytes);
+    }
+    const before = this.#net.ownScene();
+    let manifest: string;
+    try {
+      manifest = this.#net.setScene(reading.manifest!, blobs);
+    } catch (error) {
+      // The format gives only what the network takes, so this is not expected.
+      return this.#fail([messageOf(error)], false);
+    }
+    const changed = manifest !== before;
+    this.#folderErrors = [];
+    if (changed) this.#sceneLoads += 1;
+    for (const resolve of this.#takeOwed()) resolve({ ok: true, manifest, changed });
+    if (changed) this.emit('sceneLoaded', manifest, reading);
+  }
+
+  /** A reading was not put in force: answers the reloads and, unless it is `repeated`, counts and reports it. */
+  #fail(lines: string[], repeated: boolean): void {
+    this.#folderErrors = lines;
+    const outcome = this.#failure(lines);
+    for (const resolve of this.#takeOwed()) resolve(outcome);
+    if (repeated) return;
+    this.#sceneLoadFailures += 1;
+    this.emit('folderFailed', lines, outcome.inForce);
+  }
+
+  /** The reloads that the verdict now reached answers. They are owed nothing after it. */
+  #takeOwed(): ((outcome: Outcome) => void)[] {
+    const owed = this.#owed;
+    this.#owed = [];
+    return owed;
+  }
+
+  /** The outcome of a reading that was not put in force. */
+  #failure(errors: string[]): Outcome & { ok: false } {
+    const inForce = this.#started ? this.#net.ownScene() : undefined;
+    return inForce === undefined ? { ok: false, errors } : { ok: false, errors, inForce };
+  }
+}
+
+declare module '../core/World' {
+  interface Systems {
+    hosting: Hosting;
+  }
+  interface WorldOptions {
+    /** What a world that hosts is told about its block. A world without the `Hosting` system reads none. */
+    hosting?: HostingOptions;
+  }
+}

@@ -49,9 +49,25 @@
 #                     the rainforest   20 x 20 m, behind the penthouse; the way to its door is
 #                                      the lane between the street and the penthouse
 #   MV_DEV_HOME_VISITORS  the most visitors a home block serves   [32]
+#   MV_DEV_NODE_HOMES  the seeds of the home blocks whose host is mv-host, the host written for Node
+#                 (apps/host), in place of a bot: one or more seeds of MV_DEV_HOMES, with spaces
+#                 between them. Such a host has the key file of the bot of its seed, so it is the
+#                 same identity to the node, the peers and the page; the file is written afresh at
+#                 every start into dev-keys under the build directory, readable by this user only.
+#                 It serves the same folder in the same box for the same number of visitors, and
+#                 builds each reading with the built mv-bot before it serves it. It is started
+#                 again, by itself and without the node or the bots, when a file it is made of
+#                 changes (apps/host and engine) and when it has exited, MV_DEV_NODE_HOME_RETRY
+#                 seconds later; but not when it was retired because another host with its key
+#                 signed in (it exits with 3), which would only take the block back and forth.
+#                 Without node on the PATH such a home is not hosted, which the log says each
+#                 time it is tried. Set it to nothing to have every home block served by a bot
+#                 [7004, the penthouse]
+#   MV_DEV_NODE_HOME_RETRY  seconds before a home block's host in Node that has exited is
+#                 started again   [10]
 #   MV_DEV_STATS  seconds between counter lines in the log      [30]
 #   MV_DEV_WEB_PORT  port the web client is served on, on 127.0.0.1 only   [7701]
-#   MV_DEV_RTC_IP    address the bots take peer links on   [this machine's Tailscale address, else 127.0.0.1]
+#   MV_DEV_RTC_IP    address the bots and the hosts take peer links on   [this machine's Tailscale address, else 127.0.0.1]
 #
 # Peer links are UDP straight between peers, so nothing can forward them the way the two TCP
 # ports are forwarded. For a browser on another machine to see the bots, the bots must listen on
@@ -80,6 +96,9 @@ HOMES="${MV_DEV_HOMES-7001 dev/blocks/street 2,-28,19,24,22 16.5,-8
 7004 dev/blocks/penthouse 25,-16,16,12,6 40,-15
 7005 dev/blocks/rainforest 25,-40,20,20,22 44,-39}"
 HOME_VISITORS="${MV_DEV_HOME_VISITORS:-32}"
+# Unset means the penthouse; set to nothing means none.
+NODE_HOMES="${MV_DEV_NODE_HOMES-7004}"
+NODE_HOME_RETRY="${MV_DEV_NODE_HOME_RETRY:-10}"
 STATS="${MV_DEV_STATS:-30}"
 export MV_DEV_WEB_PORT="${MV_DEV_WEB_PORT:-7701}"
 NODE_ID="$(printf 'ab%.0s' {1..32})"
@@ -90,11 +109,21 @@ RTC_IP="${RTC_IP:-127.0.0.1}"
 export CARGO_TARGET_DIR="$PWD/target/dev-service"
 BIN="$CARGO_TARGET_DIR/release"
 STAMP="$CARGO_TARGET_DIR/.dev-stamp"
+# When the home blocks' hosts that run in Node were last started with the files they are made of.
+HOST_STAMP="$CARGO_TARGET_DIR/.dev-host-stamp"
+# Where the key files of the home blocks' hosts that run in Node lie.
+KEYS="$CARGO_TARGET_DIR/dev-keys"
 
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
 NODE_PID=""
 HOME_PIDS=()
+# The home blocks hosted from Node, one entry each in all three: the four words of its line of
+# MV_DEV_HOMES; its host's pid, or nothing while it does not run; and, while it does not run, the
+# time in seconds since this script began at which it is started again, or nothing for never.
+NODE_HOME_LINES=()
+NODE_HOME_PIDS=()
+NODE_HOME_DUE=()
 BOT_PID=""
 WEB_PID=""
 
@@ -133,11 +162,101 @@ stop_one() {
     wait "$pid" 2>/dev/null
 }
 
+# Whether the home block of this seed is hosted from Node.
+node_home() {
+    local seed
+    for seed in $NODE_HOMES; do
+        [ "$seed" = "$1" ] && return 0
+    done
+    return 1
+}
+
+# Prints one changed file of those a home block's host in Node is made of, if one changed since
+# those hosts were last started, else nothing: the command line and the engine, without their tests
+# and without what is installed beside them.
+host_changed() {
+    find apps/host/bin apps/host/src engine \
+        \( -name node_modules -o -name tests \) -prune -o \
+        -type f \( -name '*.ts' -o -name '*.mjs' -o -name '*.js' -o -name '*.wasm' \) ! -name '*.test.mjs' \
+        -newer "$HOST_STAMP" -print -quit 2>/dev/null
+}
+
+# Starts mv-host for one home block, in the background: seed, folder, box, where the host stands.
+# Its key file is the one of the bot of that seed, which both secrets of it are derived from, and
+# only this user may read it. The host is the process started here, so its pid is $! and what it
+# exits with can be waited for; told to stop, it gives its block up and leaves. It may write no core
+# file: one would hold its secrets.
+start_node_home() {
+    local seed="$1" dir="$2" box="$3" at="$4"
+    local key="$KEYS/$seed.key"
+    command -v node >/dev/null || { log "node not found; the home block of seed $seed is not hosted"; return 1; }
+    # The modes are set by name and not left to the umask: a directory with default access rules (an ACL)
+    # gives a new file those rules whatever the umask says, and mv-host refuses a key others can read.
+    ( umask 077; mkdir -p "$KEYS" && chmod 700 "$KEYS" && : > "$key" && chmod 600 "$key" \
+        && "$BIN/mv-bot" key --seed "$seed" > "$key" ) || { log "no key file for the home block of seed $seed"; return 1; }
+    ( ulimit -c 0; exec node apps/host/bin/mv-host.mjs run "$dir" --node "$NODE_ID@ws://127.0.0.1:$PORT" \
+        --box "$box" --at "$at" --max-visitors "$HOME_VISITORS" --rtc-bind "$RTC_IP" --key "$key" --check "$BIN/mv-bot" ) &
+}
+
+# Starts the host of the home block number $1 of NODE_HOME_LINES, and notes its pid. If it cannot be
+# started it is tried again later.
+start_node_home_at() {
+    local index="$1" seed dir box at
+    read -r seed dir box at <<< "${NODE_HOME_LINES[$index]}"
+    if start_node_home "$seed" "$dir" "$box" "$at"; then
+        NODE_HOME_PIDS[$index]=$!
+        NODE_HOME_DUE[$index]=""
+        log "running: a home block's host $! (mv-host in Node), serving $dir in the box $box for at most $HOME_VISITORS visitors"
+    else
+        NODE_HOME_PIDS[$index]=""
+        NODE_HOME_DUE[$index]=$((SECONDS + NODE_HOME_RETRY))
+    fi
+}
+
+# Looks after the home blocks hosted from Node: one whose host has exited is started again
+# NODE_HOME_RETRY seconds later, unless it exited with 3, which says that another host with its key
+# took its place.
+tend_node_homes() {
+    local index pid status
+    for index in "${!NODE_HOME_LINES[@]}"; do
+        pid="${NODE_HOME_PIDS[$index]}"
+        if [ -n "$pid" ]; then
+            kill -0 "$pid" 2>/dev/null && continue
+            wait "$pid" 2>/dev/null
+            status=$?
+            NODE_HOME_PIDS[$index]=""
+            if [ "$status" -eq 3 ]; then
+                NODE_HOME_DUE[$index]=""
+                log "a home block's host $pid (mv-host in Node) was retired: another host with its key runs. It is not started again"
+            else
+                NODE_HOME_DUE[$index]=$((SECONDS + NODE_HOME_RETRY))
+                log "a home block's host $pid (mv-host in Node) exited with $status; starting it again in $NODE_HOME_RETRY s"
+            fi
+        elif [ -n "${NODE_HOME_DUE[$index]}" ] && [ "$SECONDS" -ge "${NODE_HOME_DUE[$index]}" ]; then
+            start_node_home_at "$index"
+        fi
+    done
+}
+
+# Starts every home block's host in Node again, with the files as they are now: also one that was
+# retired or waits to be tried again.
+restart_node_homes() {
+    local index
+    touch "$HOST_STAMP"
+    for index in "${!NODE_HOME_LINES[@]}"; do
+        stop_one "${NODE_HOME_PIDS[$index]}"
+        start_node_home_at "$index"
+    done
+}
+
 stop_all() {
-    # Bots first, so they say goodbye to a node that is still there.
+    # Bots and hosts first, so they say goodbye to a node that is still there.
     stop_one "$BOT_PID"; BOT_PID=""
-    for pid in "${HOME_PIDS[@]}"; do stop_one "$pid"; done
+    for pid in "${HOME_PIDS[@]}" "${NODE_HOME_PIDS[@]}"; do stop_one "$pid"; done
     HOME_PIDS=()
+    NODE_HOME_LINES=()
+    NODE_HOME_PIDS=()
+    NODE_HOME_DUE=()
     stop_one "$NODE_PID"; NODE_PID=""
 }
 
@@ -154,15 +273,22 @@ start_all() {
     # claims it first, and the bots claim wherever they stand. Each host's seed is its own, so it
     # is the same identity, in the same colour, every time, and none of the bots'.
     local seed dir box at
+    mkdir -p "$CARGO_TARGET_DIR"
+    touch "$HOST_STAMP"
     while read -r seed dir box at; do
         [ -n "$seed" ] || continue
+        if node_home "$seed"; then
+            NODE_HOME_LINES+=("$seed $dir $box $at")
+            start_node_home_at "$((${#NODE_HOME_LINES[@]} - 1))"
+            continue
+        fi
         "$BIN/mv-bot" --node "$NODE_ID@ws://127.0.0.1:$PORT" --count 1 --seed "$seed" --area 0 --center "$at" --speed 0 \
             --seconds 0 --stats 0 --host 1 --max-visitors "$HOME_VISITORS" --rtc-bind "$RTC_IP:0" \
             --block-dir "$dir" --block-box "$box" &
         HOME_PIDS+=($!)
         log "running: a home block's host $!, serving $dir in the box $box for at most $HOME_VISITORS visitors"
     done <<< "$HOMES"
-    [ "${#HOME_PIDS[@]}" -eq 0 ] || sleep 2
+    [ "$((${#HOME_PIDS[@]} + ${#NODE_HOME_LINES[@]}))" -eq 0 ] || sleep 2
     "$BIN/mv-bot" --node "$NODE_ID@ws://127.0.0.1:$PORT" --count "$BOTS" --area "$AREA" --center "$CENTER" --seconds 0 --stats "$STATS" \
         --host "$HOSTS" --block-seconds "$BLOCK_SECONDS" --max-visitors "$MAX_VISITORS" --rtc-bind "$RTC_IP:0" \
         ${BLOCK_DIR:+--block-dir "$BLOCK_DIR"} &
@@ -178,7 +304,8 @@ start_web() {
     log "running: web client $WEB_PID on http://127.0.0.1:$MV_DEV_WEB_PORT"
 }
 
-# Whether a home block's host is gone.
+# Whether a home block's host that is a bot is gone. Those in Node are looked after one by one: see
+# tend_node_homes.
 home_gone() {
     local pid
     for pid in "${HOME_PIDS[@]}"; do
@@ -222,5 +349,16 @@ while true; do
         stop_all
         sleep 1
         start_all
+    elif [ "${#NODE_HOME_LINES[@]}" -gt 0 ] && [ -n "$(host_changed)" ]; then
+        # Let a burst of edits finish, as for a build.
+        while true; do
+            touch "$HOST_STAMP"
+            sleep 2
+            [ -z "$(host_changed)" ] && break
+        done
+        log "the host for Node changed; restarting the home blocks it serves"
+        restart_node_homes
+    else
+        tend_node_homes
     fi
 done

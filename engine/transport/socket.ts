@@ -1,0 +1,68 @@
+// One connection to a node: a WebSocket, as a browser has it and as Node has it too (see ./types for
+// what a transport is and promises). A transport makes one for each node connection it holds. Who the
+// node is, and whether and when to connect again after a close, is the transport's own business: this
+// file only opens the one connection, moves whole binary messages over it and says how it ended.
+
+/** What a node connection reports. Each report is made as the thing happens, and none after `drop`. */
+export interface SocketEvents {
+  /** The connection is open: what `send` is given goes out from now on. */
+  opened(): void;
+
+  /** One binary message from the node, whole. A message that is not binary is dropped and not reported. */
+  frame(bytes: Uint8Array): void;
+
+  /**
+   * The connection has closed, or could not be opened: it comes with or without `opened` before it, and
+   * also when `close` closed the connection. It comes once, and nothing follows it.
+   */
+  closed(): void;
+}
+
+/** One connection to a node. */
+export interface NodeSocket {
+  /** Sends one binary message. While the connection is not open the message is dropped. */
+  send(bytes: Uint8Array): void;
+
+  /** Closes the connection. What it was given to send before goes out first, and `closed` follows. */
+  close(): void;
+
+  /** Closes the connection without a report: nothing is reported for it from now on. */
+  drop(): void;
+
+  /** How many bytes `send` was given that have not gone out yet. None while the connection is not open. */
+  queued(): number;
+}
+
+/**
+ * Connects to the node at the WebSocket address `url` and reports to `events`. Nothing is reported
+ * before this has returned. An address that no WebSocket can be made for at all (one that is not a ws:
+ * or wss: address) throws out of here, and then nothing is reported either.
+ */
+export function nodeSocket(url: string, events: SocketEvents): NodeSocket {
+  const ws = new WebSocket(url);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => events.opened();
+  ws.onmessage = (event) => {
+    if (event.data instanceof ArrayBuffer) events.frame(new Uint8Array(event.data));
+  };
+  ws.onclose = () => events.closed();
+  return {
+    send(bytes) {
+      if (ws.readyState === ws.OPEN) ws.send(bytes as Uint8Array<ArrayBuffer>);
+    },
+
+    close() {
+      ws.close();
+    },
+
+    drop() {
+      // Taken off first, so that the close this causes is not reported.
+      ws.onopen = ws.onmessage = ws.onclose = null;
+      ws.close();
+    },
+
+    queued() {
+      return ws.readyState === ws.OPEN ? ws.bufferedAmount : 0;
+    },
+  };
+}

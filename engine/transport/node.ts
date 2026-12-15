@@ -1,0 +1,370 @@
+// A host's transport: the I/O of the network as a Node process does it (see ./types for what a transport
+// is and promises). It holds one WebSocket for each node connection it is told to make (./socket) and one
+// RTCPeerConnection per peer (./links, which keeps the rules of a link), reports what arrives on them and
+// carries out what it is asked. It decides nothing about the protocol.
+//
+// It is a transport that is told its nodes: it looks for nothing, connects when `connectNode` asks, and
+// says once how each connection ended. It cannot notice that its process is about to go away, so it never
+// reports `leaving`: whoever ends the host says goodbye, waits for `drained`, and then closes it.
+//
+// This is the only file that knows the WebRTC library of a Node host, node-datachannel, and it uses the
+// library's own stand-in for a browser's RTCPeerConnection. What it adds to that:
+//
+//   * Every link goes over one UDP socket, bound to the one address the transport was given. Nothing is
+//     ever bound to an address that stands for every interface, and an address that is not this
+//     machine's own is refused before any socket exists.
+//   * The socket is there from the moment the transport is made until it is stopped, whether or not
+//     there is a link, so a socket that cannot be bound is found out at once and its port is the same for
+//     every link.
+//   * A connection describes itself only when it is asked to, as a browser's does (see `RtcPlatform`).
+//   * A candidate the library hands over begins with `a=`, as a line of a description does. A browser
+//     takes it either way and crates/rtc does not, so the prefix is taken off before it is signalled.
+//   * When it answers an offer it leaves the opening of the DTLS handshake to the side that offered (see
+//     `asOfferToAnswerSecond`).
+
+/// <reference types="node" />
+
+import { BlockList, isIP } from 'node:net';
+import { networkInterfaces } from 'node:os';
+import { cleanup, PeerConnection } from 'node-datachannel';
+import { RTCPeerConnection as LibraryConnection } from 'node-datachannel/polyfill';
+import { rtcLinks } from './links';
+import type { SignalMessage } from './links';
+import { nodeSocket } from './socket';
+import type { NodeSocket } from './socket';
+import type { NodeAddress, Transport, TransportEvents } from './types';
+
+/** What a host's transport is made with. */
+export interface NodeTransportOptions {
+  /**
+   * The address the one UDP socket for links is bound to: an IPv4 or IPv6 address of one of this
+   * machine's interfaces, written as numbers. `0.0.0.0`, `::` and an empty value are refused, as is every
+   * address no interface of this machine has.
+   */
+  bind: string;
+
+  /**
+   * The UDP port of that socket, from 1 to 65535. Left out, the transport takes a free one from
+   * `CHOSEN_PORTS` and keeps it.
+   */
+  port?: number;
+}
+
+/** A host's transport: a `Transport` that is told its nodes, and that can be closed for good. */
+export interface NodeTransport extends Transport {
+  connectNode(node: number, address: NodeAddress): void;
+
+  /**
+   * Done when every node connection has sent what `sendNode` gave it, every link has sent what
+   * `sendReliable` gave it, and the last of that has had `LAST_WORDS_MS` to leave; or when the transport
+   * was stopped. It waits as long as that takes: a link whose peer has gone silent holds it up until
+   * that link ends, so whoever waits for a goodbye sets its own limit.
+   */
+  drained(): Promise<void>;
+
+  /** Where the one UDP socket for links is bound: the address the transport was given, and its port. */
+  readonly bound: { address: string; port: number };
+
+  /**
+   * Ends the transport for good: `stop`, if that was not called yet, and then, once every connection the
+   * transport made has closed, the WebRTC library is told to free its threads if no other transport of
+   * this process is still in use. When the promise is done the transport holds nothing that keeps the
+   * process running.
+   */
+  close(): Promise<void>;
+}
+
+/**
+ * The ports a transport chooses from when it was given none: the range the system itself hands out
+ * from (49152 to 65535). The transport names the port, and does not leave the choice to the library,
+ * because the library has every connection of a process that names no port share the first socket it
+ * finds, whichever transport and address that socket belongs to.
+ */
+const CHOSEN_PORTS = { first: 49152, last: 65535 };
+/** How many ports a transport that was given none tries before it gives up. */
+const CHOSEN_PORT_TRIES = 16;
+/**
+ * How long after the last reliable message was handed to a link `drained` still waits. The library
+ * passes a message on to the network at once and counts it as sent, but a receiver that hears the link
+ * close in the same instant may drop the message it has just received: a goodbye followed at once by a
+ * close is lost at a peer that runs this very library.
+ */
+const LAST_WORDS_MS = 30;
+/** How often `drained` and `close` look whether what they wait for has happened. */
+const LOOK_MS = 5;
+/** How long `close` waits for the connections it closed to be gone before it frees the library regardless. */
+const CLOSE_WAIT_MS = 1000;
+
+/** The transports of this process that were made and not yet closed, each with the port it holds. */
+const inUse = new Map<object, number>();
+
+/**
+ * Makes a host's transport, and binds its UDP socket: `bound` says where. It reports nothing and
+ * connects to nothing until it is started and told its nodes.
+ *
+ * It throws if `bind` is not an address of one of this machine's interfaces, if `port` is not a port, or
+ * if the socket cannot be bound there (the port is taken). When it throws, no socket is left behind, and
+ * nothing was bound anywhere else instead.
+ */
+export function createNodeTransport(options: NodeTransportOptions): NodeTransport {
+  const bind = interfaceAddress(options.bind);
+  if (options.port !== undefined && !(Number.isInteger(options.port) && options.port >= 1 && options.port <= 65535)) {
+    throw new Error(`the UDP port must be a whole number from 1 to 65535, and ${options.port} is not`);
+  }
+
+  /** Every connection made here that has not closed yet. `close` waits for it to empty. */
+  const connections = new Set<PeerConnection>();
+
+  /** What the library is given for a connection on `port`: no server to ask, the one address, the one port. */
+  function connect(port: number, describesItself: boolean): { native: PeerConnection; pc: LibraryConnection } {
+    const native = new PeerConnection('link', {
+      // No STUN or TURN server: the only address offered is the one the socket is bound to.
+      iceServers: [],
+      bindAddress: bind,
+      // One socket for every connection that names the same port.
+      enableIceUdpMux: true,
+      portRangeBegin: port,
+      portRangeEnd: port,
+      disableAutoNegotiation: !describesItself,
+    });
+    connections.add(native);
+    const pc = new LibraryConnection({ peerConnection: native });
+    pc.addEventListener('connectionstatechange', () => {
+      if (native.state() === 'closed') connections.delete(native);
+    });
+    return { native, pc };
+  }
+
+  /**
+   * Binds the socket on `port` and holds it: a connection that is never linked to anyone, which keeps the
+   * socket the library shares among the links there for as long as the transport lasts. It throws if
+   * the socket cannot be bound, or turns out to be bound elsewhere than asked.
+   */
+  function hold(port: number): LibraryConnection {
+    // This one connection describes itself as soon as it has a channel, which is when the library binds
+    // the socket; a failure to bind is thrown from there as an error that can be caught.
+    const { native, pc } = connect(port, true);
+    try {
+      pc.createDataChannel('hold', { negotiated: true, id: 0 });
+      const lines = (native.localDescription()?.sdp ?? '').split(/\r?\n/).filter((line) => line.startsWith('a=candidate:'));
+      const at = lines.map((line) => line.split(' ')).map((fields) => `${fields[4]} ${fields[5]}`);
+      if (at.length !== 1 || !sameAddress(at[0].split(' ')[0], bind) || at[0].split(' ')[1] !== String(port)) {
+        throw new Error(`the socket is at [${at.join(', ')}] and not at ${bind} port ${port}`);
+      }
+      return pc;
+    } catch (error) {
+      pc.close();
+      connections.delete(native);
+      throw error;
+    }
+  }
+
+  const taken = new Set(inUse.values());
+  let port = options.port;
+  let holder: LibraryConnection | undefined;
+  if (port !== undefined) {
+    if (taken.has(port)) throw new Error(`UDP port ${port} is held by another transport of this process`);
+    try {
+      holder = hold(port);
+    } catch (error) {
+      throw new Error(`no UDP socket could be bound at ${bind} port ${port}: ${message(error)}`);
+    }
+  } else {
+    let failure: unknown;
+    for (let tries = 0; tries < CHOSEN_PORT_TRIES && !holder; tries += 1) {
+      port = CHOSEN_PORTS.first + Math.floor(Math.random() * (CHOSEN_PORTS.last - CHOSEN_PORTS.first + 1));
+      if (taken.has(port)) continue;
+      try {
+        holder = hold(port);
+      } catch (error) {
+        failure = error;
+      }
+    }
+    if (!holder) throw new Error(`no UDP socket could be bound at ${bind}: ${message(failure)}`);
+  }
+  const bound = { address: bind, port: port! };
+  /** What stands for this transport in `inUse`. */
+  const self = {};
+  inUse.set(self, bound.port);
+
+  /** Who is told what happens, from `start` on. */
+  let events!: TransportEvents;
+  /** `stop` was called: nothing is reported and nothing is opened any more. */
+  let stopped = false;
+  /** `close` was called, and this is what it gave back. */
+  let closing: Promise<void> | undefined;
+  /** The node connections that have not ended, by their numbers. */
+  const sockets = new Map<number, NodeSocket>();
+  /** When `sendReliable` was last called. */
+  let lastReliableAt = 0;
+
+  const links = rtcLinks({
+    connection() {
+      const { native, pc } = connect(bound.port, false);
+      /** Whether this connection has described itself: it does so once. */
+      let described = false;
+      // The library's stand-in describes nothing when it is asked to without being told what. Here it is
+      // told: the answer if an offer was just set, and the offer if nothing was set or described yet.
+      // Nothing else is ever asked of the library, because it ends the whole process, and throws nothing
+      // that could be caught, when it is asked for a description that does not fit the state it is in.
+      pc.setLocalDescription = async () => {
+        const state = native.signalingState();
+        if (described || (state !== 'have-remote-offer' && state !== 'stable')) {
+          throw new Error(`the connection cannot describe itself ${described ? 'twice' : `while it is ${state}`}`);
+        }
+        described = true;
+        native.setLocalDescription(state === 'have-remote-offer' ? 'answer' : 'offer');
+      };
+      return pc as unknown as RTCPeerConnection;
+    },
+    outgoing: withoutLinePrefix,
+    incoming: asOfferToAnswerSecond,
+  });
+
+  function connectNode(node: number, address: NodeAddress): void {
+    if (stopped) return;
+    sockets.get(node)?.drop();
+    sockets.delete(node);
+    let made: NodeSocket;
+    try {
+      made = nodeSocket(address.url, {
+        opened: () => events.nodeConnected(address.id, node),
+        frame: (bytes) => events.nodeFrame(bytes, node),
+        closed: () => {
+          if (sockets.get(node) === made) sockets.delete(node);
+          events.nodeDisconnected(node);
+        },
+      });
+    } catch {
+      // No connection can be made to this address at all, which is one more way of not getting connected.
+      events.nodeDisconnected(node);
+      return;
+    }
+    sockets.set(node, made);
+  }
+
+  function stop(): void {
+    if (stopped) return;
+    stopped = true;
+    for (const socket of sockets.values()) socket.drop();
+    sockets.clear();
+    links.stop();
+    holder?.close();
+  }
+
+  /** Whether everything handed over to be sent reliably has gone out, as far as this side can tell. */
+  function isDrained(): boolean {
+    for (const socket of sockets.values()) if (socket.queued() > 0) return false;
+    return links.reliableQueued() === 0 && Date.now() - lastReliableAt >= LAST_WORDS_MS;
+  }
+
+  return {
+    bound,
+
+    start(listener, settings) {
+      events = listener;
+      links.start(listener, settings);
+    },
+
+    connectNode,
+
+    sendNode(bytes, node = 0) {
+      sockets.get(node)?.send(bytes);
+    },
+
+    disconnectNode(node = 0) {
+      sockets.get(node)?.close();
+    },
+
+    openLink: links.openLink,
+    closeLink: links.closeLink,
+    signal: links.signal,
+
+    sendReliable(peer, bytes) {
+      lastReliableAt = Date.now();
+      links.sendReliable(peer, bytes);
+    },
+
+    sendDatagram: links.sendDatagram,
+    sendBlob: links.sendBlob,
+    takeBlobQueues: links.takeBlobQueues,
+    links: links.links,
+
+    async drained() {
+      while (!stopped && !isDrained()) await pause(LOOK_MS);
+    },
+
+    stop,
+
+    close() {
+      closing ??= (async () => {
+        stop();
+        const giveUpAt = Date.now() + CLOSE_WAIT_MS;
+        while (connections.size > 0 && Date.now() < giveUpAt) await pause(LOOK_MS);
+        inUse.delete(self);
+        // The library's threads are the whole process's: they are freed with the last transport.
+        if (inUse.size === 0) cleanup();
+      })();
+      return closing;
+    },
+  };
+}
+
+/**
+ * `bind` as the address of one of this machine's interfaces, or a throw that says why it is not one. An
+ * address that stands for every interface is refused by name, so that the refusal says what was wrong.
+ */
+function interfaceAddress(bind: string): string {
+  const family = typeof bind === 'string' ? isIP(bind) : 0;
+  if (family === 0) throw new Error(`the address to bind must be an IP address written as numbers, and '${bind}' is not`);
+  const every = new BlockList();
+  every.addAddress('0.0.0.0', 'ipv4');
+  every.addAddress('::', 'ipv6');
+  if (every.check(bind, family === 4 ? 'ipv4' : 'ipv6')) {
+    throw new Error(`'${bind}' stands for every interface of this machine: name the address of one`);
+  }
+  for (const addresses of Object.values(networkInterfaces())) {
+    for (const one of addresses ?? []) if (sameAddress(one.address, bind)) return bind;
+  }
+  throw new Error(`'${bind}' is not an address of an interface of this machine`);
+}
+
+/** Whether two IP addresses written as numbers are the same address, however each is written. */
+function sameAddress(one: string, other: string): boolean {
+  const family = isIP(one);
+  if (family === 0 || family !== isIP(other)) return false;
+  const kind = family === 4 ? 'ipv4' : 'ipv6';
+  const list = new BlockList();
+  list.addAddress(one, kind);
+  return list.check(other, kind);
+}
+
+/** A candidate without the `a=` the library begins it with; any other message as it is. */
+function withoutLinePrefix(message: SignalMessage): SignalMessage {
+  if (message.type !== 'candidate' || !message.candidate?.startsWith('a=')) return message;
+  return { ...message, candidate: message.candidate.slice(2) };
+}
+
+/**
+ * An offer as one whose sender insists on opening the DTLS handshake itself; any other message as it is.
+ *
+ * An offer says `a=setup:actpass`: whoever answers chooses which side opens the handshake. The library
+ * always chooses to open it itself, and does so the moment its own check of the offer's candidate has
+ * succeeded, which is before its answer has reached the other side. A peer that runs crates/rtc does
+ * not take that first message, since it knows nothing of the sender yet, and the library says it again
+ * only a second later: such a link opened after a second instead of at once. Taken as `a=setup:active`,
+ * the offer makes the library answer `a=setup:passive` and wait for the other side to open the
+ * handshake, which that side does once it has the answer. Either answer is one the offer allowed.
+ */
+function asOfferToAnswerSecond(message: SignalMessage): SignalMessage {
+  if (message.type !== 'offer' || typeof message.sdp !== 'string') return message;
+  return { ...message, sdp: message.sdp.replace(/^a=setup:actpass\r?$/gm, (line) => line.replace('actpass', 'active')) };
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

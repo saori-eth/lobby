@@ -1,0 +1,288 @@
+// What the command line of `mv-host` is read as: every command, every flag, and every call that is
+// refused, with the sentence it is refused with. Run with `node --test 'apps/host/tests/*.test.mjs'`.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { USAGE, parseArgs, parseBind, thisMachine } from '../src/args.ts';
+import { Refusal } from '../src/errors.ts';
+
+const ID = 'ab'.repeat(32);
+const NODE = `${ID}@ws://127.0.0.1:7700`;
+/** A machine with a loopback and a tailnet address of each kind. */
+const MACHINE = { addresses: ['127.0.0.1', '::1', '100.84.1.52', 'fd7a:115c:a1e0:0:0:0:0:1'] };
+
+const parse = (...words) => parseArgs(words, MACHINE);
+/** `mv-host run my-block --node <a node> --box 2,2,10,10,10 <rest>`, read. */
+const run = (...rest) => parse('run', 'my-block', '--node', NODE, '--box', '2,2,10,10,10', ...rest);
+
+/** The call is refused with status 2 and exactly `message`. */
+function refused(words, message) {
+  assert.throws(
+    () => parseArgs(words, MACHINE),
+    (error) => {
+      assert.ok(error instanceof Refusal, `${words.join(' ')} threw ${error}`);
+      assert.equal(error.message, message);
+      assert.equal(error.status, 2);
+      return true;
+    },
+    `${words.join(' ')} was taken`,
+  );
+}
+const runRefused = (rest, message) =>
+  refused(['run', 'my-block', '--node', NODE, '--box', '2,2,10,10,10', ...rest], message);
+
+test('run with only what it needs gets every default', () => {
+  assert.deepEqual(run(), {
+    command: 'run',
+    folder: 'my-block',
+    nodes: [{ id: ID, url: 'ws://127.0.0.1:7700' }],
+    box: [2, 2, 10, 10, 10],
+    at: [7, 7],
+    maxVisitors: 16,
+    key: undefined,
+    rtcBind: { address: '127.0.0.1', port: undefined },
+    uploadBytesPerSecond: undefined,
+    check: { kind: 'find' },
+    json: false,
+    control: undefined,
+  });
+});
+
+test('run reads every flag, in any order, with the folder anywhere', () => {
+  const other = `${'CD'.repeat(32)}@wss://node.example/ws`;
+  const call = parse(
+    'run', '--json', '--node', NODE, '--at', '-33.5,7e1', '--box', '-62, 66 ,40,56,48', '--max-visitors', '2',
+    'blocks/my block', '--key', 'keys/a.key', '--rtc-bind', '100.84.1.52:47711', '--upload', '512',
+    '--check', '/opt/mv-bot', '--control', '/tmp/c.sock', '--node', other,
+  );
+  assert.deepEqual(call, {
+    command: 'run',
+    folder: 'blocks/my block',
+    nodes: [{ id: ID, url: 'ws://127.0.0.1:7700' }, { id: 'cd'.repeat(32), url: 'wss://node.example/ws' }],
+    box: [-62, 66, 40, 56, 48],
+    at: [-33.5, 70],
+    maxVisitors: 2,
+    key: 'keys/a.key',
+    rtcBind: { address: '100.84.1.52', port: 47711 },
+    uploadBytesPerSecond: 524288,
+    check: { kind: 'path', path: '/opt/mv-bot' },
+    json: true,
+    control: '/tmp/c.sock',
+  });
+  assert.deepEqual(run('--no-check').check, { kind: 'none' });
+});
+
+test('run without a folder, a node or a box is refused', () => {
+  refused(['run', '--node', NODE, '--box', '2,2,10,10,10'], 'run needs a folder');
+  refused(['run', 'my-block', '--box', '2,2,10,10,10'], 'at least one --node is needed');
+  refused(['run', 'my-block', '--node', NODE], '--box is needed');
+  refused(['run', 'a', 'b', '--node', NODE, '--box', '2,2,10,10,10'], 'unexpected argument b');
+  refused(['run', '', '--node', NODE, '--box', '2,2,10,10,10'], "a folder's path must not be empty");
+});
+
+test('a flag that is unknown, has no value or comes twice is refused by name', () => {
+  runRefused(['--max-visitor', '2'], 'unknown argument --max-visitor');
+  runRefused(['-x'], 'unknown argument -x');
+  runRefused(['--box=2,2,10,10,10'], 'unknown argument --box=2,2,10,10,10');
+  for (const flag of ['--node', '--box', '--at', '--max-visitors', '--key', '--rtc-bind', '--upload', '--check', '--control']) {
+    refused(['run', 'my-block', flag], `${flag} needs a value`);
+  }
+  runRefused(['--box', '2,2,10,10,10'], '--box is given twice');
+  runRefused(['--json', '--json'], '--json is given twice');
+  runRefused(['--key', 'a', '--key', 'b'], '--key is given twice');
+  runRefused(['--key', ''], '--key must not be empty');
+  runRefused(['--control', ''], '--control must not be empty');
+  runRefused(['--check', ''], '--check must not be empty');
+  runRefused(['--check', 'mv-bot', '--no-check'], '--check and --no-check cannot both be given');
+});
+
+test('--node is an id of 64 hex digits, an @ and a ws or wss address, and no node comes twice', () => {
+  const node = (text) => ['run', 'my-block', '--box', '2,2,10,10,10', '--node', text];
+  refused(node('ws://127.0.0.1:7700'), '--node is written <64 hex digits>@<ws url>');
+  refused(node(`${'ab'.repeat(31)}@ws://127.0.0.1:7700`), "--node: a node's name is 64 hex digits");
+  refused(node(`${'zz'.repeat(32)}@ws://127.0.0.1:7700`), "--node: a node's name is 64 hex digits");
+  refused(node(`${ID}@http://127.0.0.1:7700`), "--node: a node's address starts with ws:// or wss://");
+  refused(node(`${ID}@`), "--node: a node's address starts with ws:// or wss://");
+  refused(node(`${ID}@ws://`), '--node: ws:// is not an address');
+  refused(node(`${ID}@ws://host:port`), '--node: ws://host:port is not an address');
+  runRefused(['--node', `${ID.toUpperCase()}@ws://other:1`], `--node: the node ${ID} is given twice`);
+});
+
+test('--box is five whole numbers that make a box a block may have', () => {
+  const box = (text) => ['run', 'my-block', '--node', NODE, '--box', text];
+  const form = '--box is written x,z,width,depth,height in whole metres';
+  for (const text of ['', '2,2,10,10', '2,2,10,10,10,10', '2.5,2,10,10,10', 'a,2,10,10,10', '2,2,10,10,', '2,2,-1,10,10', '2,2,65536,10,10', '2147483648,2,10,10,10', '0x2,2,10,10,10']) {
+    refused(box(text), form);
+  }
+  refused(box('2,2,0,10,10'), '--box: a block must be at least a metre each way');
+  refused(box('2,2,10,10,0'), '--box: a block must be at least a metre each way');
+  refused(box('2,2,10,10,65'), '--box: a block may be at most 64 m tall');
+  // Over the edge of a cell, too near its low edge, too near its high edge, and wider than a cell.
+  for (const text of ['-10,2,40,40,10', '1,2,10,10,10', '2,2,61,10,10', '2,53,10,10,10', '2,2,100,10,10']) {
+    refused(box(text), '--box: a block must stay 2 m inside one cell');
+  }
+  // The largest block of a cell, the same in a cell below zero, and the tallest.
+  assert.deepEqual(parseArgs(box('2,2,60,60,64'), MACHINE).box, [2, 2, 60, 60, 64]);
+  assert.deepEqual(parseArgs(box('-62,-126,60,60,1'), MACHINE).box, [-62, -126, 60, 60, 1]);
+  assert.deepEqual(parseArgs(box('2,-58, 40,56,48'), MACHINE).box, [2, -58, 40, 56, 48]);
+});
+
+test('--at is two numbers, and without it the host stands in the middle of its box', () => {
+  assert.deepEqual(run('--at', '6,6').at, [6, 6]);
+  assert.deepEqual(run('--at', ' 2.5 , +11.25 ').at, [2.5, 11.25]);
+  assert.deepEqual(parse('run', 'b', '--node', NODE, '--box', '-62,2,5,9,3').at, [-59.5, 6.5]);
+  assert.deepEqual(parse('run', 'b', '--node', NODE, '--box', '-62,2,5,9,3', '--at', '-60.5,3').at, [-60.5, 3]);
+  for (const text of ['', '6', '6,6,6', '6,x', '6,', 'Infinity,0', 'NaN,0', '1e999,0', '0x10,0']) {
+    runRefused(['--at', text], '--at is written x,z in metres');
+  }
+});
+
+test('--at is a place in the box: a host stands in its own block', () => {
+  // The box of these calls is 2,2,10,10,10: from 2 to 12 along x and along z, its edges included.
+  for (const text of ['2,2', '12,12', '2,12', '7,7.5']) assert.deepEqual(run('--at', text).at, text.split(',').map(Number));
+  for (const text of ['1.99,7', '7,12.01', '-7,7', '7,-7', '0,0', '1e39,7', '7,-1e39', '1e308,1e308']) {
+    runRefused(['--at', text], '--at: a host stands in its own block, and that place is not in the box 2,2,10,10,10');
+  }
+});
+
+test('--max-visitors is a count from 0 to 65535, and 16 without it', () => {
+  assert.equal(run().maxVisitors, 16);
+  assert.equal(run('--max-visitors', '0').maxVisitors, 0);
+  assert.equal(run('--max-visitors', '65535').maxVisitors, 65535);
+  for (const text of ['many', '-1', '2.5', '65536', '', '1e2']) {
+    runRefused(['--max-visitors', text], '--max-visitors must be a whole number from 0 to 65535');
+  }
+  assert.ok(USAGE.includes('will serve [default: 16]'), 'the usage states another default');
+});
+
+test('--upload is KiB a second, more than 0, and is handed on in bytes', () => {
+  assert.equal(run('--upload', '1').uploadBytesPerSecond, 1024);
+  assert.equal(run('--upload', '0.5').uploadBytesPerSecond, 512);
+  assert.equal(run('--upload', '0.0001').uploadBytesPerSecond, 1);
+  for (const text of ['0', '-1', 'fast', '', '1e999', '1e300']) {
+    runRefused(['--upload', text], '--upload must be a number of KiB a second, more than 0');
+  }
+});
+
+test('--rtc-bind is an address of one of this machine\'s interfaces, with a port or without', () => {
+  assert.deepEqual(run().rtcBind, { address: '127.0.0.1', port: undefined });
+  assert.deepEqual(run('--rtc-bind', '100.84.1.52').rtcBind, { address: '100.84.1.52', port: undefined });
+  assert.deepEqual(run('--rtc-bind', '127.0.0.1:47700').rtcBind, { address: '127.0.0.1', port: 47700 });
+  assert.deepEqual(run('--rtc-bind', '127.0.0.1:0').rtcBind, { address: '127.0.0.1', port: undefined });
+  assert.deepEqual(run('--rtc-bind', '::1').rtcBind, { address: '::1', port: undefined });
+  assert.deepEqual(run('--rtc-bind', '[::1]').rtcBind, { address: '::1', port: undefined });
+  assert.deepEqual(run('--rtc-bind', '[::1]:65535').rtcBind, { address: '::1', port: 65535 });
+  // An address is the machine's own however it is spelled.
+  assert.deepEqual(run('--rtc-bind', '[FD7A:115C:A1E0::1]:9').rtcBind, { address: 'fd7a:115c:a1e0::1', port: 9 });
+  assert.deepEqual(run('--rtc-bind', '0:0:0:0:0:0:0:1').rtcBind, { address: '::1', port: undefined });
+});
+
+test('--rtc-bind refuses every interface at once, an empty value and an address the machine has not', () => {
+  const empty = "--rtc-bind must not be empty: give an address of one of this machine's interfaces";
+  runRefused(['--rtc-bind', ''], empty);
+  runRefused(['--rtc-bind', '  '], empty);
+  const every = (address) => `--rtc-bind: ${address} is every interface at once, and a host binds one address`;
+  runRefused(['--rtc-bind', '0.0.0.0'], every('0.0.0.0'));
+  runRefused(['--rtc-bind', '0.0.0.0:47700'], every('0.0.0.0'));
+  runRefused(['--rtc-bind', '::'], every('::'));
+  runRefused(['--rtc-bind', '[::]:47700'], every('::'));
+  runRefused(['--rtc-bind', '0:0:0:0:0:0:0:0'], every('0:0:0:0:0:0:0:0'));
+  runRefused(['--rtc-bind', '::ffff:0.0.0.0'], every('::ffff:0.0.0.0'));
+  // A machine that lists the wildcard among its addresses still may not bind it.
+  assert.throws(() => parseBind('0.0.0.0', { addresses: ['0.0.0.0', '::'] }), { message: every('0.0.0.0') });
+  assert.throws(() => parseBind('::', { addresses: ['0.0.0.0', '::'] }), { message: every('::') });
+
+  const foreign = (address) => `--rtc-bind: ${address} is not an address of one of this machine's interfaces`;
+  runRefused(['--rtc-bind', '192.0.2.7'], foreign('192.0.2.7'));
+  runRefused(['--rtc-bind', '192.0.2.7:1'], foreign('192.0.2.7'));
+  runRefused(['--rtc-bind', '2001:db8::1'], foreign('2001:db8::1'));
+  runRefused(['--rtc-bind', '::ffff:127.0.0.1'], foreign('::ffff:127.0.0.1'));
+
+  const form = (text) => `--rtc-bind: ${text} is not an address (write 127.0.0.1, 127.0.0.1:47700 or [::1]:47700)`;
+  // Brackets are for an IPv6 address alone.
+  for (const text of ['localhost', 'localhost:47700', '127.0.0', '127.0.0.1.1', '[127.0.0.1', ':47700', 'fe80::1%lo', '*', '[127.0.0.1]', '[127.0.0.1]:5000']) {
+    runRefused(['--rtc-bind', text], form(text));
+  }
+  const port = '--rtc-bind: the port must be a whole number from 0 to 65535';
+  for (const text of ['127.0.0.1:', '127.0.0.1:65536', '127.0.0.1:-1', '127.0.0.1:http', '[::1]:', '[::1]:1.5']) {
+    runRefused(['--rtc-bind', text], port);
+  }
+});
+
+test('the default bind address is one this machine has', () => {
+  assert.ok(thisMachine().addresses.includes('127.0.0.1'));
+  assert.deepEqual(parseArgs(['run', 'b', '--node', NODE, '--box', '2,2,10,10,10']).rtcBind, {
+    address: '127.0.0.1',
+    port: undefined,
+  });
+  assert.throws(() => parseArgs(['run', 'b', '--node', NODE, '--box', '2,2,10,10,10', '--rtc-bind', '0.0.0.0']), Refusal);
+});
+
+test('validate takes a folder or --api, and may be told which mv-bot to run', () => {
+  assert.deepEqual(parse('validate', 'my-block'), {
+    command: 'validate', folder: 'my-block', api: false, check: { kind: 'find' },
+  });
+  assert.deepEqual(parse('validate', '--api'), { command: 'validate', folder: undefined, api: true, check: { kind: 'find' } });
+  assert.deepEqual(parse('validate', '--check', 'bin/mv-bot', 'my-block').check, { kind: 'path', path: 'bin/mv-bot' });
+  refused(['validate'], 'validate needs a folder, or --api');
+  refused(['validate', 'my-block', '--api'], 'validate takes a folder or --api, not both');
+  refused(['validate', 'a', 'b'], 'unexpected argument b');
+  refused(['validate', 'a', '--no-check'], 'unknown argument --no-check');
+  refused(['validate', 'a', '--json'], 'unknown argument --json');
+});
+
+test('reload, logs and status name their host by its folder or by its control socket', () => {
+  assert.deepEqual(parse('reload', 'my-block'), { command: 'reload', folder: 'my-block', control: undefined });
+  assert.deepEqual(parse('reload', '--control', '/tmp/c.sock'), {
+    command: 'reload', folder: undefined, control: '/tmp/c.sock',
+  });
+  assert.deepEqual(parse('status', 'my-block'), { command: 'status', folder: 'my-block', control: undefined, json: false });
+  assert.deepEqual(parse('status', '--json', 'my-block', '--control', 'c.sock'), {
+    command: 'status', folder: 'my-block', control: 'c.sock', json: true,
+  });
+  assert.deepEqual(parse('logs', 'my-block'), {
+    command: 'logs', folder: 'my-block', control: undefined, count: 50, follow: false, json: false,
+  });
+  assert.deepEqual(parse('logs', '-f', '-n', '0', '--json', 'my-block'), {
+    command: 'logs', folder: 'my-block', control: undefined, count: 0, follow: true, json: true,
+  });
+  assert.equal(parse('logs', 'my-block', '-n', '2000').count, 2000);
+
+  for (const command of ['reload', 'logs', 'status']) {
+    refused([command], `${command} needs a folder, or --control <path>`);
+    refused([command, 'a', 'b'], 'unexpected argument b');
+    refused([command, 'a', '--control'], '--control needs a value');
+    refused([command, 'a', '--box', '1'], 'unknown argument --box');
+  }
+  refused(['reload', 'a', '--json'], 'unknown argument --json');
+  refused(['status', 'a', '-f'], 'unknown argument -f');
+  refused(['logs', 'a', '-n'], '-n needs a value');
+  for (const text of ['-1', 'all', '2.5', '']) refused(['logs', 'a', '-n', text], '-n must be a whole number, 0 or more');
+});
+
+test('key takes a key file or none, and nothing else', () => {
+  assert.deepEqual(parse('key'), { command: 'key', key: undefined });
+  assert.deepEqual(parse('key', '--key', 'a.key'), { command: 'key', key: 'a.key' });
+  refused(['key', 'a.key'], 'unexpected argument a.key');
+  refused(['key', '--key'], '--key needs a value');
+  refused(['key', '--key', ''], '--key must not be empty');
+  refused(['key', '--seed', '1'], 'unknown argument --seed');
+});
+
+test('help is asked for by name or by flag, and a call with no command or an unknown one is refused', () => {
+  for (const words of [['--help'], ['-h'], ['help'], ['run', '--help'], ['run', 'x', '-h']]) {
+    assert.deepEqual(parseArgs(words, MACHINE), { command: 'help' });
+  }
+  // Asking for help does not excuse a flag the command has not.
+  refused(['run', '-h', '--bogus'], 'unknown argument --bogus');
+  for (const command of ['validate', 'reload', 'logs', 'status', 'key']) {
+    assert.deepEqual(parse(command, '-h'), { command: 'help' });
+  }
+  refused([], 'no command was given');
+  refused(['serve', 'my-block'], 'unknown command serve');
+  refused(['--node', NODE], 'unknown command --node');
+  for (const command of ['run', 'validate', 'reload', 'logs', 'status', 'key']) {
+    assert.ok(USAGE.includes(`mv-host ${command}`), `the usage does not show ${command}`);
+  }
+});

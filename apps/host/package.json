@@ -1,0 +1,22 @@
+{
+  "name": "mv-host",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "The command line of a block's host: it serves one folder as one block of the world.",
+  "bin": {
+    "mv-host": "bin/mv-host.mjs"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "test": "node --test 'tests/*.test.mjs'"
+  },
+  "dependencies": {
+    "mv-engine": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12"
+  }
+}

@@ -1,0 +1,746 @@
+// What the network system promises a block's host, and that it still keeps what it promises a page. Run
+// it with `node --test 'engine/tests/*.test.mjs'`.
+//
+// The state machine here is the real one (../wasm), and it signs in to a real node: each test starts a
+// private `mv-node` on a loopback port of its own (./node.mjs) and is skipped if the node is not built.
+// Only the links are faked (`FakeTransport` in ./fakes.mjs), so a host and its visitors are worlds in this
+// one process that link through nothing, and what crosses between them is everything a real link carries.
+
+import './resolve-ts.mjs';
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { FakeFolder, FakeHub, FakeTransport } from './fakes.mjs';
+import { NO_NODE, nodeId, startNode } from './node.mjs';
+
+// Imported only now, so that the hook of ./resolve-ts.mjs is there for what these import in turn.
+const { System } = await import('../core/System.ts');
+const { World } = await import('../core/World.ts');
+const { Hosting } = await import('../systems/Hosting.ts');
+const { Network } = await import('../systems/Network.ts');
+const { Ticker } = await import('../systems/Ticker.ts');
+const { createHostWorld } = await import('../createHostWorld.ts');
+const folderModule = await import('../wasm/mv_folder_web.js');
+await folderModule.default({ module_or_path: readFileSync(new URL('../wasm/mv_folder_web_bg.wasm', import.meta.url)) });
+
+/** The bytes of the client state machine's module, as a host hands them over. */
+const WASM = new Uint8Array(readFileSync(new URL('../wasm/mv_client_web_bg.wasm', import.meta.url)));
+
+/** A host that leaves and lets its process end: see the file. */
+const LEAVING_HOST = fileURLToPath(new URL('./fixtures/leaving-host.mjs', import.meta.url));
+
+/** The times a test's networks wait before they connect again, short so that a test sees several attempts. */
+const RECONNECT = { minMs: 20, maxMs: 80 };
+
+/** The box every test's host claims, the cap it claims with, and a place inside the box. */
+const BOX = [25, 25, 10, 10, 5];
+const CAP = 4;
+const INSIDE = [28, 30];
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** A seed of 32 bytes that are all `byte`. */
+const seed = (byte) => new Uint8Array(32).fill(byte);
+
+/** The seeds of the client number `n` of a test: a person and a device of their own. */
+const seeds = (n) => ({ rootSeed: seed(2 * n + 1), deviceSeed: seed(2 * n + 2) });
+
+const hexOf = (bytes) => Buffer.from(bytes).toString('hex');
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Resolves once `test()` is true, asked every 5 ms, or fails after `ms` saying `what` did not happen. */
+async function until(what, test, ms = 15_000) {
+  const end = Date.now() + ms;
+  while (!test()) {
+    if (Date.now() > end) throw new Error(`gave up waiting until ${what}`);
+    await sleep(5);
+  }
+}
+
+/** The pose of a figure that stands at `x`, `z`: 29 numbers, as the network takes them. */
+function poseAt([x, z]) {
+  const pose = new Float32Array(29);
+  pose.set([x, 0, z]);
+  pose.set([x, 1.6, z], 6);
+  pose[12] = 1;
+  return pose;
+}
+
+/** Everything `system` emits under `names` from now on, each as its name and what came with it. */
+function record(system, names) {
+  const log = [];
+  for (const name of names) {
+    system.on(name, (...given) => log.push([name, ...given.map((each) => (ArrayBuffer.isView(each) ? Array.from(each) : each))]));
+  }
+  return log;
+}
+
+/**
+ * A system that does nothing but write `['started']` to the log it is given when it is started. Registered
+ * last, it marks in a log of the network's events the moment every system has been started.
+ */
+function marker(log, at = () => []) {
+  return class Marker extends System {
+    start() {
+      log.push(['started', ...at()]);
+    }
+  };
+}
+
+/** The events named `name` of a log, without the name. */
+const heard = (log, name) => log.filter(([called]) => called === name).map(([, ...given]) => given);
+
+/** The names of a log, in order. */
+const names = (log) => log.map(([name]) => name);
+
+const NETWORK_EVENTS = [
+  'ready', 'failed', 'nodeReady', 'nodeLost', 'nodeRetired', 'peerJoined', 'peerLeft', 'blockSeen', 'blockGone',
+  'visitsChanged', 'blockLive', 'blockRefused', 'blockSuspended', 'visitorJoined', 'visitorLeft', 'sceneKnown',
+  'sceneComplete', 'sceneGone',
+];
+
+/**
+ * A world that is the network and nothing else, initialised and ended with the test: a client of the
+ * nodes given, which is client number `n` of the test, a host if `host` and else a visitor's. A visitor
+ * that is to stand somewhere is given `at`, and hands its pose over a few times a second from then on.
+ */
+async function client(t, { hub, nodes, n, host = false, at, options = {} }) {
+  const world = new World();
+  const network = world.register('network', Network);
+  const transport = new FakeTransport(hub);
+  const log = record(network, NETWORK_EVENTS);
+  await world.init({
+    transport,
+    wasm: WASM,
+    identity: seeds(n),
+    nodes: nodes.map((node) => node.address),
+    reconnect: RECONNECT,
+    ...(host ? { client: 'host' } : {}),
+    ...options,
+  });
+  let standing;
+  if (at) standing = setInterval(() => network.setPose(poseAt(at)), 25);
+  const end = () => {
+    clearInterval(standing);
+    world.destroy();
+  };
+  t.after(end);
+  return { world, network, transport, log, end };
+}
+
+/**
+ * The folder format of the repository's block folders, as apps/host wraps it: what ../wasm/mv_folder_web
+ * makes of a folder's files. The real state machine takes only a real manifest, so the tests that put a
+ * scene in force use this and not the fake format.
+ */
+const FORMAT = {
+  sceneFile: 'scene.json',
+  sceneFileLimit: folderModule.limits()[0],
+  fileLimit: folderModule.limits()[1],
+  names: (sceneFile) => folderModule.folder_names(sceneFile),
+  load(files) {
+    const given = new folderModule.FolderFiles();
+    for (const [path, file] of files) {
+      if (file instanceof Uint8Array) given.file(path, file);
+      else given.unusable(path, file.kind, file.kind === 'too-long' ? file.length : 0);
+    }
+    const reading = folderModule.folder_load(given);
+    const { files: named, errors, manifest, name, entities } = reading;
+    reading.free();
+    given.free();
+    return { files: named, errors, entities, ...(manifest ? { manifest, name } : {}) };
+  },
+};
+
+/** A scene file with one entity, drawn by `module`. */
+const sceneFile = (module) => JSON.stringify({ entities: [{ id: 1, module, position: [2, 0, 2], size: [1, 1, 1] }] });
+
+/**
+ * A host world made by `createHostWorld`, initialised and ended with the test: host number `n` of the
+ * test, on the fake transport, serving a folder in memory with `files` in it. It ticks every 10 ms and
+ * looks at its folder every 20.
+ */
+async function host(t, { hub, nodes, n = 0, files = {}, hosting = {}, options = {} }) {
+  const world = createHostWorld();
+  const transport = new FakeTransport(hub);
+  const folder = new FakeFolder();
+  for (const [path, text] of Object.entries(files)) folder.write(path, text);
+  const log = record(world.network, NETWORK_EVENTS);
+  const hosted = record(world.hosting, ['sceneLoaded', 'folderFailed', 'claimRefused']);
+  world.register('marker', marker(log));
+  await world.init({
+    transport,
+    wasm: WASM,
+    identity: seeds(n),
+    client: 'host',
+    nodes: nodes.map((node) => node.address),
+    reconnect: RECONNECT,
+    tickMs: 10,
+    hosting: { box: BOX, maxVisitors: CAP, at: [30, 30], folder, format: FORMAT, pollMs: 20, ...hosting },
+    ...options,
+  });
+  let ended = false;
+  const end = async () => {
+    if (ended) return;
+    ended = true;
+    world.destroy();
+    await world.hosting.left();
+  };
+  t.after(end);
+  return { world, network: world.network, hosting: world.hosting, transport, folder, log, hosted, end };
+}
+
+// --- what a world has to give ---
+
+test('a host world is the ticker, the network and the hosting, in that order, and takes no class', () => {
+  const world = createHostWorld();
+  assert.deepEqual(world.systems.map((system) => system.constructor), [Ticker, Network, Hosting]);
+  assert.deepEqual([world.ticker, world.network, world.hosting], world.systems);
+  assert.equal(createHostWorld.length, 0);
+});
+
+test('a network refuses options it cannot run with, and says nothing of a seed when it does', async () => {
+  const told = new FakeTransport();
+  const finding = { start() {}, stop() {} };
+  const init = (options) => {
+    const world = new World();
+    world.register('network', Network);
+    return world.init(options);
+  };
+  await assert.rejects(init({ seed: seed(1) }), /needs the option 'transport'/);
+  await assert.rejects(init({ transport: finding }), /'seed' or 'identity'/);
+  await assert.rejects(init({ transport: finding, seed: seed(1), nodes: [] }), /needs a transport that connects when it is told/);
+  await assert.rejects(init({ transport: told, identity: seeds(0) }), /needs a network that is given 'nodes'/);
+
+  // Seeds that are no seeds, and a node id that is none, fail `init` in a world that gives its identity.
+  const [root, device] = [seed(0xc7), seed(0x5e)];
+  const short = { rootSeed: root.subarray(0, 31), deviceSeed: device };
+  const failed = await init({ transport: told, wasm: WASM, identity: short, nodes: [] }).catch((error) => error);
+  assert.ok(failed instanceof Error, 'a short seed fails init');
+  for (const text of [failed.message, failed.stack, String(failed)]) {
+    assert.ok(!text.includes(hexOf(root).slice(0, 16)) && !text.includes(hexOf(device).slice(0, 16)), text);
+    assert.ok(!text.includes('199,199') && !text.includes('94,94'), text);
+  }
+  await assert.rejects(
+    init({ transport: told, wasm: WASM, identity: seeds(0), nodes: [{ id: 'not hex', url: 'ws://127.0.0.1:1' }] }),
+    /64 hex digits/,
+  );
+  assert.deepEqual(told.log, [], 'nothing was asked of the transport');
+});
+
+test('who a client is follows from its seeds alone, is known when init is done, and a host is good for thirty days', async (t) => {
+  const made = [];
+  for (const [n, host] of [[0, true], [0, false], [1, true]]) {
+    const world = new World();
+    const network = world.register('network', Network);
+    assert.equal(network.key, undefined);
+    assert.equal(network.certificateExpires(), undefined);
+    await world.init({ transport: new FakeTransport(), wasm: WASM, identity: seeds(n), nodes: [], ...(host ? { client: 'host' } : {}) });
+    t.after(() => world.destroy());
+    assert.match(network.key, /^[0-9a-f]{64}$/);
+    assert.match(network.identity, /^[0-9a-f]{64}$/);
+    made.push({ key: network.key, identity: network.identity, days: (network.certificateExpires() - Date.now()) / DAY_MS });
+  }
+  const [hostZero, pageZero, hostOne] = made;
+  assert.deepEqual([pageZero.key, pageZero.identity], [hostZero.key, hostZero.identity], 'the same seeds are the same client');
+  assert.notEqual(hostOne.key, hostZero.key);
+  assert.notEqual(hostOne.identity, hostZero.identity);
+  assert.ok(Math.abs(hostZero.days - 30) < 0.01, `a host's certificate lasts ${hostZero.days} days`);
+  assert.ok(Math.abs(pageZero.days - 1) < 0.01, `a page's certificate lasts ${pageZero.days} days`);
+});
+
+test('before it is ready a network answers with nothing, and what it cannot do without a state machine it refuses', () => {
+  const world = new World();
+  const network = world.register('network', Network);
+  assert.deepEqual([network.hosting(), network.visitors(), network.ownScene(), network.serving()], [undefined, [], undefined, 0]);
+  assert.deepEqual(network.nodes(), []);
+  assert.deepEqual(network.counters(), { scenesSent: 0, blobBytesSent: 0, blobBytesReceived: 0, blobSendsRefused: 0 });
+  assert.deepEqual(network.stats(), { node: 'starting', links: 0, opening: 0 });
+  for (const ask of [() => network.claim(BOX, CAP), () => network.release(), () => network.clearScene(), () => network.setScene(new Uint8Array(), [])]) {
+    assert.throws(ask, /no state machine yet/);
+  }
+  network.setPose(poseAt(INSIDE));
+});
+
+// --- a host and its node ---
+
+test('a host world claims its box at once, signs in, and its block goes live', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const { network, hosting, transport, log, world } = await host(t, { nodes: [node] });
+  // The claim was made as the world started, before the network was ready, and is carried out once it is.
+  // Nothing is emitted before every system has started.
+  await until('the block is live', () => hosting.status().block.live);
+  assert.deepEqual(names(log).slice(0, 4), ['started', 'ready', 'nodeReady', 'blockLive']);
+  assert.deepEqual(log[1], ['ready', network.identity, network.key]);
+  assert.deepEqual(log[2], ['nodeReady', node.id]);
+  assert.deepEqual(log[3], ['blockLive', [...BOX, CAP]]);
+  assert.deepEqual(network.nodes(), [{ ...node.address, ready: true, retired: false }]);
+  assert.deepEqual(Array.from(network.hosting()), [...BOX, CAP, 1]);
+  assert.deepEqual(network.stats(), { node: 'signed in', links: 0, opening: 0 });
+  assert.deepEqual(transport.connects(), [1]);
+  assert.equal(world.frame > 0, true, 'the ticker ticks the world');
+
+  network.release();
+  assert.equal(network.hosting(), undefined);
+});
+
+test('a claim is refused in each of the four ways, with the box and the cap that were claimed', { skip: NO_NODE }, async (t) => {
+  // The node is told of a second node on its world's list, which the clients are not: it then refuses
+  // the cells it takes that other node to arbitrate.
+  const node = await startNode(t, { world: [nodeId(1)] });
+  const hub = new FakeHub();
+  // What a claim came to: undefined once it is granted, or the box and the reason it was refused with.
+  const answered = async (from, claim) => {
+    const [live, refused] = [heard(from.log, 'blockLive').length, heard(from.log, 'blockRefused').length];
+    claim();
+    await until(
+      'the claim is answered',
+      () => heard(from.log, 'blockLive').length > live || heard(from.log, 'blockRefused').length > refused,
+    );
+    return heard(from.log, 'blockRefused')[refused];
+  };
+  // The cells along x, each claimed with a box at the same place within it, until the node has granted
+  // one and has said of another that it is not its own.
+  const first = await client(t, { hub, nodes: [node], n: 0, host: true });
+  let granted;
+  let notOwner;
+  for (let cell = 0; cell < 24 && !(granted && notOwner); cell += 1) {
+    const box = [cell * 64 + 8, 8, 10, 10, 5];
+    const refused = await answered(first, () => first.network.claim(box, CAP));
+    if (refused) notOwner ??= refused;
+    else granted ??= box;
+    if (first.network.hosting()) first.network.release();
+  }
+  assert.ok(granted && notOwner, 'the node arbitrates some cells and not others');
+  assert.equal(notOwner[1], 'not-owner');
+  assert.deepEqual(notOwner[0].slice(2), [10, 10, 5, CAP]);
+  assert.equal(await answered(first, () => first.network.claim(granted, CAP)), undefined);
+  assert.deepEqual(Array.from(first.network.hosting()), [...granted, CAP, 1]);
+
+  // A box that is no block's box: it reaches over the edge of its cell.
+  const second = await client(t, { hub, nodes: [node], n: 1, host: true });
+  const over = [granted[0] + 50, 8, 10, 10, 5];
+  assert.deepEqual(await answered(second, () => second.network.claim(over, 7)), [[...over, 7], 'out-of-bounds']);
+  assert.equal(second.network.hosting(), undefined);
+
+  // Ground another host holds.
+  const overlapping = [granted[0] + 5, 8 + 5, 10, 10, 5];
+  assert.deepEqual(await answered(second, () => second.network.claim(overlapping, CAP)), [[...overlapping, CAP], 'taken']);
+
+  // A second device of the identity that hosts already, somewhere else in the cell.
+  const third = await client(t, { hub, nodes: [node], n: 0, host: true, options: { identity: { ...seeds(0), deviceSeed: seed(99) } } });
+  assert.equal(third.network.identity, first.network.identity);
+  assert.notEqual(third.network.key, first.network.key);
+  const elsewhere = [granted[0] + 30, 8 + 30, 10, 10, 5];
+  assert.deepEqual(await answered(third, () => third.network.claim(elsewhere, CAP)), [[...elsewhere, CAP], 'identity-hosting']);
+
+  // Once the ground is given up it is the second host's to have.
+  first.network.release();
+  assert.equal(await answered(second, () => second.network.claim(overlapping, CAP)), undefined);
+  assert.deepEqual(heard(second.log, 'blockLive').at(-1), [[...overlapping, CAP]]);
+});
+
+test('a host world reports a refusal that cannot pass once, and claims again after one that can', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const hub = new FakeHub();
+  const holder = await client(t, { hub, nodes: [node], n: 1, host: true });
+  holder.network.claim(BOX, CAP);
+  await until('the holder is live', () => holder.network.hosting()?.[6] === 1);
+
+  const rival = await host(t, { hub, nodes: [node], n: 2, hosting: { claimRetryMs: 60 } });
+  await until('the rival was refused twice', () => heard(rival.hosted, 'claimRefused').length >= 2);
+  assert.deepEqual(heard(rival.hosted, 'claimRefused')[0], ['taken', 60]);
+  assert.deepEqual(rival.hosting.status().block, { box: BOX, maxVisitors: CAP, live: false, refused: 'taken' });
+  holder.network.release();
+  await until('the rival is live', () => rival.hosting.status().block.live);
+  assert.deepEqual(rival.hosting.status().block, { box: BOX, maxVisitors: CAP, live: true });
+
+  const lost = await host(t, { hub, nodes: [node], n: 3, hosting: { box: [60, 60, 10, 10, 5], claimRetryMs: 20 } });
+  await until('the box is refused', () => heard(lost.hosted, 'claimRefused').length > 0);
+  await sleep(150);
+  assert.deepEqual(heard(lost.hosted, 'claimRefused'), [['out-of-bounds', undefined]]);
+});
+
+test('a host whose node goes away is suspended, connects again by itself and claims again', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const { network, hosting, transport, log } = await host(t, { nodes: [node] });
+  await until('the block is live', () => hosting.status().block.live);
+
+  await node.stop();
+  await until('the block is suspended', () => heard(log, 'blockSuspended').length === 1);
+  assert.ok(names(log).indexOf('nodeLost') < names(log).indexOf('blockSuspended'), `${names(log)}`);
+  assert.equal(heard(log, 'nodeLost')[0][1], node.id);
+  assert.equal(hosting.status().block.live, false);
+  assert.deepEqual(network.nodes(), [{ ...node.address, ready: false, retired: false }]);
+  assert.equal(network.hosting()?.[6], 0, 'the claim stands and is not held');
+
+  // It keeps at the node, waiting longer each time: at most 20, 40, 80, 80... ms, each a quarter more or less.
+  await until('it has tried four more times', () => transport.connects()[0] >= 5);
+  const tries = transport.connects()[0];
+  await sleep(200);
+  const more = transport.connects()[0] - tries;
+  assert.ok(more >= 1 && more <= 4, `in 200 ms it connected ${more} times, with 80 ms between two`);
+
+  await node.again();
+  await until('the block is live again', () => hosting.status().block.live);
+  assert.equal(heard(log, 'blockLive').length, 2, 'the claim was granted twice');
+  assert.deepEqual(heard(log, 'blockRefused'), []);
+  assert.equal(heard(log, 'nodeReady').length, 2);
+  assert.deepEqual(network.nodes(), [{ ...node.address, ready: true, retired: false }]);
+  const settled = transport.connects()[0];
+  await sleep(200);
+  assert.equal(transport.connects()[0], settled, 'a node it is signed in to is not connected to again');
+});
+
+test('a host that another copy of itself replaces is retired by that node and does not connect to it again', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const first = await host(t, { nodes: [node], n: 5 });
+  await until('the first copy is live', () => first.hosting.status().block.live);
+
+  const second = await host(t, { nodes: [node], n: 5 });
+  assert.equal(second.network.key, first.network.key);
+  await until('the first copy is retired', () => heard(first.log, 'nodeRetired').length === 1);
+  const after = first.log.slice(names(first.log).indexOf('nodeLost'));
+  assert.deepEqual(after.filter(([name]) => name.startsWith('node')), [['nodeLost', 'bye: Replaced', node.id], ['nodeRetired', node.id]]);
+  assert.deepEqual(first.network.nodes(), [{ ...node.address, ready: false, retired: true }]);
+  await until('the second copy is live', () => second.hosting.status().block.live);
+
+  // Many times the longest wait later, it has still connected exactly once, and the second copy was left alone.
+  await sleep(RECONNECT.maxMs * 6);
+  assert.deepEqual(first.transport.connects(), [1]);
+  assert.deepEqual(heard(second.log, 'nodeLost'), []);
+  assert.equal(second.hosting.status().block.live, true);
+  assert.equal(first.hosting.status().block.live, false);
+});
+
+test('a host of a world of two nodes signs in to both and keeps at the one it loses', { skip: NO_NODE }, async (t) => {
+  const one = await startNode(t, { id: nodeId(0), world: [nodeId(1)] });
+  const two = await startNode(t, { id: nodeId(1), world: [nodeId(0)] });
+  const { network, hosting, transport, log } = await host(t, { nodes: [one, two] });
+  await until('it is signed in to both and live', () => network.nodes().every((node) => node.ready) && hosting.status().block.live);
+  assert.deepEqual(heard(log, 'nodeReady').map(([id]) => id).sort(), [one.id, two.id]);
+  assert.deepEqual(network.nodes(), [{ ...one.address, ready: true, retired: false }, { ...two.address, ready: true, retired: false }]);
+  assert.deepEqual(transport.log.filter(([called]) => called === 'connectNode'), [['connectNode', 0, one.url], ['connectNode', 1, two.url]]);
+  const sentTo = new Set(transport.log.filter(([called]) => called === 'sendNode').map(([, node]) => node));
+  assert.deepEqual([...sentTo].sort(), [0, 1], 'each node is sent its own messages');
+  // The claim went to the one node that arbitrates the box's cell, by the list of both.
+  assert.equal(heard(log, 'blockLive').length, 1);
+
+  // Whichever node did not grant the claim goes away: the block stays, and only that node is connected to again.
+  const arbiter = await holderOf(t, [one, two], BOX);
+  const [kept, lost] = arbiter === 0 ? [0, 1] : [1, 0];
+  await [one, two][lost].stop();
+  await until('the node is lost', () => heard(log, 'nodeLost').length === 1);
+  assert.deepEqual(heard(log, 'nodeLost')[0][1], [one, two][lost].id);
+  await until('it tries the lost node again', () => transport.connects()[lost] >= 3);
+  assert.equal(transport.connects()[kept], 1);
+  assert.equal(network.nodes()[kept].ready, true);
+  assert.equal(network.nodes()[lost].ready, false);
+  assert.equal(hosting.status().block.live, true);
+  assert.deepEqual(heard(log, 'blockSuspended'), []);
+});
+
+/**
+ * Which of two nodes holds the claim of `box`, as its number: asked of the nodes themselves, by a client
+ * that knows only one of them and claims ground that overlaps the box there. The node that holds the box
+ * says `taken`; the other says the cell is not its own.
+ */
+async function holderOf(t, nodes, box) {
+  const answers = [];
+  for (const [number, node] of nodes.entries()) {
+    const asker = await client(t, { nodes: [node], n: 40 + number, host: true });
+    asker.network.claim(box, 1);
+    await until('the node answers', () => heard(asker.log, 'blockRefused').length > 0);
+    answers[number] = heard(asker.log, 'blockRefused')[0][1];
+    asker.end();
+  }
+  assert.deepEqual([...answers].sort(), ['not-owner', 'taken']);
+  return answers.indexOf('taken');
+}
+
+// --- a host and its visitors ---
+
+test('a host takes a visitor, serves it the scene of its folder, counts what it sent, and loses the visitor', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const hub = new FakeHub();
+  const lamp = `export default function lamp() {}\n// ${'a line of filler\n// '.repeat(4000)}`;
+  const served = await host(t, { hub, nodes: [node], files: { 'scene.json': sceneFile('lamp.js'), 'lamp.js': lamp } });
+  await until('the folder is in force', () => served.network.ownScene() !== undefined);
+  const scene = served.network.ownScene();
+  assert.deepEqual(heard(served.hosted, 'sceneLoaded').map(([manifest]) => manifest), [scene]);
+  assert.equal(served.network.serving(), 0);
+  assert.deepEqual(served.network.counters(), { scenesSent: 0, blobBytesSent: 0, blobBytesReceived: 0, blobSendsRefused: 0 });
+
+  const guest = await client(t, { hub, nodes: [node], n: 1, at: INSIDE });
+  await until('the guest holds the whole scene', () => heard(guest.log, 'sceneComplete').length === 1);
+  assert.deepEqual(heard(served.log, 'visitorJoined'), [[guest.network.key]]);
+  assert.deepEqual(served.network.visitors(), [guest.network.key]);
+  assert.deepEqual(served.hosting.status().visitors, [guest.network.key]);
+  assert.equal(served.network.serving(), 1);
+  const known = heard(guest.log, 'sceneKnown');
+  assert.deepEqual(known.map(([from, sent]) => [from, sent.manifest]), [[served.network.key, scene]]);
+  assert.deepEqual(guest.network.blob(known[0][1].blobs[0]), new TextEncoder().encode(lamp), 'the bytes are the file');
+
+  // What one sent on the `blob` channel the other received, both ways: the content one way, the requests the other.
+  const [sent, fetched] = [served.network.counters(), guest.network.counters()];
+  assert.ok(sent.blobBytesSent > lamp.length, `${sent.blobBytesSent} bytes for a file of ${lamp.length}`);
+  assert.equal(sent.blobBytesSent, fetched.blobBytesReceived);
+  assert.ok(fetched.blobBytesSent > 0);
+  assert.equal(sent.blobBytesReceived, fetched.blobBytesSent);
+  assert.deepEqual([sent.scenesSent, sent.blobSendsRefused, fetched.scenesSent, fetched.blobSendsRefused], [1, 0, 0, 0]);
+  assert.deepEqual(served.network.stats(), { node: 'signed in', links: 1, opening: 0 });
+
+  // The guest says goodbye: the host is told at once, by the node and by the peer.
+  await guest.network.leave();
+  guest.end();
+  await until('the visitor has left', () => heard(served.log, 'visitorLeft').length === 1);
+  assert.deepEqual(heard(served.log, 'visitorLeft'), [[guest.network.key]]);
+  await until('the link is gone', () => served.network.stats().links === 0);
+  assert.deepEqual([served.network.visitors(), served.network.serving()], [[], 0]);
+  assert.equal(served.network.ownScene(), scene, 'the scene stays in force');
+});
+
+test('a folder that stops loading keeps its last good scene in force, and a mended one reaches the visitor', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const hub = new FakeHub();
+  const served = await host(t, { hub, nodes: [node], files: { 'scene.json': sceneFile('lamp.js'), 'lamp.js': '// a lamp' } });
+  const guest = await client(t, { hub, nodes: [node], n: 1, at: INSIDE });
+  await until('the guest holds the first scene', () => heard(guest.log, 'sceneComplete').length === 1);
+  const first = served.network.ownScene();
+
+  // The scene file comes to name a file that is not there.
+  served.folder.write('scene.json', sceneFile('gone.js'));
+  await until('the folder is found broken', () => heard(served.hosted, 'folderFailed').length === 1);
+  const [lines, inForce] = heard(served.hosted, 'folderFailed')[0];
+  assert.deepEqual(lines, ['gone.js: cannot be read: entity not found']);
+  assert.equal(inForce, first);
+  assert.equal(served.network.ownScene(), first);
+  assert.deepEqual(served.hosting.status().folderErrors, lines);
+  assert.equal(await served.hosting.reload().then((outcome) => outcome.inForce), first);
+  assert.deepEqual(heard(guest.log, 'sceneGone'), [], 'the visitor keeps what it has');
+
+  // Mended, with another lamp: the new scene is in force and the visitor is sent it.
+  served.folder.write('gone.js', '// another lamp');
+  await until('the guest holds the second scene', () => heard(guest.log, 'sceneComplete').length === 2);
+  const second = served.network.ownScene();
+  assert.notEqual(second, first);
+  assert.deepEqual(heard(served.hosted, 'sceneLoaded').map(([manifest]) => manifest), [first, second]);
+  assert.deepEqual(heard(guest.log, 'sceneKnown').map(([, sent]) => sent.manifest), [first, second]);
+  assert.deepEqual(served.hosting.status().folderErrors, []);
+  assert.equal(served.network.counters().scenesSent, 2);
+  const status = served.hosting.status();
+  assert.deepEqual([status.sceneLoads, status.sceneLoadFailures], [2, 2], 'the reading that failed and the reload of it');
+
+  // Without a scene the block is empty, and the visitor is told.
+  served.network.clearScene();
+  assert.equal(served.network.ownScene(), undefined);
+  await until('the guest is told the block is empty', () => heard(guest.log, 'sceneGone').length === 1);
+  assert.equal(served.network.serving(), 0);
+});
+
+test('a blob message the transport does not take is counted as refused and not as sent', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const hub = new FakeHub();
+  const served = await host(t, { hub, nodes: [node], files: { 'scene.json': sceneFile('lamp.js'), 'lamp.js': '// a lamp' } });
+  await until('the folder is in force', () => served.network.ownScene() !== undefined);
+  served.transport.refuseBlobs = true;
+  const guest = await client(t, { hub, nodes: [node], n: 1, at: INSIDE });
+  await until('a message was refused', () => served.network.counters().blobSendsRefused === 1);
+  assert.equal(served.network.counters().blobBytesSent, 0);
+  // The link ended over it, and the state machine was told: the visitor is joined no more.
+  assert.equal(served.network.serving(), 0);
+  assert.deepEqual(heard(served.log, 'peerLeft'), [[guest.network.key]]);
+});
+
+// --- leaving ---
+
+test('a host that ends gives its block up and says goodbye before its transport is stopped, and others see it gone at once', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const hub = new FakeHub();
+  const served = await host(t, { hub, nodes: [node] });
+  const guest = await client(t, { hub, nodes: [node], n: 1, at: INSIDE });
+  await until('the guest has joined the host', () => heard(guest.log, 'peerJoined').length === 1 && heard(served.log, 'visitorJoined').length === 1);
+
+  const before = served.log.length;
+  served.world.destroy();
+  // Everything the goodbye reports was emitted from inside `destroy`: the hosting gave the block up, then left.
+  assert.deepEqual(names(served.log.slice(before)).sort(), ['peerLeft', 'visitorLeft']);
+  assert.deepEqual(served.transport.log.filter(([called]) => called === 'stop'), [], 'the transport is not stopped yet');
+  await served.hosting.left();
+  await sleep(0);
+  assert.deepEqual(served.transport.log.slice(-2), [['drained'], ['stop']]);
+  await until('the guest sees the host and its block gone', () => heard(guest.log, 'peerLeft').length === 1 && heard(guest.log, 'blockGone').length === 1, 1000);
+
+  // Nothing follows: no event, no connection, whatever is asked.
+  const [events, asked] = [served.log.length, served.transport.log.length];
+  served.network.setPose(poseAt(INSIDE));
+  await served.network.leave();
+  await sleep(RECONNECT.maxMs * 3);
+  assert.deepEqual([served.log.length, served.transport.log.length], [events, asked]);
+});
+
+test('leave is done at once before a network is ready, and one goodbye serves every call', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const world = new World();
+  const network = world.register('network', Network);
+  const transport = new FakeTransport();
+  const starting = world.init({ transport, wasm: WASM, identity: seeds(0), nodes: [node.address], reconnect: RECONNECT });
+  await network.leave();
+  await starting;
+  t.after(() => world.destroy());
+  await until('it is signed in', () => network.nodes()[0].ready);
+  const [once, twice] = [network.leave(), network.leave()];
+  assert.equal(once, twice);
+  await once;
+  assert.deepEqual(transport.log.filter(([called]) => called === 'drained'), [['drained']]);
+  assert.deepEqual(network.nodes(), [{ ...node.address, ready: false, retired: false }]);
+  // Left but not ended, it connects to nothing again, though the node closes the connection on the goodbye.
+  await sleep(RECONNECT.maxMs * 4);
+  assert.deepEqual(transport.connects(), [1]);
+});
+
+test('a process whose host world has ended exits by itself: no timer and no connection is left', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const child = spawn(process.execPath, [LEAVING_HOST, node.id, node.url], { stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(() => void child.kill('SIGKILL'));
+  let [out, err] = ['', ''];
+  child.stdout.on('data', (chunk) => (out += chunk));
+  child.stderr.on('data', (chunk) => (err += chunk));
+  const { status, signal } = await new Promise((resolve) => {
+    const patience = setTimeout(() => resolve({ status: 'still running', signal: null }), 20_000);
+    child.on('close', (status, signal) => {
+      clearTimeout(patience);
+      resolve({ status, signal });
+    });
+  });
+  assert.deepEqual({ status, signal }, { status: 0, signal: null }, `${out}\n${err}`);
+  assert.deepEqual(out.trim().split('\n'), ['live', 'left'], err);
+});
+
+// --- a page ---
+
+/**
+ * A transport that finds its one node by itself, as a page's does: it reports the node as found, connects,
+ * and looks again a moment after the connection closes, whatever the reason. Its connections and links are
+ * a `FakeTransport`'s, and it leaves the node's number out of everything, as the page's transport does.
+ */
+function findingTransport(node, hub) {
+  const inner = new FakeTransport(hub);
+  let events;
+  let stopped = false;
+  let again;
+  const dial = () => {
+    if (stopped) return;
+    try {
+      events.nodeFound(node.id);
+    } catch (error) {
+      events.nodeNotFound(error.message);
+      return;
+    }
+    events.nodeConnecting();
+    inner.connectNode(0, node.address);
+  };
+  return {
+    inner,
+    start(listener, settings) {
+      events = listener;
+      inner.start(
+        {
+          ...listener,
+          nodeConnected: (id) => listener.nodeConnected(id),
+          nodeFrame: (bytes) => listener.nodeFrame(bytes),
+          nodeDisconnected: () => {
+            listener.nodeDisconnected();
+            again = setTimeout(dial, 30);
+          },
+        },
+        settings,
+      );
+      queueMicrotask(dial);
+    },
+    sendNode: (bytes) => inner.sendNode(bytes),
+    disconnectNode: () => inner.disconnectNode(),
+    openLink: (peer, initiator) => inner.openLink(peer, initiator),
+    closeLink: (peer) => inner.closeLink(peer),
+    signal: (peer, payload) => inner.signal(peer, payload),
+    sendReliable: (peer, bytes) => inner.sendReliable(peer, bytes),
+    sendDatagram: (peer, bytes) => inner.sendDatagram(peer, bytes),
+    sendBlob: (peer, bytes) => inner.sendBlob(peer, bytes),
+    takeBlobQueues: () => inner.takeBlobQueues(),
+    links: () => inner.links(),
+    stop() {
+      stopped = true;
+      clearTimeout(again);
+      inner.stop();
+    },
+  };
+}
+
+test('a page gives a seed and a transport that finds its node, and the network runs as it always did', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const hub = new FakeHub();
+  const served = await host(t, { hub, nodes: [node], files: { 'scene.json': sceneFile('lamp.js'), 'lamp.js': '// a lamp' } });
+
+  const world = new World();
+  const network = world.register('network', Network);
+  const transport = findingTransport(node, hub);
+  const log = record(network, NETWORK_EVENTS);
+  let read = 0;
+  // What the network shows at the moment every system has been started: nothing has begun.
+  world.register('marker', marker(log, () => [network.key, network.identity, read, network.stats(), network.visits()]));
+  await world.init({ transport, wasm: WASM, seed: () => ((read += 1), seed(21)) });
+  t.after(() => world.destroy());
+  await until('it is ready', () => network.key !== undefined);
+  assert.deepEqual(log[0], ['started', undefined, undefined, 0, { node: 'starting', links: 0, opening: 0 }, new Map()]);
+  assert.equal(read, 1);
+  assert.deepEqual(log[1], ['ready', network.identity, network.key]);
+  assert.ok(Math.abs((network.certificateExpires() - Date.now()) / DAY_MS - 1) < 0.01);
+
+  // It visits the block it stands in and is sent its scene, as a page is.
+  const standing = setInterval(() => network.setPose(poseAt(INSIDE)), 25);
+  t.after(() => clearInterval(standing));
+  await until('it holds the scene', () => heard(log, 'sceneComplete').length === 1);
+  assert.deepEqual(heard(log, 'nodeReady'), [[node.id]]);
+  assert.deepEqual(network.nodes(), [{ id: node.id, url: '', ready: true, retired: false }]);
+  assert.deepEqual(network.stats(), { node: 'signed in', links: 1, opening: 0 });
+  assert.deepEqual([...network.visits()], [[served.network.key, 'visiting']]);
+  assert.deepEqual(heard(served.log, 'visitorJoined'), [[network.key]]);
+
+  // A second page of the same person is another device: another key, the same identity.
+  const other = new World();
+  const twin = other.register('network', Network);
+  await other.init({ transport: findingTransport(node, hub), wasm: WASM, seed: seed(21) });
+  t.after(() => other.destroy());
+  await until('the twin is ready', () => twin.key !== undefined);
+  assert.equal(twin.identity, network.identity);
+  assert.notEqual(twin.key, network.key);
+
+  // The node goes away and comes back: the transport finds it again, and the network never gives it up.
+  await node.stop();
+  await until('the node is lost', () => heard(log, 'nodeLost').length >= 1);
+  assert.equal(heard(log, 'nodeLost')[0][1], node.id);
+  assert.match(network.stats().node, /^(lost \(|disconnected)/);
+  await node.again();
+  await until('it is signed in again', () => heard(log, 'nodeReady').length === 2);
+  assert.deepEqual(heard(log, 'nodeRetired'), []);
+});
+
+test('a page whose seed cannot be read is told so with an event, and nothing else of the network begins', async () => {
+  const world = new World();
+  const network = world.register('network', Network);
+  const transport = { ...findingTransport({ id: nodeId(0), address: { id: nodeId(0), url: 'ws://127.0.0.1:1' } }), started: false };
+  const start = transport.start;
+  transport.start = (...given) => ((transport.started = true), start(...given));
+  const log = record(network, NETWORK_EVENTS);
+  await world.init({ transport, wasm: WASM, seed: () => { throw new Error('the storage is refused'); } });
+  await until('it has failed', () => log.length > 0);
+  assert.deepEqual(names(log), ['failed']);
+  assert.match(String(log[0][1]), /the storage is refused/);
+  assert.deepEqual([network.key, network.identity, transport.started], [undefined, undefined, false]);
+  assert.equal(network.stats().node, 'failed to start: Error: the storage is refused');
+  world.destroy();
+});

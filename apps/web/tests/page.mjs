@@ -45,6 +45,9 @@
 //   MV_NODE       path of the built node. Default: target/debug/mv-node under CARGO_TARGET_DIR or the
 //                 repository root.
 //   MV_BOT        path of the built bot, likewise. Only the cases with a real host need it.
+//   MV_HOST       `node` to have the real host be `mv-host` (apps/host), run with the Node that runs this
+//                 test, in place of a hosting bot. The built bot is still needed: it writes the host's key
+//                 file and is the host's check of the folder.
 //   MV_SHOTS      a directory. If set, the case `geometry` saves pictures there, at two device pixels to a
 //                 CSS pixel: from outside the block, from inside it, and with the block cut narrower.
 //   NODE_PATH     must lead to a `playwright` package if Node cannot find one from this directory.
@@ -147,20 +150,50 @@ async function startWeb() {
 const started = [];
 
 /**
- * Starts a bot that stands still and hosts a block around itself, serving a copy of dev/blocks/sample.
- * Gives the copy's directory, which the case may edit: the host looks at it once a second. The bot
+ * Starts a host that stands still and hosts a block around itself, serving a copy of dev/blocks/sample.
+ * Gives the copy's directory, which the case may edit: the host looks at it once a second. The host
  * stands in the middle of the cell the page starts at a corner of, so that the block, which must lie
- * within one cell, is not pushed off the bot.
+ * within one cell, is not pushed off the host.
+ *
+ * The host is a bot, or with MV_HOST=node it is `mv-host`: the same folder, served by the host written
+ * for Node, with the key file of the bot of seed 1, in a box ten metres on a side and five high around
+ * where it stands.
  */
 function startHost(node) {
   check(existsSync(botBin), `bot not found at ${botBin}; run: cargo build -p mv-bot`);
   const dir = mkdtempSync(join(tmpdir(), 'mv-page-test-block-'));
   cpSync(resolve(root, 'dev/blocks/sample'), dir, { recursive: true });
+  if (process.env.MV_HOST === 'node') return startNodeHost(node, dir);
+  check(!process.env.MV_HOST, `MV_HOST is ${process.env.MV_HOST}; the only host it names is: node`);
   const args = ['--node', node, '--count', '1', '--area', '10', '--center', '32,32', '--speed', '0', '--stats', '0', '--host', '1', '--max-visitors', '8', '--block-dir', dir];
   const child = spawn(botBin, args, { stdio: ['ignore', 'ignore', 'inherit'] });
   started.push(() => {
     child.kill();
     rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+/**
+ * Starts `mv-host` on the folder `dir`, and gives `dir`. Its key file and its control socket lie in a
+ * directory of their own, which goes when the case ends; the key file is one only this user can read. Its
+ * one UDP socket is bound on 127.0.0.1.
+ */
+function startNodeHost(node, dir) {
+  const own = mkdtempSync(join(tmpdir(), 'mv-page-test-host-'));
+  const key = spawnSync(botBin, ['key', '--seed', '1'], { encoding: 'utf8' });
+  check(key.status === 0, `mv-bot key ended with ${key.status}: ${key.stderr}`);
+  writeFileSync(join(own, 'host.key'), key.stdout, { mode: 0o600 });
+  const args = [
+    resolve(root, 'apps/host/bin/mv-host.mjs'), 'run', dir, '--node', node, '--box', '27,27,10,10,5', '--at', '32,32',
+    '--max-visitors', '8', '--key', join(own, 'host.key'), '--rtc-bind', '127.0.0.1', '--check', botBin,
+    '--control', join(own, 'control.sock'),
+  ];
+  const child = spawn(process.execPath, args, { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
+  started.push(() => {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(own, { recursive: true, force: true });
   });
   return dir;
 }

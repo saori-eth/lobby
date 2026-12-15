@@ -5,9 +5,11 @@
   "type": "module",
   "description": "The engine: a world and its systems, run by the page and by a block's host. Imported by path.",
   "dependencies": {
+    "node-datachannel": "0.33.7",
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "@types/three": "^0.187.0"
   }
 }

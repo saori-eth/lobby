@@ -1,3 +1,6 @@
 packages:
   - apps/web
+  - apps/host
   - engine
+allowBuilds:
+  node-datachannel: true
