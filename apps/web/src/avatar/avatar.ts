@@ -1,5 +1,4 @@
-// One avatar: a mesh on the shared skeleton, moved each frame. For now the mesh is always the base
-// humanoid (base.ts); a generated avatar will be another mesh on the same skeleton, moved the same way.
+// One avatar: a mesh on the shared skeleton, moved each frame.
 //
 // The shared rig walks inside blocks. Outdoors its head leads, with the
 // other joints swinging below it. Both poses support tracked hands and layers.
@@ -7,6 +6,7 @@
 import * as THREE from 'three';
 import { animations, type Animation, type Motion } from './animations';
 import { buildBase } from './base';
+import { GhostTail, buildGhost } from './ghost';
 import { FloatMotion } from './float';
 import { reach, setWorldQuaternion } from './ik';
 import { AURA_HEAD, auraMaterial, avatarMaterial, contactMaterial } from './material';
@@ -29,6 +29,8 @@ export interface Drive {
   right: Tracked | null;
 }
 
+// A local preview choice shared by the player and peers in this tab.
+const ghost = new URLSearchParams(location.search).get('avatar') !== 'humanoid';
 const DOWN = new THREE.Vector3(0, -1, 0);
 const ARM = { 1: new THREE.Vector3(1, 0, 0), [-1]: new THREE.Vector3(-1, 0, 0) } as Record<Side, THREE.Vector3>;
 /** Turns a hand from the T-pose, where its fingers point sideways, to pointing where a tracked hand points (−Z). */
@@ -61,6 +63,7 @@ export class Avatar {
   private readonly aura: THREE.Mesh;
   private readonly mesh: THREE.SkinnedMesh;
   private readonly seed: number;
+  private readonly tail = ghost ? new GhostTail() : null;
   private readonly floating: FloatMotion;
   private readonly last = new THREE.Vector3();
   private readonly velocity = new THREE.Vector3();
@@ -72,8 +75,8 @@ export class Avatar {
 
   /** `tint` is the person's colour, as 0xRRGGBB; `seed` sets their animations apart in time from other people's. */
   constructor(tint: number, seed: number) {
-    const { geometry, measure } = buildBase(tint);
-    this.rig = createRig(measure);
+    const { geometry, measure } = ghost ? buildGhost(tint) : buildBase(tint);
+    this.rig = createRig(measure, this.tail?.bones);
     this.floating = new FloatMotion(measure);
     this.object = this.rig.root;
     this.seed = seed;
@@ -178,6 +181,7 @@ export class Avatar {
     this.object.position.copy(input.position);
     this.object.rotation.y = this.yaw;
     whole.apply(rig);
+    this.tail?.update(this.time + this.seed, delta, forward, strafe, height);
     if (!outside) this.plantFeet(height, running);
 
     // The head looks where the person looks; the neck takes some of the turn.

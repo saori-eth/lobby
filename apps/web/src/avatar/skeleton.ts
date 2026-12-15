@@ -98,7 +98,7 @@ export interface Rig {
   measure: Measure;
 }
 
-export function createRig(measured: Measure): Rig {
+export function createRig(measured: Measure, tail: THREE.Bone[] = []): Rig {
   const list = JOINTS.map((name) => Object.assign(new THREE.Bone(), { name }));
   const bones = Object.fromEntries(JOINTS.map((name, index) => [name, list[index]])) as Record<JointName, THREE.Bone>;
   const root = new THREE.Group();
@@ -113,6 +113,12 @@ export function createRig(measured: Measure): Rig {
       list[index].position.copy(rest);
     }
   });
+  // Append optional tail links after the shared joints to keep their indices stable.
+  let parent = bones.hips;
+  for (const link of tail) {
+    parent.add(link);
+    parent = link;
+  }
   root.updateMatrixWorld(true);
-  return { root, bones, skeleton: new THREE.Skeleton(list), measure: measured };
+  return { root, bones, skeleton: new THREE.Skeleton([...list, ...tail]), measure: measured };
 }
