@@ -57,9 +57,20 @@
 //!   the rest waits in a queue of [`PeerLinkConfig::blob_queue_cap`] whose length the content
 //!   machine is told after it writes and when it falls to
 //!   [`PeerLinkConfig::blob_low_mark`]. Reliable messages and datagrams take no time on the
-//!   uplink, being small, but leave only when the `blob` bytes handed to it before them have
-//!   gone: a client that fills its uplink with blobs delays its own poses, as on a real
-//!   connection.
+//!   uplink, but leave only when the `blob` bytes handed to it before them have gone: a client
+//!   that fills its uplink with blobs delays its own poses, as on a real connection. Most of
+//!   them are small. A `Program` can be 16 KiB, and the time that takes on a real uplink is
+//!   not simulated.
+//! * **Programs.** The simulator runs no block's program. [`Action::SendProgram`] hands a client
+//!   a payload for another as the engine beside it would, made up of a number and padding, and
+//!   what the client does with it is counted ([`ClientCounters`], [`PairStats`]). The payloads
+//!   travel on the reliable channel like `Hello` and `Scene`, and what a client passes up is
+//!   checked against the events it reported and the number in the payload
+//!   ([`TruthReport::programs_from_strangers`], [`TruthReport::programs_out_of_order`]). What a
+//!   client sends is counted against the sender's two rates by the simulator's own count
+//!   ([`TruthReport::programs_over_rate`]). A `Program` that a client drops, because the node's
+//!   word of a visit reached the sender first, is in the event list ([`What::ProgramDropped`])
+//!   and is no fault.
 //! * **Clients** move on a fixed step ([`Movement`]) and can join, leave cleanly, vanish or
 //!   restart, at set times ([`Action`]) or at random ([`Churn`]). A client that loses a node
 //!   tries again with a growing delay.
@@ -86,10 +97,13 @@
 //! ended, and an upload rate above a host's uplink ([`SimConfig::content`],
 //! [`ClientSpec::uplink`]) one that starves its own poses.
 //!
-//! One planted fault is there to be caught by the machines and not by the checks:
+//! Two planted faults are there to be caught by the machines and not by the checks.
 //! [`ClientSpec::serving_rotten`] makes a host that serves other bytes than it named. A sound
 //! visitor closes the link and keeps none of them, and one that kept them would be counted
-//! ([`TruthReport::blobs_corrupt`]).
+//! ([`TruthReport::blobs_corrupt`]). [`Action::ForgeProgram`] makes a transport send `Program`
+//! messages past its client and the rates that client keeps. A sound receiver closes the link
+//! at the first that no stall of the network explains, which is counted
+//! ([`Anomalies::program_floods`]).
 //!
 //! A check that was never applied proves as little: what a visitor holds of a scene is looked
 //! at only when the scene has stood for the time it takes to fetch, and

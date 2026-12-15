@@ -11,7 +11,9 @@
 //!   move it and stop it.
 //! * [`Swarm::spawn`] starts many in one process and adds their counters up.
 //! * [`bot_identity`] says which identity and device key a bot has: both follow from a seed and
-//!   the bot's index, so runs can be repeated.
+//!   the bot's index, so runs can be repeated. [`bot_seeds`] gives the two secrets they are made
+//!   from, which the command `mv-bot key` prints as a host's key file: a host that is given that
+//!   file is the bot of that seed to everybody else.
 //! * [`folder`] says what a block folder is, and reads one into the manifest and blobs a host
 //!   serves, or into a list of what is wrong with it.
 //! * [`validate`] builds and places every entity of a folder as a visitor would, with no
@@ -61,6 +63,10 @@
 //!   is pointed at it. One that does not load or does not pass leaves the last good scene in
 //!   force, and what is wrong with it is written to standard error, once for each state of the
 //!   folder, and shown by [`BotHandle::folder_errors`].
+//! * **A scene in memory.** A bot can also be handed its scene as a [`MemoryScene`], a manifest
+//!   and the bytes of its blobs: at its start ([`BotConfig::scene`]) and while it runs
+//!   ([`BotHandle::set_scene`]). Nothing is read from disk and nothing is built or checked: the
+//!   scene is in force as it is given, if the content machine takes it.
 //! * **What a handle shows.** The task writes everything a [`BotHandle`] reads at the end of each
 //!   pass of its loop, in one go: the counters, the lists and the log are handed over as one value
 //!   and written under one hold of the lock, and the task has no other way to write them. So they
@@ -79,7 +85,7 @@ mod swarm;
 pub mod validate;
 mod watch;
 
-pub use bot::{Bot, BotConfig, BotHandle, NodeAddr, Vanish, bot_identity, parse_hex32};
+pub use bot::{Bot, BotConfig, BotHandle, MemoryScene, NodeAddr, Vanish, bot_identity, bot_seeds, parse_hex32};
 pub use hosting::{HostPlan, bounds_around};
 pub use movement::{HEAD_HEIGHT, Movement, Mover, Rng};
 pub use stats::{BotEvent, BotStats, LeftCause, LogEntry, PeerInfo};

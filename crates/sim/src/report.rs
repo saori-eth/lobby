@@ -313,6 +313,21 @@ pub struct TruthReport {
     /// before, unless datagrams are lost by design ([`crate::PeerLinkConfig::loss`]). Counted
     /// once per client and peer for as long as it lasts.
     pub poses_starved: u64,
+    /// A `PeerProgram` event for a peer that was not, by the events the same client had
+    /// reported until then, both joined and the other end of a visit: a visitor of its block,
+    /// or the host of a block it visits (`mv_proto::PeerReliable::Program`).
+    pub programs_from_strangers: u64,
+    /// A `Program` message a client sent to a peer that was not, by the events it had reported
+    /// until then, both joined and the other end of a visit.
+    pub programs_to_strangers: u64,
+    /// A `PeerProgram` event whose payload carries a number that is not higher than one the
+    /// same client reported from the same peer before it: payloads arrived out of the order
+    /// they were handed over in, or one arrived twice (see [`crate::Action::SendProgram`]).
+    pub programs_out_of_order: u64,
+    /// A `Program` message a client sent sooner than the two rates of
+    /// `mv_proto::PeerReliable::Program` allow a sender, by the simulator's own count of what
+    /// that client had sent the peer since the peer joined.
+    pub programs_over_rate: u64,
 }
 
 impl TruthReport {
@@ -342,6 +357,10 @@ impl TruthReport {
             + self.told_strangers
             + self.stray_requests
             + self.poses_starved
+            + self.programs_from_strangers
+            + self.programs_to_strangers
+            + self.programs_out_of_order
+            + self.programs_over_rate
     }
 }
 
@@ -387,6 +406,12 @@ pub struct Anomalies {
     /// sees the protocol broken: a content machine that is told of its backlog never has one
     /// refused.
     pub blob_sends_refused: u64,
+    /// Links a client closed because the peer sent more `Program` messages than a receiver
+    /// allows, or one with a payload longer than any may be
+    /// (`mv_proto::PeerReliable::Program`). A client that keeps the sender's rates never causes
+    /// one, however the network holds its messages up for less than
+    /// `mv_proto::PROGRAM_SLACK_MS`.
+    pub program_floods: u64,
 }
 
 /// How long the run took in real time. Two of these always compare equal, so that reports of
@@ -554,6 +579,14 @@ impl fmt::Display for Report {
             truth.stray_requests,
             truth.poses_starved
         )?;
+        writeln!(
+            f,
+            "  programs from strangers {}  to strangers {}  out of order {}  over the rate {}",
+            truth.programs_from_strangers,
+            truth.programs_to_strangers,
+            truth.programs_out_of_order,
+            truth.programs_over_rate
+        )?;
 
         let a = &self.anomalies;
         writeln!(f, "\nAnomalies")?;
@@ -572,7 +605,11 @@ impl fmt::Display for Report {
             "  node connections lost {} (expired {}, protocol errors {}, rejected {})  connects refused {}",
             a.node_losses, a.sessions_expired, a.protocol_errors, a.rejected, a.connects_refused
         )?;
-        writeln!(f, "  blob protocol errors {}  blob sends refused {}", a.blob_protocol_errors, a.blob_sends_refused)?;
+        writeln!(
+            f,
+            "  blob protocol errors {}  blob sends refused {}  program floods {}",
+            a.blob_protocol_errors, a.blob_sends_refused, a.program_floods
+        )?;
 
         for example in &self.examples {
             writeln!(f, "  ! {example}")?;

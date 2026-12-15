@@ -1,0 +1,29 @@
+[package]
+name = "mv-folder-web"
+description = "The folder format compiled for a host that is not written in Rust. Here until a block is one program."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mv-folder.workspace = true
+mv-proto.workspace = true
+# Must match the version of the wasm-bindgen command that scripts/build-wasm.sh runs.
+wasm-bindgen = "=0.2.130"
+
+[dev-dependencies]
+# Writes the document of examples/readings.rs.
+serde_json = "1"
+
+# The workspace forbids `unsafe`, but the code `#[wasm_bindgen]` generates to cross into JavaScript
+# needs it, so this crate only denies it in what is written by hand.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

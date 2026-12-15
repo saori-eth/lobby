@@ -1,0 +1,18 @@
+[package]
+name = "mv-folder"
+description = "A block folder: the scene file and the rule that turns a folder's files into a manifest. Here until a block is one program."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+mv-proto.workspace = true
+serde.workspace = true
+serde_json = "1"
+
+[dev-dependencies]
+blake3.workspace = true
+
+[lints]
+workspace = true

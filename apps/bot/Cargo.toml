@@ -10,6 +10,7 @@ publish.workspace = true
 mv-blueprint.workspace = true
 mv-client-core.workspace = true
 mv-content = { workspace = true }
+mv-folder.workspace = true
 mv-mesh.workspace = true
 mv-proto.workspace = true
 mv-rtc.workspace = true

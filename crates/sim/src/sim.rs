@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use mv_client_core::{
-    Client, ClientConfig, ClientEvent, ClientOutput, Hosting, NodeLostReason, NodeSlot, PeerView, VisitStatus,
-    VisitView,
+    Client, ClientConfig, ClientEvent, ClientOutput, Hosting, NodeLostReason, NodeSlot, PeerView, ProgramSend,
+    VisitStatus, VisitView,
 };
 use mv_content::{Content, ContentEvent, ContentOutput, SceneStatus, SceneView, UPLOAD_BURST_MS};
 use mv_interest::POSE_INTERVAL_SLOWEST_MS;
@@ -16,8 +16,8 @@ use mv_proto::mv_identity::{Bytes32, IdentityId};
 use mv_proto::{
     BLOB_CHUNK_LEN, BlobRef, Block, BlockBounds, Blueprint, ByeReason, CELL_SIZE_M, Cell, ClaimRefusal, ClientToNode,
     Entity, MAX_BLOB_REQUESTS, MAX_MANIFEST_BLUEPRINTS, MAX_PEER_BLOB_LEN, Manifest, Message, NodeId, NodeToClient,
-    PeerBlob, PeerDatagram, PeerKey, PeerReliable, Pose, Transform, Vec3, VisitRefusal, cell_owner, chunk_values,
-    is_initiator,
+    PROGRAM_BURST_MS, PROGRAM_BYTES_PER_S, PROGRAM_MESSAGES_PER_S, PeerBlob, PeerDatagram, PeerKey, PeerReliable, Pose,
+    Transform, Vec3, VisitRefusal, cell_owner, chunk_values, is_initiator,
 };
 
 use crate::config::{
@@ -281,12 +281,23 @@ struct PeerState {
     pose_interval_ms: u32,
     /// How many `Scene`s the peer has sent since it joined.
     scenes_heard: u32,
+    /// The number the next payload this client is handed for the peer carries (see
+    /// [`Action::SendProgram`]).
+    program_next: u64,
+    /// The highest number a payload the client reported from the peer has carried.
+    program_heard: Option<u64>,
+    /// What the client may still send the peer by the simulator's own count, since the peer
+    /// joined: when it was last counted, and what the bucket of messages and the bucket of
+    /// bytes held then, in thousandths. See [`TruthReport::programs_over_rate`].
+    program_allowance: (u64, u64, u64),
     // Counted since the start and never reset.
     open_attempts: u64,
     joins: u64,
     lefts: u64,
     poses: u64,
     scenes: u64,
+    programs: u64,
+    programs_sent: u64,
 }
 
 /// What one client did in the measured window.
@@ -338,6 +349,24 @@ pub struct ClientCounters {
     pub blob_rx_bytes: u64,
     /// `SceneComplete` events of its content machine: scenes it came to hold whole.
     pub scenes_completed: u64,
+    /// Payloads its client took from [`Action::SendProgram`] (`ProgramSend::Queued`).
+    pub programs_taken: u64,
+    /// Payloads its client would not take because the peer was not joined or not the other end
+    /// of a visit (`ProgramSend::NotLinked`).
+    pub programs_not_linked: u64,
+    /// Payloads its client would not take because they were too long (`ProgramSend::TooLong`).
+    pub programs_too_long: u64,
+    /// Payloads its client would not take because as many waited for that peer as may
+    /// (`ProgramSend::Full`).
+    pub programs_full: u64,
+    /// `Program` messages its client sent to peers.
+    pub programs_tx: u64,
+    /// `PeerProgram` events: `Program` messages from peers that its client passed up.
+    pub programs_rx: u64,
+    /// `Program` messages that arrived from a joined peer and that its client neither passed
+    /// up nor closed the link for: it did not hold the sender to be the other end of a visit
+    /// at that moment. Each is in the event list as [`What::ProgramDropped`].
+    pub programs_dropped: u64,
 }
 
 /// What a test may want to know about one client's dealings with one other. The counts run from
@@ -354,6 +383,10 @@ pub struct PairStats {
     pub poses: u64,
     /// `PeerScene` events from it: how often it named the scene of its block to this client.
     pub scenes: u64,
+    /// `PeerProgram` events from it.
+    pub programs: u64,
+    /// `Program` messages this client's client sent it.
+    pub programs_sent: u64,
     /// Whether it is joined now.
     pub joined: bool,
     /// Whether the transport holds an open link to it now.
@@ -483,6 +516,14 @@ struct Serving {
     answers: u64,
 }
 
+/// The payload [`Action::SendProgram`] hands a client: `len` bytes that begin with `number` as
+/// eight little-endian bytes, cut short if `len` is less.
+fn program_payload(number: u64, len: u32) -> Vec<u8> {
+    let mut payload = number.to_le_bytes().to_vec();
+    payload.resize(len as usize, b'.');
+    payload
+}
+
 /// The bytes of one blob of a generated scene (see [`SceneSpec`]): `len` bytes that depend on
 /// the run's seed, the client, the blob's place in the scene and how often it was changed.
 fn scene_blob(seed: u64, client: u32, place: u32, version: u32, len: u32) -> Vec<u8> {
@@ -592,6 +633,9 @@ pub enum What {
     SceneStalled(ClientId),
     /// `SceneGone`: it has no scene of this host any more.
     SceneGone(ClientId),
+    /// A `Program` message from this client arrived on a joined link and its client passed
+    /// nothing up: it did not hold the sender to be the other end of a visit at that moment.
+    ProgramDropped(ClientId),
 }
 
 /// The state of the ground-truth checks between samples.
@@ -1443,6 +1487,34 @@ impl Sim {
                     self.pump_client(client.0, None);
                 }
             }
+            Action::SendProgram { from, to, len } => {
+                let unix = self.unix();
+                let peer = self.clients[to.0 as usize].key;
+                let client = &mut self.clients[from.0 as usize];
+                let Some(core) = client.core.as_mut() else { return };
+                let state = client.links.entry(to.0).or_default();
+                let counters = &mut client.counters;
+                match core.send_program(peer, program_payload(state.program_next, len), unix) {
+                    ProgramSend::Queued => {
+                        state.program_next += 1;
+                        counters.programs_taken += 1;
+                    }
+                    ProgramSend::NotLinked => counters.programs_not_linked += 1,
+                    ProgramSend::TooLong => counters.programs_too_long += 1,
+                    ProgramSend::Full => counters.programs_full += 1,
+                }
+                self.pump_client(from.0, None);
+            }
+            Action::ForgeProgram { from, to, count, len } => {
+                let peer = self.clients[to.0 as usize].key;
+                for _ in 0..count {
+                    let state = self.clients[from.0 as usize].links.entry(to.0).or_default();
+                    let payload = program_payload(state.program_next, len);
+                    state.program_next += 1;
+                    let bytes = PeerReliable::Program { payload }.encode();
+                    self.transport_send(from.0, peer, true, bytes, PeerReliable::MAX_LEN);
+                }
+            }
         }
     }
 
@@ -1930,6 +2002,9 @@ impl Sim {
             ClientOutput::CloseLink { peer } => self.transport_close(c, peer),
             ClientOutput::Signal { peer, payload } => self.transport_signal(c, peer, &payload),
             ClientOutput::SendReliable { peer, message } => {
+                if let PeerReliable::Program { payload } = &message {
+                    self.program_sent(c, peer, payload.len());
+                }
                 self.transport_send(c, peer, true, message.encode(), PeerReliable::MAX_LEN);
             }
             ClientOutput::SendDatagram { peer, message } => {
@@ -1989,6 +2064,10 @@ impl Sim {
                 let again = state.joined_at.replace(now).is_some();
                 state.pose_sent_at = None;
                 state.scenes_heard = 0;
+                // A new link starts with both of the sender's buckets full.
+                let holds = u64::from(PROGRAM_BURST_MS);
+                state.program_allowance =
+                    (now, u64::from(PROGRAM_MESSAGES_PER_S) * holds, u64::from(PROGRAM_BYTES_PER_S) * holds);
                 state.joins += 1;
                 let waited = match state.introduced_at {
                     Some(since) if std::mem::take(&mut state.first_join_pending) => Some(now - since),
@@ -2018,6 +2097,32 @@ impl Sim {
                 if !lost {
                     self.tell_content(c, |content, unix| content.scene_received(peer, manifest, unix));
                 }
+            }
+            ClientEvent::PeerProgram { peer, payload } => {
+                let Some(p) = self.index_of(&peer) else {
+                    self.truth.report.programs_from_strangers += 1;
+                    return;
+                };
+                let known = self.shares_visit_by_events(c, p);
+                let client = &mut self.clients[c as usize];
+                client.counters.programs_rx += 1;
+                let state = client.links.entry(p).or_default();
+                state.programs += 1;
+                let number = payload.first_chunk::<8>().map(|bytes| u64::from_le_bytes(*bytes));
+                let repeated = number.is_some_and(|number| state.program_heard.is_some_and(|heard| number <= heard));
+                state.program_heard = state.program_heard.max(number);
+                if !known {
+                    self.truth.report.programs_from_strangers += 1;
+                    self.example(format!(
+                        "client {c} passed up a program message from client {p}, which is not joined and the other \
+                         end of a visit"
+                    ));
+                }
+                if repeated {
+                    self.truth.report.programs_out_of_order += 1;
+                    self.example(format!("client {c} was passed program messages from client {p} out of order"));
+                }
+                self.note(b'q', u64::from(c), u64::from(p), &payload);
             }
             ClientEvent::PeerPose { peer, interval_ms, .. } => {
                 let Some(p) = self.index_of(&peer) else { return };
@@ -2185,6 +2290,51 @@ impl Sim {
                     self.tell_content(c, |content, unix| content.visitor_left(peer_key, unix));
                 }
             }
+        }
+    }
+
+    /// Whether, by the events client `c` has reported so far, client `p` is joined to it and
+    /// the other end of a visit: a visitor of its block, or the host of a block it visits. It
+    /// is what `mv_proto::PeerReliable::Program` asks of the two ends of a link.
+    fn shares_visit_by_events(&self, c: u32, p: u32) -> bool {
+        let client = &self.clients[c as usize];
+        let joined = client.links.get(&p).is_some_and(|state| state.joined_at.is_some());
+        joined && (client.told_visitors.contains(&p) || client.visits_now.contains(&p))
+    }
+
+    /// A client sends a peer a `Program` with a payload of `len` bytes. It is held to whom such
+    /// a message may go ([`TruthReport::programs_to_strangers`]) and to the sender's two rates,
+    /// which the simulator counts for itself ([`TruthReport::programs_over_rate`]).
+    fn program_sent(&mut self, c: u32, peer: PeerKey, len: usize) {
+        let now = self.now;
+        let Some(p) = self.index_of(&peer) else {
+            self.truth.report.programs_to_strangers += 1;
+            return;
+        };
+        let known = self.shares_visit_by_events(c, p);
+        let client = &mut self.clients[c as usize];
+        client.counters.programs_tx += 1;
+        let state = client.links.entry(p).or_default();
+        state.programs_sent += 1;
+        // Two buckets that fill at the two rates up to what a sender may have saved up, counted
+        // in thousandths so that a millisecond adds a whole number.
+        let (at, messages, bytes) = state.program_allowance;
+        let fill = |level: u64, rate: u32| {
+            (level + u64::from(rate) * (now - at)).min(u64::from(rate) * u64::from(PROGRAM_BURST_MS))
+        };
+        let (messages, bytes) = (fill(messages, PROGRAM_MESSAGES_PER_S), fill(bytes, PROGRAM_BYTES_PER_S));
+        let cost = len as u64 * 1000;
+        let over = messages < 1000 || bytes < cost;
+        state.program_allowance = (now, messages.saturating_sub(1000), bytes.saturating_sub(cost));
+        if !known {
+            self.truth.report.programs_to_strangers += 1;
+            self.example(format!(
+                "client {c} sent a program message to client {p}, which is not joined and the other end of a visit"
+            ));
+        }
+        if over {
+            self.truth.report.programs_over_rate += 1;
+            self.example(format!("client {c} sent client {p} program messages faster than a sender may"));
         }
     }
 
@@ -2814,9 +2964,15 @@ impl Sim {
         }
         let Some(core) = client.core.as_mut() else { return };
         let len = bytes.len() as u64;
+        // What becomes of a `Program` from a joined peer: the client passes it up, drops it or
+        // closes the link for it.
+        let mut program = false;
         let decoded = if reliable {
             client.counters.reliable_rx_bytes += len;
-            PeerReliable::decode(bytes).map(|message| core.link_reliable(from_key, message, unix))
+            PeerReliable::decode(bytes).map(|message| {
+                program = matches!(message, PeerReliable::Program { .. }) && core.is_joined(from_key);
+                core.link_reliable(from_key, message, unix);
+            })
         } else {
             client.counters.datagram_rx_bytes += len;
             client.counters.datagrams_rx += 1;
@@ -2826,8 +2982,17 @@ impl Sim {
             core.link_protocol_error(from_key, unix);
             self.anomalies.decode_errors += 1;
         }
+        let closed = program && !core.is_joined(from_key);
+        let passed_up = client.counters.programs_rx;
         self.note(if reliable { b'R' } else { b'D' }, u64::from(to), u64::from(from), bytes);
         self.pump_client(to, if reliable { None } else { Some(sent_at) });
+        if closed {
+            self.anomalies.program_floods += 1;
+            self.example(format!("client {to} closed its link to client {from}, which sent it too many programs"));
+        } else if program && self.clients[to as usize].counters.programs_rx == passed_up {
+            self.clients[to as usize].counters.programs_dropped += 1;
+            self.record(to, What::ProgramDropped(ClientId(from)));
+        }
     }
 
     /// `ContentOutput::SendBlob`: the transport takes one message for the link's `blob` channel,
@@ -4002,6 +4167,8 @@ impl ClientRef<'_> {
             lefts: state.lefts,
             poses: state.poses,
             scenes: state.scenes,
+            programs: state.programs,
+            programs_sent: state.programs_sent,
             joined: state.joined_at.is_some(),
             link_open: matches!(state.local, Some(LocalLink { state: LinkState::Open { .. }, .. })),
             pose_age_ms: state.pose_sent_at.map(|sent_at| self.sim.now - sent_at),

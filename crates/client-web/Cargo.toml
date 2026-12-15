@@ -1,6 +1,6 @@
 [package]
 name = "mv-client-web"
-description = "The client state machine compiled for the browser."
+description = "The client state machines compiled to WebAssembly, for a browser tab and for the host of a block."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

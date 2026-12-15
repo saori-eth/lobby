@@ -905,6 +905,7 @@ dependencies = [
  "mv-blueprint",
  "mv-client-core",
  "mv-content",
+ "mv-folder",
  "mv-interest",
  "mv-mesh",
  "mv-node",
@@ -942,6 +943,26 @@ name = "mv-content"
 version = "0.0.0"
 dependencies = [
  "mv-proto",
+]
+
+[[package]]
+name = "mv-folder"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "mv-proto",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mv-folder-web"
+version = "0.0.0"
+dependencies = [
+ "mv-folder",
+ "mv-proto",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

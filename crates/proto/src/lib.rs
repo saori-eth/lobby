@@ -23,6 +23,9 @@
 //!   [`Manifest`], which the host names to each visitor on their link ([`PeerReliable::Scene`]).
 //!   The manifest and everything it lists are **blobs**: runs of bytes named by their hash
 //!   ([`BlobRef`]), which a visitor asks the host for and checks as they arrive ([`PeerBlob`]).
+//! * A block's **program** is whatever the engine that shows the block's content runs for it, at
+//!   the host and at each visitor. What its copies say to each other travels on the link between
+//!   the host and a visitor, and the protocol carries it unread ([`PeerReliable::Program`]).
 //!
 //! # Connections and channels
 //!
@@ -41,6 +44,10 @@
 //!
 //! Every message is encoded with [postcard](https://postcard.jamesmunns.com/wire-format). An enum's
 //! variant index is its packet id, so variants are only ever appended, never reordered or removed.
+//! A message with an index its receiver does not know does not decode, which is a protocol error
+//! like any other bytes that do not decode. So a variant is appended together with a new
+//! [`PROTOCOL_VERSION`], which keeps apart the peers that would send it and those that could not
+//! read it.
 //! Signatures are made over the exact bytes described on the signed message, never over a
 //! re-encoding.
 //!
@@ -61,7 +68,12 @@ pub use manifest::*;
 
 /// The protocol version a peer offers in [`ClientToNode::Auth`]. A node rejects versions it does
 /// not speak with [`RejectReason::UnsupportedVersion`].
-pub const PROTOCOL_VERSION: u16 = 1;
+///
+/// Version 2 added [`PeerReliable::Program`]. A peer of version 1 cannot decode that message: it
+/// takes it for a protocol error and closes the link. Peers meet only through a node, so a node
+/// that speaks version 2 does not speak version 1 as well: it would introduce peers to each other
+/// that cannot keep a link.
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// The largest encoded [`ClientToNode`] or [`NodeToClient`] message. A longer one is a protocol
 /// error and the connection is closed.
@@ -72,6 +84,19 @@ pub const MAX_PEER_RELIABLE_LEN: usize = 64 * 1024;
 pub const MAX_PEER_DATAGRAM_LEN: usize = 1024;
 /// The largest signalling payload a node will pass on in a [`ClientToNode::Signal`].
 pub const MAX_SIGNAL_PAYLOAD_LEN: usize = 16 * 1024;
+/// The largest payload of a [`PeerReliable::Program`], in bytes.
+pub const MAX_PROGRAM_PAYLOAD_LEN: usize = 16 * 1024;
+/// How many [`PeerReliable::Program`] messages a peer sends one other peer in a second.
+pub const PROGRAM_MESSAGES_PER_S: u32 = 30;
+/// How many bytes of [`PeerReliable::Program`] payload a peer sends one other peer in a second.
+pub const PROGRAM_BYTES_PER_S: u32 = 16 * 1024;
+/// How much a sender may have saved up, as the time the two rates take to fill it: two seconds,
+/// which is 60 messages and 32 KiB.
+pub const PROGRAM_BURST_MS: u32 = 2_000;
+/// How much more than that a receiver allows for before it takes the sender to have broken the
+/// protocol: ten seconds of both rates. `ctl` is reliable, so what was sent over ten seconds can
+/// arrive in one moment after a stall, and an honest sender must not be cut off for it.
+pub const PROGRAM_SLACK_MS: u32 = 10_000;
 
 /// Signature domain for [`ClientToNode::Auth`]. See [`auth_message`].
 pub const DOMAIN_NODE_AUTH: &[u8] = b"mv/node-auth/v1";
@@ -788,6 +813,50 @@ pub enum PeerReliable {
         /// [`Manifest::encode`] gives. `None` if the block has no content.
         manifest: Option<BlobRef>,
     },
+    /// Bytes of a block's program, between the block's host and one of its visitors.
+    ///
+    /// The payload is opaque to the protocol, as a [`Signal`]'s is: the engine that runs the
+    /// block's program at both ends defines it. Nothing in this crate reads it. A node never
+    /// sees it: it travels on the link, which only its two ends can read.
+    ///
+    /// # Who sends it to whom
+    ///
+    /// Only the two ends of a visit: a host to a peer that is a visitor of its block
+    /// ([`NodeToClient::VisitorJoined`], and no [`NodeToClient::VisitorLeft`] since), and a
+    /// visitor to the host of a block it visits ([`NodeToClient::Visiting`], and the visit not
+    /// ended since). Each also needs the other's valid [`PeerReliable::Hello`] on the link.
+    ///
+    /// The node's word and the link are two paths, so one end can know of a visit before the
+    /// other does. A `Program` from a joined peer that is not, as far as the receiver knows now,
+    /// the other end of a visit is dropped unread. That is not an error, and it still counts
+    /// against the sender's rate. Nothing is answered: whoever needs an answer asks again.
+    ///
+    /// # Order
+    ///
+    /// `Program`s arrive in the order they were sent, among themselves and with
+    /// [`PeerReliable::Scene`]. A host that reloads its block sends the `Scene` first, so a
+    /// visitor can tell what was sent for the content before from what is sent for the content
+    /// after. There is no order between `Program` and poses or blobs. What was in flight when a
+    /// link closes is lost, and nothing is sent again on the next link.
+    ///
+    /// # Limits
+    ///
+    /// The payload is at most [`MAX_PROGRAM_PAYLOAD_LEN`] bytes; an empty one carries nothing.
+    /// A sender keeps to [`PROGRAM_MESSAGES_PER_S`] and [`PROGRAM_BYTES_PER_S`] towards each
+    /// peer, each as a bucket that holds [`PROGRAM_BURST_MS`] of its rate. A receiver counts the
+    /// same two buckets, each holding [`PROGRAM_BURST_MS`] plus [`PROGRAM_SLACK_MS`] of its rate,
+    /// and takes a message that finds either empty for a protocol error: it closes the link.
+    ///
+    /// Each end starts its buckets full when the link is open and the other's valid `Hello` has
+    /// arrived, and a bucket fills at its rate up to what it holds. A message takes one from the
+    /// bucket of messages and the length of its payload from the bucket of bytes. A sender sends
+    /// it only when both hold that much, and a receiver that finds less in either has found it
+    /// empty. A payload longer than [`MAX_PROGRAM_PAYLOAD_LEN`] is a protocol error as well.
+    Program {
+        /// The engine's bytes.
+        #[serde(with = "serde_bytes_vec")]
+        payload: Vec<u8>,
+    },
 }
 
 /// What peers send each other on the unreliable `pose` channel.
@@ -800,6 +869,18 @@ pub enum PeerDatagram {
     /// interval follows `mv_interest::pose_interval_ms` for the distance to the receiver's last
     /// known position. Otherwise, and while the receiver's position is unknown, it is the slowest
     /// interval: that trickle is how the other side learns the distance.
+    ///
+    /// A sender may make one exception, for the host of a block it visits. If the receiver hosts
+    /// a block the sender is a visitor of ([`NodeToClient::Visiting`], and the visit not ended
+    /// since) and the sender's avatar is within 1 m of that block's box (3 m once it is), the
+    /// interval is the fastest `mv_interest::pose_interval_ms` gives, whatever the flags say.
+    /// That is: from when the avatar comes within 1 m of the box until it is more than 3 m from
+    /// it or the visit ends, and whether or not the receiver's position is known. The distance
+    /// is measured over the ground ([`BlockBounds::distance_to`]) to the box as a node last
+    /// described it to the sender ([`NodeToClient::Blocks`]). A host then knows where its
+    /// visitors stand in its block wherever its own avatar is and however many peers are near
+    /// it. A sender that does not make the exception keeps to the paragraph above, and a
+    /// receiver need not know which a sender does: every pose says the interval it was sent at.
     ///
     /// When the interval changes, the sender sends a pose at once and counts the new interval from it. The
     /// receiver then learns the new interval straight away; left to find out with the next pose, it would
@@ -997,6 +1078,10 @@ mod tests {
             let scene = PeerReliable::Scene { manifest };
             assert_eq!(PeerReliable::decode(&scene.encode()), Ok(scene));
         }
+        for payload in [vec![], vec![0], (0..=255).collect(), vec![0xa5; MAX_PROGRAM_PAYLOAD_LEN]] {
+            let program = PeerReliable::Program { payload };
+            assert_eq!(PeerReliable::decode(&program.encode()), Ok(program));
+        }
 
         let datagram = PeerDatagram::Pose { sequence: 65535, time_ms: u64::MAX, interval_ms: 65535, pose: pose() };
         assert_eq!(PeerDatagram::decode(&datagram.encode()), Ok(datagram));
@@ -1077,7 +1162,62 @@ mod tests {
         let scene = PeerReliable::Scene { manifest: Some(BlobRef { hash: [0xff; 32], len: u32::MAX }) };
         assert_eq!(scene.encode().len(), 1 + 1 + 32 + 5);
         assert_eq!(PeerReliable::Scene { manifest: None }.encode(), [1, 0]);
-        assert_eq!(PeerReliable::decode(&[2, 0]), Err(DecodeError::Malformed));
+        assert_eq!(PeerReliable::decode(&[3, 0]), Err(DecodeError::Malformed));
+    }
+
+    #[test]
+    fn a_program_is_its_payload_behind_three_bytes_at_most_and_the_largest_fits_a_reliable_message() {
+        assert_eq!(PeerReliable::Program { payload: vec![] }.encode(), [2, 0]);
+        assert_eq!(PeerReliable::Program { payload: b"hi".to_vec() }.encode(), [2, 2, b'h', b'i']);
+        // The variant's index, then the length as a varint of three bytes, then the bytes as
+        // they are.
+        let largest = PeerReliable::Program { payload: vec![0xff; MAX_PROGRAM_PAYLOAD_LEN] }.encode();
+        assert_eq!(largest.len(), 1 + 3 + MAX_PROGRAM_PAYLOAD_LEN);
+        assert!(largest.len() <= PeerReliable::MAX_LEN);
+        assert!(largest[4..].iter().all(|byte| *byte == 0xff));
+        // The limit on a payload is the receiver's to apply: a longer one still decodes.
+        let longer = PeerReliable::Program { payload: vec![0; MAX_PROGRAM_PAYLOAD_LEN + 1] };
+        assert_eq!(PeerReliable::decode(&longer.encode()), Ok(longer));
+    }
+
+    #[test]
+    fn the_limits_on_programs_are_the_numbers_their_docs_give() {
+        // What a sender may have saved up: 60 messages and 32 KiB.
+        assert_eq!(u64::from(PROGRAM_MESSAGES_PER_S) * u64::from(PROGRAM_BURST_MS) / 1000, 60);
+        assert_eq!(u64::from(PROGRAM_BYTES_PER_S) * u64::from(PROGRAM_BURST_MS) / 1000, 32 * 1024);
+        // The largest payload can be sent at all: the bucket of bytes holds two of them.
+        assert_eq!(
+            2 * MAX_PROGRAM_PAYLOAD_LEN as u64,
+            u64::from(PROGRAM_BYTES_PER_S) * u64::from(PROGRAM_BURST_MS) / 1000
+        );
+        // What a receiver allows beyond that: ten seconds of both rates.
+        assert_eq!(u64::from(PROGRAM_MESSAGES_PER_S) * u64::from(PROGRAM_SLACK_MS) / 1000, 300);
+        assert_eq!(u64::from(PROGRAM_BYTES_PER_S) * u64::from(PROGRAM_SLACK_MS) / 1000, 160 * 1024);
+    }
+
+    /// [`PeerReliable`] as a peer of protocol version 1 knows it.
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum PeerReliableV1 {
+        Hello { cert: DeviceCert },
+        Scene { manifest: Option<BlobRef> },
+    }
+
+    #[test]
+    fn a_peer_of_version_1_reads_what_it_knows_and_cannot_decode_a_program() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+        let older = |bytes: &[u8]| postcard::from_bytes::<PeerReliableV1>(bytes);
+        let device = RootKey::from_seed(&[1; 32]).device(&[2; 32], u64::MAX);
+
+        // What both versions know is the same bytes.
+        let manifest = Some(BlobRef { hash: [7; 32], len: 99 });
+        assert_eq!(older(&PeerReliable::Scene { manifest }.encode()), Ok(PeerReliableV1::Scene { manifest }));
+        let hello = PeerReliable::Hello { cert: device.cert.clone() }.encode();
+        assert_eq!(older(&hello), Ok(PeerReliableV1::Hello { cert: device.cert }));
+
+        // The new variant is an index the older peer does not know, whatever it carries.
+        for payload in [vec![], vec![0], vec![1; 40]] {
+            assert!(older(&PeerReliable::Program { payload }.encode()).is_err());
+        }
     }
 
     #[test]

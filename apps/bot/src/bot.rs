@@ -79,6 +79,17 @@ impl NodeAddr {
     }
 }
 
+/// A scene given in memory: the manifest a host publishes and the bytes of blobs it lists. It is
+/// what a bot serves in its block without a folder ([`BotConfig::scene`], [`BotHandle::set_scene`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemoryScene {
+    /// The manifest. [`Manifest::encode`](mv_proto::Manifest::encode) must accept it.
+    pub manifest: mv_proto::Manifest,
+    /// The bytes of the blobs the manifest lists, in any order. Each must be one the manifest lists,
+    /// and each the manifest lists must be here, unless the bot holds it from the scene in force.
+    pub blobs: Vec<Vec<u8>>,
+}
+
 /// How one bot is set up.
 #[derive(Clone, Debug)]
 pub struct BotConfig {
@@ -102,6 +113,11 @@ pub struct BotConfig {
     /// as long as the folder has never loaded, the block has no content. A bot that does not host
     /// does not read it.
     pub block_dir: Option<PathBuf>,
+    /// The scene the bot holds from its start, given in memory: it is in force before the bot
+    /// connects to anything, and [`BotHandle::set_scene`] puts another in its place. It is served to
+    /// the visitors of the bot's block, so only a hosting bot has anybody to serve it to. A bot given
+    /// a block folder as well serves this scene until the folder loads.
+    pub scene: Option<MemoryScene>,
     /// Where to bind the UDP socket peer links use. Port 0 lets the system choose.
     pub rtc_bind: SocketAddr,
     /// The address peers are told to send to, if the one `mv-rtc` would guess is wrong.
@@ -134,6 +150,7 @@ impl BotConfig {
             movement: Movement::Stand { at: [0.0, 0.0] },
             hosting: None,
             block_dir: None,
+            scene: None,
             rtc_bind: "127.0.0.1:0".parse().expect("a valid address"),
             rtc_advertise: None,
             client: ClientConfig::default(),
@@ -151,12 +168,21 @@ impl BotConfig {
 /// The certificate is valid until `not_after_ms` (Unix milliseconds). The identity and the device
 /// key do not depend on it.
 pub fn bot_identity(seed: u64, index: u32, not_after_ms: u64) -> DeviceIdentity {
+    let (root_seed, device_seed) = bot_seeds(seed, index);
+    RootKey::from_seed(&root_seed).device(&device_seed, not_after_ms)
+}
+
+/// The two secrets the identity of bot `index` of `seed` is made from: the seed of its root key and
+/// the seed of its device key, in that order. [`bot_identity`] is made from these and from nothing
+/// else, so a program that is given them, as a host is by its key file, is the same identity and
+/// the same device as the bot.
+pub fn bot_seeds(seed: u64, index: u32) -> ([u8; 32], [u8; 32]) {
     let mut material = [0u8; 12];
     material[..8].copy_from_slice(&seed.to_le_bytes());
     material[8..].copy_from_slice(&index.to_le_bytes());
     let root_seed = blake3::derive_key("mv/bot/root-seed/v1", &material);
     let device_seed = blake3::derive_key("mv/bot/device-seed/v1", &material);
-    RootKey::from_seed(&root_seed).device(&device_seed, not_after_ms)
+    (root_seed, device_seed)
 }
 
 /// How a bot disappears without saying goodbye. See [`BotHandle::vanish`].
@@ -174,6 +200,7 @@ pub enum Vanish {
 enum Command {
     Move(Movement),
     Blob([u8; 32], oneshot::Sender<Option<Vec<u8>>>),
+    Scene(MemoryScene, oneshot::Sender<Result<BlobRef, mv_content::SetSceneError>>),
     Stop,
     Vanish(Vanish),
 }
@@ -269,7 +296,8 @@ impl BotHandle {
     }
 
     /// The manifest of the scene in force for the bot's own block: what its block folder last
-    /// loaded as. `None` if it serves no folder, or the folder has never loaded.
+    /// loaded as, or the scene it was last given in memory. `None` if it was given neither, or was
+    /// given a folder alone that has never loaded.
     pub fn scene(&self) -> Option<BlobRef> {
         self.shared.read().scene
     }
@@ -296,6 +324,23 @@ impl BotHandle {
         let (reply, answer) = oneshot::channel();
         self.commands.send(Command::Blob(hash, reply)).ok()?;
         answer.await.ok()?
+    }
+
+    /// Puts a scene given in memory in force for the bot's own block, in place of the one before,
+    /// and returns the name of its manifest. Every visitor is pointed at the new scene, and fetches
+    /// of it only what it does not hold. A blob the scene before listed need not be given again.
+    ///
+    /// When this returns the handle shows the scene: [`BotHandle::scene`] names it, and the log
+    /// says [`BotEvent::SceneLoaded`] if it is another scene than the one before.
+    ///
+    /// Fails with nothing changed if the content machine does not take the scene
+    /// ([`Content::set_scene`]), and if the bot has stopped.
+    pub async fn set_scene(&self, scene: MemoryScene) -> io::Result<BlobRef> {
+        let stopped = || io::Error::new(io::ErrorKind::NotConnected, "the bot has stopped");
+        let (reply, answer) = oneshot::channel();
+        self.commands.send(Command::Scene(scene, reply)).map_err(|_| stopped())?;
+        let put = answer.await.map_err(|_| stopped())?;
+        put.map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
     }
 
     /// Changes how the bot moves. See [`Movement`].
@@ -338,7 +383,8 @@ impl Bot {
     /// The bot's identity is derived and its UDP socket bound before this returns; connecting to
     /// the nodes happens on the task, and is retried for as long as the bot runs.
     ///
-    /// Fails if the UDP socket cannot be bound.
+    /// Fails if the UDP socket cannot be bound, and if the content machine does not take the scene
+    /// the bot is given in memory ([`BotConfig::scene`]).
     pub async fn spawn(mut config: BotConfig) -> io::Result<BotHandle> {
         // A step or a wait of no time at all would spin the bot's loop.
         config.pose_step = config.pose_step.max(Duration::from_millis(1));
@@ -381,7 +427,9 @@ impl Bot {
         client.set_world(config.nodes.iter().map(|node| node.id).collect());
         let content = ContentConfig { backlog_high_bytes: BLOB_BACKLOG_HIGH as u32, ..ContentConfig::default() };
         let folder = config.block_dir.clone().filter(|_| config.hosting.is_some());
-        let driver = Driver {
+        // The bot's task keeps the configuration, and has no use for a second copy of the scene's bytes.
+        let scene = config.scene.take();
+        let mut driver = Driver {
             client,
             content: Content::new(content),
             folder: folder.map(|dir| Watcher::new(dir, Instant::now())),
@@ -405,6 +453,10 @@ impl Bot {
             shared: shared.clone(),
             config,
         };
+        // In force before the task's first pass, which shows it to the handle.
+        if let Some(scene) = scene {
+            driver.put_scene(scene).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        }
         let task = tokio::spawn(driver.run(inbox));
         Ok(BotHandle { key, identity: id, index, rtc_addr, shared, commands, task })
     }
@@ -573,6 +625,14 @@ impl Driver {
                         // The handle that asked may be gone by now.
                         let _ = reply.send(self.content.blob(&hash).map(<[u8]>::to_vec));
                     }
+                    Some(Command::Scene(scene, reply)) => {
+                        let put = self.put_scene(scene);
+                        // The visitors are pointed at it and the handle is shown it before the
+                        // handle is answered, so whoever asked finds it in force.
+                        self.act(Acting::Time);
+                        self.publish();
+                        let _ = reply.send(put);
+                    }
                     // A handle that was dropped leaves no way to stop the bot later, so it stops now.
                     Some(Command::Stop) | None => return self.leave().await,
                     Some(Command::Vanish(how)) => return self.vanish(how),
@@ -679,6 +739,22 @@ impl Driver {
             }
         };
         self.to_log.push(LogEntry { at: std::time::Instant::now(), event });
+    }
+
+    /// Puts a scene given in memory in force as the block's scene, as [`Driver::folder_read`] does
+    /// with one read from a folder, and returns the name of its manifest. It is counted and logged
+    /// as a scene loaded if it is another than the one in force. A scene the content machine does
+    /// not take changes nothing.
+    fn put_scene(&mut self, scene: MemoryScene) -> Result<BlobRef, mv_content::SetSceneError> {
+        let before = self.content.scene();
+        let manifest = self.content.set_scene(&scene.manifest, scene.blobs, self.clock.now_ms())?;
+        if before != Some(manifest) {
+            self.stats.scene_loads += 1;
+            // Whom the bot serves is counted with the lists.
+            (self.scenes_changed, self.lists_changed) = (true, true);
+            self.to_log.push(LogEntry { at: std::time::Instant::now(), event: BotEvent::SceneLoaded { manifest } });
+        }
+        Ok(manifest)
     }
 
     /// Moves the avatar to where it has walked by now and hands the client its pose.
@@ -998,6 +1074,7 @@ impl Driver {
             ClientEvent::NodeReady { .. }
             | ClientEvent::NodeLost { .. }
             | ClientEvent::PeerPose { .. }
+            | ClientEvent::PeerProgram { .. }
             | ClientEvent::BlockSeen { .. }
             | ClientEvent::BlockGone { .. }
             | ClientEvent::BlockLive { .. }
@@ -1045,6 +1122,8 @@ impl Driver {
             }
             // The content machine has it, and reports what comes of it.
             ClientEvent::PeerScene { .. } => return,
+            // A bot runs no block's program, so what one says to it goes nowhere.
+            ClientEvent::PeerProgram { .. } => return,
             ClientEvent::PeerLeft { peer } => {
                 self.stats.left += 1;
                 self.joined.remove(&peer);

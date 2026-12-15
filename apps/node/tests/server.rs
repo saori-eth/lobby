@@ -6,7 +6,7 @@ use mv_node::{NodeOptions, NodeServer, node_id};
 use mv_proto::mv_identity::RootKey;
 use mv_proto::{
     BlockBounds, ClientToNode, DOMAIN_NODE_AUTH, MAX_NODE_MESSAGE_LEN, Message, NodeToClient, PROTOCOL_VERSION,
-    auth_message,
+    RejectReason, auth_message,
 };
 use mv_ws::{Client, ClientConfig};
 
@@ -89,6 +89,35 @@ async fn sign_in(url: &str, seed: u8) -> Client {
     assert!(client.send(auth.encode()));
     assert!(matches!(next_message(&mut client).await, Some(NodeToClient::Welcome(_))));
     client
+}
+
+/// A node speaks one version. A peer of the version before cannot read every message a peer of
+/// this version may send it (`PeerReliable::Program` came with version 2), so the node does not
+/// let it in, and so never introduces it to anybody.
+#[tokio::test]
+async fn a_peer_that_speaks_the_version_before_is_refused_and_one_that_speaks_this_version_is_welcomed() {
+    assert_eq!(PROTOCOL_VERSION, 2);
+    let options = NodeOptions::new("127.0.0.1:0".parse().unwrap(), node_id([7; 32]));
+    let node = NodeServer::bind(options).await.unwrap().spawn();
+
+    for version in [PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1] {
+        let identity = RootKey::from_seed(&[3; 32]).device(&[3; 32], u64::MAX);
+        let mut client = connect(&node.url()).await;
+        let Some(NodeToClient::Challenge { node: name, nonce }) = next_message(&mut client).await else {
+            panic!("expected a challenge");
+        };
+        // Everything about it is in order but the version.
+        let signature = identity.key.sign(DOMAIN_NODE_AUTH, &auth_message(&name, &nonce));
+        assert!(client.send(ClientToNode::Auth { version, cert: identity.cert.clone(), signature }.encode()));
+        let answer = next_message(&mut client).await;
+        assert_eq!(answer, Some(NodeToClient::Reject(RejectReason::UnsupportedVersion)), "version {version}");
+        assert_eq!(next_message(&mut client).await, None, "and the node ends the connection");
+    }
+
+    // The same device with this version is let in.
+    let mut welcomed = sign_in(&node.url(), 3).await;
+    assert!(welcomed.send(ClientToNode::Bye.encode()));
+    node.stop().await;
 }
 
 /// Checks what a node counts, over real sockets, each count read the moment a peer has the answer it

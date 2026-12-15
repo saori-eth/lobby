@@ -110,8 +110,8 @@ pub struct BotStats {
     /// The bot keeps to the transport's marks, so this stays 0. A message that is lost leaves the
     /// channel's requests and answers out of step, so the link is closed for each.
     pub blob_sends_refused: u64,
-    /// Times the bot's block folder was read into a scene other than the one in force. That scene is in
-    /// force from then on.
+    /// Times the bot's block folder was read into a scene other than the one in force, or the bot was
+    /// given such a scene in memory. That scene is in force from then on.
     pub scene_loads: u64,
     /// Times the bot's block folder was read and could not be used. The scene in force stays.
     pub scene_load_failures: u64,
@@ -342,8 +342,8 @@ pub enum BotEvent {
         /// The peer that was a visitor.
         peer: PeerKey,
     },
-    /// The bot's block folder was read into a new scene, which is in force from now on: every
-    /// visitor is pointed at it.
+    /// The bot's block folder was read into a new scene, or the bot was given one in memory. It is
+    /// in force from now on: every visitor is pointed at it.
     SceneLoaded {
         /// The scene's manifest.
         manifest: BlobRef,

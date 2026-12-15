@@ -19,6 +19,7 @@ mv-rtc = { path = "crates/rtc" }
 mv-ws = { path = "crates/ws" }
 mv-mesh = { path = "crates/mesh" }
 mv-blueprint = { path = "crates/blueprint" }
+mv-folder = { path = "crates/folder" }
 
 blake3 = "1.8"
 ed25519-dalek = "3"

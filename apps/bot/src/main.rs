@@ -1,10 +1,11 @@
 //! The bot's command line: a swarm of headless clients walking around a square.
 
+use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use mv_bot::{BotConfig, BotStats, HostPlan, Movement, NodeAddr, Summary, Swarm};
+use mv_bot::{BotConfig, BotStats, HostPlan, Movement, NodeAddr, Summary, Swarm, bot_seeds};
 use mv_proto::BlockBounds;
 
 const USAGE: &str = "\
@@ -14,6 +15,9 @@ USAGE:
     mv-bot validate <dir>    Build and check a block folder as a visitor would; exits with 0 if
                              every entity is ok, 1 if one is not, 2 if the folder does not load
     mv-bot validate --api    Print the contract a blueprint's module is written against
+    mv-bot key --seed <n> [--index <n>]
+                             Print the key file of a host that is to be the bot of that seed and
+                             index, to the nodes and to every peer: two lines, and both are secrets
     mv-bot --node <id>@<url> [--node ...] [--count <n>] [--seed <n>] [--area <metres>] [--center <x,z>]
            [--speed <m/s>] [--seconds <n>] [--stats <seconds>] [--expect-joined <n>]
            [--host <n>] [--block-seconds <n>] [--max-visitors <n>] [--block-dir <path>]
@@ -146,6 +150,71 @@ fn parse_box(text: &str) -> Result<BlockBounds, String> {
     Ok(bounds)
 }
 
+/// What `mv-bot key` says when it is called wrongly.
+const KEY_USAGE: &str = "\
+USAGE:
+    mv-bot key --seed <n> [--index <n>]
+
+Prints the key file of a host that is to be bot <index> of seed <n>: the line `root <64 hex digits>`
+and the line `device <64 hex digits>`, the seeds of that bot's root key and of its device key. A host
+that is given the file has the bot's identity and the bot's device key. Both lines are secrets.
+
+OPTIONS:
+    --seed <n>     The seed of the run the bot is of
+    --index <n>    Which bot of the seed [default: 0]
+";
+
+/// Reads the words after `mv-bot key` into a seed and an index. An empty error asks for the usage
+/// alone.
+fn key_args(words: &[String]) -> Result<(u64, u32), String> {
+    let (mut seed, mut index) = (None, 0);
+    let mut words = words.iter();
+    while let Some(flag) = words.next() {
+        let mut value = || words.next().ok_or_else(|| format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--seed" => seed = Some(value()?.parse().map_err(|e| format!("--seed: {e}"))?),
+            "--index" => index = value()?.parse().map_err(|e| format!("--index: {e}"))?,
+            "-h" | "--help" => return Err(String::new()),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    Ok((seed.ok_or("--seed is needed")?, index))
+}
+
+/// The command `mv-bot key`, given the words after `key`. It writes a host's key file to `out`,
+/// the line `root <64 hex digits>` and the line `device <64 hex digits>`, and never anything else:
+/// whatever it has to say besides goes to `err`, so that `out` can be sent straight to the file.
+/// Returns the status to exit with: 0, 1 if the file could not be written whole, 2 if the command
+/// was called wrongly.
+fn key_command(words: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    match key_args(words) {
+        Ok((seed, index)) => {
+            let (root, device) = bot_seeds(seed, index);
+            let file = format!("root {}\ndevice {}\n", hex(&root), hex(&device));
+            // Half a key file must not pass for a whole one.
+            match out.write_all(file.as_bytes()).and_then(|()| out.flush()) {
+                Ok(()) => 0,
+                Err(error) => {
+                    let _ = writeln!(err, "error: the key file could not be written: {error}");
+                    1
+                }
+            }
+        }
+        Err(message) => {
+            if !message.is_empty() {
+                let _ = writeln!(err, "error: {message}\n");
+            }
+            let _ = err.write_all(KEY_USAGE.as_bytes());
+            if message.is_empty() { 0 } else { 2 }
+        }
+    }
+}
+
+/// Bytes as lowercase hex digits, two for each.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// A point on the ground, written `x,z`.
 fn parse_point(text: &str) -> Option<[f32; 2]> {
     let (x, z) = text.split_once(',')?;
@@ -158,6 +227,10 @@ fn main() {
     if words.first().is_some_and(|word| word == "validate") {
         let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
         std::process::exit(mv_bot::validate::command(&words[1..], &mut out, &mut err));
+    }
+    if words.first().is_some_and(|word| word == "key") {
+        let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+        std::process::exit(key_command(&words[1..], &mut out, &mut err));
     }
     let args = match parse_args(words) {
         Ok(args) => args,
@@ -379,7 +452,56 @@ async fn stop_signal() {
 
 #[cfg(test)]
 mod tests {
+    use mv_bot::{bot_identity, parse_hex32};
+    use mv_proto::mv_identity::RootKey;
+
     use super::*;
+
+    /// Runs `mv-bot key` with these words after it. Returns its status and what it wrote to standard
+    /// output and to standard error.
+    fn key(words: &[&str]) -> (i32, String, String) {
+        let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = key_command(&words, &mut out, &mut err);
+        (status, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    }
+
+    #[test]
+    fn the_key_command_prints_the_two_seeds_a_bot_is_made_from_and_nothing_else() {
+        for (words, index) in [(&["--seed", "7004"][..], 0), (&["--index", "3", "--seed", "7004"][..], 3)] {
+            let (status, out, err) = key(words);
+            assert_eq!((status, err.as_str()), (0, ""));
+            // Two lines, each a label, one space and 64 lowercase hex digits, and not a byte more.
+            let lines: Vec<&str> = out.split('\n').collect();
+            let [root, device, ""] = lines[..] else { panic!("not two lines: {} of them", lines.len() - 1) };
+            let seed_of = |line: &str, label: &str| {
+                let digits = line.strip_prefix(label).expect("the line has its label");
+                assert!(digits.bytes().all(|digit| !digit.is_ascii_uppercase()), "the digits are lowercase");
+                parse_hex32(digits).expect("64 hex digits")
+            };
+            let (root, device) = (seed_of(root, "root "), seed_of(device, "device "));
+
+            // A host that makes its identity of the two, as a key file's reader does, is the bot.
+            let host = RootKey::from_seed(&root).device(&device, 0);
+            let bot = bot_identity(7004, index, 0);
+            assert_eq!((host.key.public(), host.id()), (bot.key.public(), bot.id()));
+        }
+        // Another bot of the seed is another identity and another device.
+        assert!(key(&["--seed", "7004"]).1 != key(&["--seed", "7004", "--index", "1"]).1);
+    }
+
+    #[test]
+    fn a_key_command_called_wrongly_writes_nothing_to_standard_output() {
+        for wrong in [&[][..], &["--index", "1"], &["--seed"], &["--seed", "many"], &["--seed", "1", "--count", "2"]] {
+            let (status, out, err) = key(wrong);
+            assert!(status == 2 && out.is_empty(), "{wrong:?} gave status {status} and {} bytes", out.len());
+            assert!(err.starts_with("error: ") && err.ends_with(KEY_USAGE), "{wrong:?} gave {err:?}");
+        }
+        // Asked for, the usage is no error, and still nothing a key file could be taken from.
+        let (status, out, err) = key(&["--help"]);
+        assert!(out.is_empty(), "{} bytes", out.len());
+        assert_eq!((status, err.as_str()), (0, KEY_USAGE));
+    }
 
     /// The command line `mv-bot --node <a node> <rest>`, read.
     fn parse(rest: &[&str]) -> Result<Args, String> {

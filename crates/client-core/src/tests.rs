@@ -4336,6 +4336,1260 @@ fn closing_a_link_for_the_application_does_exactly_what_undecodable_bytes_from_t
     assert_eq!(left, 1, "only the joined peer was there to leave");
 }
 
+// ---------------------------------------------------------------------------------------------
+// Programs
+// ---------------------------------------------------------------------------------------------
+
+fn program(payload: &[u8]) -> PeerReliable {
+    PeerReliable::Program { payload: payload.to_vec() }
+}
+
+fn program_sent(peer: &DeviceIdentity, payload: &[u8]) -> ClientOutput {
+    ClientOutput::SendReliable { peer: peer.key.public(), message: program(payload) }
+}
+
+fn peer_program(peer: &DeviceIdentity, payload: &[u8]) -> ClientOutput {
+    event(ClientEvent::PeerProgram { peer: peer.key.public(), payload: payload.to_vec() })
+}
+
+/// A payload of `len` bytes. With four bytes or more, `n` tells it from another.
+fn payload(n: usize, len: usize) -> Vec<u8> {
+    let mut bytes = (n as u32).to_le_bytes().to_vec();
+    bytes.resize(len, 0x2e);
+    bytes
+}
+
+/// What a sender's two buckets hold when full: 60 messages and 32 KiB.
+const BURST: usize = 60;
+const BURST_BYTES: usize = 32 * 1024;
+/// What a receiver's two buckets hold when full: twelve seconds of both rates.
+const ALLOWED: usize = 360;
+const ALLOWED_BYTES: usize = 192 * 1024;
+
+/// A client that hosts a live block, as [`hosting_client`], with `device(2)` joined and a
+/// visitor of the block, and no outputs pending. The link joined at `T`. With no pose and nothing
+/// waiting it has no deadline.
+fn host_with_a_visitor() -> (Client, DeviceIdentity) {
+    let mut host = hosting_client();
+    let visitor = device(2);
+    tell_of_visitor(&mut host, N0, &visitor, T);
+    introduce(&mut host, N0, &visitor, false, false, T);
+    join(&mut host, &visitor, T);
+    drain(&mut host);
+    assert!(host.is_joined(visitor.key.public()) && host.is_visitor(visitor.key.public()));
+    assert_eq!(host.next_deadline_ms(), None);
+    (host, visitor)
+}
+
+/// A client on a visit to the block of `device(2)`, as [`client_on_a_visit`], with that host
+/// joined and no outputs pending. The link joined at `T`. It has a pose, so it announces and
+/// sends poses.
+fn visitor_with_its_host() -> (Client, DeviceIdentity) {
+    let host = device(2);
+    let mut client = client_on_a_visit(&host);
+    introduce(&mut client, N0, &host, false, false, T);
+    join(&mut client, &host, T);
+    drain(&mut client);
+    assert!(client.is_joined(host.key.public()) && client.is_visiting(host.key.public()));
+    (client, host)
+}
+
+/// What the client did about programs and scenes and about the link they travel on, leaving out
+/// announces, poses, visits and the rest.
+fn about_programs(client: &mut Client) -> Vec<ClientOutput> {
+    let wanted = |output: &ClientOutput| {
+        matches!(
+            output,
+            ClientOutput::SendReliable { .. }
+                | ClientOutput::CloseLink { .. }
+                | ClientOutput::OpenLink { .. }
+                | ClientOutput::Event(
+                    ClientEvent::PeerProgram { .. }
+                        | ClientEvent::PeerScene { .. }
+                        | ClientEvent::PeerJoined { .. }
+                        | ClientEvent::PeerLeft { .. }
+                )
+        )
+    };
+    drain(client).into_iter().filter(wanted).collect()
+}
+
+/// The payloads of the `Program`s among `outputs`, in order.
+fn programs_sent(outputs: &[ClientOutput]) -> Vec<Vec<u8>> {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            ClientOutput::SendReliable { message: PeerReliable::Program { payload }, .. } => Some(payload.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Ticks every millisecond over `from..=to` and returns when each `Program` went out.
+fn program_times(client: &mut Client, from: u64, to: u64) -> Vec<u64> {
+    let mut times = Vec::new();
+    for now in from..=to {
+        client.tick(now);
+        times.extend(programs_sent(&drain(client)).iter().map(|_| now));
+    }
+    times
+}
+
+#[test]
+fn a_program_is_taken_only_for_a_joined_peer_that_is_the_other_end_of_a_visit() {
+    // A host: its joined visitor may be sent one, and nobody else.
+    let (mut host, visitor) = host_with_a_visitor();
+    let (bystander, opening, stranger) = (device(3), device(4), device(5));
+    introduce(&mut host, N0, &bystander, true, true, T);
+    join(&mut host, &bystander, T);
+    // A visitor the node has told of whose link is not joined yet.
+    tell_of_visitor(&mut host, N0, &opening, T);
+    introduce(&mut host, N0, &opening, false, false, T);
+    host.link_opened(opening.key.public(), T);
+    drain(&mut host);
+
+    assert_eq!(host.send_program(visitor.key.public(), b"to my visitor".to_vec(), T + 1), ProgramSend::Queued);
+    let outputs = drain(&mut host);
+    assert_eq!(outputs, [program_sent(&visitor, b"to my visitor")], "the link was quiet, so it goes at once");
+    let ClientOutput::SendReliable { message, .. } = &outputs[0] else { panic!("a reliable message") };
+    assert!(message.encode().len() <= PeerReliable::MAX_LEN);
+    assert_eq!(PeerReliable::decode(&message.encode()).as_ref(), Ok(message));
+
+    for other in [&bystander, &opening, &stranger, &device(1)] {
+        assert_eq!(host.send_program(other.key.public(), b"no".to_vec(), T + 1), ProgramSend::NotLinked);
+    }
+    assert_eq!(drain(&mut host), []);
+    assert_eq!(host.next_deadline_ms(), Some(T + 15_000), "only the link that is opening has a deadline");
+
+    // A visitor: the joined host of the block it visits may be sent one, and nobody else.
+    let (mut client, host) = visitor_with_its_host();
+    introduce(&mut client, N0, &bystander, true, true, T);
+    join(&mut client, &bystander, T);
+    drain(&mut client);
+    assert_eq!(client.send_program(host.key.public(), b"to my host".to_vec(), T + 1), ProgramSend::Queued);
+    assert_eq!(about_programs(&mut client), [program_sent(&host, b"to my host")]);
+    for other in [&bystander, &stranger] {
+        assert_eq!(client.send_program(other.key.public(), b"no".to_vec(), T + 1), ProgramSend::NotLinked);
+    }
+    assert_eq!(about_programs(&mut client), []);
+
+    // A visit that is asked for and not answered, or refused, is not a visit yet.
+    let host = device(2);
+    let mut asking = client_near_a_block(&host);
+    introduce(&mut asking, N0, &host, true, true, T);
+    join(&mut asking, &host, T);
+    assert_eq!(walk(&mut asking, 15.0, T), [visit_sent(N0, &host)]);
+    assert_eq!(asking.send_program(host.key.public(), b"early".to_vec(), T), ProgramSend::NotLinked);
+    turn_away(&mut asking, N0, &host, VisitRefusal::Full, T + 10);
+    assert_eq!(asking.send_program(host.key.public(), b"refused".to_vec(), T + 10), ProgramSend::NotLinked);
+    assert_eq!(programs_sent(&drain(&mut asking)), Vec::<Vec<u8>>::new());
+}
+
+#[test]
+fn a_program_is_passed_up_unread_from_the_other_end_of_a_visit_whatever_it_carries() {
+    let (mut host, visitor) = host_with_a_visitor();
+    let key = visitor.key.public();
+    // Nothing about the payload is the client's to judge: none at all, one byte, the longest.
+    for (step, payload) in [vec![], vec![0], b"hello".to_vec(), vec![0xff; MAX_PROGRAM_PAYLOAD_LEN]].iter().enumerate()
+    {
+        // Through the wire encoding, as it arrives.
+        let arrived = PeerReliable::decode(&program(payload).encode()).unwrap();
+        host.link_reliable(key, arrived, T + 1_000 * step as u64);
+        assert_eq!(drain(&mut host), [peer_program(&visitor, payload)]);
+    }
+    // Nothing is kept of them and nothing is due because of them.
+    assert_eq!(host.next_deadline_ms(), None);
+
+    let (mut client, host) = visitor_with_its_host();
+    client.link_reliable(host.key.public(), program(b"from my host"), T + 1);
+    assert_eq!(about_programs(&mut client), [peer_program(&host, b"from my host")]);
+}
+
+#[test]
+fn a_program_that_comes_before_the_nodes_word_of_the_visit_is_dropped_and_is_no_error() {
+    // At a host. The two were linked before the visit, and the visitor heard the node first:
+    // its program is here before the node has told the host of it.
+    let visitor = device(2);
+    let key = visitor.key.public();
+    let mut host = hosting_client();
+    introduce(&mut host, N0, &visitor, true, true, T);
+    join(&mut host, &visitor, T);
+    drain(&mut host);
+    let before = host.peers();
+    host.link_reliable(key, program(b"too early"), T + 10);
+    assert_eq!(drain(&mut host), [], "dropped: nothing is reported, answered or closed");
+    assert_eq!(host.peers(), before);
+    assert_eq!(host.send_program(key, b"to nobody yet".to_vec(), T + 10), ProgramSend::NotLinked);
+    // The node's word arrives. Nothing was held back for it, and the next one is passed up.
+    tell_of_visitor(&mut host, N0, &visitor, T + 20);
+    assert_eq!(drain(&mut host), [visitor_joined(&visitor)]);
+    host.link_reliable(key, program(b"in time"), T + 30);
+    assert_eq!(drain(&mut host), [peer_program(&visitor, b"in time")]);
+
+    // At a visitor. The host heard the node first: its program is here before the node's
+    // answer to the visit.
+    let host = device(2);
+    let key = host.key.public();
+    let mut client = client_near_a_block(&host);
+    introduce(&mut client, N0, &host, true, true, T);
+    join(&mut client, &host, T);
+    assert_eq!(walk(&mut client, 15.0, T), [visit_sent(N0, &host)]);
+    client.link_reliable(key, program(b"too early"), T + 10);
+    assert_eq!(about_programs(&mut client), []);
+    assert!(client.is_joined(key));
+    admit(&mut client, N0, &host, T + 20);
+    assert_eq!(about_visits(&mut client), [visit_started(&host)]);
+    client.link_reliable(key, program(b"in time"), T + 30);
+    assert_eq!(about_programs(&mut client), [peer_program(&host, b"in time")]);
+}
+
+#[test]
+fn a_program_that_comes_after_the_nodes_word_that_the_visit_is_over_is_dropped_and_is_no_error() {
+    // At a host: the visitor's program was on its way when the node said the visitor had left.
+    let (mut host, visitor) = host_with_a_visitor();
+    let key = visitor.key.public();
+    tell_visitor_left(&mut host, N0, &visitor, T + 10);
+    assert_eq!(drain(&mut host), [visitor_left(&visitor)]);
+    host.link_reliable(key, program(b"too late"), T + 20);
+    assert_eq!(drain(&mut host), []);
+    assert!(host.is_joined(key), "the link stands until the node no longer introduces the two");
+    assert_eq!(host.send_program(key, b"to nobody now".to_vec(), T + 20), ProgramSend::NotLinked);
+    // It is a visitor again on the link that stood: programs pass again.
+    tell_of_visitor(&mut host, N0, &visitor, T + 30);
+    host.link_reliable(key, program(b"back"), T + 40);
+    assert_eq!(drain(&mut host), [visitor_joined(&visitor), peer_program(&visitor, b"back")]);
+    // The host gives its block up: every visit ends with the claim.
+    host.release(T + 50);
+    host.link_reliable(key, program(b"too late"), T + 60);
+    assert_eq!(drain(&mut host), [release_sent(N0), visitor_left(&visitor)]);
+
+    // At a visitor: the host's program was on its way when the node ended the visit...
+    let (mut client, host) = visitor_with_its_host();
+    let key = host.key.public();
+    end_visit(&mut client, N0, &host, T + 10);
+    assert_eq!(about_visits(&mut client), [visit_over(&host)]);
+    client.link_reliable(key, program(b"too late"), T + 20);
+    assert_eq!(about_programs(&mut client), []);
+    assert!(client.is_joined(key));
+    assert_eq!(client.send_program(key, b"to nobody now".to_vec(), T + 20), ProgramSend::NotLinked);
+
+    // ...or when the visitor walked away, which only the visitor knows at that moment.
+    let (mut client, host) = visitor_with_its_host();
+    assert_eq!(walk(&mut client, 0.0, T + 10), [leave_sent(N0, &host), visit_over(&host)]);
+    client.link_reliable(host.key.public(), program(b"too late"), T + 20);
+    assert_eq!(about_programs(&mut client), []);
+    assert!(client.is_joined(host.key.public()));
+}
+
+/// A host and a visitor of its block, each a real client. The test plays the node and the
+/// transport between them, and decides which of the two hears the node first.
+struct Ends {
+    host: Client,
+    visitor: Client,
+}
+
+impl Ends {
+    /// The two are linked, as two peers near each other are, and the visitor has asked to visit
+    /// the host's block. The node has not said anything of the visit to either.
+    fn linked_and_asking() -> Self {
+        let mut host = hosting_client();
+        let mut visitor = client(2);
+        let there = block(&device(1), bounds_owned_by(N0, 0));
+        sign_in(&mut visitor, N0, T);
+        visitor.set_pose(standing_on(there.bounds.min[0] as f32 - 2.0, 6.0), T);
+        list_blocks(&mut visitor, N0, vec![there], vec![]);
+        assert!(drain(&mut visitor).contains(&visit_sent(N0, &device(1))));
+        introduce(&mut host, N0, &device(2), true, true, T);
+        introduce(&mut visitor, N0, &device(1), true, true, T);
+        join(&mut host, &device(2), T);
+        join(&mut visitor, &device(1), T);
+        drain(&mut host);
+        drain(&mut visitor);
+        Self { host, visitor }
+    }
+
+    /// Carries what `from` has to send on the link to `to`, through the wire encoding, and
+    /// returns the programs `to` passed up. Whatever else `to` had to say is thrown away.
+    fn carry(from: &mut Client, to: &mut Client, now: u64) -> Vec<Vec<u8>> {
+        for output in drain(from) {
+            if let ClientOutput::SendReliable { peer, message } = output {
+                assert_eq!(peer, to.key());
+                to.link_reliable(from.key(), PeerReliable::decode(&message.encode()).unwrap(), now);
+            }
+        }
+        let passed_up = |output| match output {
+            ClientOutput::Event(ClientEvent::PeerProgram { peer, payload }) => {
+                assert_eq!(peer, from.key());
+                Some(payload)
+            }
+            _ => None,
+        };
+        drain(to).into_iter().filter_map(passed_up).collect()
+    }
+}
+
+#[test]
+fn whichever_end_hears_of_a_visit_first_its_programs_are_dropped_until_the_other_has_heard_too() {
+    let none = Vec::<Vec<u8>>::new();
+    let (host_key, visitor_key) = (device(1).key.public(), device(2).key.public());
+
+    // The visitor hears first. What it sends meanwhile is lost, and no error at the host.
+    let mut ends = Ends::linked_and_asking();
+    admit(&mut ends.visitor, N0, &device(1), T + 10);
+    assert_eq!(ends.host.send_program(visitor_key, b"h1".to_vec(), T + 11), ProgramSend::NotLinked);
+    assert_eq!(ends.visitor.send_program(host_key, b"v1".to_vec(), T + 11), ProgramSend::Queued);
+    assert_eq!(Ends::carry(&mut ends.visitor, &mut ends.host, T + 12), none);
+    tell_of_visitor(&mut ends.host, N0, &device(2), T + 20);
+    assert_eq!(ends.visitor.send_program(host_key, b"v2".to_vec(), T + 21), ProgramSend::Queued);
+    assert_eq!(Ends::carry(&mut ends.visitor, &mut ends.host, T + 22), [b"v2".to_vec()]);
+    assert_eq!(ends.host.send_program(visitor_key, b"h2".to_vec(), T + 23), ProgramSend::Queued);
+    assert_eq!(Ends::carry(&mut ends.host, &mut ends.visitor, T + 24), [b"h2".to_vec()]);
+
+    // The visit ends at the visitor first: it walks away. What the host sends until the node
+    // has told it is lost, and no error at the visitor.
+    ends.visitor.set_pose(standing_on(-500.0, 6.0), T + 30);
+    assert_eq!(ends.host.send_program(visitor_key, b"h3".to_vec(), T + 31), ProgramSend::Queued);
+    assert_eq!(Ends::carry(&mut ends.host, &mut ends.visitor, T + 32), none);
+    tell_visitor_left(&mut ends.host, N0, &device(2), T + 40);
+    assert_eq!(ends.host.send_program(visitor_key, b"h4".to_vec(), T + 41), ProgramSend::NotLinked);
+    assert!(ends.host.is_joined(visitor_key) && ends.visitor.is_joined(host_key), "nobody closed the link");
+
+    // The host hears first. What it sends meanwhile is lost, and no error at the visitor.
+    let mut ends = Ends::linked_and_asking();
+    tell_of_visitor(&mut ends.host, N0, &device(2), T + 10);
+    assert_eq!(ends.visitor.send_program(host_key, b"v1".to_vec(), T + 11), ProgramSend::NotLinked);
+    assert_eq!(ends.host.send_program(visitor_key, b"h1".to_vec(), T + 11), ProgramSend::Queued);
+    assert_eq!(Ends::carry(&mut ends.host, &mut ends.visitor, T + 12), none);
+    admit(&mut ends.visitor, N0, &device(1), T + 20);
+    assert_eq!(ends.host.send_program(visitor_key, b"h2".to_vec(), T + 21), ProgramSend::Queued);
+    assert_eq!(Ends::carry(&mut ends.host, &mut ends.visitor, T + 22), [b"h2".to_vec()]);
+    assert_eq!(ends.visitor.send_program(host_key, b"v2".to_vec(), T + 23), ProgramSend::Queued);
+    assert_eq!(Ends::carry(&mut ends.visitor, &mut ends.host, T + 24), [b"v2".to_vec()]);
+
+    // The visit ends at the host first: it gives its block up. What the visitor sends until
+    // the node has told it is lost, and no error at the host.
+    ends.host.release(T + 30);
+    assert_eq!(ends.visitor.send_program(host_key, b"v3".to_vec(), T + 31), ProgramSend::Queued);
+    assert_eq!(Ends::carry(&mut ends.visitor, &mut ends.host, T + 32), none);
+    end_visit(&mut ends.visitor, N0, &device(1), T + 40);
+    assert_eq!(ends.visitor.send_program(host_key, b"v4".to_vec(), T + 41), ProgramSend::NotLinked);
+    assert!(ends.host.is_joined(visitor_key) && ends.visitor.is_joined(host_key), "nobody closed the link");
+}
+
+#[test]
+fn a_burst_goes_out_at_once_and_what_is_beyond_it_at_thirty_messages_a_second() {
+    let (mut host, visitor) = host_with_a_visitor();
+    let key = visitor.key.public();
+    // The link has been quiet for a while. Twice what a sender may have saved up is handed over
+    // in one go: the first sixty go out at once and the rest wait.
+    let handed: Vec<Vec<u8>> = (0..2 * BURST).map(|n| payload(n, 16)).collect();
+    for payload in &handed {
+        assert_eq!(host.send_program(key, payload.clone(), T + 500), ProgramSend::Queued);
+    }
+    assert_eq!(programs_sent(&drain(&mut host)), handed[..BURST]);
+    assert_eq!(host.next_deadline_ms(), Some(T + 500 + 34), "a thirtieth of a second, to the millisecond above");
+
+    // One message for each thirtieth of a second, each at the first millisecond it may go.
+    let times = program_times(&mut host, T + 500, T + 3_000);
+    let expected: Vec<u64> = (1..=BURST as u64).map(|nth| T + 500 + (nth * 1000).div_ceil(30)).collect();
+    assert_eq!(times, expected);
+    assert_eq!(times.iter().filter(|at| **at <= T + 1_500).count(), 30);
+    assert_eq!(times.last(), Some(&(T + 2_500)));
+    assert_eq!(host.next_deadline_ms(), None, "nothing waits");
+
+    // In order, each once.
+    let mut again = host_with_a_visitor().0;
+    for payload in &handed {
+        again.send_program(key, payload.clone(), T + 500);
+    }
+    again.tick(T + 1_000);
+    again.tick(T + 9_000);
+    assert_eq!(programs_sent(&drain(&mut again)), handed);
+}
+
+#[test]
+fn large_payloads_go_out_at_sixteen_kibibytes_a_second() {
+    let (mut host, visitor) = host_with_a_visitor();
+    let key = visitor.key.public();
+    // Two of the longest are what the bucket of bytes holds. The next two wait a second each,
+    // though the bucket of messages has room for dozens.
+    assert_eq!(2 * MAX_PROGRAM_PAYLOAD_LEN, BURST_BYTES);
+    for n in 0..4 {
+        assert_eq!(host.send_program(key, payload(n, MAX_PROGRAM_PAYLOAD_LEN), T + 500), ProgramSend::Queued);
+    }
+    assert_eq!(programs_sent(&drain(&mut host)).len(), 2);
+    assert_eq!(host.next_deadline_ms(), Some(T + 1_500));
+    assert_eq!(program_times(&mut host, T + 500, T + 5_000), [T + 1_500, T + 2_500]);
+
+    // Payloads of a kibibyte: 32 at once, then 16 a second, which is fewer than the 30
+    // messages a second would be.
+    let (mut host, _) = host_with_a_visitor();
+    for n in 0..64 {
+        assert_eq!(host.send_program(key, payload(n, 1024), T + 500), ProgramSend::Queued);
+    }
+    assert_eq!(programs_sent(&drain(&mut host)).len(), 32);
+    let times = program_times(&mut host, T + 500, T + 3_000);
+    // 1024 bytes at 16 384 a second are 62.5 ms, each to the millisecond above.
+    let expected: Vec<u64> = (1..=32u64).map(|nth| T + 500 + (nth * 1000 * 1024).div_ceil(16 * 1024)).collect();
+    assert_eq!(times, expected);
+    assert_eq!((times[0], times[31]), (T + 500 + 63, T + 2_500));
+
+    // A short one behind a long one waits for it: nothing overtakes.
+    let (mut host, _) = host_with_a_visitor();
+    for (n, len) in [(0, MAX_PROGRAM_PAYLOAD_LEN), (1, MAX_PROGRAM_PAYLOAD_LEN), (2, MAX_PROGRAM_PAYLOAD_LEN), (3, 4)] {
+        host.send_program(key, payload(n, len), T + 500);
+    }
+    assert_eq!(programs_sent(&drain(&mut host)).len(), 2);
+    host.tick(T + 1_499);
+    assert_eq!(drain(&mut host), []);
+    host.tick(T + 1_500);
+    assert_eq!(programs_sent(&drain(&mut host)), [payload(2, MAX_PROGRAM_PAYLOAD_LEN)]);
+    // The long one took every byte there was, so the four bytes are a millisecond away.
+    assert_eq!(host.next_deadline_ms(), Some(T + 1_501));
+    host.tick(T + 1_501);
+    assert_eq!(programs_sent(&drain(&mut host)), [payload(3, 4)]);
+}
+
+#[test]
+fn a_sender_saves_up_two_seconds_of_both_rates_and_no_more_however_long_the_link_was_quiet() {
+    let (mut host, visitor) = host_with_a_visitor();
+    let key = visitor.key.public();
+    // Empty both buckets, then wait: a second gives 30 messages, an hour gives 60.
+    for n in 0..BURST {
+        host.send_program(key, payload(n, 16), T + 500);
+    }
+    assert_eq!(programs_sent(&drain(&mut host)).len(), BURST);
+    for n in 0..BURST {
+        host.send_program(key, payload(n, 16), T + 1_500);
+    }
+    assert_eq!(programs_sent(&drain(&mut host)).len(), 30);
+    host.tick(T + 2_500);
+    assert_eq!(programs_sent(&drain(&mut host)).len(), 30);
+    for n in 0..2 * BURST {
+        host.send_program(key, payload(n, 16), T + 3_600_000);
+    }
+    assert_eq!(programs_sent(&drain(&mut host)).len(), BURST);
+
+    // A late tick sends what a sender may have saved up, not what the whole wait would give.
+    host.tick(T + 7_200_000);
+    assert_eq!(programs_sent(&drain(&mut host)).len(), BURST);
+    assert_eq!(host.next_deadline_ms(), None);
+
+    // A clock that steps back gives nothing, and does not hold the queue up once it runs on.
+    for n in 0..BURST + 2 {
+        host.send_program(key, payload(n, 16), T + 7_300_000);
+    }
+    assert_eq!(programs_sent(&drain(&mut host)).len(), BURST);
+    host.tick(T + 7_000_000);
+    assert_eq!(drain(&mut host), []);
+    assert_eq!(host.next_deadline_ms(), Some(T + 7_000_034));
+    assert_eq!(program_times(&mut host, T + 7_000_000, T + 7_000_100), [T + 7_000_034, T + 7_000_067]);
+}
+
+#[test]
+fn the_next_deadline_wakes_the_caller_for_each_program_that_waits_and_for_nothing_else() {
+    let (mut host, visitor) = host_with_a_visitor();
+    let key = visitor.key.public();
+    // Small and large payloads mixed, so that now one bucket and now the other decides.
+    let lens = [16, 2_000, 16, 16, 9_000, 1, 0, 700, MAX_PROGRAM_PAYLOAD_LEN, 16, 5_000, 16];
+    for n in 0..BURST {
+        host.send_program(key, payload(n, 16), T + 500);
+    }
+    let handed: Vec<Vec<u8>> = lens.iter().enumerate().map(|(n, len)| payload(n, *len)).collect();
+    for payload in &handed {
+        assert_eq!(host.send_program(key, payload.clone(), T + 500), ProgramSend::Queued);
+    }
+    assert_eq!(programs_sent(&drain(&mut host)).len(), BURST);
+
+    let (mut now, mut sent) = (T + 500, Vec::new());
+    while let Some(due) = host.next_deadline_ms() {
+        assert!(due > now, "deadline {due} is not after {now}: the caller would spin");
+        host.tick(due - 1);
+        assert_eq!(drain(&mut host), [], "work was due before the deadline at {}", due - T);
+        host.tick(due);
+        let outputs = programs_sent(&drain(&mut host));
+        assert!(!outputs.is_empty(), "the deadline at {} had no work behind it", due - T);
+        sent.extend(outputs);
+        now = due;
+    }
+    assert_eq!(sent, handed);
+
+    // The same beside everything else a client has deadlines for: a visitor that announces and
+    // sends its host poses, and is handed programs in batches now and then.
+    let (mut client, host) = visitor_with_its_host();
+    let key = host.key.public();
+    let (mut now, mut handed, mut sent, mut steps) = (T, 0, 0, 0);
+    while now < T + 30_000 {
+        let due = client.next_deadline_ms().expect("there is always a heartbeat to come");
+        assert!(due > now, "deadline {due} is not after {now}: the caller would spin");
+        client.tick(due - 1);
+        assert_eq!(drain(&mut client), [], "work was due before the deadline at {}", due - T);
+        client.tick(due);
+        let outputs = drain(&mut client);
+        assert!(!outputs.is_empty(), "the deadline at {} had no work behind it", due - T);
+        sent += programs_sent(&outputs).len();
+        now = due;
+        steps += 1;
+        if steps % 40 == 0 {
+            for _ in 0..100 {
+                handed += usize::from(client.send_program(key, payload(handed, 50), now) == ProgramSend::Queued);
+            }
+            sent += programs_sent(&drain(&mut client)).len();
+            assert!(client.next_deadline_ms().is_some_and(|next| next > now), "an input at {now} left work due");
+        }
+    }
+    client.tick(now + 10_000);
+    sent += programs_sent(&drain(&mut client)).len();
+    assert!(handed > 300 && sent == handed, "handed {handed}, sent {sent}");
+}
+
+#[test]
+fn a_queue_takes_sixty_four_messages_or_sixty_four_kibibytes_and_refuses_what_is_beyond() {
+    assert_eq!((PROGRAM_QUEUE_MESSAGES, PROGRAM_QUEUE_BYTES), (64, 64 * 1024));
+    let (mut host, visitor) = host_with_a_visitor();
+    let key = visitor.key.public();
+
+    // By messages: the burst goes out, 64 wait, and the next is refused and not kept.
+    for n in 0..BURST + PROGRAM_QUEUE_MESSAGES {
+        assert_eq!(host.send_program(key, payload(n, 8), T + 500), ProgramSend::Queued, "payload {n}");
+    }
+    assert_eq!(host.send_program(key, payload(999, 8), T + 500), ProgramSend::Full);
+    assert_eq!(host.send_program(key, vec![], T + 500), ProgramSend::Full, "an empty one is a message too");
+    assert_eq!(programs_sent(&drain(&mut host)).len(), BURST);
+    // When one has gone there is room for one. The caller need not have ticked: what the time
+    // since allows goes out first.
+    assert_eq!(host.send_program(key, payload(1_000, 8), T + 533), ProgramSend::Full);
+    assert_eq!(host.send_program(key, payload(1_001, 8), T + 534), ProgramSend::Queued);
+    assert_eq!(programs_sent(&drain(&mut host)), [payload(BURST, 8)]);
+    assert_eq!(host.send_program(key, payload(1_002, 8), T + 534), ProgramSend::Full);
+    // The refused ones never go out.
+    host.tick(T + 60_000);
+    host.tick(T + 120_000);
+    let rest = programs_sent(&drain(&mut host));
+    assert_eq!(rest.len(), PROGRAM_QUEUE_MESSAGES);
+    assert_eq!(rest.last(), Some(&payload(1_001, 8)));
+    assert!(!rest.contains(&payload(999, 8)) && !rest.contains(&payload(1_000, 8)));
+
+    // By bytes: two of the longest go out, four wait, and a single byte more is refused.
+    let (mut host, _) = host_with_a_visitor();
+    for n in 0..6 {
+        assert_eq!(host.send_program(key, payload(n, MAX_PROGRAM_PAYLOAD_LEN), T + 500), ProgramSend::Queued);
+    }
+    assert_eq!(host.send_program(key, payload(6, 1), T + 500), ProgramSend::Full);
+    assert_eq!(host.send_program(key, vec![], T + 500), ProgramSend::Queued, "no bytes are no bytes too many");
+    assert_eq!(programs_sent(&drain(&mut host)).len(), 2);
+}
+
+#[test]
+fn a_payload_longer_than_a_program_may_carry_is_refused_whoever_it_is_for() {
+    let (mut host, visitor) = host_with_a_visitor();
+    let (key, stranger) = (visitor.key.public(), device(9).key.public());
+    let longest = vec![7; MAX_PROGRAM_PAYLOAD_LEN];
+    let too_long = vec![7; MAX_PROGRAM_PAYLOAD_LEN + 1];
+    assert_eq!(host.send_program(key, too_long.clone(), T + 1), ProgramSend::TooLong);
+    assert_eq!(host.send_program(stranger, too_long, T + 1), ProgramSend::TooLong);
+    assert_eq!(drain(&mut host), []);
+    assert_eq!(host.send_program(key, longest.clone(), T + 1), ProgramSend::Queued);
+    assert_eq!(drain(&mut host), [program_sent(&visitor, &longest)]);
+    assert_eq!(host.next_deadline_ms(), None);
+}
+
+/// A host with sixty programs sent to its visitor and `waiting` more in the queue, handed over at
+/// `T + 500`. The first of those that wait is due at `T + 534`.
+fn host_with_programs_waiting(waiting: usize) -> (Client, DeviceIdentity) {
+    let (mut host, visitor) = host_with_a_visitor();
+    for n in 0..BURST + waiting {
+        assert_eq!(host.send_program(visitor.key.public(), payload(n, 8), T + 500), ProgramSend::Queued);
+    }
+    assert_eq!(programs_sent(&drain(&mut host)).len(), BURST);
+    assert_eq!(host.next_deadline_ms(), Some(T + 534));
+    (host, visitor)
+}
+
+#[test]
+fn what_waits_is_dropped_when_the_link_closes_and_a_new_link_starts_with_nothing_waiting() {
+    type Close = fn(&mut Client, PeerKey);
+    let closes: [(Close, bool); 4] = [
+        (|host, key| host.link_closed(key, T + 510), false),
+        (|host, key| host.link_protocol_error(key, T + 510), true),
+        (|host, key| host.close_peer(key, T + 510), true),
+        // Its own program message beyond what a receiver allows closes it as well.
+        (|host, key| host.link_reliable(key, program(&[0; MAX_PROGRAM_PAYLOAD_LEN + 1]), T + 510), true),
+    ];
+    for (close, tells_transport) in closes {
+        let (mut host, visitor) = host_with_programs_waiting(20);
+        let key = visitor.key.public();
+        close(&mut host, key);
+        let mut expected = vec![peer_left(&visitor)];
+        if tells_transport {
+            expected.insert(0, ClientOutput::CloseLink { peer: key });
+        }
+        assert_eq!(drain(&mut host), expected);
+        assert_eq!(host.send_program(key, b"no link".to_vec(), T + 520), ProgramSend::NotLinked);
+        // Nothing of the queue is left: only the retry of the link is due.
+        assert_eq!(host.next_deadline_ms(), Some(T + 510 + 2_000));
+        host.tick(T + 2_510);
+        assert_eq!(
+            drain(&mut host),
+            [ClientOutput::OpenLink { peer: key, initiator: is_initiator(&host.key(), &key) }]
+        );
+        // The link is open again while the visit stood. Nothing is sent again on it, and the
+        // sender starts with what it may have saved up.
+        join(&mut host, &visitor, T + 2_600);
+        assert_eq!(about_programs(&mut host).last(), Some(&peer_joined(&visitor)));
+        assert_eq!(host.next_deadline_ms(), None);
+        host.tick(T + 60_000);
+        assert_eq!(drain(&mut host), []);
+        for n in 0..BURST + 1 {
+            assert_eq!(host.send_program(key, payload(500 + n, 8), T + 2_600), ProgramSend::Queued);
+        }
+        let fresh: Vec<Vec<u8>> = (0..BURST).map(|n| payload(500 + n, 8)).collect();
+        assert_eq!(programs_sent(&drain(&mut host)), fresh);
+    }
+
+    // The node no longer introduces the peer: the link and the queue go with it.
+    let (mut host, visitor) = host_with_programs_waiting(20);
+    tell_visitor_left(&mut host, N0, &visitor, T + 510);
+    gone(&mut host, N0, &visitor, T + 510);
+    drain(&mut host);
+    assert_eq!(host.next_deadline_ms(), None);
+}
+
+#[test]
+fn what_waits_is_dropped_when_the_visit_ends_and_is_not_sent_in_the_next() {
+    let nothing = Vec::<Vec<u8>>::new();
+    type End = fn(&mut Client, &DeviceIdentity);
+    // At a host: the node says the visitor left, the host gives its block up, or the node that
+    // held the claim is lost. A second node keeps the two linked through the last of these.
+    let ends: [End; 3] = [
+        |host, visitor| tell_visitor_left(host, N0, visitor, T + 510),
+        |host, _| host.release(T + 510),
+        |host, _| host.node_disconnected(N0, T + 510),
+    ];
+    for (which, end) in ends.into_iter().enumerate() {
+        let (mut host, visitor) = host_with_programs_waiting(20);
+        let key = visitor.key.public();
+        sign_in(&mut host, N1, T + 500);
+        introduce(&mut host, N1, &visitor, true, true, T + 500);
+        drain(&mut host);
+        end(&mut host, &visitor);
+        let outputs = drain(&mut host);
+        assert!(outputs.contains(&visitor_left(&visitor)), "{outputs:?}");
+        assert!(host.is_joined(key), "end {which}: the link stands");
+        assert_eq!(programs_sent(&outputs), nothing);
+        host.tick(T + 60_000);
+        assert_eq!(programs_sent(&drain(&mut host)), nothing, "end {which}");
+        assert_eq!(host.send_program(key, b"no visit".to_vec(), T + 60_000), ProgramSend::NotLinked);
+    }
+
+    // The same peer is a visitor again on the link that stood: nothing of the visit before is
+    // sent, and what is handed over now goes out.
+    let (mut host, visitor) = host_with_programs_waiting(20);
+    let key = visitor.key.public();
+    tell_visitor_left(&mut host, N0, &visitor, T + 510);
+    tell_of_visitor(&mut host, N0, &visitor, T + 520);
+    assert_eq!(drain(&mut host), [visitor_left(&visitor), visitor_joined(&visitor)]);
+    assert_eq!(host.next_deadline_ms(), None);
+    host.tick(T + 600);
+    assert_eq!(drain(&mut host), []);
+    assert_eq!(host.send_program(key, b"for the new visit".to_vec(), T + 600), ProgramSend::Queued);
+    assert_eq!(drain(&mut host), [program_sent(&visitor, b"for the new visit")]);
+
+    // At a visitor: the node ends the visit, the avatar walks away, the block is listed gone,
+    // or the node is lost while another keeps the link.
+    let ends: [End; 4] = [
+        |client, host| end_visit(client, N0, host, T + 510),
+        |client, _| client.set_pose(standing_at(0.0), T + 510),
+        |client, host| list_blocks_at(client, N0, vec![], vec![host.key.public()], T + 510),
+        |client, _| client.node_disconnected(N0, T + 510),
+    ];
+    for (which, end) in ends.into_iter().enumerate() {
+        let (mut client, host) = visitor_with_its_host();
+        let key = host.key.public();
+        sign_in_with(&mut client, N1, QUIET, T);
+        introduce(&mut client, N1, &host, true, true, T);
+        drain(&mut client);
+        for n in 0..BURST + 20 {
+            assert_eq!(client.send_program(key, payload(n, 8), T + 500), ProgramSend::Queued);
+        }
+        assert_eq!(programs_sent(&drain(&mut client)).len(), BURST);
+        end(&mut client, &host);
+        let outputs = drain(&mut client);
+        assert!(outputs.contains(&visit_over(&host)), "end {which}: {outputs:?}");
+        assert!(client.is_joined(key), "end {which}: the link stands");
+        assert_eq!(programs_sent(&outputs), nothing);
+        // The visit may start again when the host may be asked again, and nothing of the one
+        // before is sent then either.
+        for now in [T + 534, T + 1_000, T + 6_000, T + 60_000] {
+            client.tick(now);
+            assert_eq!(programs_sent(&drain(&mut client)), nothing, "end {which}");
+        }
+    }
+}
+
+#[test]
+fn two_peers_that_visit_each_other_keep_what_waits_until_the_second_visit_ends() {
+    // The client hosts a block the peer visits, and visits the block the peer hosts.
+    let other = device(2);
+    let key = other.key.public();
+    let mut client = hosting_client();
+    let theirs = bounds_owned_by(N0, 1);
+    client.set_pose(standing_on(theirs.min[0] as f32 - 2.0, 6.0), T);
+    list_blocks(&mut client, N0, vec![block(&other, theirs)], vec![]);
+    assert!(drain(&mut client).contains(&visit_sent(N0, &other)));
+    admit(&mut client, N0, &other, T);
+    tell_of_visitor(&mut client, N0, &other, T);
+    introduce(&mut client, N0, &other, false, false, T);
+    join(&mut client, &other, T);
+    drain(&mut client);
+    assert!(client.is_visitor(key) && client.is_visiting(key));
+    for n in 0..BURST + 10 {
+        assert_eq!(client.send_program(key, payload(n, 8), T + 500), ProgramSend::Queued);
+    }
+    assert_eq!(programs_sent(&drain(&mut client)).len(), BURST);
+
+    // One of the two visits ends: the peer is still the other end of a visit.
+    tell_visitor_left(&mut client, N0, &other, T + 510);
+    client.tick(T + 534);
+    assert_eq!(programs_sent(&drain(&mut client)), [payload(BURST, 8)]);
+    // The other ends too: the rest is dropped.
+    end_visit(&mut client, N0, &other, T + 540);
+    client.tick(T + 10_000);
+    assert_eq!(programs_sent(&drain(&mut client)), Vec::<Vec<u8>>::new());
+}
+
+#[test]
+fn a_scene_keeps_its_place_among_the_programs_handed_over_before_and_after_it() {
+    let (mut host, visitor) = host_with_a_visitor();
+    let key = visitor.key.public();
+    // With nothing waiting a scene goes at once, as it always did.
+    assert!(host.send_scene(key, manifest(1), T + 400));
+    assert_eq!(drain(&mut host), [scene_sent(&visitor, manifest(1))]);
+
+    // The host reloads while programs for the content before are still waiting: it hands over
+    // the scene and then the programs for the content after.
+    for n in 0..BURST + 2 {
+        assert_eq!(host.send_program(key, payload(n, 8), T + 500), ProgramSend::Queued);
+    }
+    assert!(host.send_scene(key, manifest(2), T + 500));
+    assert_eq!(host.send_program(key, b"after".to_vec(), T + 500), ProgramSend::Queued);
+    assert!(host.send_scene(key, None, T + 500));
+    let at_once = drain(&mut host);
+    assert_eq!(programs_sent(&at_once).len(), BURST);
+    assert!(!at_once.contains(&scene_sent(&visitor, manifest(2))), "the scene waits its turn");
+
+    // Each program goes when the rate allows, and a scene the moment nothing is ahead of it.
+    host.tick(T + 533);
+    assert_eq!(drain(&mut host), []);
+    host.tick(T + 534);
+    assert_eq!(drain(&mut host), [program_sent(&visitor, &payload(BURST, 8))]);
+    host.tick(T + 567);
+    assert_eq!(drain(&mut host), [program_sent(&visitor, &payload(BURST + 1, 8)), scene_sent(&visitor, manifest(2))]);
+    assert_eq!(host.next_deadline_ms(), Some(T + 600));
+    host.tick(T + 600);
+    assert_eq!(drain(&mut host), [program_sent(&visitor, b"after"), scene_sent(&visitor, None)]);
+    assert_eq!(host.next_deadline_ms(), None);
+
+    // The other end is passed them in the order they arrive.
+    let (mut client, host) = visitor_with_its_host();
+    let key = host.key.public();
+    for (step, message) in [program(b"old"), scene(manifest(2)), program(b"new"), scene(None)].into_iter().enumerate() {
+        client.link_reliable(key, message, T + 10 + step as u64);
+    }
+    assert_eq!(
+        about_programs(&mut client),
+        [
+            peer_program(&host, b"old"),
+            peer_scene(&host, manifest(2)),
+            peer_program(&host, b"new"),
+            peer_scene(&host, None)
+        ]
+    );
+}
+
+#[test]
+fn a_scene_that_waited_behind_programs_is_sent_at_once_when_the_visit_ends_and_lost_with_the_link() {
+    // The visit ends: the programs are dropped, and the scenes go out in their order.
+    let (mut host, visitor) = host_with_programs_waiting(5);
+    let key = visitor.key.public();
+    assert!(host.send_scene(key, manifest(3), T + 500));
+    assert_eq!(host.send_program(key, b"between".to_vec(), T + 500), ProgramSend::Queued);
+    assert!(host.send_scene(key, None, T + 500));
+    assert_eq!(drain(&mut host), []);
+    tell_visitor_left(&mut host, N0, &visitor, T + 510);
+    assert_eq!(
+        drain(&mut host),
+        [visitor_left(&visitor), scene_sent(&visitor, manifest(3)), scene_sent(&visitor, None)]
+    );
+    assert_eq!(host.next_deadline_ms(), None);
+
+    // The link closes: the scene is lost with it, as one on the wire would be.
+    let (mut host, visitor) = host_with_programs_waiting(5);
+    let key = visitor.key.public();
+    assert!(host.send_scene(key, manifest(3), T + 500));
+    host.link_closed(key, T + 510);
+    assert_eq!(drain(&mut host), [peer_left(&visitor)]);
+    assert!(!host.send_scene(key, manifest(3), T + 520), "and to a peer that is not joined none is sent");
+    host.tick(T + 2_510);
+    join(&mut host, &visitor, T + 2_600);
+    assert_eq!(about_programs(&mut host).last(), Some(&peer_joined(&visitor)));
+    host.tick(T + 60_000);
+    assert_eq!(drain(&mut host), []);
+}
+
+#[test]
+fn what_ten_seconds_of_a_stalled_link_deliver_in_one_moment_is_taken_and_one_message_more_closes_the_link() {
+    let (mut host, visitor) = host_with_a_visitor();
+    let key = visitor.key.public();
+    let closed = [ClientOutput::CloseLink { peer: key }, peer_left(&visitor)];
+
+    // The sender had its sixty saved up and went on at thirty a second for ten seconds, and the
+    // link held all of it back and delivers it now, in one millisecond.
+    assert_eq!(ALLOWED, BURST + 10 * 30);
+    for n in 0..ALLOWED {
+        host.link_reliable(key, program(&payload(n, 8)), T + 10_000);
+    }
+    let outputs = drain(&mut host);
+    assert_eq!(outputs.len(), ALLOWED);
+    assert_eq!(outputs.last(), Some(&peer_program(&visitor, &payload(ALLOWED - 1, 8))));
+    assert!(host.is_joined(key));
+    // The sender keeps to its rate from there: each arrives when it may have been sent.
+    for nth in 1..=90u64 {
+        host.link_reliable(key, program(b"on time"), T + 10_000 + (nth * 1000).div_ceil(30));
+    }
+    assert_eq!(drain(&mut host).len(), 90);
+    // One more than that in the same millisecond is more than any stall of ten seconds explains.
+    host.link_reliable(key, program(b"one too many"), T + 13_000);
+    assert_eq!(drain(&mut host), closed);
+    assert_eq!(host.next_deadline_ms(), Some(T + 13_000 + 2_000), "tried again like any link that broke the rules");
+    // What still arrives from the link that is closed does not count.
+    host.link_reliable(key, program(b"late"), T + 13_001);
+    assert_eq!(drain(&mut host), []);
+
+    // The same by bytes: twelve of the longest are what ten seconds and the burst give.
+    let (mut host, _) = host_with_a_visitor();
+    assert_eq!(ALLOWED_BYTES, BURST_BYTES + 10 * 16 * 1024);
+    assert_eq!(ALLOWED_BYTES, 12 * MAX_PROGRAM_PAYLOAD_LEN);
+    for n in 0..12 {
+        host.link_reliable(key, program(&payload(n, MAX_PROGRAM_PAYLOAD_LEN)), T + 10_000);
+    }
+    assert_eq!(drain(&mut host).len(), 12);
+    host.link_reliable(key, program(&[0]), T + 10_000);
+    assert_eq!(drain(&mut host), closed);
+
+    // An empty payload costs a message and no bytes.
+    let (mut host, _) = host_with_a_visitor();
+    for _ in 0..ALLOWED {
+        host.link_reliable(key, program(&[]), T);
+    }
+    assert_eq!(drain(&mut host).len(), ALLOWED);
+    host.link_reliable(key, program(&[]), T);
+    assert_eq!(drain(&mut host), closed);
+}
+
+#[test]
+fn a_sender_that_keeps_its_rates_is_never_cut_off_however_its_messages_bunch_up_within_ten_seconds() {
+    // Two real clients. The host hands over as much as its client takes, for two minutes, and
+    // the link delivers what the client sends in bunches: it holds everything back for up to
+    // ten seconds, again and again.
+    let mut ends = Ends::linked_and_asking();
+    admit(&mut ends.visitor, N0, &device(1), T);
+    tell_of_visitor(&mut ends.host, N0, &device(2), T);
+    drain(&mut ends.host);
+    drain(&mut ends.visitor);
+    let (host_key, visitor_key) = (device(1).key.public(), device(2).key.public());
+    let mut dice = Dice(0x5eed);
+    let mut held: Vec<PeerReliable> = Vec::new();
+    let (mut handed, mut taken, mut arrived) = (0usize, 0usize, 0usize);
+    let mut deliver_at = T;
+    for now in T..T + 120_000 {
+        // Small payloads mostly, so that the bucket of messages decides, and large ones now and
+        // then, so that the bucket of bytes does.
+        let len = 4 + if dice.one_in(9) { dice.roll(MAX_PROGRAM_PAYLOAD_LEN as u64 - 3) } else { dice.roll(60) };
+        handed += 1;
+        if ends.host.send_program(visitor_key, payload(taken, len), now) == ProgramSend::Queued {
+            taken += 1;
+        }
+        ends.host.tick(now);
+        for output in drain(&mut ends.host) {
+            if let ClientOutput::SendReliable { message, .. } = output {
+                held.push(message);
+            }
+        }
+        if now >= deliver_at {
+            for message in held.drain(..) {
+                ends.visitor.link_reliable(host_key, message, now);
+            }
+            deliver_at = now + dice.roll(10_000) as u64;
+        }
+        for output in drain(&mut ends.visitor) {
+            match output {
+                ClientOutput::Event(ClientEvent::PeerProgram { payload: bytes, .. }) => {
+                    assert_eq!(bytes[..4], (arrived as u32).to_le_bytes(), "in order, each once");
+                    arrived += 1;
+                }
+                ClientOutput::CloseLink { .. } => panic!("the visitor closed the link at {}", now - T),
+                _ => {}
+            }
+        }
+    }
+    assert!(ends.visitor.is_joined(host_key));
+    // The host was handed far more than the rates carry, and what was taken came through.
+    assert!(handed > 10 * taken && taken > 1_000, "handed {handed}, taken {taken}");
+    assert!(arrived + held.len() + PROGRAM_QUEUE_MESSAGES >= taken && arrived > 1_000, "arrived {arrived}");
+}
+
+#[test]
+fn a_program_counts_against_its_sender_whether_or_not_it_is_dropped() {
+    // A joined peer that is not the other end of a visit: each of its programs is dropped, and
+    // each is counted. The one beyond what a receiver allows closes the link.
+    let (mut client, peer) = client_with_joined_peer(true);
+    let key = peer.key.public();
+    for n in 0..ALLOWED {
+        client.link_reliable(key, program(&payload(n, 8)), T + 1);
+    }
+    assert_eq!(drain(&mut client), []);
+    assert!(client.is_joined(key));
+    client.link_reliable(key, program(b"one too many"), T + 1);
+    assert_eq!(drain(&mut client), [ClientOutput::CloseLink { peer: key }, peer_left(&peer)]);
+
+    // The count fills again with time: a second later there is room for thirty.
+    let (mut client, peer) = client_with_joined_peer(true);
+    for n in 0..ALLOWED {
+        client.link_reliable(key, program(&payload(n, 8)), T + 1);
+    }
+    for n in 0..30 {
+        client.link_reliable(key, program(&payload(n, 8)), T + 1_001);
+    }
+    assert_eq!(drain(&mut client), []);
+    client.link_reliable(key, program(b"one too many"), T + 1_001);
+    assert_eq!(drain(&mut client), [ClientOutput::CloseLink { peer: key }, peer_left(&peer)]);
+
+    // A new link starts the count afresh.
+    client.tick(T + 3_001);
+    join(&mut client, &peer, T + 3_100);
+    drain(&mut client);
+    for n in 0..ALLOWED {
+        client.link_reliable(key, program(&payload(n, 8)), T + 3_100);
+    }
+    assert_eq!(drain(&mut client), []);
+    assert!(client.is_joined(key));
+}
+
+#[test]
+fn a_payload_longer_than_a_program_may_carry_closes_the_link_it_came_on() {
+    let (mut host, visitor) = host_with_a_visitor();
+    let key = visitor.key.public();
+    let too_long = program(&vec![1; MAX_PROGRAM_PAYLOAD_LEN + 1]);
+    // It decodes, so the limit is the client's to apply.
+    assert_eq!(PeerReliable::decode(&too_long.encode()), Ok(too_long.clone()));
+    host.link_reliable(key, too_long.clone(), T + 1);
+    assert_eq!(drain(&mut host), [ClientOutput::CloseLink { peer: key }, peer_left(&visitor)]);
+
+    // From a peer that is not the other end of a visit it is the same error.
+    let (mut client, peer) = client_with_joined_peer(true);
+    client.link_reliable(peer.key.public(), too_long, T + 1);
+    assert_eq!(drain(&mut client), [ClientOutput::CloseLink { peer: peer.key.public() }, peer_left(&peer)]);
+}
+
+#[test]
+fn a_program_from_a_peer_that_is_not_joined_is_ignored_and_not_counted() {
+    let mut host = hosting_client();
+    let visitor = device(2);
+    let key = visitor.key.public();
+    let open_link = ClientOutput::OpenLink { peer: key, initiator: is_initiator(&host.key(), &key) };
+    let own_hello = ClientOutput::SendReliable { peer: key, message: hello(&device(1)) };
+
+    // From a peer that is not introduced, though the node has told of it as a visitor.
+    tell_of_visitor(&mut host, N0, &visitor, T);
+    host.link_reliable(key, program(b"no link"), T);
+    assert_eq!(drain(&mut host), [visitor_joined(&visitor)]);
+
+    // From one whose link is opening, before its `Hello` and after it, more than any receiver
+    // allows: none of it counts, because nothing proves yet who sends it.
+    introduce(&mut host, N0, &visitor, false, false, T);
+    for _ in 0..2 * ALLOWED {
+        host.link_reliable(key, program(b"before hello"), T + 1);
+    }
+    host.link_reliable(key, hello(&visitor), T + 2);
+    for _ in 0..2 * ALLOWED {
+        host.link_reliable(key, program(b"before open"), T + 3);
+    }
+    host.link_reliable(key, program(&vec![0; MAX_PROGRAM_PAYLOAD_LEN + 1]), T + 3);
+    assert_eq!(drain(&mut host), [open_link]);
+
+    // The join brings none of them back, and the peer has its whole allowance.
+    host.link_opened(key, T + 4);
+    assert_eq!(drain(&mut host), [own_hello, peer_joined(&visitor)]);
+    for n in 0..ALLOWED {
+        host.link_reliable(key, program(&payload(n, 8)), T + 4);
+    }
+    assert_eq!(drain(&mut host).len(), ALLOWED);
+    assert!(host.is_joined(key));
+}
+
+#[test]
+fn a_peer_that_cannot_read_a_program_closes_the_link_and_what_waited_goes_with_it_each_time() {
+    // The other end speaks the version before: the first `Program` is bytes it cannot decode,
+    // so its driver reports a protocol error and its client closes the link (see
+    // `PROTOCOL_VERSION`). A node of this version does not introduce such a peer, so this is
+    // what would happen if one did.
+    let mut ends = Ends::linked_and_asking();
+    let (host_key, visitor_key) = (device(1).key.public(), device(2).key.public());
+    admit(&mut ends.visitor, N0, &device(1), T);
+    tell_of_visitor(&mut ends.host, N0, &device(2), T);
+    drain(&mut ends.host);
+    drain(&mut ends.visitor);
+
+    for attempt in 0..3u64 {
+        let now = T + 100 + attempt * 3_000;
+        for n in 0..BURST + 5 {
+            assert_eq!(ends.host.send_program(visitor_key, payload(n, 8), now), ProgramSend::Queued);
+        }
+        assert_eq!(programs_sent(&drain(&mut ends.host)).len(), BURST);
+        // The older visitor cannot decode the first of them.
+        ends.visitor.link_protocol_error(host_key, now + 10);
+        assert_eq!(
+            about_programs(&mut ends.visitor),
+            [ClientOutput::CloseLink { peer: host_key }, peer_left(&device(1))]
+        );
+        // The host's transport reports the link closed: the rest of the queue is dropped.
+        ends.host.link_closed(visitor_key, now + 20);
+        assert_eq!(drain(&mut ends.host), [peer_left(&device(2))]);
+        assert_eq!(ends.host.next_deadline_ms(), Some(now + 20 + 2_000));
+        assert_eq!(ends.host.send_program(visitor_key, b"no link".to_vec(), now + 30), ProgramSend::NotLinked);
+        // Both open the link again after the retry delay, and it goes the same way.
+        ends.host.tick(now + 2_020);
+        ends.visitor.tick(now + 2_020);
+        join(&mut ends.host, &device(2), now + 2_100);
+        join(&mut ends.visitor, &device(1), now + 2_100);
+        assert_eq!(about_programs(&mut ends.host).last(), Some(&peer_joined(&device(2))));
+        drain(&mut ends.visitor);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Poses to the host of a block the avatar is at
+// ---------------------------------------------------------------------------------------------
+
+/// The interval each pose among `outputs` says it is sent at.
+fn pose_intervals(outputs: &[ClientOutput]) -> Vec<u16> {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            ClientOutput::SendDatagram { message: PeerDatagram::Pose { interval_ms, .. }, .. } => Some(*interval_ms),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A client with this setting, standing at the origin, told of `host`'s block in `box_ahead`
+/// and joined to `host` with both flags false: the link is there for a visit alone. The client
+/// is not a visitor yet. No outputs are pending.
+fn client_linked_to_a_host(host_pose_m: Option<(f32, f32)>, host: &DeviceIdentity) -> Client {
+    let mut client = Client::new(ClientConfig { host_pose_m, ..ClientConfig::default() }, device(1));
+    sign_in_with(&mut client, N0, QUIET, T);
+    client.set_pose(standing_at(0.0), T);
+    list_blocks(&mut client, N0, vec![block(host, box_ahead())], vec![]);
+    introduce(&mut client, N0, host, false, false, T);
+    join(&mut client, host, T);
+    drain(&mut client);
+    client
+}
+
+/// Moves the avatar to `x`, level with the middle of `box_ahead`, and returns the intervals of
+/// the poses that sends at once.
+fn step_to(client: &mut Client, x: f32, now: u64) -> Vec<u16> {
+    client.set_pose(standing_at(x), now);
+    pose_intervals(&drain(client))
+}
+
+#[test]
+fn a_visitor_at_the_box_sends_its_host_poses_at_the_fastest_interval_whatever_the_flags_say() {
+    assert_eq!(ClientConfig::default().host_pose_m, Some((1.0, 3.0)));
+    let host = device(2);
+    let mut client = client_linked_to_a_host(ClientConfig::default().host_pose_m, &host);
+    // `box_ahead` begins at x = 20. Five metres from it the client is a visitor, and the host,
+    // which no node flagged, gets the slow trickle.
+    assert_eq!(step_to(&mut client, 15.0, T + 10), []);
+    admit(&mut client, N0, &host, T + 20);
+    assert_eq!(pose_intervals(&drain(&mut client)), []);
+    assert_eq!(step_to(&mut client, 18.9, T + 100), [], "a little more than a metre from the box");
+
+    // Within a metre of the box: the fastest interval, told with a pose at once.
+    assert_eq!(step_to(&mut client, 19.0, T + 200), [125]);
+    let times = pose_times(&mut client, T + 201, T + 1_200);
+    assert_eq!((times[0], gaps(&times)), (T + 200 + 125, vec![125; 7]));
+    // Inside it, and above its footprint however high: the same, with nothing sent ahead of time.
+    assert_eq!(step_to(&mut client, 25.0, T + 1_201), []);
+    client.set_pose(Pose { position: [25.0, 50.0, 7.0], ..standing_at(25.0) }, T + 1_202);
+    assert_eq!(pose_intervals(&drain(&mut client)), []);
+    assert_eq!(gaps(&pose_times(&mut client, T + 1_203, T + 2_200)), vec![125; 7]);
+
+    // Out again: it stays fast to three metres from the box, and is slow beyond.
+    assert_eq!(step_to(&mut client, 18.0, T + 2_201), []);
+    assert_eq!(step_to(&mut client, 17.0, T + 2_202), []);
+    assert_eq!(gaps(&pose_times(&mut client, T + 2_203, T + 3_200)), vec![125; 7]);
+    assert_eq!(step_to(&mut client, 16.9, T + 3_201), [1000], "the change is told with a pose at once");
+    assert_eq!(pose_times(&mut client, T + 3_202, T + 3_299), []);
+    // Coming back, three metres is not near enough: it must come within one again.
+    assert_eq!(step_to(&mut client, 17.5, T + 3_300), []);
+    assert_eq!(step_to(&mut client, 19.5, T + 3_400), [125]);
+
+    // The host's own avatar may be anywhere, and its flags anything: at the box it is the
+    // fastest. Here the node flags `send` and the host stands far off, which alone gives the
+    // slowest.
+    introduce(&mut client, N0, &host, true, true, T + 3_500);
+    client.link_datagram(host.key.public(), datagram(0, 500.0), T + 3_510);
+    assert_eq!(pose_intervals(&drain(&mut client)), []);
+    assert_eq!(gaps(&pose_times(&mut client, T + 3_511, T + 4_500)), vec![125; 7]);
+    // Away from the box the flags and the distance decide again.
+    assert_eq!(step_to(&mut client, 16.0, T + 4_501), [1000]);
+}
+
+#[test]
+fn the_fast_poses_to_a_host_are_for_a_visit_and_end_with_it() {
+    let host = device(2);
+    let key = host.key.public();
+
+    // Standing in the box of a block is not enough: the client must be a visitor of it.
+    let mut client = client_linked_to_a_host(Some((1.0, 3.0)), &host);
+    assert_eq!(step_to(&mut client, 25.0, T + 10), []);
+    assert_eq!(status(&client, &host), Some(VisitStatus::Asking));
+    turn_away(&mut client, N0, &host, VisitRefusal::Full, T + 20);
+    assert_eq!(pose_intervals(&drain(&mut client)), []);
+    assert_eq!(gaps(&pose_times(&mut client, T + 21, T + 4_100)), vec![1000; 3]);
+    // The node admits it where it stands: fast from that moment.
+    client.tick(T + 5_020);
+    assert!(drain(&mut client).contains(&visit_sent(N0, &host)));
+    admit(&mut client, N0, &host, T + 5_030);
+    assert_eq!(pose_intervals(&drain(&mut client)), [125]);
+
+    // The node ends the visit: slow from that moment, though the avatar has not moved.
+    end_visit(&mut client, N0, &host, T + 5_100);
+    assert_eq!(pose_intervals(&drain(&mut client)), [1000]);
+    assert_eq!(step_to(&mut client, 25.5, T + 5_200), []);
+
+    // The host moves its block away from under the avatar: the visit stands for now, and the
+    // avatar is no longer at the box.
+    let mut client = client_linked_to_a_host(Some((1.0, 3.0)), &host);
+    assert_eq!(step_to(&mut client, 25.0, T + 10), []);
+    admit(&mut client, N0, &host, T + 20);
+    assert_eq!(pose_intervals(&drain(&mut client)), [125]);
+    let moved = block(&host, bounds([35, 2], [10, 10]));
+    list_blocks_at(&mut client, N0, vec![moved], vec![], T + 30);
+    assert_eq!(pose_intervals(&drain(&mut client)), [1000]);
+    assert!(client.is_visiting(key));
+    // And back under it.
+    list_blocks_at(&mut client, N0, vec![block(&host, box_ahead())], vec![], T + 40);
+    assert_eq!(pose_intervals(&drain(&mut client)), [125]);
+
+    // The link to the host opens while the avatar is at the box: the first pose says so.
+    let mut client = Client::new(ClientConfig::default(), device(1));
+    sign_in_with(&mut client, N0, QUIET, T);
+    client.set_pose(standing_at(25.0), T);
+    list_blocks(&mut client, N0, vec![block(&host, box_ahead())], vec![]);
+    admit(&mut client, N0, &host, T);
+    introduce(&mut client, N0, &host, false, false, T + 250);
+    join(&mut client, &host, T + 300);
+    assert_eq!(pose_intervals(&drain(&mut client)), [125]);
+    // The link is lost and opens again: the same.
+    client.link_closed(key, T + 400);
+    client.tick(T + 2_400);
+    join(&mut client, &host, T + 2_500);
+    assert_eq!(pose_intervals(&drain(&mut client)), [125]);
+
+    // The world's list changes so that the node's word about the block no longer counts: the
+    // visit is over, and the next tick tells the host the slow interval.
+    client.set_world(vec![NodeId(Bytes32([0xee; 32]))]);
+    assert_eq!(pose_intervals(&drain(&mut client)), [], "there is no clock to send by");
+    assert!(client.next_deadline_ms().is_some_and(|due| due <= T + 2_500));
+    client.tick(T + 2_501);
+    assert_eq!(pose_intervals(&drain(&mut client)), [1000]);
+
+    // A host does not send its visitors poses any faster for it: the rule is the visitor's.
+    let (mut host_client, visitor) = host_with_a_visitor();
+    let mine = bounds_owned_by(N0, 0);
+    host_client.set_pose(standing_on(mine.min[0] as f32 + 5.0, 9.0), T + 10);
+    assert_eq!(pose_intervals(&drain(&mut host_client)), [1000]);
+    host_client.link_datagram(visitor.key.public(), datagram(0, mine.min[0] as f32 + 5.0), T + 20);
+    assert_eq!(pose_intervals(&drain(&mut host_client)), []);
+}
+
+#[test]
+fn with_the_setting_off_a_visitor_at_the_box_keeps_the_rule_of_flags_and_distance_exactly() {
+    // The same walk into a box and out of it, the same node and the same host, by a client
+    // with the setting off and by one that is no visitor at all: nothing about the poses of
+    // the first differs from the second.
+    let host = device(2);
+    let walk_through = |visiting: bool| {
+        let mut client = client_linked_to_a_host(None, &host);
+        let mut log = Vec::new();
+        for step in 0..300u64 {
+            let now = T + 10 + step * 50;
+            let x = 10.0 + step as f32 * 0.05;
+            client.set_pose(standing_at(x), now);
+            client.tick(now + 25);
+            // The node flags the host and its avatar is heard of half way through, so that
+            // both branches of the old rule are walked through.
+            if step == 150 {
+                introduce(&mut client, N0, &host, true, true, now + 26);
+                client.link_datagram(host.key.public(), datagram(0, 30.0), now + 27);
+            }
+            for output in drain(&mut client) {
+                match output {
+                    ClientOutput::SendNode { message: ClientToNode::Visit { .. }, .. } if visiting => {
+                        admit(&mut client, N0, &host, now + 30);
+                    }
+                    ClientOutput::SendDatagram { .. } => log.push((now, output)),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(client.is_visiting(host.key.public()), visiting);
+        log
+    };
+    let (as_visitor, as_passer_by) = (walk_through(true), walk_through(false));
+    assert!(as_visitor.len() > 50, "{} poses", as_visitor.len());
+    assert_eq!(as_visitor, as_passer_by);
+
+    // With it on, the same walk sends the host more poses while the avatar is at the box.
+    let mut client = client_linked_to_a_host(Some((1.0, 3.0)), &host);
+    assert_eq!(step_to(&mut client, 15.0, T + 10), []);
+    admit(&mut client, N0, &host, T + 20);
+    drain(&mut client);
+    assert_eq!(step_to(&mut client, 25.0, T + 30), [125]);
+    // And with it off, the visitor in the box sends none ahead of the slow interval.
+    let mut client = client_linked_to_a_host(None, &host);
+    assert_eq!(step_to(&mut client, 15.0, T + 10), []);
+    admit(&mut client, N0, &host, T + 20);
+    drain(&mut client);
+    assert_eq!(step_to(&mut client, 25.0, T + 30), []);
+    assert_eq!(gaps(&pose_times(&mut client, T + 31, T + 4_100)), vec![1000; 3]);
+}
+
+#[test]
+fn the_distances_of_the_setting_are_its_own_and_the_second_is_never_less_than_the_first() {
+    let host = device(2);
+    // Four metres to come in and six to stay in.
+    let mut client = client_linked_to_a_host(Some((4.0, 6.0)), &host);
+    assert_eq!(step_to(&mut client, 15.0, T + 10), []);
+    admit(&mut client, N0, &host, T + 20);
+    assert_eq!(pose_intervals(&drain(&mut client)), []);
+    assert_eq!(step_to(&mut client, 16.0, T + 30), [125]);
+    assert_eq!(step_to(&mut client, 14.0, T + 40), []);
+    assert_eq!(step_to(&mut client, 13.9, T + 50), [1000]);
+
+    // A second distance below the first counts as the first: in at two metres, out beyond two.
+    let mut client = client_linked_to_a_host(Some((2.0, 0.5)), &host);
+    assert_eq!(step_to(&mut client, 15.0, T + 10), []);
+    admit(&mut client, N0, &host, T + 20);
+    drain(&mut client);
+    assert_eq!(step_to(&mut client, 18.0, T + 30), [125]);
+    assert_eq!(step_to(&mut client, 17.9, T + 40), [1000]);
+    assert_eq!(step_to(&mut client, 18.0, T + 50), [125]);
+}
+
 /// A source of numbers for the test below that gives the same ones each run (xorshift).
 struct Dice(u64);
 
@@ -4364,18 +5618,34 @@ struct Told {
     visiting: BTreeSet<PeerKey>,
     /// The hosts a visit to which was reported started or refused, and not over since.
     reported: BTreeSet<PeerKey>,
-    /// How many changes and scenes were told of, so that the test can show it saw some.
-    counts: [usize; 4],
+    /// How many changes and scenes were told of, how many programs were passed up and how many
+    /// were sent, so that the test can show it saw some.
+    counts: [usize; 6],
+    /// The number in the last program sent to each peer.
+    sent: BTreeMap<PeerKey, u32>,
 }
 
 impl Told {
     /// Takes in the outputs of one step of the test, and checks what the docs of the events
     /// promise: each end follows its beginning, nothing begins twice, a scene and a pose come
-    /// from a joined peer only, and one step changes one thing at most once.
+    /// from a joined peer only, a program comes from and goes to a joined peer at the other end
+    /// of a visit only, programs go out in the order they were handed over, and one step
+    /// changes one thing at most once.
     fn take(&mut self, outputs: &[ClientOutput]) {
         let mut changed = Vec::new();
         for output in outputs {
-            let ClientOutput::Event(event) = output else { continue };
+            let event = match output {
+                ClientOutput::Event(event) => event,
+                ClientOutput::SendReliable { peer, message: PeerReliable::Program { payload } } => {
+                    assert!(self.shares_visit(peer), "a program sent to a peer that is not the other end of a visit");
+                    let number = u32::from_le_bytes(payload[..4].try_into().unwrap());
+                    let before = self.sent.insert(*peer, number);
+                    assert!(before.is_none_or(|before| before < number), "program {number} sent after {before:?}");
+                    self.counts[5] += 1;
+                    continue;
+                }
+                _ => continue,
+            };
             match event {
                 ClientEvent::PeerJoined { peer, .. } => {
                     assert!(self.joined.insert(*peer), "joined twice");
@@ -4391,6 +5661,10 @@ impl Told {
                 }
                 ClientEvent::PeerPose { peer, .. } => {
                     assert!(self.joined.contains(peer), "a pose from a peer that is not joined");
+                }
+                ClientEvent::PeerProgram { peer, .. } => {
+                    assert!(self.shares_visit(peer), "a program from a peer that is not the other end of a visit");
+                    self.counts[4] += 1;
                 }
                 ClientEvent::VisitorJoined { peer } => {
                     assert!(self.visitors.insert(*peer), "a visitor twice");
@@ -4426,6 +5700,12 @@ impl Told {
         changed.dedup();
         assert_eq!(changed.len(), changes, "one call changed the same thing twice: {outputs:?}");
     }
+
+    /// Whether the events so far say that `peer` is joined and the other end of a visit: the
+    /// two things a second state machine must know to tell whom a program may be sent to.
+    fn shares_visit(&self, peer: &PeerKey) -> bool {
+        self.joined.contains(peer) && (self.visitors.contains(peer) || self.visiting.contains(peer))
+    }
 }
 
 #[test]
@@ -4437,7 +5717,7 @@ fn whatever_happens_the_events_add_up_to_what_the_point_queries_say() {
     let boxes: Vec<BlockBounds> = (0..5).map(|n| bounds([4 + 6 * n, 4], [2, 2])).collect();
     let mine = [bounds_owned_by(N0, 0), bounds_owned_by(N1, 0)];
     let worlds = [world(), vec![], vec![challenge(N0).0]];
-    let mut counts = [0usize; 4];
+    let mut counts = [0usize; 6];
 
     for seed in 1..=20u64 {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -4446,6 +5726,8 @@ fn whatever_happens_the_events_add_up_to_what_the_point_queries_say() {
         // What the client asked of each node and the node has not answered, oldest first.
         let mut visits_asked: BTreeMap<NodeSlot, VecDeque<PeerKey>> = BTreeMap::new();
         let mut claims_asked: BTreeMap<NodeSlot, VecDeque<BlockBounds>> = BTreeMap::new();
+        // How many programs were handed to the client. Each carries its number.
+        let mut handed = 0;
         let mut now = T;
 
         for step in 0..4_000 {
@@ -4453,7 +5735,11 @@ fn whatever_happens_the_events_add_up_to_what_the_point_queries_say() {
             let slot = [N0, N1][dice.roll(2)];
             let nth = dice.roll(others.len() as u64);
             let (other, key) = (&others[nth], keys[nth]);
-            match dice.roll(27) {
+            // The peer a program comes from or is for: one at the other end of a visit if the
+            // events say there is one, most times, since such a peer is rare, and else any.
+            let partner = keys.iter().copied().find(|key| told.shares_visit(key)).filter(|_| !dice.one_in(4));
+            let program_key = partner.unwrap_or(key);
+            match dice.roll(31) {
                 // A node that is not connected is connected, and one that is, now and then again.
                 0 | 1 if client.node_id(slot).is_none() || dice.one_in(20) => sign_in(&mut client, slot, now),
                 1 if dice.one_in(12) => client.node_disconnected(slot, now),
@@ -4503,6 +5789,24 @@ fn whatever_happens_the_events_add_up_to_what_the_point_queries_say() {
                 }
                 25 if dice.one_in(8) => client.set_world(worlds[dice.roll(3)].clone()),
                 25 => assert_eq!(client.send_scene(key, manifest(step as u8), now), told.joined.contains(&key)),
+                // Now and then a program is longer than any may be, which closes a joined link.
+                26 if dice.one_in(30) => {
+                    client.link_reliable(program_key, program(&[0; MAX_PROGRAM_PAYLOAD_LEN + 1]), now);
+                }
+                26 | 27 => client.link_reliable(program_key, program(&payload(step, dice.roll(200))), now),
+                // One program, or more at once than a link carries at once. The client takes
+                // them for exactly the peers the events say are joined and at the other end of
+                // a visit.
+                28 | 29 => {
+                    let many = if dice.one_in(3) { 1 + dice.roll(150) } else { 1 };
+                    for _ in 0..many {
+                        let taken = client.send_program(program_key, payload(handed, 4 + dice.roll(1_000)), now);
+                        let linked = told.shares_visit(&program_key);
+                        assert_eq!(taken != ProgramSend::NotLinked, linked, "seed {seed}, step {step}");
+                        assert_ne!(taken, ProgramSend::TooLong);
+                        handed += 1;
+                    }
+                }
                 _ => client.tick(now),
             }
 
@@ -4548,9 +5852,10 @@ fn whatever_happens_the_events_add_up_to_what_the_point_queries_say() {
     }
 
     // The runs did go through what they are about: links, visitors and visits came and went,
-    // and scenes were passed up.
-    let [links, visitors, visits, scenes] = counts;
+    // scenes and programs were passed up, and programs were sent.
+    let [links, visitors, visits, scenes, programs, sent] = counts;
     assert!(links >= 100 && visitors >= 100 && visits >= 100 && scenes >= 100, "{counts:?}");
+    assert!(programs >= 50 && sent >= 1_000, "{counts:?}");
 }
 
 // ---------------------------------------------------------------------------------------------

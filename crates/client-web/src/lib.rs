@@ -1,10 +1,15 @@
-//! The client state machines compiled for the browser.
+//! The client state machines compiled to WebAssembly: for a browser tab, and for the host of a
+//! block.
 //!
 //! This is `mv-client-core` and, beside it, `mv-content` behind one JavaScript-shaped surface and
 //! nothing more. The page does the I/O the state machines cannot: it holds the WebSocket to each
 //! node and the WebRTC connection to each peer, feeds what arrives into a [`WebClient`], and
 //! carries out each [`Output`] it polls. Messages cross as encoded bytes, so the page never needs
 //! to know the wire format.
+//!
+//! A block's host that runs outside a browser, in Node, loads the same build and drives it in the
+//! same way (see *Hosting*). Where these docs say the page, they mean whichever program drives
+//! the client.
 //!
 //! Peers are named by their key as 64 lowercase hex digits, which JavaScript can use as a map key,
 //! and blobs by their name the same way. Every time is Unix milliseconds, as `Date.now()` gives it.
@@ -41,8 +46,43 @@
 //! blob's bytes in `mv-content`, where it is checked before the copy. A whole blob the page asks
 //! for is copied once, into a buffer JavaScript owns.
 //!
-//! In v1 the browser is a visitor and hosts no block, so the content machine's serving side has
-//! nothing to serve: a peer that asks this client for a blob is answered that it is missing.
+//! A client that hosts a block serves its visitors on the same channel, and what it serves
+//! leaves as `send-blob` outputs like its own requests (see *Hosting*). A client with no scene
+//! of its own in force has nothing to serve: a peer that asks it for a blob is answered that it
+//! is missing.
+//!
+//! # Hosting
+//!
+//! A client can host a block: claim a box of ground, and serve what is in it to the peers that
+//! visit. Nothing in it depends on where the client runs. It is made for a host that runs for
+//! weeks in Node on the build a tab loads, so that a block is served by the same state machines
+//! a tab visits it with. Such a host makes its client with [`WebClient::with_options`] and
+//! [`ClientOptions::host`], which differ from a tab's values in three things: the host visits no
+//! block itself, it holds as much as `mv-content` holds by itself and not the little a tab does,
+//! and its certificate lasts 30 days ([`HOST_CERT_LIFETIME_MS`]) where a tab's lasts one.
+//!
+//! * **Claiming.** [`WebClient::claim`] says which box, and the client keeps that claim standing
+//!   from then on, also across a node that is lost and comes back (see *Hosting* in the
+//!   `mv-client-core` docs). The outputs `block-live`, `block-refused` and `block-suspended` say
+//!   how it goes, and [`WebClient::hosting`] says where it stands. A claim goes to the node that
+//!   arbitrates the cell of the box, so the world's list of nodes has to be set before it
+//!   ([`WebClient::set_world`]). A node keeps a claim for as long as the client announces, and
+//!   the client announces once it has a pose ([`WebClient::set_pose`]): a host needs one,
+//!   wherever its avatar is.
+//! * **The scene.** [`WebClient::set_scene`] puts a manifest and its blobs in force as what is
+//!   in the block, and [`WebClient::clear_scene`] takes them out. The scene does not depend on
+//!   the claim: it can be set before the block is live, and it stays in force while the claim is
+//!   suspended and after it is released.
+//! * **Visitors.** `visitor-joined` and `visitor-left` say who they are as the node admits them
+//!   and lets them go, and [`WebClient::visitors`] lists them. The client names the scene in
+//!   force to each visitor once its link is joined, and to all of them when the scene changes,
+//!   and it answers their requests for the manifest and its blobs. All of that leaves as
+//!   `send-reliable` and `send-blob` outputs, which the page carries as it does for any link, so
+//!   serving needs no call of its own.
+//! * **Limits.** The node admits no more visitors than the claim allows (`max_visitors` of
+//!   [`WebClient::claim`]; claiming the same box again with another number changes it). All
+//!   visitors together are sent no more bytes of blobs in a second than the upload rate the
+//!   client was made with ([`ClientOptions::set_upload_bytes_per_s`]).
 //!
 //! # The world's list of nodes
 //!
@@ -90,8 +130,8 @@ use mv_client_core::{Client, ClientConfig, ClientEvent, ClientOutput, NodeLostRe
 use mv_content::{Content, ContentConfig, ContentEvent, ContentOutput, Progress};
 use mv_proto::mv_identity::{Bytes32, DevicePublicKey, RootKey};
 use mv_proto::{
-    BlobRef, Block, Entity, Manifest, Message, NodeId, NodeToClient, PeerDatagram, PeerKey, PeerReliable, Pose,
-    Transform, VisitRefusal,
+    BlobRef, BlockBounds, ClaimRefusal, Entity, Manifest, Message, NodeId, NodeToClient, PeerDatagram, PeerKey,
+    PeerReliable, Pose, Transform, VisitRefusal,
 };
 use wasm_bindgen::prelude::*;
 
@@ -122,17 +162,136 @@ pub const SCENE_BUDGET_BYTES: u64 = 32 * 1024 * 1024;
 /// `mv_proto::MAX_MANIFEST_LEN` each besides.
 pub const CACHE_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The content machine's settings in a tab: its own but for the two budgets.
-fn content_config() -> ContentConfig {
-    ContentConfig {
-        scene_budget_bytes: SCENE_BUDGET_BYTES,
-        cache_budget_bytes: CACHE_BUDGET_BYTES,
-        ..ContentConfig::default()
+/// How long the device certificate of a tab is valid, counted from when its client is made: one
+/// day. A tab that is open for longer is loaded again, and its client made anew, before then.
+const CERT_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// How long the device certificate of a block's host is valid, counted from when its client is
+/// made: 30 days ([`ClientOptions::host`]). A host runs for weeks without being started again,
+/// and a certificate that has run out is refused from then on by every node the host signs in
+/// to and by every peer whose link to it opens: no new visitor would be served, and the block
+/// would be lost with the next node connection that ends. A host that is started again makes a
+/// new certificate, and [`WebClient::certificate_expires`] says when the one in use runs out.
+pub const HOST_CERT_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// What a [`WebClient`] is made with, where a tab and a block's host differ:
+/// [`ClientOptions::new`] gives a tab's values and [`ClientOptions::host`] a host's, and the
+/// setters change one value at a time. [`WebClient::with_options`] reads the options once, when
+/// the client is made: a change made to them afterwards changes nothing in that client.
+///
+/// A number given to a setter that counts bytes or milliseconds is taken as a whole count: its
+/// fraction is dropped, one that is negative or not a number counts as 0, and one that is too
+/// large as the largest there is.
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClientOptions {
+    /// `ClientConfig::max_visits`.
+    max_visits: u32,
+    /// `ContentConfig::upload_bytes_per_s`.
+    upload_bytes_per_s: u32,
+    /// `ContentConfig::scene_budget_bytes`.
+    scene_budget_bytes: u64,
+    /// `ContentConfig::cache_budget_bytes`.
+    cache_budget_bytes: u64,
+    /// How long the device certificate is valid, counted from when the client is made.
+    cert_lifetime_ms: u64,
+}
+
+#[wasm_bindgen]
+impl ClientOptions {
+    /// The values of a tab, which are those [`WebClient::new`] uses: it visits the four blocks
+    /// nearest its avatar, holds [`SCENE_BUDGET_BYTES`] for one block and
+    /// [`CACHE_BUDGET_BYTES`] beyond the blocks it visits, sends what it serves at the rate
+    /// `mv-content` sets by itself, and has a certificate for one day.
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> ClientOptions {
+        ClientOptions {
+            max_visits: ClientConfig::default().max_visits as u32,
+            upload_bytes_per_s: ContentConfig::default().upload_bytes_per_s,
+            scene_budget_bytes: SCENE_BUDGET_BYTES,
+            cache_budget_bytes: CACHE_BUDGET_BYTES,
+            cert_lifetime_ms: CERT_LIFETIME_MS,
+        }
+    }
+
+    /// The values of a block's host (see *Hosting* in the crate docs). It visits no block, so it
+    /// asks no node for a visit and fetches nothing. It holds what `mv-content` holds by itself
+    /// (`ContentConfig::default`), which is more than a tab does: a host is not in a tab, and
+    /// the scene it serves is held whatever the budgets are. It sends what it serves at the rate
+    /// `mv-content` sets by itself, and its certificate lasts [`HOST_CERT_LIFETIME_MS`].
+    pub fn host() -> ClientOptions {
+        let content = ContentConfig::default();
+        ClientOptions {
+            max_visits: 0,
+            upload_bytes_per_s: content.upload_bytes_per_s,
+            scene_budget_bytes: content.scene_budget_bytes,
+            cache_budget_bytes: content.cache_budget_bytes,
+            cert_lifetime_ms: HOST_CERT_LIFETIME_MS,
+        }
+    }
+
+    /// The most blocks the client visits at once, the nearest ones
+    /// (`ClientConfig::max_visits`). With 0 it visits none, and with more than
+    /// `mv_proto::MAX_VISITS` it visits that many.
+    #[wasm_bindgen(setter)]
+    pub fn set_max_visits(&mut self, max_visits: u32) {
+        self.max_visits = max_visits;
+    }
+
+    /// How many bytes of blobs the client sends in a second to all the visitors of its block
+    /// together (`ContentConfig::upload_bytes_per_s`). A host sets it below what its upload
+    /// carries, so that poses keep their share. 0 counts as 1.
+    #[wasm_bindgen(setter)]
+    pub fn set_upload_bytes_per_s(&mut self, bytes: u32) {
+        self.upload_bytes_per_s = bytes;
+    }
+
+    /// How long the device certificate is valid, in milliseconds counted from the time the
+    /// client is made at. Nodes and peers refuse the client once it has run out.
+    #[wasm_bindgen(setter)]
+    pub fn set_cert_lifetime_ms(&mut self, lifetime_ms: f64) {
+        self.cert_lifetime_ms = lifetime_ms as u64;
+    }
+
+    /// The most bytes of blobs the client holds for one block it visits
+    /// (`ContentConfig::scene_budget_bytes`): a scene whose blobs add up to more is refused.
+    #[wasm_bindgen(setter)]
+    pub fn set_scene_budget_bytes(&mut self, bytes: f64) {
+        self.scene_budget_bytes = bytes as u64;
+    }
+
+    /// How many bytes of blobs the client keeps beyond the scenes in force: its own, and those
+    /// of the blocks it visits (`ContentConfig::cache_budget_bytes`).
+    #[wasm_bindgen(setter)]
+    pub fn set_cache_budget_bytes(&mut self, bytes: f64) {
+        self.cache_budget_bytes = bytes as u64;
     }
 }
 
-/// How long the device certificate made at start-up is valid: one day.
-const CERT_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
+impl Default for ClientOptions {
+    /// A tab's values: [`ClientOptions::new`].
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClientOptions {
+    /// The client's settings with these options: its own but for how many blocks it visits.
+    fn client(&self) -> ClientConfig {
+        ClientConfig { max_visits: self.max_visits as usize, ..ClientConfig::default() }
+    }
+
+    /// The content machine's settings with these options: its own but for the upload rate and
+    /// the two budgets.
+    fn content(&self) -> ContentConfig {
+        ContentConfig {
+            upload_bytes_per_s: self.upload_bytes_per_s,
+            scene_budget_bytes: self.scene_budget_bytes,
+            cache_budget_bytes: self.cache_budget_bytes,
+            ..ContentConfig::default()
+        }
+    }
+}
 
 /// One thing the page must do or may want to know. `kind` says which; the other fields are set
 /// only where that kind uses them.
@@ -157,6 +316,11 @@ const CERT_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
 /// | `visit-started` | `peer` | know it is a visitor of the block `peer` hosts |
 /// | `visit-refused` | `peer`, `text` | know the block `peer` hosts did not admit it; `text` is why: `full`, `too-many` or `no-block` |
 /// | `visit-over` | `peer` | know it is no longer a visitor of the block `peer` hosts, or has given up a visit that was refused |
+/// | `block-live` | `bounds` | know the block it claimed is its own: the node granted the claim with this box and this cap of visitors, also when it is won back after `block-suspended` |
+/// | `block-refused` | `bounds`, `text` | know the claim of this box with this cap does not stand and the client has stopped asking; `text` is why: `out-of-bounds`, `not-owner`, `identity-hosting` or `taken` |
+/// | `block-suspended` | none | know its block is lost with the connection to the node that held it; the client claims again by itself when it is signed in to that node again |
+/// | `visitor-joined` | `peer` | know `peer` is a visitor of its block |
+/// | `visitor-left` | `peer` | know `peer` is a visitor of its block no longer |
 /// | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
 /// | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
 /// | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes, and [`WebClient::entities_ready`] may have changed; `text` is the blob's name in hex |
@@ -178,9 +342,27 @@ const CERT_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
 /// [`WebClient::visits`] says where every visit stands, also one that is asked for or waits to be,
 /// which no output tells of.
 ///
-/// A client that hosts a block is also told how its claim goes and who its visitors are. This one
-/// offers no way to claim (in v1 the browser is a visitor), so the client never has such an event
-/// to report and there is no `kind` for one.
+/// The `block-` kinds other than `block-seen` and `block-gone`, and the two `visitor-` kinds,
+/// come only to a client that claims a block with [`WebClient::claim`] (see *Hosting* in the
+/// crate docs). They are the events of `mv-client-core` about a block of the client's own:
+///
+/// * `block-live` answers the newest claim, so it comes once for each [`WebClient::claim`] that
+///   is granted and is not replaced or released before its answer, and once more each time the
+///   claim returns after `block-suspended`.
+/// * `block-refused` says why: `out-of-bounds` for a box that breaks the rules of
+///   `mv_proto::BlockBounds`, `not-owner` when no node arbitrates the cell of the box (the
+///   world's list of nodes is not set) or the node asked does not, `identity-hosting` when
+///   another device of the same identity holds a block at that node, and `taken` when the box
+///   overlaps a block of another peer or comes too near one. The first two can come from the
+///   client itself, at once and without a node being asked. After it the client hosts what the
+///   node still holds for it, the block as it was before a change that failed, or nothing:
+///   [`WebClient::hosting`] says which.
+/// * `block-suspended` comes when the connection to the node that held the claim ends. The
+///   visitors are reported as having left before it, each with a `visitor-left`.
+/// * `visitor-left` comes only after a `visitor-joined` for the same peer: when the peer leaves,
+///   and for every visitor when the claim is released or lost. A visitor is a peer like any
+///   other besides: its link is told of by `open-link`, `peer-joined` and `peer-left` as every
+///   link is, before or after the node says it is a visitor.
 #[wasm_bindgen]
 pub struct Output {
     kind: &'static str,
@@ -192,7 +374,8 @@ pub struct Output {
     pose: Option<Pose>,
     time: f64,
     interval: u16,
-    block: Option<Block>,
+    /// A block's box and cap of visitors, as the six numbers of [`Output::bounds`].
+    bounds: Option<[i32; 6]>,
     progress: Option<Progress>,
 }
 
@@ -253,22 +436,16 @@ impl Output {
         self.interval
     }
 
-    /// The block's box and visitor cap, for `block-seen`, as six whole numbers: the lowest
-    /// corner's x and z, the size along x and along z, the height, and the most visitors. All but
-    /// the last are metres. See `mv_proto::BlockBounds`.
+    /// The block's box and visitor cap, for `block-seen`, `block-live` and `block-refused`, as
+    /// six whole numbers: the lowest corner's x and z, the size along x and along z, the height,
+    /// and the most visitors. All but the last are metres. See `mv_proto::BlockBounds`.
+    ///
+    /// For `block-seen` they describe the block a peer hosts. For `block-live` and
+    /// `block-refused` they are what this client claimed: the box and the cap that
+    /// [`WebClient::claim`] was given.
     #[wasm_bindgen(getter)]
     pub fn bounds(&self) -> Option<js_sys::Int32Array> {
-        let block = self.block.as_ref()?;
-        let bounds = block.bounds;
-        let numbers = [
-            bounds.min[0],
-            bounds.min[1],
-            i32::from(bounds.size[0]),
-            i32::from(bounds.size[1]),
-            i32::from(bounds.height),
-            i32::from(block.max_visitors),
-        ];
-        Some(js_sys::Int32Array::from(numbers.as_slice()))
+        self.bounds.map(|numbers| js_sys::Int32Array::from(numbers.as_slice()))
     }
 
     /// How much of the scene has arrived, for `scene-progress`, as four numbers: how many of its
@@ -293,7 +470,7 @@ impl Output {
             pose: None,
             time: 0.0,
             interval: 0,
-            block: None,
+            bounds: None,
             progress: None,
         }
     }
@@ -381,13 +558,28 @@ impl Scene {
     }
 }
 
-/// A client in a browser tab. See the crate docs for how the page drives it.
+/// A client, in a browser tab or as the host of a block. See the crate docs for how the page
+/// drives it.
 #[wasm_bindgen]
 pub struct WebClient {
     client: Client,
-    /// Fetches and checks the content of the blocks `client` visits. See *Content* in the crate
-    /// docs.
+    /// Fetches and checks the content of the blocks `client` visits, and serves the scene of the
+    /// block it hosts. See *Content* and *Hosting* in the crate docs.
     content: Content,
+    /// When the device certificate `client` was made with runs out.
+    certificate_expires: u64,
+    /// The claim the outputs about a claim are about: its box and its cap of visitors. The
+    /// client's events about a claim carry the box alone, so the cap comes from here.
+    ///
+    /// It is what [`WebClient::claim`] was last given, from when it is called, and after every
+    /// call what the client still hosts or asks for (`Client::hosting`). That is always the claim
+    /// the client reports on next. A refusal by the client itself comes within the call to
+    /// `claim` that made the claim. A node's answer is reported only for the newest claim sent to
+    /// it, which the client hosts or asks for from when it is sent until that answer comes: a
+    /// newer claim or a release in between would keep the answer from being reported at all.
+    claimed: Option<(BlockBounds, u16)>,
+    /// How many `Scene` messages naming a manifest were sent: [`WebClient::scenes_sent`].
+    scenes_sent: u64,
     /// The scene last reported known for each host, until it is refused or gone: what
     /// [`WebClient::scene`] gives. `mv-content` hands a manifest over once, with the event. There
     /// is at most one for each block the client visits.
@@ -399,21 +591,40 @@ pub struct WebClient {
 
 #[wasm_bindgen]
 impl WebClient {
-    /// Makes a client for the identity `root_seed` names, on a device key made from `device_seed`.
-    /// Both are 32 secret random bytes. The same root seed is always the same person; each tab
-    /// should use its own device seed.
+    /// Makes a tab's client for the identity `root_seed` names, on a device key made from
+    /// `device_seed`. Both are 32 secret random bytes. The same root seed is always the same
+    /// person; each tab should use its own device seed.
+    ///
+    /// It is [`WebClient::with_options`] with the values of [`ClientOptions::new`].
     #[wasm_bindgen(constructor)]
     pub fn new(root_seed: &[u8], device_seed: &[u8], now_ms: f64) -> Result<WebClient, JsError> {
-        let root_seed: [u8; 32] = root_seed.try_into().map_err(|_| JsError::new("the root seed must be 32 bytes"))?;
-        let device_seed: [u8; 32] =
-            device_seed.try_into().map_err(|_| JsError::new("the device seed must be 32 bytes"))?;
-        let identity = RootKey::from_seed(&root_seed).device(&device_seed, time(now_ms) + CERT_LIFETIME_MS);
-        Ok(Self {
-            client: Client::new(ClientConfig::default(), identity),
-            content: Content::new(content_config()),
-            scenes: BTreeMap::new(),
-            outputs: VecDeque::new(),
-        })
+        Self::with_options(root_seed, device_seed, &ClientOptions::new(), now_ms)
+    }
+
+    /// Makes a client with these options for the identity `root_seed` names, on a device key
+    /// made from `device_seed`. Both are 32 secret random bytes. The same root seed is always
+    /// the same person, in a tab and as a host alike; each program that runs a client should use
+    /// its own device seed.
+    ///
+    /// The device's certificate is made here. It runs out when the lifetime the options give has
+    /// passed since `now_ms` ([`WebClient::certificate_expires`]). The options are read now and
+    /// not kept.
+    pub fn with_options(
+        root_seed: &[u8],
+        device_seed: &[u8],
+        options: &ClientOptions,
+        now_ms: f64,
+    ) -> Result<WebClient, JsError> {
+        Self::make(root_seed, device_seed, options, now_ms).map_err(JsError::new)
+    }
+
+    /// When this device's certificate runs out, in Unix milliseconds: the time the client was
+    /// made at and the lifetime it was made with, added up. A certificate does not change while
+    /// the client lives. Once it has run out, nodes refuse the client's sign-in and peers its
+    /// links, and only a client made anew has another.
+    #[wasm_bindgen(getter)]
+    pub fn certificate_expires(&self) -> f64 {
+        self.certificate_expires as f64
     }
 
     /// This device's key in hex: its name as a peer.
@@ -519,7 +730,7 @@ impl WebClient {
     /// while a link's queue is at or under it: a channel with a higher threshold would say its
     /// queue has run low only once, above the mark, and never again when it is under it.
     pub fn blob_low_mark() -> u32 {
-        content_config().backlog_high_bytes
+        ContentConfig::default().backlog_high_bytes
     }
 
     /// The WebRTC connection to `peer` closed or failed.
@@ -578,8 +789,9 @@ impl WebClient {
     }
 
     /// The bytes of the blob with this name in hex, if the client holds it whole and checked. A
-    /// blob of a scene that is known stays held for as long as the scene stands; any other may
-    /// be gone at the next call. The bytes are a copy that is the page's own.
+    /// blob of a scene that is known stays held for as long as the scene stands, and so does one
+    /// of the scene in force for the client's own block; any other may be gone at the next call.
+    /// The bytes are a copy that is the page's own.
     pub fn blob(&self, hash: &str) -> Option<js_sys::Uint8Array> {
         self.held(hash).map(js_sys::Uint8Array::from)
     }
@@ -592,7 +804,125 @@ impl WebClient {
         Ok(())
     }
 
+    /// Hosts a block in this box, or changes the block the client hosts to it. `bounds` is five
+    /// whole numbers, the first five of [`Output::bounds`]: the lowest corner's x and z, the size
+    /// along x and along z, and the height, in metres. `max_visitors` is the most visitors the
+    /// host serves at once: the node admits nobody beyond it.
+    ///
+    /// The client keeps the claim standing from then on (see *Hosting* in the crate docs, and
+    /// `Client::claim` in `mv-client-core` for the rules). It goes to the node that arbitrates
+    /// the cell of the box, at once if the client is signed in to it and when it next is if not,
+    /// so the world's list of nodes must be set ([`WebClient::set_world`]). Poll the outputs
+    /// afterwards: `block-live` or `block-refused` says how it went, at once for a box the
+    /// client itself refuses and when the node has answered for any other.
+    ///
+    /// Claiming the box the client hosts with another `max_visitors` changes the cap, and
+    /// claiming exactly what it hosts already asks nothing and reports nothing. A change the
+    /// node refuses leaves the block as it was.
+    ///
+    /// It fails only for numbers that are no bounds at all: not five of them, or a size or a
+    /// height that is negative or over 65535. Nothing is claimed then. Every other box that
+    /// cannot be had is refused with an output, not an error.
+    pub fn claim(&mut self, bounds: &[i32], max_visitors: u16, now_ms: f64) -> Result<(), JsError> {
+        let bounds = bounds_from_numbers(bounds).ok_or_else(|| {
+            JsError::new("a block's bounds are five whole numbers, its sizes and its height from 0 to 65535")
+        })?;
+        // From here on the outputs about a claim are about this one: see `claimed`.
+        self.claimed = Some((bounds, max_visitors));
+        self.client.claim(bounds, max_visitors, time(now_ms));
+        self.settle(time(now_ms));
+        Ok(())
+    }
+
+    /// Stops hosting: gives up the claim, or stops asking for it. Each visitor is reported as
+    /// having left (`visitor-left`), and nothing else is reported: no output says the block is
+    /// gone. A client that hosts nothing is left as it is.
+    ///
+    /// The scene stays in force for a block claimed later; [`WebClient::clear_scene`] takes it
+    /// out.
+    pub fn release(&mut self, now_ms: f64) {
+        self.client.release(time(now_ms));
+        self.settle(time(now_ms));
+    }
+
+    /// The block the client hosts or is asking for, as seven whole numbers: the six of
+    /// [`Output::bounds`] (the lowest corner's x and z, the size along x and along z, the
+    /// height, and the most visitors), then 1 if a node holds exactly this claim for the client
+    /// now and 0 if not. While it is 0 the client is waiting, for the node that arbitrates the
+    /// box to be reachable or for its answer.
+    ///
+    /// Nothing if the client claims nothing: [`WebClient::claim`] was never called, the claim
+    /// was released, or it was refused and no node holds an earlier one. After a refusal of a
+    /// change it is the block as it was. See `Client::hosting` in `mv-client-core`.
+    pub fn hosting(&self) -> Option<Vec<i32>> {
+        let hosting = self.client.hosting()?;
+        let mut numbers = bounds_numbers(hosting.bounds, hosting.max_visitors).to_vec();
+        numbers.push(i32::from(hosting.live));
+        Some(numbers)
+    }
+
+    /// The visitors of the block the client hosts, each by its key in hex, sorted: every peer
+    /// a `visitor-joined` output told of and no `visitor-left` since. A visitor is served once
+    /// its link is joined too (`peer-joined`), which this list does not say.
+    pub fn visitors(&self) -> Vec<String> {
+        self.client.visitors().iter().map(|peer| hex(&peer.0.0)).collect()
+    }
+
+    /// Puts a scene in force for the block the client hosts, in place of the one before.
+    /// `manifest` is the encoded manifest, the bytes `mv_proto::Manifest::encode` gives, and
+    /// `blobs` the bytes of the blobs it lists, in any order. A blob of the scene in force need
+    /// not be given again. Returns the manifest's name in hex, which is what
+    /// [`WebClient::own_scene`] gives from then on.
+    ///
+    /// Every visitor whose link is joined is sent the new scene's name, and from then on the
+    /// client serves the manifest and the blobs it lists, and nothing else: poll the outputs
+    /// afterwards. A manifest that is the one in force already changes nothing and sends
+    /// nothing. The bytes are copied into the client, which holds them for as long as the scene
+    /// is in force, whatever its budgets are; [`WebClient::blob`] gives them back.
+    ///
+    /// It fails, and changes nothing, if the bytes are not a valid manifest as
+    /// `mv_proto::Manifest::decode` takes one, if one of the blobs given is not a blob the
+    /// manifest lists, or if a blob the manifest lists was not given and is not held. The error
+    /// says which in a sentence.
+    pub fn set_scene(
+        &mut self,
+        manifest: &[u8],
+        blobs: Vec<js_sys::Uint8Array>,
+        now_ms: f64,
+    ) -> Result<String, JsError> {
+        let blobs = blobs.iter().map(js_sys::Uint8Array::to_vec).collect();
+        self.put_scene(manifest, blobs, now_ms).map_err(|error| JsError::new(&error))
+    }
+
+    /// Takes the scene in force out: the block the client hosts has no content. Every visitor
+    /// whose link is joined is told so, and every request for a blob is answered that it is
+    /// missing: poll the outputs afterwards. A client with no scene in force is left as it is.
+    pub fn clear_scene(&mut self, now_ms: f64) {
+        self.content.clear_scene(time(now_ms));
+        self.settle(time(now_ms));
+    }
+
+    /// The name in hex of the manifest of the scene in force for the block the client hosts:
+    /// what the latest [`WebClient::set_scene`] that succeeded returned, until
+    /// [`WebClient::clear_scene`]. Nothing if no scene is in force.
+    pub fn own_scene(&self) -> Option<String> {
+        self.content.scene().map(|name| hex(&name.hash))
+    }
+
+    /// How many times the client has sent a visitor the name of its scene: the `Scene` messages
+    /// that name a manifest, counted since the client was made. One goes to each visitor when
+    /// it comes to be both a visitor and joined, and one to each of them for every new scene.
+    /// A message that says the block is empty is not counted. `mv-bot` counts the same.
+    pub fn scenes_sent(&self) -> f64 {
+        self.scenes_sent as f64
+    }
+
     /// Says goodbye to every node and closes every link. Poll the outputs afterwards.
+    ///
+    /// Every visitor of the client's block is reported as having left, and no `block-suspended`
+    /// is: the node drops the claim with the session, [`WebClient::hosting`] shows it as not
+    /// held, and the client claims it again by itself if it is signed in to that node again.
+    /// [`WebClient::release`] before leaving gives the block up for good.
     pub fn leave(&mut self, now_ms: f64) {
         self.client.leave(time(now_ms));
         self.settle(time(now_ms));
@@ -618,6 +948,32 @@ impl WebClient {
 }
 
 impl WebClient {
+    /// [`WebClient::with_options`], with the error as the sentence it is.
+    fn make(root_seed: &[u8], device_seed: &[u8], options: &ClientOptions, now_ms: f64) -> Result<Self, &'static str> {
+        let root_seed: [u8; 32] = root_seed.try_into().map_err(|_| "the root seed must be 32 bytes")?;
+        let device_seed: [u8; 32] = device_seed.try_into().map_err(|_| "the device seed must be 32 bytes")?;
+        let certificate_expires = time(now_ms).saturating_add(options.cert_lifetime_ms);
+        let identity = RootKey::from_seed(&root_seed).device(&device_seed, certificate_expires);
+        Ok(Self {
+            client: Client::new(options.client(), identity),
+            content: Content::new(options.content()),
+            certificate_expires,
+            claimed: None,
+            scenes_sent: 0,
+            scenes: BTreeMap::new(),
+            outputs: VecDeque::new(),
+        })
+    }
+
+    /// [`WebClient::set_scene`], with the blobs as bytes of this module's own and the error as
+    /// the sentence it is.
+    fn put_scene(&mut self, manifest: &[u8], blobs: Vec<Vec<u8>>, now_ms: f64) -> Result<String, String> {
+        let manifest = Manifest::decode(manifest).map_err(|error| error.to_string())?;
+        let name = self.content.set_scene(&manifest, blobs, time(now_ms)).map_err(|error| error.to_string())?;
+        self.settle(time(now_ms));
+        Ok(hex(&name.hash))
+    }
+
     /// Carries what each state machine has put out to the other and to the page, until neither
     /// has anything left. Every call that can make either of them put something out ends with
     /// this, so the two never disagree about a peer when the next call comes, and
@@ -626,18 +982,21 @@ impl WebClient {
         loop {
             if let Some(output) = self.client.poll_output() {
                 self.tell_content(&output, now_ms);
-                self.outputs.extend(self::output(output));
+                self.outputs.extend(self::output(output, self.claimed));
             } else if let Some(output) = self.content.poll_output() {
                 self.content_output(output, now_ms);
             } else {
-                return;
+                break;
             }
         }
+        // What the client reports about a claim next is about what it hosts or asks for now.
+        self.claimed = self.client.hosting().map(|hosting| (hosting.bounds, hosting.max_visitors));
     }
 
     /// Passes an event of the client on to the content machine, each to the method `mv-content`
     /// names for it. The content machine is told of every one of these, also of those about
-    /// hosting, which this client never has: the wiring is the same for every driver.
+    /// visitors when the client hosts nothing and has none: the wiring is the same for every
+    /// driver.
     fn tell_content(&mut self, output: &ClientOutput, now_ms: u64) {
         let ClientOutput::Event(event) = output else { return };
         match *event {
@@ -651,6 +1010,7 @@ impl WebClient {
             ClientEvent::NodeReady { .. }
             | ClientEvent::NodeLost { .. }
             | ClientEvent::PeerPose { .. }
+            | ClientEvent::PeerProgram { .. }
             | ClientEvent::BlockSeen { .. }
             | ClientEvent::BlockGone { .. }
             | ClientEvent::VisitRefused { .. }
@@ -667,7 +1027,9 @@ impl WebClient {
             ContentOutput::SendScene { peer, manifest } => {
                 // False only for a peer that is not joined, which the content machine names none
                 // of; the scene would fall due again when the peer joins.
-                self.client.send_scene(peer, manifest, now_ms);
+                if self.client.send_scene(peer, manifest, now_ms) && manifest.is_some() {
+                    self.scenes_sent += 1;
+                }
             }
             ContentOutput::SendBlob { peer, bytes } => {
                 self.outputs.push_back(Output { bytes, ..Output::for_peer("send-blob", &peer) });
@@ -744,8 +1106,40 @@ fn progress_numbers(progress: Progress) -> Vec<f64> {
     vec![f64::from(progress.blobs), f64::from(progress.blobs_total), progress.bytes as f64, progress.bytes_total as f64]
 }
 
+/// A block's box and its cap of visitors as the six numbers of [`Output::bounds`].
+fn bounds_numbers(bounds: BlockBounds, max_visitors: u16) -> [i32; 6] {
+    [
+        bounds.min[0],
+        bounds.min[1],
+        i32::from(bounds.size[0]),
+        i32::from(bounds.size[1]),
+        i32::from(bounds.height),
+        i32::from(max_visitors),
+    ]
+}
+
+/// The box that the five numbers of [`WebClient::claim`] say, or nothing if they are not five or
+/// a size or the height is not a number a box can have. Whether the box is one a block may have
+/// is not asked here: that is `mv_proto::BlockBounds::check`, which the client applies.
+fn bounds_from_numbers(numbers: &[i32]) -> Option<BlockBounds> {
+    let &[min_x, min_z, size_x, size_z, height] = numbers else { return None };
+    let side = |number: i32| u16::try_from(number).ok();
+    Some(BlockBounds { min: [min_x, min_z], size: [side(size_x)?, side(size_z)?], height: side(height)? })
+}
+
 /// One output of the client as the page takes it, or nothing for one the page has no use for.
-fn output(output: ClientOutput) -> Option<Output> {
+/// `claimed` is the claim an event about a claim is about (see `WebClient::claimed`): it gives
+/// the cap of visitors that goes with the box such an event names.
+fn output(output: ClientOutput, claimed: Option<(BlockBounds, u16)>) -> Option<Output> {
+    // The six numbers of a claim of this box. The cap is that of the claim the event is about,
+    // which is for this box. Were it ever for another, the cap would not be known, and is given
+    // as 0 rather than as that of some other claim. Only a client the page connects twice to one
+    // node could come there: each connection is then answered for what it was asked, and the
+    // answer on one can be for a claim that a newer one, asked on the other, has replaced.
+    let claim = |bounds: BlockBounds| {
+        let cap = claimed.filter(|(of, _)| *of == bounds).map_or(0, |(_, cap)| cap);
+        Some(bounds_numbers(bounds, cap))
+    };
     Some(match output {
         ClientOutput::SendNode { node, message } => {
             Output { bytes: message.encode(), ..Output::for_node("send-node", node) }
@@ -776,7 +1170,7 @@ fn output(output: ClientOutput) -> Option<Output> {
         ClientOutput::Event(ClientEvent::PeerLeft { peer }) => Output::for_peer("peer-left", &peer),
         ClientOutput::Event(ClientEvent::BlockSeen { block }) => Output {
             text: hex(block.owner.as_bytes()),
-            block: Some(block),
+            bounds: Some(bounds_numbers(block.bounds, block.max_visitors)),
             ..Output::for_peer("block-seen", &block.host)
         },
         ClientOutput::Event(ClientEvent::BlockGone { host }) => Output::for_peer("block-gone", &host),
@@ -788,16 +1182,17 @@ fn output(output: ClientOutput) -> Option<Output> {
         // What a host names is the content machine's to fetch and check. The page hears of it
         // from there, as `scene-known` or `scene-refused`.
         ClientOutput::Event(ClientEvent::PeerScene { .. }) => return None,
-        // Only a client that claims is told of a block of its own and of visitors to it, and
-        // this one offers no way to claim (see the table on `Output`). The client never produces
-        // these, so nothing is made of them.
-        ClientOutput::Event(
-            ClientEvent::BlockLive { .. }
-            | ClientEvent::BlockRefused { .. }
-            | ClientEvent::BlockSuspended
-            | ClientEvent::VisitorJoined { .. }
-            | ClientEvent::VisitorLeft { .. },
-        ) => return None,
+        ClientOutput::Event(ClientEvent::BlockLive { bounds }) => {
+            Output { bounds: claim(bounds), ..Output::new("block-live") }
+        }
+        ClientOutput::Event(ClientEvent::BlockRefused { bounds, reason }) => {
+            Output { bounds: claim(bounds), text: claim_refusal(reason).into(), ..Output::new("block-refused") }
+        }
+        ClientOutput::Event(ClientEvent::BlockSuspended) => Output::new("block-suspended"),
+        ClientOutput::Event(ClientEvent::VisitorJoined { peer }) => Output::for_peer("visitor-joined", &peer),
+        ClientOutput::Event(ClientEvent::VisitorLeft { peer }) => Output::for_peer("visitor-left", &peer),
+        // A block's program is not carried to the page yet: its payloads are dropped here.
+        ClientOutput::Event(ClientEvent::PeerProgram { .. }) => return None,
     })
 }
 
@@ -811,6 +1206,16 @@ fn lost_reason(reason: NodeLostReason) -> String {
         NodeLostReason::Rejected(reason) => format!("rejected: {reason:?}"),
         NodeLostReason::Bye(reason) => format!("bye: {reason:?}"),
         NodeLostReason::ProtocolError => "protocol error".into(),
+    }
+}
+
+/// Why a claim was refused, as the `text` of `block-refused`.
+fn claim_refusal(reason: ClaimRefusal) -> &'static str {
+    match reason {
+        ClaimRefusal::OutOfBounds => "out-of-bounds",
+        ClaimRefusal::NotOwner => "not-owner",
+        ClaimRefusal::IdentityHosting => "identity-hosting",
+        ClaimRefusal::Taken => "taken",
     }
 }
 
@@ -900,7 +1305,7 @@ mod tests {
 
     use mv_proto::mv_identity::DeviceIdentity;
     use mv_proto::{
-        BLOB_CHUNK_LEN, BlockBounds, Blueprint, CELL_SIZE_M, MAX_BLOB_LEN, PeerBlob, PeerUpdate, SessionParams,
+        BLOB_CHUNK_LEN, Block, Blueprint, CELL_SIZE_M, ClientToNode, MAX_BLOB_LEN, PeerBlob, PeerUpdate, SessionParams,
         cell_owner,
     };
 
@@ -1066,26 +1471,554 @@ mod tests {
         assert_eq!(node_ids_from_hex(&[node_hex(1), "ab".into()]), None);
     }
 
+    // ---- hosting ----
+
+    /// The box the hosting tests claim, as the five numbers [`WebClient::claim`] takes.
+    const BOX: [i32; 5] = [10, 10, 4, 4, 3];
+
+    /// The same box as the client and the node name it.
+    fn the_box() -> BlockBounds {
+        BlockBounds { min: [10, 10], size: [4, 4], height: 3 }
+    }
+
+    /// A client made with a host's options at [`T`], for the same identity and device as
+    /// [`web_client`]. It has not been told the world's list of nodes.
+    fn made_as_host() -> WebClient {
+        WebClient::with_options(&[1; 32], &[2; 32], &ClientOptions::host(), T).expect("both seeds are 32 bytes")
+    }
+
+    /// A host's client in a world of node 1 alone, signed in to it, with no outputs pending.
+    fn host_client() -> WebClient {
+        let mut client = made_as_host();
+        client.set_world(vec![node_hex(1)], T).expect("the id is hex");
+        sign_in(&mut client, 1);
+        client
+    }
+
+    /// A host's client whose claim of [`BOX`] for `cap` visitors the node has granted, with no
+    /// outputs pending.
+    fn live_host(cap: u16) -> WebClient {
+        let mut client = host_client();
+        client.claim(&BOX, cap, T).expect("the numbers are bounds");
+        frame(&mut client, NodeToClient::Claimed { bounds: the_box() }, T);
+        let seen = events(&mut client);
+        assert_eq!(seen, [("block-live", String::new(), String::new())]);
+        client
+    }
+
+    /// The messages for a node among these outputs, decoded.
+    fn to_node(outputs: &[Output]) -> Vec<ClientToNode> {
+        let sent = outputs.iter().filter(|output| output.kind == "send-node");
+        sent.map(|output| ClientToNode::decode(&output.bytes).expect("the client sends what decodes")).collect()
+    }
+
+    /// What the `Scene` messages among these outputs name, in order.
+    fn scenes_named(outputs: &[Output]) -> Vec<Option<BlobRef>> {
+        let sent = outputs.iter().filter(|output| output.kind == "send-reliable");
+        sent.filter_map(|output| match PeerReliable::decode(&output.bytes).expect("the client sends what decodes") {
+            PeerReliable::Scene { manifest } => Some(manifest),
+            PeerReliable::Hello { .. } | PeerReliable::Program { .. } => None,
+        })
+        .collect()
+    }
+
+    /// The kind of each of these outputs, without the messages to a node.
+    fn kinds_of(outputs: &[Output]) -> Vec<&'static str> {
+        outputs.iter().map(|output| output.kind).filter(|kind| *kind != "send-node").collect()
+    }
+
+    /// The node introduces device `n` to the client, the link to it opens and its `Hello`
+    /// arrives: it is joined. Returns its key in hex.
+    fn link_joined(client: &mut WebClient, n: u8) -> String {
+        let peer = device(n);
+        let key = hex(&peer.key.public().0.0);
+        let introduced = PeerUpdate { peer: peer.key.public(), identity: peer.id(), receive: false, send: false };
+        frame(client, NodeToClient::Peers { updates: vec![introduced], gone: vec![] }, T);
+        client.link_opened(&key, T);
+        client.link_reliable(&key, &PeerReliable::Hello { cert: peer.cert }.encode(), T);
+        key
+    }
+
     #[test]
-    fn nothing_about_hosting_is_an_output_for_the_page() {
-        let bounds = BlockBounds { min: [10, 10], size: [4, 4], height: 3 };
-        let peer = block(9, [10, 10]).host;
-        for event in [
-            ClientEvent::BlockLive { bounds },
-            ClientEvent::BlockRefused { bounds, reason: mv_proto::ClaimRefusal::Taken },
-            ClientEvent::BlockSuspended,
-            ClientEvent::VisitorJoined { peer },
-            ClientEvent::VisitorLeft { peer },
-        ] {
-            assert!(output(ClientOutput::Event(event)).is_none());
+    fn a_claim_the_node_grants_is_reported_live_with_its_box_and_its_cap() {
+        let mut client = host_client();
+        assert_eq!(client.hosting(), None, "nothing is claimed yet");
+
+        client.claim(&BOX, 5, T).expect("the numbers are bounds");
+        let asked = outputs(&mut client);
+        assert_eq!(to_node(&asked), [ClientToNode::Claim { bounds: the_box(), max_visitors: 5 }]);
+        assert_eq!(asked.len(), 1, "nothing is reported until the node answers");
+        assert_eq!(client.hosting(), Some(vec![10, 10, 4, 4, 3, 5, 0]));
+
+        frame(&mut client, NodeToClient::Claimed { bounds: the_box() }, T);
+        let live = outputs(&mut client);
+        assert_eq!(live.len(), 1);
+        assert_eq!((live[0].kind, live[0].bounds), ("block-live", Some([10, 10, 4, 4, 3, 5])));
+        assert_eq!(client.hosting(), Some(vec![10, 10, 4, 4, 3, 5, 1]));
+
+        // Claiming exactly what it hosts asks nothing and reports nothing.
+        client.claim(&BOX, 5, T).expect("the numbers are bounds");
+        assert!(client.poll().is_none());
+
+        // The same box with another cap is a change of the claim, answered like any other.
+        client.claim(&BOX, 7, T).expect("the numbers are bounds");
+        assert_eq!(to_node(&outputs(&mut client)), [ClientToNode::Claim { bounds: the_box(), max_visitors: 7 }]);
+        assert_eq!(client.hosting(), Some(vec![10, 10, 4, 4, 3, 7, 0]));
+        frame(&mut client, NodeToClient::Claimed { bounds: the_box() }, T);
+        let live = outputs(&mut client);
+        assert_eq!(live.len(), 1);
+        assert_eq!((live[0].kind, live[0].bounds), ("block-live", Some([10, 10, 4, 4, 3, 7])));
+        assert_eq!(client.hosting(), Some(vec![10, 10, 4, 4, 3, 7, 1]));
+
+        // Releasing tells the node and reports nothing: there is no visitor to report as left.
+        client.release(T);
+        let released = outputs(&mut client);
+        assert_eq!(to_node(&released), [ClientToNode::Release]);
+        assert_eq!(released.len(), 1);
+        assert_eq!(client.hosting(), None);
+    }
+
+    #[test]
+    fn a_claim_is_refused_with_its_box_its_cap_and_the_reason_for_each_reason_there_is() {
+        // The reason, the box and the cap of the one output these are, which must be a refusal.
+        fn refusal(outputs: &[Output]) -> (&str, Option<[i32; 6]>) {
+            assert_eq!(outputs.len(), 1, "a refusal is one output");
+            assert_eq!((outputs[0].kind, outputs[0].peer.as_str()), ("block-refused", ""));
+            (outputs[0].text.as_str(), outputs[0].bounds)
         }
-        // And the client has none to report: it holds no claim, so what a node says of visitors
-        // is ignored.
+
+        // A box no block may have is refused by the client itself, and no node is asked.
+        let mut client = host_client();
+        client.claim(&[10, 10, 0, 4, 3], 5, T).expect("the numbers are bounds");
+        assert_eq!(refusal(&outputs(&mut client)), ("out-of-bounds", Some([10, 10, 0, 4, 3, 5])));
+        assert_eq!(client.hosting(), None);
+
+        // So is any box while the client does not know which node arbitrates its cell.
+        let mut client = made_as_host();
+        sign_in(&mut client, 1);
+        client.claim(&BOX, 5, T).expect("the numbers are bounds");
+        assert_eq!(refusal(&outputs(&mut client)), ("not-owner", Some([10, 10, 4, 4, 3, 5])));
+        assert_eq!(client.hosting(), None);
+
+        // A node refuses for any of the four reasons, and the client stops asking.
+        let reasons = [
+            (ClaimRefusal::OutOfBounds, "out-of-bounds"),
+            (ClaimRefusal::NotOwner, "not-owner"),
+            (ClaimRefusal::IdentityHosting, "identity-hosting"),
+            (ClaimRefusal::Taken, "taken"),
+        ];
+        for (reason, text) in reasons {
+            assert_eq!(claim_refusal(reason), text);
+            let mut client = host_client();
+            client.claim(&BOX, 5, T).expect("the numbers are bounds");
+            assert_eq!(outputs(&mut client).len(), 1, "the claim is sent");
+            frame(&mut client, NodeToClient::ClaimRefused { bounds: the_box(), reason }, T);
+            assert_eq!(refusal(&outputs(&mut client)), (text, Some([10, 10, 4, 4, 3, 5])));
+            assert_eq!(client.hosting(), None);
+            client.tick(T + 60_000.0);
+            assert_eq!(to_node(&outputs(&mut client)), [], "it does not claim again by itself");
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_claim_that_is_refused_leaves_the_block_as_it_was() {
+        let mut client = live_host(5);
+        let moved = BlockBounds { min: [20, 10], size: [6, 6], height: 4 };
+        client.claim(&[20, 10, 6, 6, 4], 9, T).expect("the numbers are bounds");
+        assert_eq!(to_node(&outputs(&mut client)), [ClientToNode::Claim { bounds: moved, max_visitors: 9 }]);
+        assert_eq!(client.hosting(), Some(vec![20, 10, 6, 6, 4, 9, 0]));
+
+        frame(&mut client, NodeToClient::ClaimRefused { bounds: moved, reason: ClaimRefusal::Taken }, T);
+        let refused = outputs(&mut client);
+        assert_eq!(refused.len(), 1);
+        // The output names the box and the cap that were refused, not what the client is left with.
+        assert_eq!((refused[0].kind, refused[0].text.as_str()), ("block-refused", "taken"));
+        assert_eq!(refused[0].bounds, Some([20, 10, 6, 6, 4, 9]));
+        assert_eq!(client.hosting(), Some(vec![10, 10, 4, 4, 3, 5, 1]));
+    }
+
+    #[test]
+    fn the_bounds_of_a_claim_are_five_numbers_a_box_can_have() {
+        assert_eq!(bounds_from_numbers(&BOX), Some(the_box()));
+        let largest = BlockBounds { min: [i32::MIN, i32::MAX], size: [65535, 0], height: 65535 };
+        assert_eq!(bounds_from_numbers(&[i32::MIN, i32::MAX, 65535, 0, 65535]), Some(largest));
+        assert_eq!(bounds_from_numbers(&[10, 10, 4, 4]), None, "four numbers");
+        assert_eq!(bounds_from_numbers(&[10, 10, 4, 4, 3, 5]), None, "six numbers");
+        assert_eq!(bounds_from_numbers(&[10, 10, -1, 4, 3]), None);
+        assert_eq!(bounds_from_numbers(&[10, 10, 4, 65536, 3]), None);
+        assert_eq!(bounds_from_numbers(&[10, 10, 4, 4, -3]), None);
+        // And back: the six numbers of an output begin with the five of a claim.
+        assert_eq!(bounds_numbers(the_box(), 5)[..5], BOX);
+    }
+
+    #[test]
+    fn a_block_whose_node_is_lost_is_suspended_and_live_again_when_the_claim_returns() {
+        let mut client = live_host(5);
+        let visitor = device(7).key.public();
+        frame(&mut client, NodeToClient::VisitorJoined { peer: visitor }, T);
+        assert_eq!(events(&mut client), [("visitor-joined", hex(&visitor.0.0), String::new())]);
+
+        // The node is lost. Its visitors are gone with the claim it held.
+        client.node_disconnected(0, T + 1.0);
+        let lost = outputs(&mut client);
+        assert_eq!(kinds_of(&lost), ["node-lost", "visitor-left", "block-suspended"]);
+        assert_eq!(lost[2].bounds, None);
+        assert_eq!(client.hosting(), Some(vec![10, 10, 4, 4, 3, 5, 0]), "the client still wants the block");
+        assert_eq!(client.visitors(), Vec::<String>::new());
+
+        // Signed in to the node again, the client claims again without being asked.
+        client.node_connected(0, &node_hex(1), T + 2.0).expect("the id is hex");
+        frame(&mut client, NodeToClient::Challenge { node: node_id(1), nonce: Bytes32([0x5a; 32]) }, T + 2.0);
+        let params =
+            SessionParams { announce_min_interval_ms: 100, announce_max_interval_ms: 1000, session_ttl_ms: 3000 };
+        frame(&mut client, NodeToClient::Welcome(params), T + 2.0);
+        let back = outputs(&mut client);
+        assert_eq!(kinds_of(&back), ["node-ready"]);
+        assert_eq!(to_node(&back).last(), Some(&ClientToNode::Claim { bounds: the_box(), max_visitors: 5 }));
+        assert_eq!(client.hosting(), Some(vec![10, 10, 4, 4, 3, 5, 0]));
+
+        frame(&mut client, NodeToClient::Claimed { bounds: the_box() }, T + 2.0);
+        let live = outputs(&mut client);
+        assert_eq!(live.len(), 1);
+        assert_eq!((live[0].kind, live[0].bounds), ("block-live", Some([10, 10, 4, 4, 3, 5])));
+        assert_eq!(client.hosting(), Some(vec![10, 10, 4, 4, 3, 5, 1]));
+    }
+
+    #[test]
+    fn a_visitor_that_joins_is_sent_the_scene_and_served_its_manifest_and_blobs() {
+        let mut client = live_host(5);
+        let (small, large) = two_blobs();
+        let encoded = three_entities(&small, &large).encode().expect("the manifest is valid");
+        let scene = name(&encoded);
+        assert_eq!(client.put_scene(&encoded, vec![large.clone(), small.clone()], T), Ok(hex(&scene.hash)));
+        assert!(client.poll().is_none(), "there is nobody to tell yet");
+
+        // The node admits a visitor. Its link is not joined yet, so it is sent nothing.
+        let visitor = device(7).key.public();
+        let peer = hex(&visitor.0.0);
+        frame(&mut client, NodeToClient::VisitorJoined { peer: visitor }, T);
+        assert_eq!(events(&mut client), [("visitor-joined", peer.clone(), String::new())]);
+        assert_eq!(client.visitors(), [peer.as_str()]);
+        assert_eq!(client.scenes_sent(), 0.0);
+
+        // Its link is joined: it is sent the scene's name.
+        assert_eq!(link_joined(&mut client, 7), peer);
+        let joined = outputs(&mut client);
+        assert!(kinds_of(&joined).contains(&"peer-joined"), "{:?}", kinds_of(&joined));
+        assert_eq!(scenes_named(&joined), [Some(scene)]);
+        assert_eq!(client.scenes_sent(), 1.0);
+
+        // It asks for the manifest and for a blob, as a client that visits does, and is sent
+        // each as the `send-blob` output the page carries.
+        client.link_blob(&peer, &PeerBlob::Get { id: 0, blob: scene, first: 0 }.encode(), T);
+        let served = outputs(&mut client);
+        assert_eq!(kinds_of(&served), ["send-blob"]);
+        assert_eq!(served[0].peer, peer);
+        assert_eq!(blob_messages(&served), [PeerBlob::Chunk { id: 0, index: 0, data: encoded }]);
+        client.link_blob_queued(&peer, 0, T);
+        client.link_blob(&peer, &PeerBlob::Get { id: 1, blob: name(&small), first: 0 }.encode(), T);
+        assert_eq!(blob_messages(&outputs(&mut client)), [PeerBlob::Chunk { id: 1, index: 0, data: small.clone() }]);
+        // What the scene does not list is not served, whoever asks.
+        let other = BlobRef { hash: [7; 32], len: 500 };
+        client.link_blob(&peer, &PeerBlob::Get { id: 2, blob: other, first: 0 }.encode(), T);
+        assert_eq!(blob_messages(&outputs(&mut client)), [PeerBlob::Missing { id: 2 }]);
+
+        // A new scene is named to the visitor at once, and so is a block that is emptied, which
+        // is not counted as a scene sent.
+        let fewer = Manifest { blobs: vec![name(&small)], blueprints: vec![], entities: vec![] };
+        let fewer = fewer.encode().expect("the manifest is valid");
+        assert_eq!(client.put_scene(&fewer, vec![], T), Ok(hex(&name(&fewer).hash)));
+        assert_eq!(scenes_named(&outputs(&mut client)), [Some(name(&fewer))]);
+        assert_eq!(client.scenes_sent(), 2.0);
+        client.clear_scene(T);
+        assert_eq!(scenes_named(&outputs(&mut client)), [None]);
+        assert_eq!(client.scenes_sent(), 2.0);
+        client.link_blob(&peer, &PeerBlob::Get { id: 3, blob: name(&small), first: 0 }.encode(), T);
+        assert_eq!(blob_messages(&outputs(&mut client)), [PeerBlob::Missing { id: 3 }]);
+    }
+
+    #[test]
+    fn a_visitor_that_leaves_is_reported_and_served_no_more_and_a_release_reports_every_visitor_left() {
+        let mut client = live_host(5);
+        let (small, large) = two_blobs();
+        let encoded = three_entities(&small, &large).encode().expect("the manifest is valid");
+        let scene = name(&encoded);
+        client.put_scene(&encoded, vec![small, large], T).expect("the scene is whole");
+        let visitor = device(7).key.public();
+        let peer = link_joined(&mut client, 7);
+        frame(&mut client, NodeToClient::VisitorJoined { peer: visitor }, T);
+        let arrived = outputs(&mut client);
+        assert_eq!(kinds_of(&arrived).last(), Some(&"send-reliable"), "the scene is named to it");
+        assert_eq!(client.scenes_sent(), 1.0);
+
+        // The node says the visitor left. Its link stands, and it is served nothing over it.
+        frame(&mut client, NodeToClient::VisitorLeft { peer: visitor }, T);
+        assert_eq!(events(&mut client), [("visitor-left", peer.clone(), String::new())]);
+        assert_eq!(client.visitors(), Vec::<String>::new());
+        client.link_blob(&peer, &PeerBlob::Get { id: 0, blob: scene, first: 0 }.encode(), T);
+        assert_eq!(blob_messages(&outputs(&mut client)), [PeerBlob::Missing { id: 0 }]);
+
+        // It comes back, with a second visitor whose link is not joined, and is named the scene
+        // again. Then the host releases its block: both are reported as having left.
+        let second = device(8).key.public();
+        frame(&mut client, NodeToClient::VisitorJoined { peer: visitor }, T);
+        frame(&mut client, NodeToClient::VisitorJoined { peer: second }, T);
+        assert_eq!(scenes_named(&outputs(&mut client)), [Some(scene)]);
+        assert_eq!(client.scenes_sent(), 2.0);
+        let mut both = vec![peer.clone(), hex(&second.0.0)];
+        both.sort();
+        assert_eq!(client.visitors(), both);
+
+        client.release(T);
+        let released = outputs(&mut client);
+        assert_eq!(to_node(&released), [ClientToNode::Release]);
+        assert_eq!(kinds_of(&released), ["visitor-left", "visitor-left"]);
+        let mut left: Vec<String> =
+            released.iter().filter(|output| output.kind == "visitor-left").map(|output| output.peer.clone()).collect();
+        left.sort();
+        assert_eq!(left, both);
+        assert_eq!(client.visitors(), Vec::<String>::new());
+        assert_eq!(client.hosting(), None);
+        // The scene outlives the claim.
+        assert_eq!(client.own_scene(), Some(hex(&scene.hash)));
+    }
+
+    #[test]
+    fn a_client_that_claims_nothing_is_told_of_no_visitor() {
+        // It holds no claim, so what a node says of visitors is ignored.
+        let peer = device(9).key.public();
         let mut client = web_client();
         sign_in(&mut client, 1);
         frame(&mut client, NodeToClient::VisitorJoined { peer }, T);
         frame(&mut client, NodeToClient::VisitorLeft { peer }, T);
         assert!(client.poll().is_none());
+        assert_eq!(client.visitors(), Vec::<String>::new());
+        assert_eq!(client.hosting(), None);
+    }
+
+    #[test]
+    fn a_scene_is_put_in_force_by_its_manifest_and_its_blobs_and_taken_out_again() {
+        // A scene does not wait for a claim.
+        let mut client = host_client();
+        assert_eq!(client.own_scene(), None);
+        let (small, large) = two_blobs();
+        let manifest = three_entities(&small, &large);
+        let encoded = manifest.encode().expect("the manifest is valid");
+
+        // Bytes that are no manifest, a blob too few and a blob too many each fail with a
+        // sentence, and change nothing.
+        let not_one = Manifest::decode(&[0xff; 9]).expect_err("these bytes are no manifest").to_string();
+        assert_eq!(client.put_scene(&[0xff; 9], vec![], T), Err(not_one));
+        assert_eq!(
+            client.put_scene(&encoded, vec![small.clone()], T),
+            Err("blob 1 of the manifest was not given and is not held".into())
+        );
+        assert_eq!(
+            client.put_scene(&encoded, vec![small.clone(), large.clone(), bytes(3, 50)], T),
+            Err("blob 2 of those given is not listed by the manifest".into())
+        );
+        assert_eq!(client.own_scene(), None);
+        assert_eq!(client.held(&hex(&name(&small).hash)), None);
+
+        // The blobs come in any order. The client holds them, and the manifest as a blob too.
+        let scene = hex(&name(&encoded).hash);
+        assert_eq!(client.put_scene(&encoded, vec![large.clone(), small.clone()], T), Ok(scene.clone()));
+        assert_eq!(client.own_scene(), Some(scene.clone()));
+        assert_eq!(client.held(&hex(&name(&small).hash)), Some(&small[..]));
+        assert_eq!(client.held(&hex(&name(&large).hash)), Some(&large[..]));
+        assert_eq!(client.held(&scene), Some(&encoded[..]));
+
+        // A scene that lists blobs of the one in force need not be given them again.
+        let emptied = Manifest { entities: vec![], ..manifest }.encode().expect("the manifest is valid");
+        let next = hex(&name(&emptied).hash);
+        assert_ne!(next, scene);
+        assert_eq!(client.put_scene(&emptied, vec![], T), Ok(next.clone()));
+        assert_eq!(client.own_scene(), Some(next));
+
+        client.clear_scene(T);
+        assert_eq!(client.own_scene(), None);
+        client.clear_scene(T);
+        assert_eq!(client.own_scene(), None);
+        assert!(client.poll().is_none(), "with no visitor a scene is nobody's news");
+    }
+
+    /// Carries what `from` has for the peer at the other end of its one link to `to`, as the
+    /// page of each would over a link that takes everything at once. Returns what `from` had
+    /// for its page meanwhile.
+    fn deliver(from: &mut WebClient, to: &mut WebClient, now: f64) -> Vec<(&'static str, String, String)> {
+        let (sender, receiver) = (from.key(), to.key());
+        let mut page = Vec::new();
+        let mut blobs_sent = false;
+        while let Some(output) = from.poll() {
+            match output.kind {
+                "send-reliable" => to.link_reliable(&sender, &output.bytes, now),
+                "send-datagram" => to.link_datagram(&sender, &output.bytes, now),
+                "send-blob" => {
+                    blobs_sent = true;
+                    to.link_blob(&sender, &output.bytes, now);
+                }
+                kind => page.push((kind, output.peer, output.text)),
+            }
+        }
+        if blobs_sent {
+            from.link_blob_queued(&receiver, 0, now);
+        }
+        page
+    }
+
+    #[test]
+    fn a_tab_that_visits_the_block_of_a_host_is_served_the_whole_scene_by_it() {
+        // Both ends are this crate: a host's client with a live block and a scene in force, and a
+        // tab's client of another identity. The node between them is played by hand.
+        let mut host = live_host(5);
+        let (small, large) = two_blobs();
+        let encoded = three_entities(&small, &large).encode().expect("the manifest is valid");
+        let scene = host.put_scene(&encoded, vec![small.clone(), large.clone()], T).expect("the scene is whole");
+        let mut tab = WebClient::new(&[3; 32], &[4; 32], T).expect("both seeds are 32 bytes");
+        sign_in(&mut tab, 1);
+        let (host_key, tab_key) = (peer_key(&host.key()).expect("a key is hex"), peer_key(&tab.key()).expect("hex"));
+        let (host_hex, tab_hex) = (host.key(), tab.key());
+
+        // The node lists the host's block to the tab, whose avatar stands beside it, and admits
+        // the tab as a visitor. It tells the host so, and introduces the two.
+        let listed_as = Block { host: host_key, owner: host.client.id(), bounds: the_box(), max_visitors: 5 };
+        listed(&mut tab, &[listed_as]);
+        stand_at(&mut tab, 8.0, 12.0, T);
+        assert_eq!(tab.visits(), [host_hex.clone(), "asking".into()]);
+        frame(&mut tab, NodeToClient::Visiting { host: host_key }, T);
+        frame(&mut host, NodeToClient::VisitorJoined { peer: tab_key }, T);
+        let to_tab = PeerUpdate { peer: host_key, identity: host.client.id(), receive: false, send: false };
+        let to_host = PeerUpdate { peer: tab_key, identity: tab.client.id(), receive: false, send: false };
+        frame(&mut tab, NodeToClient::Peers { updates: vec![to_tab], gone: vec![] }, T);
+        frame(&mut host, NodeToClient::Peers { updates: vec![to_host], gone: vec![] }, T);
+        tab.link_opened(&host_hex, T);
+        host.link_opened(&tab_hex, T);
+
+        let mut of_host = Vec::new();
+        let mut of_tab: Vec<(&'static str, String, String)> = Vec::new();
+        let mut now = T;
+        while !of_tab.iter().any(|(kind, ..)| *kind == "scene-complete") {
+            assert!(now < T + 10_000.0, "the scene arrives: {of_tab:?}");
+            loop {
+                let (from_host, from_tab) = (deliver(&mut host, &mut tab, now), deliver(&mut tab, &mut host, now));
+                if from_host.is_empty() && from_tab.is_empty() {
+                    break;
+                }
+                of_host.extend(from_host);
+                of_tab.extend(from_tab);
+            }
+            now += 100.0;
+            host.tick(now);
+            tab.tick(now);
+        }
+
+        assert!(of_host.contains(&("visitor-joined", tab_hex.clone(), String::new())), "{of_host:?}");
+        assert!(of_tab.contains(&("visit-started", host_hex.clone(), String::new())), "{of_tab:?}");
+        assert!(of_tab.contains(&("scene-known", host_hex.clone(), scene.clone())), "{of_tab:?}");
+        assert_eq!(host.scenes_sent(), 1.0);
+        assert_eq!(host.visitors(), [tab_hex]);
+        assert_eq!(tab.scene(&host_hex).expect("the scene is known").manifest(), scene);
+        assert_eq!(tab.entities_ready(&host_hex), Some(vec![1, 1, 1]));
+        assert_eq!(tab.held(&hex(&name(&small).hash)), Some(&small[..]));
+        assert_eq!(tab.held(&hex(&name(&large).hash)), Some(&large[..]));
+    }
+
+    #[test]
+    fn a_host_is_made_with_a_certificate_for_thirty_days_and_a_tab_with_one_for_a_day() {
+        let day = 24.0 * 60.0 * 60.0 * 1000.0;
+        assert_eq!(HOST_CERT_LIFETIME_MS as f64, 30.0 * day);
+        let (tab, mut host) = (web_client(), made_as_host());
+        assert_eq!(tab.certificate_expires(), T + day);
+        assert_eq!(host.certificate_expires(), T + 30.0 * day);
+        // The options change nothing about who the client is.
+        assert_eq!((tab.key(), tab.id()), (host.key(), host.id()));
+
+        // That is the certificate the host shows a node: good to the last millisecond of the 30
+        // days and not one longer.
+        host.node_connected(0, &node_hex(1), T).expect("the id is hex");
+        frame(&mut host, NodeToClient::Challenge { node: node_id(1), nonce: Bytes32([0x5a; 32]) }, T);
+        let sent = to_node(&outputs(&mut host));
+        let [ClientToNode::Auth { cert, .. }] = &sent[..] else { panic!("the client answers the challenge: {sent:?}") };
+        let expires = T as u64 + HOST_CERT_LIFETIME_MS;
+        assert_eq!(cert.not_after_ms, expires);
+        assert!(cert.verify(expires).is_ok());
+        assert!(cert.verify(expires + 1).is_err());
+
+        // Any other lifetime is counted from the time the client is made at.
+        let mut options = ClientOptions::host();
+        options.set_cert_lifetime_ms(90_000.0);
+        let short = WebClient::with_options(&[1; 32], &[2; 32], &options, T).expect("both seeds are 32 bytes");
+        assert_eq!(short.certificate_expires(), T + 90_000.0);
+    }
+
+    #[test]
+    fn a_tab_is_made_with_what_a_client_was_always_made_with_and_a_host_differs_in_three_things() {
+        let tab = ClientOptions::new();
+        assert_eq!(tab, ClientOptions::default());
+        assert_eq!(tab.client(), ClientConfig::default());
+        let default = ContentConfig::default();
+        assert_eq!(
+            tab.content(),
+            ContentConfig { scene_budget_bytes: SCENE_BUDGET_BYTES, cache_budget_bytes: CACHE_BUDGET_BYTES, ..default }
+        );
+        assert_eq!(tab.cert_lifetime_ms, CERT_LIFETIME_MS);
+
+        let host = ClientOptions::host();
+        assert_eq!(host.client(), ClientConfig { max_visits: 0, ..ClientConfig::default() });
+        assert_eq!(host.content(), default);
+        assert_eq!(host.cert_lifetime_ms, HOST_CERT_LIFETIME_MS);
+    }
+
+    #[test]
+    fn each_option_is_set_by_itself_and_a_number_that_is_no_count_is_made_one() {
+        let mut options = ClientOptions::new();
+        options.set_max_visits(2);
+        options.set_upload_bytes_per_s(4096);
+        options.set_scene_budget_bytes(1e6);
+        options.set_cache_budget_bytes(2.5e6);
+        options.set_cert_lifetime_ms(1234.9);
+        assert_eq!(options.client(), ClientConfig { max_visits: 2, ..ClientConfig::default() });
+        let content = ContentConfig {
+            upload_bytes_per_s: 4096,
+            scene_budget_bytes: 1_000_000,
+            cache_budget_bytes: 2_500_000,
+            ..ContentConfig::default()
+        };
+        assert_eq!(options.content(), content);
+        assert_eq!(options.cert_lifetime_ms, 1234, "the fraction is dropped");
+
+        options.set_cert_lifetime_ms(-5.0);
+        options.set_scene_budget_bytes(f64::NAN);
+        options.set_cache_budget_bytes(f64::INFINITY);
+        assert_eq!(options.cert_lifetime_ms, 0);
+        assert_eq!(options.content().scene_budget_bytes, 0);
+        assert_eq!(options.content().cache_budget_bytes, u64::MAX);
+        // A lifetime with no end does not overflow the time it is counted from.
+        options.set_cert_lifetime_ms(f64::INFINITY);
+        let client = WebClient::with_options(&[1; 32], &[2; 32], &options, T).expect("both seeds are 32 bytes");
+        assert_eq!(client.certificate_expires(), u64::MAX as f64);
+    }
+
+    #[test]
+    fn a_client_is_made_only_from_seeds_of_32_bytes() {
+        let options = ClientOptions::new();
+        assert_eq!(WebClient::make(&[1; 31], &[2; 32], &options, T).err(), Some("the root seed must be 32 bytes"));
+        assert_eq!(WebClient::make(&[1; 32], &[2; 33], &options, T).err(), Some("the device seed must be 32 bytes"));
+        assert!(WebClient::make(&[1; 32], &[2; 32], &options, T).is_ok());
+    }
+
+    #[test]
+    fn a_host_asks_to_visit_no_block_where_a_tab_beside_it_does() {
+        let near = block(9, [10, 10]);
+        for (mut client, visits) in [(made_as_host(), vec![]), (web_client(), vec![peer_hex(&near), "asking".into()])] {
+            sign_in(&mut client, 1);
+            listed(&mut client, &[near]);
+            stand_at(&mut client, 8.0, 12.0, T);
+            assert_eq!(client.visits(), visits);
+            let asked = to_node(&outputs(&mut client));
+            let visit = ClientToNode::Visit { host: near.host };
+            assert_eq!(asked.contains(&visit), !visits.is_empty(), "{asked:?}");
+        }
     }
 
     // ---- content ----
@@ -1514,8 +2447,8 @@ mod tests {
     #[test]
     fn the_next_deadline_is_the_earlier_of_the_two_state_machines() {
         // A client that is not signed in has nothing due. Its content machine is made to host
-        // here, which no page can ask of it, because a machine that only visits has nothing due
-        // sooner than the client's own next pose.
+        // here, and told of a visitor by hand where a node would have to be, because a machine
+        // that only visits has nothing due sooner than the client's own next pose.
         let mut client = web_client();
         assert_eq!(client.next_deadline(), None);
         let small = bytes(1, 100);
@@ -1576,7 +2509,7 @@ mod tests {
 
     #[test]
     fn a_tab_runs_the_content_machine_on_its_own_two_budgets_and_on_nothing_else_of_its_own() {
-        let config = content_config();
+        let config = ClientOptions::new().content();
         assert_eq!(config.scene_budget_bytes, SCENE_BUDGET_BYTES);
         assert_eq!(config.cache_budget_bytes, CACHE_BUDGET_BYTES);
         let default = ContentConfig::default();

@@ -353,8 +353,9 @@ pub struct ClientSpec {
     pub scene: Option<SceneSpec>,
     /// How many bytes a second its path to its peers carries, for all of them together. `blob`
     /// messages take their turn on it one after the other, each for as long as its length takes
-    /// at this rate. Poses and `ctl` messages are small and take no time on it, but each waits
-    /// until the `blob` bytes handed over before it have gone. A value of 0 is treated as 1.
+    /// at this rate. Poses and `ctl` messages take no time on it, though a `Program` among them
+    /// need not be small, but each waits until the `blob` bytes handed over before it have
+    /// gone. A value of 0 is treated as 1.
     /// Default [`DEFAULT_UPLINK_BYTES_PER_S`].
     pub uplink_bytes_per_s: u32,
     /// A fault to plant, to show that the checks catch it: every `Scene` a peer sends this
@@ -545,4 +546,35 @@ pub enum Action {
     /// need one blob they do not hold. A client that serves no scene does nothing. An offline
     /// client serves the changed scene when it next comes online.
     Reload(ClientId),
+    /// A client is handed a payload for a block's program to send another
+    /// (`Client::send_program`), as the engine beside it would hand it one. What its client
+    /// answers is counted in [`crate::ClientCounters`]. An offline client does nothing.
+    ///
+    /// The simulator runs no program, so it makes the payload up: `len` bytes that begin with a
+    /// number, eight bytes long, that counts up with each payload `from` has been handed for
+    /// `to` and its client took. The receiving side reads the number to check the order
+    /// payloads arrive in ([`crate::TruthReport::programs_out_of_order`]); a payload shorter
+    /// than eight bytes carries none and is not checked.
+    SendProgram {
+        /// The client that is to send.
+        from: ClientId,
+        /// The client it is for.
+        to: ClientId,
+        /// The payload's length in bytes.
+        len: u32,
+    },
+    /// A fault to plant, to show that a sound receiver catches it: the transport of `from`
+    /// sends `to` this many `Program` messages in one instant, past its own client and the
+    /// rates that client keeps, as a peer that meant harm would. The payloads are numbered on
+    /// from those of [`Action::SendProgram`]. Nothing is sent unless the link is open.
+    ForgeProgram {
+        /// The client whose transport sends.
+        from: ClientId,
+        /// The client it sends to.
+        to: ClientId,
+        /// How many messages.
+        count: u32,
+        /// The length of each payload in bytes.
+        len: u32,
+    },
 }
