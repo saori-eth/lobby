@@ -1,5 +1,4 @@
-// One avatar: a mesh on the shared skeleton, moved each frame. For now the mesh is always the base
-// humanoid (base.ts); a generated avatar will be another mesh on the same skeleton, moved the same way.
+// The same pose drives the humanoid skin or the ghost's particle emitters.
 //
 // The shared rig walks inside blocks. Outdoors its head leads, with the
 // other joints swinging below it. Both poses support tracked hands and layers.
@@ -7,11 +6,12 @@
 import * as THREE from 'three';
 import { animations, type Animation, type Motion } from './animations';
 import { buildBase } from './base';
+import { Ghost } from './ghost';
 import { FloatMotion } from './float';
 import { reach, setWorldQuaternion } from './ik';
 import { AURA_HEAD, auraMaterial, avatarMaterial, contactMaterial } from './material';
 import { Pose } from './pose';
-import { JOINT, SIDES, createRig, foot, hand, lowerArm, lowerLeg, upperArm, upperLeg, type Rig, type Side } from './skeleton';
+import { JOINT, SIDES, createRig, measure, foot, hand, lowerArm, lowerLeg, upperArm, upperLeg, type Rig, type Side } from './skeleton';
 
 /** Where a tracked thing is, in the world. */
 export interface Tracked {
@@ -29,6 +29,8 @@ export interface Drive {
   right: Tracked | null;
 }
 
+// A local preview choice shared by the player and peers in this tab.
+const useGhost = new URLSearchParams(location.search).get('avatar') !== 'humanoid';
 const DOWN = new THREE.Vector3(0, -1, 0);
 const ARM = { 1: new THREE.Vector3(1, 0, 0), [-1]: new THREE.Vector3(-1, 0, 0) } as Record<Side, THREE.Vector3>;
 /** Turns a hand from the T-pose, where its fingers point sideways, to pointing where a tracked hand points (−Z). */
@@ -59,8 +61,9 @@ export class Avatar {
   private readonly rig: Rig;
   private readonly contact: THREE.Mesh;
   private readonly aura: THREE.Mesh;
-  private readonly mesh: THREE.SkinnedMesh;
+  private readonly mesh: THREE.Mesh;
   private readonly seed: number;
+  private readonly ghost: Ghost | null;
   private readonly floating: FloatMotion;
   private readonly last = new THREE.Vector3();
   private readonly velocity = new THREE.Vector3();
@@ -72,13 +75,24 @@ export class Avatar {
 
   /** `tint` is the person's colour, as 0xRRGGBB; `seed` sets their animations apart in time from other people's. */
   constructor(tint: number, seed: number) {
-    const { geometry, measure } = buildBase(tint);
-    this.rig = createRig(measure);
-    this.floating = new FloatMotion(measure);
+    if (useGhost) {
+      this.rig = createRig(measure());
+      this.ghost = new Ghost(tint);
+      this.mesh = this.ghost.points;
+    } else {
+      this.ghost = null;
+      const base = buildBase(tint);
+      this.rig = createRig(base.measure);
+      const mesh = new THREE.SkinnedMesh(base.geometry, avatarMaterial);
+      mesh.bind(this.rig.skeleton);
+      mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.7);
+      mesh.boundingBox = new THREE.Box3(new THREE.Vector3(-1.7, -0.8, -1.7), new THREE.Vector3(1.7, 2.6, 1.7));
+      this.mesh = mesh;
+    }
+    this.floating = new FloatMotion(this.rig.measure);
     this.object = this.rig.root;
     this.seed = seed;
 
-    const mesh = (this.mesh = new THREE.SkinnedMesh(geometry, avatarMaterial));
     this.contact = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.4).rotateX(-Math.PI / 2), contactMaterial);
     this.contact.position.y = 0.009;
     this.contact.userData.tint = new THREE.Color(tint);
@@ -86,11 +100,7 @@ export class Avatar {
     this.aura.userData.tint = this.contact.userData.tint;
     this.aura.name = 'spirit aura';
     this.rig.bones.spine.add(this.aura);
-    this.object.add(mesh, this.contact);
-    mesh.bind(this.rig.skeleton);
-    // The mesh moves with its bones, so its bounds are those of anything the body can reach.
-    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.7);
-    mesh.boundingBox = new THREE.Box3(new THREE.Vector3(-1.7, -0.8, -1.7), new THREE.Vector3(1.7, 2.6, 1.7));
+    this.object.add(this.mesh, this.contact);
     this.object.visible = false; // until it is first told where it is
   }
 
@@ -134,6 +144,7 @@ export class Avatar {
     // Repositioning a visitor should not send the limbs through a sprint.
     if (step.lengthSq() > Math.max(2, 30 * delta) ** 2) {
       this.velocity.setScalar(0);
+      this.ghost?.reset();
       this.floating.reset();
     } else if (delta > 0) this.velocity.lerp(step.divideScalar(delta), 1 - Math.exp(-16 * delta));
     this.last.copy(anchor);
@@ -213,6 +224,7 @@ export class Avatar {
       reach(bones[upperArm(side)], bones[lowerArm(side)], ARM[side], tracked.position, pole, measure.arm.upper, measure.arm.lower);
       setWorldQuaternion(bones[hand(side)], quaternion.copy(tracked.rotation).multiply(GRIP[side]));
     }
+    this.ghost?.update(rig, this.time + this.seed % 100, delta, this.velocity);
   }
 
   private plantFeet(height: number, running: number) {
@@ -251,14 +263,13 @@ export class Avatar {
   }
 
   dispose(): void {
-    // Every avatar shares one material, so the renderer keeps what it made for this mesh (its bones'
-    // buffer among it) until the mesh itself is given up.
+    // The particle buffer is shared, while each humanoid owns its dyed skin.
     this.contact.dispose();
     this.aura.dispose();
     this.aura.geometry.dispose();
     this.contact.geometry.dispose();
     this.mesh.dispose();
-    this.mesh.geometry.dispose();
+    if (!this.ghost) this.mesh.geometry.dispose();
     this.rig.skeleton.dispose();
   }
 }
