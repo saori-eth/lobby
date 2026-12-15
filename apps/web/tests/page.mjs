@@ -54,6 +54,20 @@
 //   hidden    A page that gets no frames and only slow timers, as in a tab nobody looks at, while
 //             somebody else goes on switching the lamp: its copy stays welcomed under its number and
 //             drops nothing, and shows the state as it is once the page gets frames again.
+//   steer     A program holds its visitor (runtime/programs/steer, served by a real host). It stands them
+//             where it likes and they walk by its own rule; the page's one-key shortcuts do nothing, and its
+//             button says how to get out. What is typed into a field of the page, and what goes with ctrl,
+//             is never among the keys the program is given. Escape gives the visitor back and the program is
+//             refused until they have left and come in again; so is the third silence of a visit, after two
+//             that only pause it. A program walks its visitor out. Last, the page is made to hear numbers no
+//             gate lets through: none of them reaches the rig or the pose. With WebGL 2 there is no inside.
+//   endings   Every way out of being held, each with W down all the while: Escape, also where the
+//             person has it on another key, the button by mouse and by a finger while another steers, a program
+//             that throws, one that hangs, its host with an edited folder, the block gone. Each time the person
+//             walks on at their own pace, on the floor, through their own eyes, and stands still once W is up.
+//             Somebody else sees them in the box and its margin, also while the program asks for a place past
+//             the wall and a kilometre up. What a real Escape does to a locked pointer is not to be had here: a
+//             browser under test is sent its keys past the part that ends the lock.
 //
 // What the page makes of a program is checked without a node and without a host, case by case, by
 // tests/programs.mjs.
@@ -192,7 +206,7 @@ const started = [];
 let hostEnded;
 
 /**
- * Starts `mv-host` on a copy of a folder of dev/blocks, and gives the copy's directory (`dir`), which
+ * Starts `mv-host` on a copy of a folder, named as in dev/blocks or by its whole path, and gives the copy's directory (`dir`), which
  * the case may edit: the host watches it. The host claims the box the folder's block.json names, with
  * its corner at CORNER. Its key file, which it makes, and its control socket lie in a directory of
  * their own, which goes when the case ends. Its one UDP socket is bound on 127.0.0.1.
@@ -261,6 +275,13 @@ function counted(dir) {
 // Runs in the page before anything of its own: keeps every data channel and the client's WASM memory within
 // reach of the checks, and counts the sandboxes' frames.
 function reachIn() {
+  // Every key bit that went to a gate in a tick: the places CONTROL.KEYS of engine/sandbox/wire.ts.
+  window.__ticked = [0, 0, 0, 0];
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (message, ...rest) {
+    if (message?.t === 'frame') window.__ticked = window.__ticked.map((bits, at) => bits | message.f[35 + at]);
+    return post.call(this, message, ...rest);
+  };
   window.__links = [];
   const make = RTCPeerConnection.prototype.createDataChannel;
   RTCPeerConnection.prototype.createDataChannel = function (label, options) {
@@ -1134,7 +1155,365 @@ async function hidden(browser, node) {
   return `${backend}: for ${HIDDEN_MS / 1000} s a page got no frames and slow timers while somebody else switched the lamp ${steps} times: its copy stayed welcomed as ${before.me}, took ${during.down - before.down} messages and dropped none, and showed the lamp on as soon as it got frames again`;
 }
 
-const cases = { text, player, arrivals, geometry, reload, cache, safemode, plate, hidden };
+async function steer(browser, node) {
+  startHostOf(node, resolve(here, 'runtime/programs/steer'));
+  const { page, errors } = await openPage(browser, node);
+  if ((await page.evaluate(() => window.mv.world.backend)) !== 'webgpu') return 'not shown: without WebGPU no inside is drawn';
+  await page.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
+  const until = (what, is, arg) => page.waitForFunction(is, arg, { timeout: 10_000 }).catch(() => {
+    throw new Error(what);
+  });
+  /** Stands the person in the block, waits until it is drawn, and notes from then on everything the page gives the program. */
+  const comeIn = async (x, z) => {
+    await standAt(page, x, z);
+    await page.waitForFunction(() => window.mv.interiors.list()[0]?.state === 'entered', null, { timeout: WAIT_MS });
+    await page.evaluate(() => {
+      const { blocks, interiors } = window.mv;
+      const interior = interiors.of(blocks.list()[0].host);
+      window.given = { keys: new Set(), held: 0 };
+      if (interior.watched) return;
+      const give = interior.give;
+      interior.watched = true;
+      interior.give = (given) => {
+        for (const key of given.keys) window.given.keys.add(key);
+        window.given.held = given.held;
+        give(given);
+      };
+    });
+  };
+  const goOut = async () => {
+    await standAt(page, 0, 8);
+    await until('the visitor is still inside', () => window.mv.interiors.list()[0]?.state === 'ready');
+  };
+  const press = (key) => page.keyboard.press(key, { delay: 50 });
+  const held = (what, is) => until(what, (is) => window.mv.controls.carried === is, is);
+  const take = async () => {
+    await press('KeyT');
+    await held('the program was not given its visitor', true);
+  };
+  const look = () => page.evaluate(() => {
+    const { blocks, controls, world } = window.mv;
+    const [block] = blocks.list();
+    const { x, y, z } = world.rig.position;
+    const control = document.getElementById('control');
+    return {
+      x: x - block.min.x - block.size.x / 2, y, z: z - block.min.z - block.size.z / 2, eye: world.camera.position.y,
+      carried: controls.carried, velocity: controls.velocity.toArray(), given: { keys: [...window.given.keys], held: window.given.held },
+      chip: control.hidden ? '' : control.innerText.replace(/\s+/g, ' ').trim(), panel: !document.getElementById('hud').hidden,
+    };
+  });
+
+  await comeIn(0, 2);
+  await take();
+  let seen = await look();
+  check(seen.chip === 'This block is steering you · Esc Take back', `while it is held the page says "${seen.chip}"`);
+  await page.evaluate(() => {
+    const interior = window.mv.interiors.of(window.mv.blocks.list()[0].host);
+    if (!interior.asked()) throw new Error('the program asks for nothing while it holds its visitor');
+  });
+  await page.keyboard.down('KeyD');
+  await until('the program did not walk its visitor', () => window.mv.controls.velocity.x > 1.8);
+  seen = await look();
+  check(seen.velocity[0] < 2.6 && seen.x > 0, `walked by the program at 2 m/s the person is told to others at ${seen.velocity}`);
+  await page.keyboard.up('KeyD');
+  await page.keyboard.down('KeyC');
+  for (const key of ['KeyI', 'KeyV', 'KeyQ', 'KeyE']) await press(key);
+  await page.waitForTimeout(400);
+  seen = await look();
+  check(Math.abs(seen.eye - 1.6) < 0.01 && !seen.panel, `shortcuts of the page worked while the program held the visitor: the eye is at ${seen.eye} and the panel is ${seen.panel ? 'open' : 'closed'}`);
+  check(['KeyC', 'KeyI', 'KeyV', 'KeyQ', 'KeyE'].every((key) => seen.given.keys.includes(key)), `the program was given only ${seen.given.keys}`);
+  await page.keyboard.up('KeyC');
+
+  // What is typed into the page, and what goes with ctrl, is nobody's but the page's.
+  const ticked = () => page.evaluate(() => window.__ticked);
+  check((await ticked()).some((bits) => bits !== 0), 'the keys the program had were seen in no tick');
+  await page.waitForTimeout(100);
+  const stood = await look();
+  for (const kind of ['input', 'textarea', 'div']) {
+    // One that leaves the field on Enter, as a field that sends what was written does.
+    await page.evaluate((kind) => {
+      const field = document.body.appendChild(Object.assign(document.createElement(kind), { id: 'typed' }));
+      field.style.cssText = 'position:fixed;left:0;top:50%;min-width:9em';
+      if (kind === 'div') field.contentEditable = 'true';
+      field.addEventListener('keydown', (event) => event.key === 'Enter' && field.blur());
+      field.focus();
+      window.given.keys.clear();
+      window.__ticked.fill(0);
+    }, kind);
+    await page.keyboard.type('my Password was 42\n', { delay: 25 });
+    await page.waitForTimeout(100);
+    seen = await look();
+    const text = await page.evaluate(() => {
+      const field = document.getElementById('typed');
+      const text = field.value ?? field.textContent;
+      field.remove();
+      return text.trim().replace(/\s/g, ' ');
+    });
+    check(text === 'my Password was 42', `the ${kind} holds "${text}"`);
+    const bits = await ticked();
+    check(seen.given.keys.length === 0 && bits.every((bits) => bits === 0) && seen.x === stood.x && seen.z === stood.z, `the program was given ${seen.given.keys} of what was typed into a ${kind}, and its ticks ${bits}`);
+  }
+  for (const shortcut of ['ControlLeft', 'AltLeft', 'MetaLeft']) {
+    await page.keyboard.down(shortcut);
+    await press('KeyM');
+    await page.keyboard.up(shortcut);
+  }
+  await page.waitForTimeout(100);
+  seen = await look();
+  check(seen.given.keys.length === 0 && (await ticked()).every((bits) => bits === 0), `the program was given ${seen.given.keys} of a shortcut`);
+
+  // Escape, which the program is not told of, and which lasts until they have left.
+  await press('Escape');
+  seen = await look();
+  check(!seen.carried && seen.given.held === 2 && seen.chip === 'You have the controls again', `after Escape: ${JSON.stringify(seen)}`);
+  check(seen.given.keys.length === 0 && (await ticked()).every((bits) => bits === 0), 'the program was given Escape');
+  await press('KeyT');
+  await page.waitForTimeout(700);
+  check(!(await look()).carried, 'the program took its visitor again after Escape');
+  // Nor by where they stand does it hear of a shortcut: the keys of one walk nobody.
+  const before = await look();
+  for (const shortcut of ['ControlLeft', 'AltLeft', 'MetaLeft']) {
+    await page.keyboard.down(shortcut);
+    await page.keyboard.press('KeyA', { delay: 100 });
+    await page.keyboard.up(shortcut);
+  }
+  seen = await look();
+  check(seen.x === before.x && seen.z === before.z, `a shortcut walked the person from ${before.x} to ${seen.x}`);
+  await goOut();
+  await comeIn(0, 2);
+  await take();
+  await page.click('#control');
+  check(!(await look()).carried, 'the button did not give the visitor back');
+  await until('the page goes on saying that the controls are back', () => document.getElementById('control').hidden);
+
+  // Two silences pause it, the third refuses it.
+  await goOut();
+  await comeIn(0, 2);
+  await take();
+  for (const silence of [1, 2, 3]) {
+    await press('KeyB');
+    await held(`silence ${silence} did not give the visitor back`, false);
+    if (silence < 3) await held(`the program was not given its visitor again after silence ${silence}`, true);
+  }
+  await page.waitForTimeout(700);
+  seen = await look();
+  check(!seen.carried && seen.given.held === 2, `after the third silence: ${JSON.stringify(seen)}`);
+
+  // Walked out by the program.
+  await goOut();
+  await comeIn(0, 3);
+  await take();
+  // They look elsewhere than the program has them face, and the first picture of the world is to be drawn the way they look.
+  await page.evaluate(() => {
+    const { controls, engine } = window.mv;
+    controls.face(1, 0);
+    const { commit } = engine.graphics;
+    engine.graphics.commit = function () {
+      commit.call(this);
+      if (this.covered) return;
+      window.outwards = Math.atan2(this.view.matrixWorld.elements[8], this.view.matrixWorld.elements[10]);
+      delete this.commit;
+    };
+  });
+  await page.keyboard.down('KeyS');
+  await until('the program could not walk its visitor out', () => window.mv.interiors.list()[0]?.state === 'ready');
+  await page.keyboard.up('KeyS');
+  seen = await look();
+  check(!seen.carried && seen.z > 4.3 && seen.z <= 4.9, `walked out the person stands at ${seen.z}, and the wall is at 4`);
+  const outwards = await page.evaluate(() => window.outwards);
+  check(Math.abs(outwards - 1) < 0.01, `the first picture of the world after being walked out is turned by ${outwards}, and the person looks to 1`);
+
+  // What no gate lets through.
+  await comeIn(0, 2);
+  await take();
+  const odd = await page.evaluate(async () => {
+    const { blocks, controls, interiors, world } = window.mv;
+    const [block] = blocks.list();
+    const interior = interiors.of(block.host);
+    const asked = interior.asked;
+    const frames = async () => {
+      for (let frame = 0; frame < 3; frame += 1) await new Promise(requestAnimationFrame);
+    };
+    const found = [];
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      for (const spoil of [(a) => (a.player.position[1] = bad), (a) => (a.player.yaw = bad), (a) => (a.view.position[0] = bad), (a) => (a.view.rotation[3] = bad), (a) => (a.view.fov = bad)]) {
+        interior.asked = () => {
+          const one = structuredClone(asked());
+          if (one) spoil(one);
+          return one;
+        };
+        await frames();
+        const numbers = [...world.rig.matrixWorld.elements, ...world.camera.matrixWorld.elements, ...controls.velocity.toArray()];
+        if (controls.carried || !numbers.every(Number.isFinite)) found.push(`${spoil} with ${bad}`);
+      }
+    }
+    interior.asked = () => ({ player: { position: [0, 1e9, -1e9], yaw: 9 }, view: { position: [1e9, 1e9, 1e9], rotation: [0, 0, 0, 5], fov: 900 } });
+    await frames();
+    const { x, y, z } = world.rig.position;
+    const far = { x: x - block.min.x - block.size.x / 2, y, z: z - block.min.z - block.size.z / 2 };
+    delete interior.asked;
+    interior.asked = asked;
+    return { found, far };
+  });
+  check(odd.found.length === 0, `a number that is none came through: ${odd.found.join('; ')}`);
+  check(odd.far.y <= 2 && odd.far.z >= -4.5 - 1e-3, `asked for a place far away the rig was put at ${JSON.stringify(odd.far)}`);
+
+  // Left in the air, the person comes down by themselves.
+  await goOut();
+  await comeIn(0, 2);
+  await take();
+  await page.evaluate(() => {
+    const interior = window.mv.interiors.of(window.mv.blocks.list()[0].host);
+    const asked = interior.asked;
+    interior.asked = () => {
+      const one = asked();
+      if (one) one.player.position[1] = 1.5;
+      return one;
+    };
+  });
+  await until('the program did not lift its visitor', () => window.mv.world.rig.position.y === 1.5);
+  await press('Escape');
+  await until('the person stayed in the air', () => window.mv.world.rig.position.y === 0);
+  check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
+  return 'held and walked by the program, its keys and no typed ones, Escape and the button, three silences, walked out, and nothing that is no number in the pose';
+}
+
+/** A person is held by a program and has themselves back in every way there is, while somebody else looks on from outside. */
+async function endings(browser, node) {
+  const host = startHostOf(node, resolve(here, 'runtime/programs/steer'));
+  const { page, errors, context } = await openPage(browser, node);
+  if ((await page.evaluate(() => window.mv.world.backend)) !== 'webgpu') return 'not shown: without WebGPU no inside is drawn';
+  const other = await openPage(browser, node);
+  for (const one of [page, other.page]) await one.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
+  await standAt(other.page, 7, 5);
+  // The two must be linked before anything is judged by what one sees of the other.
+  await other.page.waitForFunction(() => window.mv.world.scene.children.some((part) => part.name.startsWith('avatar ') && part.visible), null, { timeout: WAIT_MS }).catch(() => {
+    throw new Error('the two pages never saw each other');
+  });
+  const until = (what, is, arg) => page.waitForFunction(is, arg, { timeout: 15_000 }).catch(() => {
+    throw new Error(what);
+  });
+
+  // Every frame of the other's page in which the avatar it draws of the person is in the air, where only the program puts them: where that is, against the box.
+  await other.page.evaluate(() => {
+    const { blocks, world } = window.mv;
+    const { min, size } = blocks.list()[0];
+    const seen = (window.seen = { frames: 0, odd: 0, past: -Infinity, top: -Infinity });
+    const note = () => {
+      requestAnimationFrame(note);
+      const root = world.scene.children.find((part) => part.name.startsWith('avatar '));
+      if (!root?.visible || root.position.y < 0.5) return;
+      const head = root.getObjectByName('head');
+      const at = head.getWorldPosition(root.position.clone());
+      const { x, z } = root.position;
+      seen.frames += 1;
+      if (![...root.matrixWorld.elements, ...head.matrixWorld.elements].every(Number.isFinite)) seen.odd += 1;
+      seen.past = Math.max(seen.past, min.x - x, x - min.x - size.x, min.z - z, z - min.z - size.z);
+      seen.top = Math.max(seen.top, at.y - size.y);
+    };
+    note();
+  });
+
+  const comeIn = async () => {
+    await standAt(page, 0, 2);
+    await page.waitForFunction(() => window.mv.interiors.list()[0]?.state === 'entered', null, { timeout: WAIT_MS });
+  };
+  const goOut = async () => {
+    await standAt(page, 0, 8);
+    await until('the visitor is still inside', () => window.mv.interiors.list().every(({ state }) => state !== 'entered'));
+  };
+  const take = async () => {
+    await page.keyboard.press('KeyT', { delay: 50 });
+    await until('the program was not given its visitor', () => window.mv.controls.carried);
+  };
+  const place = () => page.evaluate(() => {
+    const { x, y, z } = window.mv.world.rig.position;
+    return { x, y, z, speed: window.mv.controls.velocity.length(), at: performance.now() };
+  });
+
+  const edit = async () => {
+    const file = join(host.dir, 'main.js');
+    writeFileSync(file, `${readFileSync(file, 'utf8')}\n// edited\n`);
+  };
+  const ways = {
+    escape: () => page.keyboard.press('Escape'),
+    'escape on another key': () => page.evaluate(() => void document.body.dispatchEvent(new KeyboardEvent('keydown', { code: 'CapsLock', key: 'Escape', bubbles: true }))),
+    button: () => page.click('#control'),
+    async finger() {
+      // One thumb stays on the stick, and another finger taps the button.
+      const cdp = await context.newCDPSession(page);
+      const middle = (id) => page.evaluate((id) => {
+        const { left, top, width, height } = document.getElementById(id).getBoundingClientRect();
+        return { x: left + width / 2, y: top + height / 2 };
+      }, id);
+      await page.evaluate(() => document.body.classList.add('touch'));
+      const thumb = { ...(await middle('stick')), id: 1 };
+      const tap = { ...(await middle('control')), id: 2 };
+      const touch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+      await touch('touchStart', [thumb]);
+      await touch('touchStart', [thumb, tap]);
+      await page.waitForTimeout(60);
+      await touch('touchEnd', [tap]);
+      await page.waitForTimeout(300);
+      const back = await page.evaluate(() => !window.mv.controls.carried);
+      await touch('touchEnd', []);
+      await page.evaluate(() => document.body.classList.remove('touch'));
+      check(back, 'a tap on the button did nothing while a thumb was on the stick');
+    },
+    throws: () => page.keyboard.press('KeyX', { delay: 50 }),
+    edited: edit,
+    hangs: () => page.keyboard.press('KeyH', { delay: 50 }),
+    'edited again': edit,
+    vanishes: () => host.kill(),
+  };
+  const took = [];
+  for (const [name, end] of Object.entries(ways)) {
+    await comeIn();
+    if (end === edit) {
+      // The program before broke for good: an edit brings one that did not, which then holds the visitor while it is edited once more.
+      await end();
+      await page.waitForFunction(() => !window.mv.interiors.list().some(({ state }) => state === 'entered'), null, { timeout: WAIT_MS });
+      await comeIn();
+    }
+    await take();
+    if (name === 'escape') {
+      await page.keyboard.press('KeyG', { delay: 50 });
+      await other.page.waitForFunction(() => window.seen.frames > 60, null, { timeout: 15_000 }).catch(async () => {
+        const drawn = await other.page.evaluate(() => window.mv.world.scene.children.filter((part) => part.name.startsWith('avatar ')).map((part) => [part.name, part.visible, ...part.position.toArray()]));
+        throw new Error(`nobody saw the person where the program put them: they are at ${JSON.stringify(await place())}, and the other's page has ${JSON.stringify(drawn)}`);
+      });
+    }
+    await page.keyboard.down('KeyW');
+    await page.waitForTimeout(150);
+    const from = Date.now();
+    await end();
+    await until(`${name}: the person is still held`, () => !window.mv.controls.carried);
+    took.push(`${name} ${Date.now() - from}`);
+    // Down on the floor, at their own pace, through their own eyes.
+    await until(`${name}: the person does not walk on the floor by themselves`, () => {
+      const { controls, interiors, world } = window.mv;
+      const speed = controls.velocity.length();
+      const inside = interiors.list().some(({ state }) => state === 'entered');
+      return !controls.carried && world.rig.position.y === 0 && speed > 2.15 && speed < (inside ? 2.25 : 8.8)
+        && Math.abs(world.rig.rotation.y) < 1e-6 && Math.abs(world.camera.position.y - (inside ? 1.6 : world.camera.position.y)) < 0.01 && world.camera.position.z === 0;
+    });
+    await page.keyboard.up('KeyW');
+    await until(`${name}: the person walks on with no key down`, () => window.mv.controls.velocity.length() === 0);
+    const one = await place();
+    await page.waitForTimeout(200);
+    const two = await place();
+    check(one.x === two.x && one.z === two.z, `${name}: the person went from ${JSON.stringify(one)} to ${JSON.stringify(two)} with no key down`);
+    if (name !== 'vanishes') await goOut();
+  }
+  const seen = await other.page.evaluate(() => window.seen);
+  check(seen.odd === 0, `the other's page drew numbers that are none: ${JSON.stringify(seen)}`);
+  check(seen.past > 0.2 && seen.past < 0.5, `the person was seen ${seen.past} m past a wall`);
+  check(seen.top <= 0, `the head was seen ${seen.top} m over the roof`);
+  check(errors.length === 0 && other.errors.length === 0, `a page threw: ${[...errors, ...other.errors].join('; ')}`);
+  return `ms until free: ${took.join(', ')}; seen by another ${seen.past.toFixed(2)} m past a wall and ${(-seen.top).toFixed(2)} m under the roof in ${seen.frames} frames`;
+}
+
+const cases = { text, player, arrivals, geometry, reload, cache, safemode, plate, hidden, steer, endings };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

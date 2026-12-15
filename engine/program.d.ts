@@ -105,8 +105,8 @@
  * 6. Half a minute after the visitor has walked away, the sandbox is closed. Nothing of it is
  *    kept. When they come back, everything starts again from step 2.
  *
- * A program does not know who visits. It is never told a name, a key or an address, nor where a
- * visitor is while they are outside the box.
+ * A program does not know who visits. It is never told a name, an identity or an address, nor where a
+ * visitor is or what they press while they are outside the box.
  *
  * At the host, the folder is checked before it is served and again whenever a file of it changes:
  * the files are loaded and `outside` is called, as in steps 2 and 3, in a process with no rights,
@@ -185,11 +185,13 @@
  *
  * The inside is a three.js scene. `scene` of 'mv' is its root: what the program adds to it is
  * mirrored to the visitor's page, which makes its own three objects from it and draws them with
- * the visitor's eye as the camera. A program written like any three.js program mostly just works.
+ * the visitor's eye as the camera, or with a camera of the program's own while it holds its visitor
+ * (HOLDING THE VISITOR). A program written like any three.js program mostly just works.
  * What is different:
  *
- * - There is no renderer, no camera and no document. The eye is the visitor's own head, which the
- *   page places every frame. `frame(f)` is told where it is.
+ * - There is no renderer and no document, and no camera that the program must make. The eye is the
+ *   visitor's own head, which the page places every frame. `frame(f)` is told where it is, and which
+ *   keys the visitor presses (`f.input`). There are no events to listen for.
  * - `'three'` is three's core (r187): the maths, `Object3D`, `Group`, `Mesh`, `InstancedMesh`,
  *   `Points`, `Line`, `LineSegments`, `Sprite`, `BufferGeometry` and the geometry classes, the
  *   lights, `Color`, `Fog` and `FogExp2`, `DataTexture`, `CanvasTexture` and the materials. The
@@ -228,6 +230,130 @@
  * - `console.log`, `warn` and `error` go to the author's tools, 20 lines a second at most and 500
  *   characters a line. A visitor does not see them.
  *
+ * HOLDING THE VISITOR
+ *
+ * A visitor who steps in walks and looks as they do on the street, and a program need do nothing about
+ * it. A program that wants more (a body they see from behind, a jump, a boat, a board) TAKES CONTROL:
+ *
+ *     c = control.take();                  // in enter() or later
+ *     c.held                               // whether the visitor is still this program's
+ *     c.player.position, c.player.yaw      // write: where they stand, and which way they face
+ *     c.camera                             // write: a PerspectiveCamera the picture is drawn from
+ *     c.release()                          // gives them back
+ *
+ * It is both or neither: while a program holds its visitor, it says where they stand AND what they see,
+ * in every `frame`. The page's own walking stops, and so do its own keys. What the program does not
+ * write stays where the visitor was when it took control.
+ *
+ * THE KEYS are in `f.input`, in every `frame` while the visitor is inside, whether or not the program
+ * holds them: `f.input.move` is where they steer, from the keyboard or from the stick of a touch
+ * screen; `f.input.down('KeyE')` whether a key is down; `f.input.pressed('KeyE')` whether it went down
+ * since the last frame. A key goes by its `KeyboardEvent.code`, the name of its place on the keyboard:
+ * 'KeyA' to 'KeyZ', 'Digit0' to 'Digit9', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space',
+ * 'Enter', 'Tab', 'Backspace', 'ShiftLeft', 'ShiftRight', 'Minus', 'Equal', 'BracketLeft',
+ * 'BracketRight', 'Backslash', 'Semicolon', 'Quote', 'Backquote', 'Comma', 'Period', 'Slash', and for
+ * the buttons of the mouse 'Mouse0' (left), 'Mouse1' (middle) and 'Mouse2' (right), which count while
+ * the mouse is captured. Any other name throws. Escape is never told, nor anything the visitor types
+ * into the page itself, nor a key pressed with Ctrl, Alt or Meta. While the program does not hold its
+ * visitor the same press also does what it does on the street: W walks them. Where they look needs no
+ * key: `f.me.head` and `f.me.ray` are the visitor's own look, which the mouse or a finger goes on
+ * turning while the program holds them, whatever `c.camera` shows.
+ *
+ * WHAT IS HELD TO THE BOX. The camera stays inside it. The feet reach 0.5 m past a wall and from the
+ * floor to 2 m under the roof. A number outside is brought in, and one that is none stays as it was. The
+ * camera's `fov` is from 20 to 100 degrees; near, far and aspect are the page's.
+ *
+ * WHEN IT ENDS. The program releases; the visitor leaves the box; the visitor presses Esc or the
+ * "Take back" the page shows them. Then `c.held` is false for good and the visitor walks as on the
+ * street again, from where the program left them, in that same moment: the program is not asked. After
+ * Esc a new `control.take()` gives nothing until they have left and come in again. A program that
+ * leaves the page without an answer for 250 ms loses its visitor until it answers again, and the third
+ * time in one visit it loses them as after Esc. An `enter` or `frame` that throws releases the visitor
+ * too, and the program may take them again.
+ *
+ * TO BE FAIR TO THE VISITOR, a program that takes control must
+ *
+ * - keep them out of its own solid things and on its own floor. Nothing else does: while a program holds
+ *   a visitor there is no collision and no gravity but what its `frame` computes.
+ * - let them walk out. They are outside once their feet are 0.3 m past a wall, so let them walk through
+ *   the walls, or through a door if the place is closed, and never carry them back in.
+ * - show which keys it uses, where they are used ("E climb"). The page shows nothing of them, and a
+ *   visitor on a touch screen has the stick of `f.input.move` and no keys.
+ * - turn its camera with the visitor's look, and not fast by itself: it is their eyes.
+ * - look at `c.held` in every frame, and when it is false stop drawing their body and play on without
+ *   them, as for a visitor who walks by themselves.
+ * - be quick in `frame`. The picture waits for nobody, but the visitor's own steps wait for the program.
+ *
+ * A walking player with a camera that follows, whole, for a box of 12 x 6 x 12 m:
+ *
+ *     import * as THREE from 'three';
+ *     import { scene, world, control } from 'mv';
+ *
+ *     const SPEED = 3, JUMP = 4, FALL = 12;                          // metres and seconds
+ *     const PILLAR = { x: 0, z: -2, radius: 0.5 }, BODY = 0.3;       // BODY: half as wide as the visitor
+ *     let c, body, hint, half, rise = 0;
+ *
+ *     export function init(block) {
+ *       if (world.isHost) return;                                    // nobody is steered at the host
+ *       half = [block.size[0] / 2 - 0.1, block.size[1] - 0.1, block.size[2] / 2 - 0.1];
+ *       scene.background = new THREE.Color(0x87a7c7);
+ *       const paint = (color) => new THREE.MeshStandardMaterial({ color });
+ *       const floor = new THREE.Mesh(new THREE.BoxGeometry(block.size[0], 0.1, block.size[2]), paint(0x4a5a3a));
+ *       floor.position.y = -0.05;
+ *       const pillar = new THREE.Mesh(new THREE.CylinderGeometry(PILLAR.radius, PILLAR.radius, 3), paint(0x888888));
+ *       pillar.position.set(PILLAR.x, 1.5, PILLAR.z);
+ *       body = new THREE.Mesh(new THREE.CapsuleGeometry(BODY, 1), paint(0xd08040));
+ *       // The keys this program uses, said where the visitor sees them.
+ *       const canvas = new OffscreenCanvas(512, 64), pen = canvas.getContext('2d');
+ *       pen.font = '36px sans-serif'; pen.textAlign = 'center'; pen.fillStyle = 'white';
+ *       pen.fillText('W A S D walk · Space jump · Esc stop', 256, 44);
+ *       hint = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true }));
+ *       hint.scale.set(2.4, 0.3, 1);
+ *       scene.add(floor, pillar, body, hint, new THREE.HemisphereLight(0xffffff, 0x444433, 3));
+ *     }
+ *
+ *     export function enter() {
+ *       rise = 0;
+ *       c = control.take();                                          // from here the program says where the visitor stands
+ *     }
+ *
+ *     export function frame(f) {
+ *       if (world.isHost) return;
+ *       body.visible = hint.visible = c.held;
+ *       if (!c.held) return;                                         // they took themselves back: they walk and look as outside
+ *       const at = c.player.position;
+ *
+ *       // Walk the way the visitor looks: the mouse or a finger still turns f.me.head.
+ *       const [lookX, , lookZ] = f.me.ray.direction;
+ *       const yaw = Math.atan2(-lookX, -lookZ);
+ *       const [right, ahead] = f.input.move;
+ *       at.x += (right * Math.cos(yaw) - ahead * Math.sin(yaw)) * SPEED * f.delta;
+ *       at.z += (-right * Math.sin(yaw) - ahead * Math.cos(yaw)) * SPEED * f.delta;
+ *
+ *       // Jump and fall. The floor is at 0, and nothing but these lines keeps the visitor on it.
+ *       if (at.y <= 0 && f.input.pressed('Space')) rise = JUMP;
+ *       rise -= FALL * f.delta;
+ *       at.y = Math.max(0, at.y + rise * f.delta);
+ *       if (at.y === 0) rise = 0;
+ *
+ *       // The pillar stops them. The walls do not: whoever walks through one is outside.
+ *       const dx = at.x - PILLAR.x, dz = at.z - PILLAR.z, gap = Math.hypot(dx, dz) || 1, least = PILLAR.radius + BODY;
+ *       if (gap < least) { at.x = PILLAR.x + (dx / gap) * least; at.z = PILLAR.z + (dz / gap) * least; }
+ *
+ *       if (right !== 0 || ahead !== 0) c.player.yaw = Math.atan2(-(right * Math.cos(yaw) - ahead * Math.sin(yaw)), right * Math.sin(yaw) + ahead * Math.cos(yaw));
+ *       body.position.set(at.x, at.y + 0.8, at.z);
+ *       hint.position.set(at.x, at.y + 2.1, at.z);
+ *
+ *       // The camera follows three metres behind their look, kept inside the box.
+ *       const hold = (value, low, high) => Math.min(high, Math.max(low, value));
+ *       c.camera.position.set(
+ *         hold(at.x + Math.sin(yaw) * 3, -half[0], half[0]),
+ *         hold(at.y + 1.8 - f.me.ray.direction[1] * 3, 0.2, half[1]),
+ *         hold(at.z + Math.cos(yaw) * 3, -half[2], half[2]),
+ *       );
+ *       c.camera.lookAt(at.x, at.y + 1.5, at.z);
+ *     }
+ *
  * THE OTHER END OF THE BLOCK
  *
  * A block's program is written to run as several copies of one text: one at every visitor, in the
@@ -243,13 +369,13 @@
  * - The files are loaded as at a visitor (code at the top level runs), then `init(block)` is
  *   called and awaited, with `block` being
  *   `{ size, seed, limits: {}, backend: 'none', immersive: false }`. From then on `frame(f)` is
- *   called 20 times a second with `f` being `{ time, delta, me: null, others }`, where `others`
- *   is everyone inside the box. `outside`, `enter` and `leave` are never called there.
+ *   called 20 times a second with `f` being `{ time, delta, me: null, others, input }`, where `others`
+ *   is everyone inside the box and `input` is at rest, with no key down. `outside`, `enter` and `leave` are never called there.
  * - `world.isHost` is true and `world.me` is 0. `app.state` is this copy's to write, `app.on` hears
  *   what the visitors' copies send, and `app.send` and `app.sendTo` answer them.
  * - Nothing is drawn, and there is nothing to draw with: no `OffscreenCanvas`, no sound, no visitor
  *   in front of it. `scene` is there and nobody looks at it; `flush`, `world.set`, `audio` and
- *   `action` do nothing. ONE TEXT SERVES BOTH ENDS BY BRANCHING: an `init` that begins with
+ *   `action` do nothing, and `control.take()` gives a handle that holds nobody. ONE TEXT SERVES BOTH ENDS BY BRANCHING: an `init` that begins with
  *   `if (world.isHost) return hostHalf();` and a `frame` that begins with `if (world.isHost)
  *   return;` keep everything that draws away from the host. An `init` that makes a canvas at the
  *   host throws there ("OffscreenCanvas is not defined"), and the block has no host half.
@@ -419,6 +545,9 @@
  * inside; the host half is called 20 times a second, has 60 seconds for its `init`, 2 seconds to
  * answer a `frame`, 256 MiB of heap and 512 MiB in all, and is handed at most 320 events a second.
  *
+ * And of a visitor a program holds (HOLDING THE VISITOR): a program may begin to hold them 2 times a
+ * second, must answer within 250 ms, and may stand them at most 0.5 m past a wall.
+ *
  * WHAT A FAILURE LOOKS LIKE
  *
  * `mv-host validate <folder>` prints one of three things and ends with status 0, 1 or 2 (2: the
@@ -563,11 +692,11 @@
  *
  * Everything below is declared in the module 'mv', so that an editor knows it:
  * `import { scene } from 'mv'` in a program's file, and `@param {import('mv').MeshWriter} mesh` in
- * a comment above `outside`. Only `scene`, `flush`, `asset`, `world`, `audio`, `app` and `action`
- * exist when a program runs. The rest are types: the shapes of what a program is handed.
+ * a comment above `outside`. Only `scene`, `flush`, `asset`, `world`, `audio`, `app`, `action`
+ * and `control` exist when a program runs. The rest are types: the shapes of what a program is handed.
  */
 declare module 'mv' {
-  import type { Scene } from 'three';
+  import type { PerspectiveCamera, Scene, Vector3 } from 'three';
 
   // ------------------------------------------------------------------------------------------
   // The outside: the mesh writer
@@ -737,6 +866,19 @@ declare module 'mv' {
   }
 
   /**
+   * What the visitor steers and presses while they are inside the box (HOLDING THE VISITOR lists the
+   * keys). In the host's copy, which has no visitor, everything is at rest.
+   */
+  export interface Input {
+    /** Where the visitor steers, with W A S D, the arrows or the stick of a touch screen: x to their right, y forwards, each from -1 to 1 and together never longer than 1. */
+    readonly move: readonly [x: number, y: number];
+    /** Whether a key is down now. `code` is a `KeyboardEvent.code`, as in 'KeyE'. A name that is no key a program can read throws a TypeError. */
+    down(code: string): boolean;
+    /** Whether a key went down since the last frame: true in the first frame it is down, and not while it is held. */
+    pressed(code: string): boolean;
+  }
+
+  /**
    * What `frame` is called with: in a visitor's copy once for each picture while the visitor is
    * inside, and in the host's copy 20 times a second for as long as it runs. Everything is in the
    * block's frame. The object and the arrays in it are used again for the next call: copy what you
@@ -749,17 +891,17 @@ declare module 'mv' {
     readonly delta: number;
     /** The visitor, who is inside the box. Null in the host's copy, which has no visitor. */
     readonly me: null | {
-      /** Where their feet are. */
+      /** Where their feet are. While this program holds them, where the page last put them. */
       readonly position: Vec3;
       /** How fast they move, in metres a second. */
       readonly velocity: Vec3;
-      /** Their head: where it is, and how it is turned as a quaternion [x, y, z, w]. */
+      /** Their own head: where it is, and how it is turned as a quaternion [x, y, z, w]. The turn is where they look, also while this program draws the picture from a camera of its own. */
       readonly head: { readonly position: Vec3; readonly rotation: readonly [x: number, y: number, z: number, w: number] };
       /** Their hands, left and right. Both are null today: no page tracks hands yet. */
       readonly hands: readonly [null, null];
       /** Where they look from and which way: the head's place and its forward direction. */
       readonly ray: { readonly origin: Vec3; readonly direction: Vec3 };
-      /** Whether they stand on the ground. */
+      /** Whether they stand on the ground. Always true today: a program that makes its visitor jump knows better. */
       readonly grounded: boolean;
     };
     /**
@@ -769,6 +911,8 @@ declare module 'mv' {
      * the box, the very objects `world.players()` gives. At most 64.
      */
     readonly others: readonly Player[];
+    /** What the visitor steers and presses. */
+    readonly input: Input;
   }
 
   /** What a main file exports under the names `init`, `enter`, `frame` and `leave`. */
@@ -975,8 +1119,40 @@ declare module 'mv' {
     play(buffer: number, options?: { loop?: boolean; gain?: number; rate?: number }): Voice;
   };
 
-  /** The seven as one object, for `import mv from 'mv'`. */
-  const mv: { scene: typeof scene; flush: typeof flush; asset: typeof asset; world: typeof world; audio: typeof audio; app: typeof app; action: typeof action };
+  /**
+   * A program's hold on its visitor, from `control.take`. Write to `player` and `camera`: they are read
+   * after each `frame` has returned.
+   */
+  export interface Control {
+    /**
+     * True from the take until the program releases or throws, the visitor leaves, or they are taken back (Esc, or
+     * this program was silent too often). Once false it stays false. It is true at once, one or two
+     * frames before the page has the visitor where `player` says, and stays true through a short silence.
+     */
+    readonly held: boolean;
+    /** Where the visitor stands, in the block's frame, and which way they face: `yaw` in radians about +Y, 0 facing -Z, a positive yaw to the left, as `Object3D.rotation.y`. The others inside see them there. */
+    readonly player: { readonly position: Vector3; yaw: number };
+    /** The camera the picture is drawn from: its place and turn in the world, so it may be the child of a thing in the scene, and its `fov` [20 to 100, 50]. Near, far, aspect and zoom are the page's. */
+    readonly camera: PerspectiveCamera;
+    /** Gives the visitor back. The handle is of no more use then. */
+    release(): void;
+  }
+
+  export const control: {
+    /**
+     * Takes the visitor: from now on the program says where they stand and what they see (HOLDING THE
+     * VISITOR). Call it in `enter` or later. What of `player` and `camera` is not written by the first
+     * `frame` is the visitor's own place and look. While the program holds its visitor another call gives
+     * the same handle; after a release it gives a new one.
+     *
+     * The handle holds nobody from the start (`held` is false) if the visitor is not inside the box, if
+     * they took themselves back during this visit, which the log says once, and in the host's copy.
+     */
+    take(): Control;
+  };
+
+  /** The eight as one object, for `import mv from 'mv'`. */
+  const mv: { scene: typeof scene; flush: typeof flush; asset: typeof asset; world: typeof world; audio: typeof audio; app: typeof app; action: typeof action; control: typeof control };
   export default mv;
 
   // ------------------------------------------------------------------------------------------

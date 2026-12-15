@@ -35,11 +35,11 @@ export class Follow extends System {
   readonly #bounds = new THREE.Box3();
   readonly #hit = new THREE.Vector3();
 
-  /** Begins to listen to the view button and to the V and Q keys. */
+  /** Begins to listen to the view button and to the V and Q keys, which do nothing while a program holds the visitor. */
   init(): void {
     this.#button.addEventListener('click', () => this.#toggle());
     window.addEventListener('keydown', (event) => {
-      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || this.world.controls.carried) return;
       if (event.code === 'KeyV' && !document.body.classList.contains('inside')) this.#toggle();
       if (event.code === 'KeyQ') this.#reverse = true;
     });

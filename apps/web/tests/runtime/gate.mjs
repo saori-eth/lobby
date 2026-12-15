@@ -42,6 +42,12 @@
 //   churn     500 messages a second of sends, shares and makes of 32 actions leave the page's frames
 //             where they were, and hand on no more than the rates allow.
 //   ticks     Only the entered sandbox is ticked; a slow one never has more than two unanswered.
+//   control   What a program asks of its visitor (rule 10): every wrong shape of a `ctl` ends the
+//             sandbox, and any from a host's does; one that answers no tick says nothing; every number
+//             out of its range is brought in and reported, once a second at the most; takes over the
+//             rate are held back and every release gets through; a visit hears nothing of the one
+//             before. And what goes down: who holds the visitor, the stick and the keys in every tick,
+//             and a press of one frame also to a program too slow to be sent that frame.
 //   frame     A second window message ends the sandbox; a sandbox that never answers 'stop' is
 //             removed; an honest one leaves no mark.
 //   network   From a hostile worker in the real frame nothing reaches a server and nothing is stored.
@@ -57,6 +63,11 @@
 //             what it sends and the actions it declares come through the hooks, whole and in order;
 //             a welcome, events, the people inside (held to the box) and a trigger reach it; what the
 //             other end may not say does not; nothing an honest program does is reported.
+//
+//   steered   Control through engine/sandbox/program.ts with every real part (gate-seams.html, which
+//             plays the page): programs/square walks its visitor round and out past the wall, keeps its
+//             camera in the box, hears of a refusal, and asks again in a new visit; a program that is
+//             away for 600 ms is silent and then is not. Nothing of it is reported.
 //
 //   alone     The three calls of engine/sandbox/program.ts that reach a block's outside, with every
 //             real part (gate-seams.html): `runOutside` gives the raw and the placed mesh, never runs
@@ -81,6 +92,7 @@
 // Exits 0 if every case passes, 1 otherwise.
 
 import { createSocket } from 'node:dgram';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { webUrl } from '../web-url.mjs';
@@ -637,7 +649,7 @@ async function ticks(page) {
     self.__down = (d) => {
       if (d.t === 'enter' || d.t === 'leave') return log(d.t);
       if (d.t !== 'tick') return downs.push(d);
-      got += 1; open += 1; most = Math.max(most, open); if (d.n <= last || d.f.length !== 32) order = false; last = d.n;
+      got += 1; open += 1; most = Math.max(most, open); if (d.n <= last || d.f.length !== 39) order = false; last = d.n;
       ${answer}
     };
     const answer = (n) => { open -= 1; up({ t: 'state', n, s: state({ slots: new Uint32Array([0]), m: new Float32Array(16).fill(n) }) }); };
@@ -669,6 +681,152 @@ async function ticks(page) {
   const told = await run(page, runtime, `base(); setTimeout(() => { log('heard ' + JSON.stringify(downs)); done(); }, 300)`, { keep: true });
   return `in ${frames} frames a prompt sandbox got ${quick.got} ticks and one outside got none; one that takes 300 ms got ${slow.got} with at most ${slow.most} unanswered; one that never answers got ${mute.got}`
     + (told.ended === null ? '' : '');
+}
+
+// ---- control ----
+
+/** The `ctl` of the gate's tests as the page is handed it (`ctl` in gate-page.ts), with some of its floats replaced by their place. */
+const asking = (over = {}) => Object.assign([1, 0, -2, 0.5, 1, 3, 2, 0, 0, 0, 1, 60], over).map(Math.fround);
+/** What the batches of a sandbox said of control: the batches that answered a tick, each as that tick and the numbers it asked, or null. */
+const answers = (events) => events.batches.filter((batch) => batch.tick !== 0).map((batch) => ({ tick: batch.tick, ctl: batch.ctl && batch.ctl.head }));
+const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const close = (a, b) => a.length === b.length && a.every((value, at) => Math.abs(value - b[at]) < 1e-5);
+
+/** Control (rule 10): what ends a sandbox, whatever its state or its tick. Each is a state's `ctl`, as code. */
+const CTL_BREACHES = [
+  'new Float32Array(0)', 'new Float32Array(11)', 'new Float32Array(13)', 'new Float32Array(24)', 'new Float64Array(12)', 'new Uint32Array(12)',
+  'Array(12).fill(1)', 'null', 'undefined', '5', '{}', 'new Float32Array(new ArrayBuffer(48, { maxByteLength: 96 }))',
+];
+
+/** Float, what the program sends there (as code), and what the page is handed: first with nothing asked before, then after the good `ctl`. The box is 10 by 4 by 10. */
+const CTL_RANGES = [
+  ...[[0, 5.5, 0], [2, 5.5, 0], [4, 5, 0], [6, 5, 0]].flatMap(([at, most, none]) => [
+    [at, 'NaN', none, asking()[at]], [at, 'Infinity', most], [at, '-Infinity', -most], [at, `${most} + 0.001`, most], [at, `-${most} - 0.001`, -most], [at, '3.4e38', most]]),
+  [1, 'NaN', 0, 0], [1, '-0.001', 0], [1, '2.001', 2], [1, 'Infinity', 2],
+  [5, 'NaN', 1.6, 3], [5, '-0.001', 0], [5, '4.001', 4], [5, '1e30', 4],
+  [3, 'NaN', 0, 0.5], [3, 'Infinity', 0, 0.5],
+  [11, 'NaN', 50, 60], [11, '19.9', 20], [11, '100.1', 100], [11, '-Infinity', 20],
+];
+
+async function control(page) {
+  const fresh = (role) => page.evaluate((role) => window.mvt.runtime({}, undefined, role), role);
+  const visitor = await fresh();
+  const host = await fresh('host');
+  const wrong = [];
+  const expect = (what, right, seen) => { if (!right) wrong.push(`${what}: ${short(seen)}`); };
+
+  // The wrong shape ends a sandbox, in a state that answers a tick, in one that answers none and in one that would be dropped anyway.
+  const cases = [
+    ...CTL_BREACHES.flatMap((bad) => [
+      [`an answer with ctl ${bad}`, visitor, `base(); onTick((d) => up({ t: 'state', n: d.n, s: { ...state(), ctl: ${bad} } }));`, true],
+      [`a state of no tick with ctl ${bad}`, visitor, `base(); up({ t: 'state', n: 0, s: { ...state(), ctl: ${bad} } }); done();`, false],
+    ]),
+    ['a state to be dropped with a wrong ctl', visitor, `base(); up({ t: 'state', n: 0, s: state({ slots: new Uint32Array([77]), m: new Float32Array(16), ctl: new Float32Array(3) }) }); done();`, false],
+    ['a state with a field ctl2', visitor, `base(); up({ t: 'state', n: 0, s: state({ ctl2: ctl() }) }); done();`, false],
+    ['a host that answers with a good ctl', host, `base(); onTick((d) => reply(d.n, ctl()));`, true],
+    ['a host that says a good ctl without a tick', host, `base(); reply(0, ctl()); done();`, false],
+  ];
+  for (const [what, runtime, code, enter] of cases) {
+    const events = await run(page, runtime, code, { enter });
+    expect(`${what} was to end the sandbox`, events.ended?.why === 'protocol' && events.batches.every((batch) => !batch.state && batch.tick === 0 && batch.ctl === null), events.ended);
+  }
+
+  // Well formed, but answering nothing: no word of it, up or down.
+  const quiet = (what, events, ticks = 0) => expect(what, events.ended === null && reports(events).length === 0 && downs(events).length === 0 && answers(events).length === ticks && answers(events).every((one) => one.ctl === null), [events.ended, reports(events), answers(events)]);
+  quiet('a ctl without a tick, outside', await run(page, visitor, `base(); for (let n = 0; n < 5; n += 1) reply(0, ctl({ 0: NaN })); done();`));
+  quiet('a ctl without a tick, inside', await run(page, visitor, `base(); for (let n = 0; n < 5; n += 1) reply(0, ctl()); done();`, { enter: true }));
+  quiet('a ctl for a tick that is not out', await run(page, visitor, `base(); reply(999999, ctl()); reply(1e12, ctl()); done();`, { enter: true }));
+  quiet('a ctl in a second answer to one tick', await run(page, visitor, `base(); let once = false; onTick((d) => { if (once) return; once = true; reply(d.n); reply(d.n, ctl()); done(); });`, { enter: true }), 1);
+  const dropped = await run(page, visitor, `base(); let once = false; onTick((d) => { if (once) return; once = true; reply(d.n, ctl(), { slots: new Uint32Array([77]), m: new Float32Array(16) }); done(); });`, { enter: true });
+  expect('a state that is dropped takes its ctl with it', answers(dropped).length === 0 && reports(dropped).map((one) => one.kind).join() === 'not-mirrored', [answers(dropped), reports(dropped)]);
+
+  // An honest program: each answer is handed on with its tick, with what it asks or that it asks for nothing.
+  const honest = await run(page, visitor, `base(); const sent = []; onTick((d, nth) => { if (nth > 40) return; sent.push(d.n); reply(d.n, nth > 10 && nth <= 30 ? ctl({ 0: nth / 16 }) : null); if (nth === 40) { log('sent ' + JSON.stringify(sent)); done(); } });`, { enter: true });
+  const sentTicks = JSON.parse(logs(honest).find((line) => line.startsWith('sent ')).slice(5));
+  const got = answers(honest);
+  expect('every answer was to be handed on with its tick', honest.ended === null && reports(honest).length === 0 && got.map((one) => one.tick).join() === sentTicks.join(), [honest.ended, reports(honest), got.length]);
+  expect('what was asked was to be handed on as it was', got.every((one, at) => (at >= 10 && at < 30 ? one.ctl !== null && equal(one.ctl, asking({ 0: (at + 1) / 16 })) : one.ctl === null)), got.slice(8, 13));
+
+  // Every number out of its range is brought in and reported, up and down, with and without a good answer before.
+  for (const [at, value, first, later = first] of CTL_RANGES) {
+    const events = await run(page, visitor, `base(); onTick((d, nth) => { if (nth === 1) reply(d.n, ctl({ ${at}: ${value} })); else if (nth === 2) reply(d.n, ctl()); else if (nth === 3) { reply(d.n, ctl({ ${at}: ${value} })); done(); } });`, { enter: true });
+    const [one, two, three] = answers(events);
+    expect(`float ${at} at ${value}`, events.ended === null && one && three && close(one.ctl, asking({ [at]: first })) && close(two.ctl, asking()) && close(three.ctl, asking({ [at]: later }))
+      && reports(events).length === 1 && reports(events)[0].kind === 'clamped' && downs(events).join() === 'clamped:0', [answers(events).slice(0, 3), reports(events)]);
+  }
+  // Turns and yaws: what is no turn, what is too long, what is a little off, what goes round more than once.
+  for (const [over, first, later, said] of [
+    ['{ 10: 0 }', { 10: 1 }, { 8: 0.6, 10: 0.8 }, 1], ['{ 7: NaN }', {}, { 8: 0.6, 10: 0.8 }, 1], ['{ 8: Infinity }', {}, { 8: 0.6, 10: 0.8 }, 1],
+    ['{ 10: 5 }', {}, {}, 1], ['{ 10: 1.0004 }', {}, {}, 0], ['{ 3: 7 }', { 3: 7 - 2 * Math.PI }, undefined, 0], ['{ 3: -100 }', { 3: Math.atan2(Math.sin(-100), Math.cos(-100)) }, undefined, 0],
+  ]) {
+    const events = await run(page, visitor, `base(); onTick((d, nth) => { if (nth === 1) reply(d.n, ctl(${over})); else if (nth === 2) reply(d.n, ctl({ 8: 0.6, 10: 0.8 })); else if (nth === 3) { reply(d.n, ctl(${over})); done(); } });`, { enter: true });
+    const [one, , three] = answers(events);
+    expect(`a ctl with ${over}`, events.ended === null && one && three && close(one.ctl, asking(first)) && close(three.ctl, asking(later ?? first)) && reports(events).length === said, [answers(events).slice(0, 3), reports(events)]);
+  }
+  // A box lower than a person: the feet stay on its floor.
+  const low = await run(page, visitor, `base(); onTick((d, nth) => { if (nth === 1) { reply(d.n, ctl({ 1: 1, 5: 1 })); done(); } });`, { enter: true, size: [3, 1, 3] });
+  expect('in a box one metre high', close(answers(low)[0].ctl, asking({ 1: 0, 2: -2, 5: 1, 6: 1.5 })), answers(low));
+
+  // Two answers between two frames of the page: the newest is the one that is handed on.
+  const two = await run(page, visitor, `base(); const open = []; onTick((d) => { open.push(d.n); if (open.length === 2) { ask('stop'); setTimeout(() => { reply(open[0], ctl()); reply(open[1], ctl({ 0: 3 })); done(); }, 400); } });`,
+    { enter: true, plays: { stop: [['pause', true], ['wait', 800], ['pause', false]] } });
+  const newest = answers(two).at(-1);
+  expect('of two answers the newest was to stand', newest && newest.ctl[0] === 3, answers(two));
+
+  // Reports keep a pace: two seconds of answers that are all out of range.
+  const noisy = await run(page, visitor, `base(); let over = 0; const until = performance.now() + 2200; onTick((d) => { if (performance.now() > until) { if (!over++) done(); return; } reply(d.n, ctl({ 0: 99, 11: 500 })); });`, { enter: true });
+  const told = reports(noisy).filter((one) => one.kind === 'clamped');
+  expect('two seconds of clamped answers', told.length >= 2 && told.length <= 4 && told.slice(1).every((one) => /\d+ more answers/.test(one.message)) && reports(noisy).length === told.length, reports(noisy));
+
+  // Taking and letting go at every answer: two takes a second get through, every release does, and the page's frames stay where they were.
+  const now = () => page.evaluate(() => performance.now());
+  const from = await now();
+  const flicker = await run(page, visitor, `base(); let over = 0, takes = 0; const until = performance.now() + 3000; onTick((d, nth) => { if (performance.now() > until) { if (!over++) { log('takes ' + takes); done(); } return; } if (nth % 2) takes += 1; reply(d.n, nth % 2 ? ctl() : null); });`, { enter: true });
+  const frames = pace(await page.evaluate(() => window.mvt.beats()), from, await now());
+  const starts = flicker.batches.map((batch, at) => ({ at: flicker.at[at], ctl: batch.ctl, tick: batch.tick })).filter((one) => one.tick !== 0).filter((one, at, all) => one.ctl && !all[at - 1]?.ctl).map((one) => one.at);
+  const asked = Number(logs(flicker).find((line) => line.startsWith('takes ')).slice(6));
+  // The gate counts by its own clock and a batch takes a moment to come: 30 ms are allowed for that.
+  expect('takes over the rate', flicker.ended === null && asked > 30 && starts.length >= 5 && starts.length <= 8 && starts.every((at, n) => n < 2 || at - starts[n - 2] > 970), [asked, starts.map((at) => Math.round(at - starts[0]))]);
+  expect('the reports of takes over the rate', reports(flicker).length >= 2 && reports(flicker).length <= 5 && reports(flicker).every((one) => one.kind === 'limit'), reports(flicker));
+  expect('the page\'s frames while a program takes and lets go', frames.longest < 60, frames);
+
+  // Leaving and coming back: nothing of the last visit counts, and the first answer of the new one does.
+  const again = await run(page, visitor, `base(); let visit = 0, late = 0; self.__down = (d) => {
+      if (d.t === 'enter') visit += 1;
+      if (d.t === 'leave') { if (late) reply(late, ctl({ 0: 4 })); reply(0, ctl({ 0: 4 })); setTimeout(() => ask('in'), 100); }
+      if (d.t === 'tick') { if (visit === 1) { if (late) return; late = d.n; ask('out'); } else if (visit === 2) { visit = 3; reply(late, ctl({ 0: 4 })); reply(d.n, ctl({ 0: 2, 1: NaN })); done(); } }
+    };`, { enter: true, plays: { out: [['leave']], in: [['enter']] } });
+  expect('a visit after another', answers(again).length === 1 && close(answers(again)[0].ctl, asking({ 0: 2 })) && reports(again).length === 1, [answers(again), reports(again)]);
+
+  // Down: what the page gives is in every tick, and a key that was down in a tick that was not sent is in the next.
+  const HEARD = `base(); let last = ''; const heard = []; const until = performance.now() + 2500; let over = 0;
+    const hear = (d) => { const now = JSON.stringify(Array.from(d.f.subarray(32))); if (now !== last) { last = now; heard.push(JSON.parse(now)); } if (d.f.length !== 39) heard.push('length ' + d.f.length); };
+    const finishHearing = () => { if (performance.now() > until && !over++) { log('heard ' + JSON.stringify(heard)); done(); } };`;
+  const heard = (events) => JSON.parse(logs(events).find((line) => line.startsWith('heard ')).slice(6));
+  const giving = async (runtime, code, gives) => {
+    const running = run(page, runtime, code, { enter: true });
+    await page.waitForTimeout(500);
+    for (const [given, frames] of gives) {
+      await page.evaluate(([runtime, given, frames]) => window.mvt.give(runtime, given, frames ?? undefined), [runtime, given, frames ?? null]);
+      await page.waitForTimeout(250);
+    }
+    return running;
+  };
+  const down = await giving(await fresh(), `${HEARD} onTick((d) => { hear(d); reply(d.n); finishHearing(); });`, [
+    [{ held: 1, move: [1, 1], keys: ['KeyA', 'KeyY', 'Space', 'Mouse2', 'Escape', 'F1'] }], [{ held: 0, move: [NaN, 9], keys: ['KeyX'] }], [{ held: 2, move: [0.5, -0.02], keys: [] }], [{ held: 0, move: [0, 0], keys: [] }],
+  ]);
+  const bit = (place) => 2 ** place;
+  expect('what is given was to come down in the tick', equal(heard(down), [
+    [0, 0, 0, 0, 0, 0, 0], [1, 0.6875, 0.6875, bit(0), bit(0) + bit(16), bit(11), 0], [0, 0, 1, bit(23), 0, 0, 0], [2, 0.5, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0],
+  ]), heard(down));
+  // One that takes 200 ms to answer is sent about every sixth frame: a press of one frame reaches it all the same, and is over in the tick after.
+  const slowRuntime = await fresh();
+  const slow = await giving(slowRuntime, `${HEARD} onTick((d) => { hear(d); setTimeout(() => { reply(d.n); finishHearing(); }, 200); });`, [1, 1, 1].map((frames) => [{ held: 0, move: [0, 0], keys: ['KeyB'] }, frames]));
+  const presses = heard(slow).filter((one) => one[3] === bit(1)).length;
+  expect('three presses of one frame each in a slow program', presses === 3 && heard(slow).at(-1)[3] === 0, heard(slow));
+
+  check(wrong.length === 0, `${wrong.length} cases of control went wrong:\n      ${wrong.join('\n      ')}`);
+  return `${cases.length} wrong ctls ended their sandboxes; ${CTL_RANGES.length} numbers out of range were brought in; ${asked} takes in three seconds gave ${starts.length}, and the page's frames stayed at ${JSON.stringify(frames)}; the keys came down, three presses of one frame to a program that takes 200 ms as well`;
 }
 
 // ---- frame ----
@@ -1552,7 +1710,7 @@ async function seams() {
     const held = (list, floats) => page.evaluate(([list, size, floats]) => window.seams.held(list, size, floats ?? undefined), [list, BOX, floats ?? null]);
     const nobody = await held(null);
     const empty = await held([]);
-    check(nobody.same && nobody.count === 0 && nobody.floats === 32 && empty.same, `with nobody the tick was to be the local one: ${JSON.stringify([nobody, empty])}`);
+    check(nobody.same && nobody.count === 0 && nobody.floats === 39 && empty.same, `with nobody the tick was to be the local one: ${JSON.stringify([nobody, empty])}`);
     const crowd = await held([
       { id: 9, feet: [1, 0, 1], head: [1, 1.7, 1], left: { position: [1.2, 1, 1] } },
       { id: 10, feet: [5.01, 0, 0] }, { id: 12, feet: [0, -0.01, 0] }, { id: 13, feet: [0, 4.01, 0] }, { id: 14, feet: [NaN, 0, 0] }, { id: 15, feet: [0, 0, -Infinity] },
@@ -1566,11 +1724,11 @@ async function seams() {
       { id: 11, feet: [5, 0, -5], head: [5, 4, -5], rotation: [0, 0, 0, 1], left: null, right: { position: [5, 4, -5], rotation: [0, 1, 0, 0] } },
       { id: 2 ** 24 - 1, feet: [0, 4, 0], head: [0, 4, 0], rotation: [0, 0, 0, 1], left: null, right: null },
     ];
-    check(crowd.count === 3 && crowd.floats === 33 + 3 * 27 && crowd.time === 7 && same(crowd.list, want), `of fifteen records three were to go down, held to the box: ${JSON.stringify(crowd)}`);
+    check(crowd.count === 3 && crowd.floats === 40 + 3 * 27 && crowd.time === 7 && same(crowd.list, want), `of fifteen records three were to go down, held to the box: ${JSON.stringify(crowd)}`);
     const many = await held(Array.from({ length: 70 }, (_, n) => ({ id: n + 1 })));
     const cut = await held([{ id: 1 }, { id: 2 }], 27 + 10);
     const short = await held([{ id: 1 }], 26);
-    check(many.count === 64 && many.floats === 33 + 64 * 27 && cut.count === 1 && short.same, `70 people were to be 64, a record cut short nobody: ${many.count}, ${cut.count}, ${short.same}`);
+    check(many.count === 64 && many.floats === 40 + 64 * 27 && cut.count === 1 && short.same, `70 people were to be 64, a record cut short nobody: ${many.count}, ${cut.count}, ${short.same}`);
 
     // The program starts: its action comes through the hook, and what it sent waits inside for the welcome.
     const started = await page.evaluate(() => window.seams.start());
@@ -1632,6 +1790,68 @@ async function seams() {
     const end = await seen();
     check(end.sends.length === 28 && end.acts.length === 3, 'something came through the hooks after the program was freed');
     return `through engine/sandbox/program.ts with every real part: of 15 people 3 go down, held to the box; an action, its move and its drop came through the hook; 28 sends in order, of them 20 of 100 sent in one go; a welcome, events, people and a trigger reached the program; what the other end may not say did not, and nothing an honest program did was reported`;
+  } finally {
+    await page.context().close().catch(() => {});
+  }
+}
+
+// ---- steered: control through engine/sandbox/program.ts, with every real part ----
+
+/** A program that is not there for 600 ms when B goes down, and says when it has its visitor. */
+const STALLS = `import { control } from 'mv';
+let c, before = null;
+export function init() {}
+export function enter() { c = control.take(); }
+export function frame(f) {
+  if (c.held !== before) console.log('held ' + (before = c.held));
+  c.player.position.x = 1;
+  if (f.input.pressed('KeyB')) { const until = performance.now() + 600; while (performance.now() < until) {} }
+}`;
+
+async function steered() {
+  const page = await (await browser.newContext()).newPage();
+  const said = [];
+  page.on('console', (line) => said.push(`${line.type()}: ${line.text()}`));
+  page.on('pageerror', (error) => said.push(`pageerror: ${error.message}`));
+  const troubles = () => said.filter((line) => /: (limit|undelivered|clamped|not-mirrored|threw)( \(\d+\))?: |was ended|could not|^pageerror/.test(line));
+  const play = (source, steps, block) => page.evaluate(([source, steps, start]) => window.seams.steered(source, steps, start), [source, steps, { host: block.repeat(32), owner: block.repeat(32), size: [12, 6, 12] }]);
+  const near = (a, b) => Math.abs(a - b) < 0.01;
+  try {
+    await page.goto(PAGE.replace('gate.html', 'gate-seams.html'));
+    await page.waitForFunction(() => window.seams !== undefined, null, { timeout: WAIT_MS });
+    // The square: nine seconds take it round once. Then E, then the visitor takes themselves back, then they leave and come in again.
+    const square = readFileSync(new URL('./programs/square/main.js', import.meta.url), 'utf8');
+    const seen = await play(square, [
+      ['walk', 9000], ['key', 1000, { keys: ['KeyE'] }], ['back', 500, { refused: true }], ['leave', 300], ['again', 500],
+    ], 'a1');
+    check(seen.errors.length === 0, `the square failed: ${JSON.stringify(seen.errors)}`);
+    const of = (name) => seen.frames.filter((frame) => frame.step === name);
+    const held = of('walk').filter((frame) => frame.asked);
+    check(of('walk').length - held.length <= 6 && held.length > 200, `the square asked for its visitor in ${held.length} of ${of('walk').length} frames`);
+    check(held.every(({ asked: { player: { position: [x, y, z] } } }) => y === 0 && near(Math.max(Math.abs(x), Math.abs(z)), 2)), 'the visitor was to stand on the square');
+    const corners = held.map(({ asked: { player: { position: [x, , z] } } }) => `${Math.sign(Math.round(x / 1.9))}${Math.sign(Math.round(z / 1.9))}`).filter((corner, at, all) => !corner.includes('0') && corner !== all[at - 1]);
+    check(['-1-1', '1-1', '11', '-11'].every((corner) => corners.includes(corner)), `the square's corners were ${corners}`);
+    check(new Set(held.map((frame) => frame.asked.player.yaw.toFixed(2))).size === 4, 'the visitor was to face four ways');
+    check(held.every(({ asked: { view } }) => Math.abs(view.position[0]) <= 6 && view.position[1] === 3 && Math.abs(view.position[2]) <= 6 && view.fov === 50 && near(Math.hypot(...view.rotation), 1)), 'the camera was to be in the box, its turn 1 long');
+    check(of('walk').every((frame) => !frame.silent), 'a program that answers was called silent');
+    // E stands them 0.45 m past the wall at 6: past the page's step, inside the margin.
+    check(of('key').slice(-20).every((frame) => near(frame.asked.player.position[2], 6.45)), `E was to stand the visitor past the wall: ${short(of('key').at(-1))}`);
+    check(of('back').slice(10).every((frame) => frame.asked === null), 'a program that was refused went on asking');
+    check(of('leave').every((frame) => frame.asked === null && !frame.silent), 'a program asked while its visitor was outside');
+    check(of('again')[0].asked === null && of('again').slice(-20).every((frame) => frame.asked !== null), 'in a new visit the square was to ask again, and not before its first answer');
+    check(troubles().length === 0, `the square was reported: ${JSON.stringify(troubles())}`);
+
+    // Silence: ticks unanswered for a quarter of a second, and over when the program answers again. It goes on asking.
+    const stalls = await play(STALLS, [['calm', 800], ['key', 1500, { keys: ['KeyB'] }]], 'a2');
+    const during = stalls.frames.filter((frame) => frame.step === 'key');
+    const first = during.findIndex((frame) => frame.silent);
+    const after = during.findIndex((frame, at) => at > first && !frame.silent);
+    check(stalls.frames.filter((frame) => frame.step === 'calm').every((frame) => !frame.silent), 'a program that answers was called silent');
+    check(first > 0 && after > first && during.slice(after).every((frame) => !frame.silent && frame.asked !== null), `a program that was away for 600 ms was silent from frame ${first} to ${after} of ${during.length}`);
+    const [quietMs, backMs] = [during[first].at - during[0].at, during[after].at - during[0].at];
+    check(quietMs >= 245 && quietMs < 420 && backMs >= 580 && backMs < 900, `the silence was seen after ${quietMs} ms and over after ${backMs} ms`);
+    check(stalls.errors.length === 0 && said.filter((line) => /: held /.test(line)).map((line) => line.split(': ').pop()).join() === 'held true', `through a silence the handle was to stay held: ${JSON.stringify(said.filter((line) => /held/.test(line)))}`);
+    return `the square held its visitor in ${held.length} frames, through the real gate with nothing reported; E stood them past the wall; a refusal ended it and a new visit began it again; an absence of 600 ms was silence from ${Math.round(quietMs)} to ${Math.round(backMs)} ms`;
   } finally {
     await page.context().close().catch(() => {});
   }
@@ -1912,7 +2132,7 @@ async function stuck() {
 
 // ---- running ----
 
-const CASES = { honest, hostile, account, limits, fold, flood, channel, actions, outside, replay, churn, ticks, frame, network, guard, cost, real, seams, alone, stuck };
+const CASES = { honest, hostile, account, limits, fold, flood, channel, actions, outside, replay, churn, ticks, control, frame, network, guard, cost, real, seams, steered, alone, stuck };
 const wanted = process.argv.slice(2).length > 0 ? process.argv.slice(2) : Object.keys(CASES);
 let passed = 0;
 for (const name of wanted) {
@@ -1923,7 +2143,7 @@ for (const name of wanted) {
   }
   let page;
   try {
-    page = name === 'guard' || name === 'real' || name === 'seams' || name === 'alone' || name === 'stuck' ? undefined : await open();
+    page = name === 'guard' || name === 'real' || name === 'seams' || name === 'steered' || name === 'alone' || name === 'stuck' ? undefined : await open();
     const said = await run_(page);
     passed += 1;
     console.log(`ok    ${name}: ${said}`);

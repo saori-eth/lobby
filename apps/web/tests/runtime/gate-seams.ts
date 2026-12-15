@@ -19,6 +19,7 @@ import type { Outside } from 'mv-engine/sandbox/program';
 import { HAND, PLAYER, TICK } from 'mv-engine/sandbox/wire';
 import type { NetDown, RawMesh } from 'mv-engine/sandbox/wire';
 import type { Interior } from 'mv-engine/systems/Interiors';
+import type { Asked } from 'mv-engine/sandbox/control';
 
 const PROGRAM = `
 import * as THREE from 'three';
@@ -134,7 +135,11 @@ renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 renderer.setSize(640, 360);
 document.body.appendChild(renderer.domElement);
 const camera = new THREE.PerspectiveCamera(70, 640 / 360, 0.05, 2000);
-camera.position.set(0, 1.6, 0);
+/** The visitor's own head and feet, which a program is told of. The camera stands elsewhere, so that a tick that told of the camera would show. */
+const eye = new THREE.Object3D();
+eye.position.set(0, 1.6, 0);
+const feet = new THREE.Vector3();
+camera.position.set(0, 3, 1);
 const outside = new THREE.Scene();
 let interior: Interior | null = null;
 let entered = false;
@@ -188,7 +193,7 @@ let initing: Promise<unknown> | undefined;
     );
     let result: string;
     try {
-      const creating = made.create({ renderer, camera, report() {} });
+      const creating = made.create({ renderer, camera, eye, feet, report() {} });
       if (typeof stopAfter === 'number') setTimeout(() => made.stop(), stopAfter);
       const got = await creating;
       order.push('created');
@@ -199,6 +204,50 @@ let initing: Promise<unknown> | undefined;
       result = `${error instanceof NoInside ? 'NoInside' : 'Error'}: ${(error as Error).message}`;
     }
     return { result, order, heard, ms: performance.now() - from };
+  },
+  /**
+   * Runs a program and plays the page that gives it its visitor: each of `steps` is a name, how long it
+   * takes in milliseconds, and what is given while it lasts: `keys` that are down, or that the visitor is
+   * `refused`. In a step named `leave` the visitor is outside, and the next step lets them in again.
+   * The visitor stands where the program asks. Gives, for each frame, its step, its time, what was asked
+   * and whether the program was silent.
+   */
+  async steered(source: string, steps: [name: string, ms: number, given?: { keys?: string[]; refused?: boolean }][], start: { host: string; owner: string; size: [number, number, number] }): Promise<unknown> {
+    await settled;
+    await (initing ??= renderer.init());
+    const frames: { step: string; at: number; asked: Asked | null; silent: boolean }[] = [];
+    const wrong: string[] = [];
+    const made = sandboxedProgram({ files: filesOf(source), name: new Uint8Array(32), ...start }, { outside: false, onOutside() {}, hooks: { sends() {}, share() {}, acts() {} } });
+    const head = new THREE.Object3D();
+    const ground = new THREE.Vector3();
+    const interior = await made.create({ renderer, camera, eye: head, feet: ground, report() {} });
+    let inside = false;
+    let before = performance.now();
+    for (const [step, ms, given] of steps) {
+      if (inside !== (step !== 'leave')) {
+        inside = !inside;
+        if (inside) interior.enter();
+        else interior.leave();
+      }
+      for (const until = performance.now() + ms; performance.now() < until; ) {
+        await new Promise(requestAnimationFrame);
+        const now = performance.now();
+        const asked = interior.asked();
+        frames.push({ step, at: now, asked: structuredClone(asked), silent: interior.silent() });
+        if (!inside) continue;
+        if (asked) ground.fromArray(asked.player.position);
+        head.position.copy(ground).setY(ground.y + 1.6);
+        interior.give({ held: given?.refused ? 2 : asked && !interior.silent() ? 1 : 0, move: [0, 0], keys: new Set(given?.keys) });
+        try {
+          interior.update(now / 1000, (now - before) / 1000);
+        } catch (error) {
+          wrong.push(String(error));
+        }
+        before = now;
+      }
+    }
+    interior.dispose();
+    return { frames, errors: wrong };
   },
   /**
    * `place` for a mesh the test kept, as plain numbers. Gives what came of it, whether the `raw` of a
@@ -237,7 +286,7 @@ let initing: Promise<unknown> | undefined;
       }
     });
     try {
-      interior = await program.create({ renderer, camera, report() {} });
+      interior = await program.create({ renderer, camera, eye, feet, report() {} });
       phases.push('created');
       interior.resize(640, 360, 1);
       return 'ready';

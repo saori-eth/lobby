@@ -7,10 +7,12 @@
 // as a function, with the port in its hand: so every test case is a few lines that say what a sandbox
 // sends, honest or hostile, and they run where a real program would.
 
+import { NOTHING, writeGiven } from 'mv-engine/sandbox/control';
+import type { Given } from 'mv-engine/sandbox/control';
 import { settled, skipped } from 'mv-engine/sandbox/guard';
 import { createSandboxes } from 'mv-engine/sandbox/sandboxes';
 import type { Batch, RuntimeHost } from 'mv-engine/sandbox/sandboxes';
-import { LIMITS } from 'mv-engine/sandbox/wire';
+import { LIMITS, TICK } from 'mv-engine/sandbox/wire';
 import type { FromGate, NetDown, RawMesh, Role } from 'mv-engine/sandbox/wire';
 
 /** The stand-in for the sandbox worker's script: 'ready', the port, then the program, and 'stopped' on 'stop' unless the program made it deaf. */
@@ -84,6 +86,10 @@ const one = (x = 0) => meshOf([x, 0, 0, x + 1, 0, 0, x, 1, 0], [0, 1, 2]);
 const out = (mesh, inside = false) => up({ t: 'outside', mesh, failed: null, inside }, mesh && mesh.buffer instanceof ArrayBuffer ? [mesh.buffer] : []);
 // The answer of an outside phase that drew no mesh and says why, in whatever words a case chooses.
 const outFailed = (failed, inside = false) => up({ t: 'outside', mesh: null, failed, inside });
+// Control (the wire's rule 10). A good ctl, with some of its floats replaced by their place; the answer to a tick, with a ctl or without; and what is done at each tick that comes down.
+const ctl = (over = {}) => { const f = new Float32Array([1, 0, -2, 0.5, 1, 3, 2, 0, 0, 0, 1, 60]); for (const at in over) f[at] = over[at]; return f; };
+const reply = (n, asked = null, over = {}) => up({ t: 'state', n, s: state(asked === null ? over : { ...over, ctl: asked }) });
+const onTick = (fn) => { let nth = 0; self.__down = (d) => { downs.push(d); if (d.t === 'tick') fn(d, (nth += 1)); }; };
 `;
 
 type Outside = Extract<FromGate, { t: 'outside' }>;
@@ -111,7 +117,7 @@ function staleGate(): Worker {
       if (message.t !== 'open' || typeof message.opening !== 'number') return;
       const { host, opening } = message;
       const say = (data: unknown): void => void setTimeout(() => fake.onmessage?.({ data } as MessageEvent));
-      const batch = (of: number, text: string): unknown => ({ t: 'batch', host, opening: of, items: [], state: null, built: false, logs: [{ level: 0, text }], fails: [], reports: [], held: { bytes: 0, objects: 0, triangles: 0, instances: 0, materials: 0, lights: 0 }, out: [] });
+      const batch = (of: number, text: string): unknown => ({ t: 'batch', host, opening: of, items: [], state: null, built: false, logs: [{ level: 0, text }], fails: [], reports: [], held: { bytes: 0, objects: 0, triangles: 0, instances: 0, materials: 0, lights: 0 }, out: [], tick: 0, ctl: null });
       const outside = (of: number, kind: string): unknown => ({ t: 'outside', host, opening: of, raw: null, placed: null, refused: null, failed: { kind, message: kind }, inside: true });
       say(batch(opening - 1, 'of the sandbox before'));
       say(outside(opening - 1, 'of the sandbox before'));
@@ -124,7 +130,7 @@ function staleGate(): Worker {
   return fake as unknown as Worker;
 }
 
-const runtimes: { host: RuntimeHost; entered: string | null; paused: boolean; gate: Worker | null; placed: Placed[] }[] = [];
+const runtimes: { host: RuntimeHost; entered: string | null; paused: boolean; gate: Worker | null; placed: Placed[]; given: Given }[] = [];
 /** How many sandboxes said 'ready' so far: from then on the page has handed each to its gate. */
 let readies = 0;
 addEventListener('message', (event) => void (event.data === 'ready' && (readies += 1)));
@@ -136,7 +142,12 @@ let n = 1;
 function beat(at: number): void {
   beats.push(at);
   if (beats.length > 100_000) beats.splice(0, 50_000);
-  for (const runtime of runtimes) if (!runtime.paused) runtime.host.frame(n, runtime.entered, new Float32Array(32));
+  for (const runtime of runtimes) {
+    if (runtime.paused) continue;
+    const f = new Float32Array(TICK.LENGTH);
+    writeGiven(f, runtime.given);
+    runtime.host.frame(n, runtime.entered, f);
+  }
   n += 1;
   requestAnimationFrame(beat);
 }
@@ -166,7 +177,7 @@ const mvt = {
    * but `staleGate` above, which says things of a sandbox that is gone.
    */
   runtime(limits: Record<string, number> = {}, source?: string, role?: Role, gate?: 'slow' | 'broken' | 'stuck' | 'stale'): number {
-    const made = { host: null as unknown as RuntimeHost, entered: null, paused: false, gate: null as Worker | null, placed: [] as Placed[] };
+    const made = { host: null as unknown as RuntimeHost, entered: null, paused: false, gate: null as Worker | null, placed: [] as Placed[], given: NOTHING };
     const host = createSandboxes({ ...LIMITS, ...limits }, 'webgpu', {
       // A gate named 'slow' loads its rule when it is told to, one named 'broken' never, and one named 'stuck' waits for ever (./gate-worker.ts). Each worker's options are written out: the dev server reads them as text.
       gate: () => (made.gate = gate === 'stale' ? staleGate()
@@ -260,6 +271,15 @@ const mvt = {
   leave(runtime: number, host: string): void {
     runtimes[runtime].entered = null;
     runtimes[runtime].host.leave(host);
+  },
+  /** What goes down in every tick of this runtime from now on, the keys as a list of their names. With `frames`, for so many of the page's frames only, and nothing after them. */
+  give(runtime: number, given: { held: 0 | 1 | 2; move: [number, number]; keys: string[] }, frames?: number): void {
+    const made = runtimes[runtime];
+    made.given = { ...given, keys: new Set(given.keys) };
+    if (frames === undefined) return;
+    const until = n + frames;
+    const look = (): void => void (n >= until ? (made.given = NOTHING) : requestAnimationFrame(look));
+    requestAnimationFrame(look);
   },
   close: (runtime: number, host: string) => runtimes[runtime].host.close(host),
   report: (runtime: number, host: string, message: string) => runtimes[runtime].host.report(host, 'material-failed', 7, message),

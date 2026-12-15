@@ -39,13 +39,19 @@
 //             removed and triggered; what a host says while init still runs waits for init. The
 //             page plays the host, the gate and the page at once: it posts the wire's Down messages
 //             itself.
+//   control   `control` and `f.input` of 'mv' (the wire's rule 10): when a take gives the visitor and
+//             when a dead handle; what of the handle goes up as the state's `ctl`, in the world, in its
+//             ranges whatever the program wrote, and as the visitor stood where it wrote nothing; the
+//             page's word that ends it; the keys that are down and the ones that went down; nothing of
+//             it in the host's copy. programs/square walks its square, and the walking player that the
+//             contract (engine/program.d.ts) prints whole walks, jumps and stops at its pillar.
 //   measure   worker start; a scene the size of the street from start to applied; bytes copied and
 //             moved; a tick with 1,000 moving objects
 //
 // THERE IS NO GATE IN THIS TEST: the page speaks to the worker itself (tests/runtime/inside-page.js).
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { webUrl } from '../web-url.mjs';
 
@@ -1259,6 +1265,178 @@ async function outsideCase(page) {
 }
 
 // ------------------------------------------------------------------------------------------
+// Control: the hold on the visitor, and their keys
+// ------------------------------------------------------------------------------------------
+
+/** A program whose steps are code: a tick with the time 1000 runs the next of them. What each gives is noted under its place, and what it puts into `boom` is thrown out of frame. */
+const controlled = (steps, { init = '', enter = '', leave = '' } = {}) => ({ 'main.js': `import mv, { control, scene, flush } from 'mv';
+import * as THREE from 'three';
+${NOTES}
+let c = null, old = null, boom = null;
+const steps = [${steps.map((step) => `(f) => { ${step} }`).join(', ')}];
+let at = 0;
+export function init() { ${init} }
+export function enter() { ${enter} }
+export function leave() { ${leave} }
+export function frame(f) { if (f.time === -1) return dump(); if (f.time !== 1000) return; const n = at++; const gave = tryIt(() => steps[n](f)); say('step ' + n, gave === undefined ? null : gave); if (boom) { const error = boom; boom = null; throw error; } }
+` });
+
+async function controlCase(page) {
+  const near = (a, b, by = 1e-4) => a !== null && a.length === b.length && a.every((value, at) => Math.abs(value - b[at]) < by);
+  const start = async (files, role) => {
+    const r = await startApp(page, files, role || 'visitor', { size: [12, 6, 12] });
+    check(`control: built${role ? ` (${role})` : ''}`, r.outcome === 'built' && r.fails.length === 0, { outcome: r.outcome, fails: r.fails });
+    return r.session;
+  };
+  const enter = (id) => page.evaluate((id) => window.mvTest.enter(id), id);
+  const leave = (id) => page.evaluate((id) => window.mvTest.leave(id), id);
+  /** Runs the program's next step in a tick, and gives the `ctl` of its answer. */
+  const next = async (id, more) => { await step(page, id, 1000, more); return (await readOf(page, id)).lastState.ctl; };
+  const stop = (id) => page.evaluate((id) => window.mvTest.stop(id), id);
+  // The visitor at (1, 0.5, 2), looking a quarter turn to the left and a little down.
+  const there = { feet: [1, 0.5, 2], head: [1, 2.1, 2], rotation: [-0.1, 0.7, 0.1, 0.7].map((v) => v / Math.hypot(0.1, 0.7, 0.1, 0.7)) };
+
+  // ---- taking: when it gives the visitor, and what is asked when nothing is written ---------
+  {
+    const id = await start(controlled([
+      'return { held: c.held, same: control.take() === c, module: mv.control === control, frozen: Object.isFrozen(c), keys: Object.keys(c).sort().join() };',
+      'c.player.position.set(3, 0, -1); c.player.yaw = 1; c.camera.position.set(0, 2, 5); c.camera.lookAt(0, 2, 0); c.camera.fov = 70;',
+      'return [tryIt(() => { c.player.rotation = 1; }), tryIt(() => { c.player.position = 1; }), tryIt(() => { c.held = false; })];',
+      'const arm = new THREE.Group(); arm.position.set(1, 1, 0); arm.rotation.y = Math.PI / 2; scene.add(arm); arm.add(c.camera); c.camera.position.set(0, 1, 2); c.camera.quaternion.identity();',
+      'old = c; c.release(); return [c.held, c.release()];',
+      'c = control.take(); old.player.position.set(5, 0, 5); return [c === old, c.held, old.held, c.player.position.toArray()];',
+      '', 'return [c.held, control.take().held, control.take() === c];',
+    ], { init: "say('init', control.take().held); control.take();", enter: "c = control.take(); say('enter', [c.held, c.camera.isPerspectiveCamera, c.camera.fov]); flush();", leave: "say('leave', c.held);" }));
+    await enter(id);
+    await step(page, id, 0, there);
+    const first = (await readOf(page, id)).lastState.ctl;
+    check('control: what a program writes nothing of is the visitor\'s: their feet, the way they look, their head and its turn', near(first, [1, 0.5, 2, Math.PI / 2, 1, 2.1, 2, ...there.rotation, 50], 0.01), first);
+    check('control: a hold goes on while nothing is written', near(await next(id, there), first), first);
+    check('control: what is written in frame is what its answer asks', near(await next(id), [3, 0, -1, 1, 0, 2, 5, 0, 0, 0, 1, 70]), (await readOf(page, id)).lastState.ctl);
+    await next(id);
+    check('control: a camera that is a thing\'s child goes up where it is in the world', near(await next(id), [3, 0, -1, 1, 3, 2, 0, 0, Math.SQRT1_2, 0, Math.SQRT1_2, 70]), (await readOf(page, id)).lastState.ctl);
+    check('control: after a release the answer asks nothing', (await next(id)) === null);
+    const retaken = await next(id, { feet: [-2, 0, 0], head: [-2, 1.6, 0] });
+    check('control: a take in frame asks in the very answer, from where the visitor is, and the old handle is of no use', near(retaken, [-2, 0, 0, 0, -2, 1.6, 0, 0, 0, 0, 1, 50]), retaken);
+    await next(id, { given: { held: 0 } });
+    const refused = await next(id, { given: { held: 2 } });
+    await leave(id);
+    const later = await readOf(page, id);
+    check('control: no state but the answer to a tick asks anything', later.ctls.length > 0 && !later.ctls.includes(0), later.ctls);
+    const notes = await dump(page, id);
+    check('control: a take in init holds nobody and the log says why, once', same(notes.init, [false]) && later.logs.filter((l) => /^control\.take: the visitor is not inside/.test(l.text)).length === 1, { init: notes.init, logs: later.logs.map((l) => l.text) });
+    check('control: a take in enter gives a handle with a camera, and another gives the same', same(notes.enter, [[true, true, 50]]) && same(notes['step 0'], [{ held: true, same: true, module: true, frozen: true, keys: 'camera,held,player,release' }]), { enter: notes.enter, again: notes['step 0'] });
+    check('control: a name a player has not, and what is not to be replaced, throw', errors(notes['step 2'][0], /^TypeError/), notes['step 2']);
+    check('control: released twice, taken anew', same(notes['step 4'], [[false, null]]) && same(notes['step 5'], [[false, true, false, [-2, 0, 0]]]), [notes['step 4'], notes['step 5']]);
+    check('control: the page\'s word that it took them back ends the hold for this visit, and the log says why a take gives nothing', refused === null && same(notes['step 7'], [[false, false, false]]) && same(notes.leave, [false]) && later.logs.some((l) => /^control\.take: the visitor has taken themselves back/.test(l.text)), { refused, take: notes['step 7'] });
+    await enter(id);
+    await step(page, id, 0, there);
+    check('control: in the next visit a take in enter holds again', near((await readOf(page, id)).lastState.ctl, first), (await readOf(page, id)).lastState);
+    check('control: nothing failed', (await readOf(page, id)).fails.length === 0, (await readOf(page, id)).fails);
+    await stop(id);
+  }
+
+  // ---- a player placed at the origin in enter stays there, and what is no place is brought in ----
+  {
+    const id = await start(controlled([
+      'c.player.position.set(NaN, 1e9, -1e9); c.player.yaw = NaN; c.camera.position.set(1e9, NaN, 0); c.camera.quaternion.set(NaN, 0, 0, 1); c.camera.fov = 500;',
+      'c.player.position.set(6.4, -3, "x"); c.player.yaw = 700; c.camera.fov = "wide"; c.camera.position.set(0, 1, 0); c.camera.quaternion.set(0, 3, 0, 0);',
+      'c.player.yaw = 0; boom = new Error("after the writes");',
+      'old = c; c = control.take(); return [old.held, c.held];',
+    ], { enter: 'c = control.take(); c.player.position.set(0, 0, 0); c.player.yaw = 0; c.camera.position.set(0, 0, 0);' }));
+    await enter(id);
+    await step(page, id, 0, there);
+    const first = (await readOf(page, id)).lastState.ctl;
+    check('control: what enter wrote stays, also where it is the origin', near(first, [0, 0, 0, 0, 0, 0, 0, ...there.rotation, 50]), first);
+    const wild = await next(id);
+    check('control: numbers that are none stay as they were and the others are held to the box', near(wild, [0, 4, -6.5, 0, 6, 0, 0, ...there.rotation, 100]), wild);
+    const odd = await next(id);
+    check('control: a step past the wall is let be, a yaw of many turns is one of less than one, a turn is made 1 long', near(odd, [6.4, 0, -6.5, 700 % (2 * Math.PI), 0, 1, 0, 0, 1, 0, 0, 100]), odd);
+    check('control: a frame that throws lets its visitor go', (await next(id)) === null);
+    const anew = await next(id);
+    const r = await readOf(page, id);
+    check('control: and may take them again', anew !== null && same((await dump(page, id))['step 3'], [[false, true]]) && r.fails.length === 1, { anew, fails: r.fails });
+    check('control: the log says once each that a camera was outside, had no turn and no field of view', ['a camera outside the box', 'a camera whose turn is no number', 'a camera.fov that is not from 20 to 100'].every((text) => r.logs.filter((l) => l.text.includes(text)).length === 1), r.logs.map((l) => l.text));
+    await stop(id);
+  }
+
+  // ---- the keys ------------------------------------------------------------------------------
+  {
+    const READ = 'return [f.input.move.slice(), f.input.down("KeyW"), f.input.pressed("KeyW"), f.input.down("Mouse2"), f.input.pressed("Slash")];';
+    const id = await start(controlled([READ, READ, READ, READ, READ, READ,
+      'return [tryIt(() => f.input.down("w")), tryIt(() => f.input.pressed("Escape")), tryIt(() => f.input.down()), tryIt(() => f.input.down(Symbol("k"))), tryIt(() => f.input.down("constructor"))];', READ]));
+    await enter(id);
+    await next(id);
+    await next(id, { given: { held: 0, move: [1, 1], keys: ['KeyW', 'Slash'] } });
+    await next(id, { given: { held: 1, move: [0.5, 0], keys: ['KeyW', 'Mouse2'] } });
+    await next(id, { given: { held: 2, keys: ['Mouse2'] } });
+    await next(id, { given: { held: 0, keys: ['KeyW', 'Slash'] } });
+    // A tick too short to be one changes nothing.
+    await next(id, { given: { held: 0, keys: [] }, floats: 32 });
+    await next(id);
+    await step(page, id, 0, { given: { held: 0, move: [0, 1], keys: ['KeyW'] } });
+    await leave(id);
+    await enter(id);
+    await next(id);
+    const notes = await dump(page, id);
+    const keys = [0, 1, 2, 3, 4, 5, 7].map((n) => notes[`step ${n}`][0]);
+    check('control: f.input says the stick, the keys that are down and those that went down, whoever holds the visitor', same(keys.slice(0, 5), [
+      [[0, 0], false, false, false, false], [[0.6875, 0.6875], true, true, false, true], [[0.5, 0], true, false, true, false], [[0, 0], false, false, true, false], [[0, 0], true, true, false, true]]), keys);
+    check('control: a tick too short changes nothing, and a new visit begins at rest', same(keys.slice(5), [keys[4], [[0, 0], false, false, false, false]]), keys.slice(5));
+    check('control: a name that is no key throws a TypeError that names it', errors(notes['step 6'][0], /^TypeError: input\.(down|pressed): /) && /'w'/.test(notes['step 6'][0][0]) && /'Escape'/.test(notes['step 6'][0][1]), notes['step 6']);
+    await stop(id);
+  }
+
+  // ---- the host's copy -------------------------------------------------------------------------
+  {
+    const id = await start(controlled([
+      'return [c.held, c.camera.isPerspectiveCamera, control.take() === c, c.release(), tryIt(() => { c.player.position.set(1, 0, 1); c.player.yaw = 2; return c.held; }), f.me];',
+      'return [f.input.move.slice(), f.input.down("KeyW"), f.input.pressed("KeyW"), tryIt(() => f.input.down("w"))];',
+    ], { init: 'c = control.take();' }), 'host');
+    const asked = [await next(id, { given: { held: 1, move: [1, 0], keys: ['KeyW'] } }), await next(id, { given: { held: 1, move: [1, 0], keys: ['KeyW'] } })];
+    const notes = await dump(page, id);
+    const r = await readOf(page, id);
+    check('control host: a handle that holds nobody, and nothing goes up', same(notes['step 0'], [[false, true, false, null, false, null]]) && same(asked, [null, null]) && r.ctls.length === 0 && !r.logs.some((l) => /control/.test(l.text)), { notes: notes['step 0'], asked, logs: r.logs.map((l) => l.text) });
+    check('control host: the input is at rest whatever came down, and a wrong name throws there too', same(notes['step 1'][0].slice(0, 3), [[0, 0], false, false]) && /^TypeError/.test(notes['step 1'][0][3]), notes['step 1']);
+    await stop(id);
+  }
+
+  // ---- programs/square ---------------------------------------------------------------------------
+  {
+    const id = await start({ 'main.js': readFileSync(new URL('./programs/square/main.js', import.meta.url), 'utf8') });
+    await enter(id);
+    const asks = [];
+    for (let n = 0; n < 300; n++) { await step(page, id, n / 10, { delta: 0.1 }); asks.push((await readOf(page, id)).lastState.ctl); }
+    check('control: the square walks its visitor round, faces four ways and keeps its camera in the box', asks.every((a) => a && Math.abs(Math.max(Math.abs(a[0]), Math.abs(a[2])) - 2) < 0.01 && a[5] === 3 && Math.abs(a[6]) <= 6 && Math.abs(Math.hypot(...a.slice(7, 11)) - 1) < 1e-5) && new Set(asks.map((a) => a[3].toFixed(2))).size === 4, asks.slice(0, 2));
+    await step(page, id, 31, { given: { held: 2 } });
+    await step(page, id, 32);
+    check('control: refused, the square asks no more and hides its body', (await readOf(page, id)).lastState.ctl === null);
+    await stop(id);
+  }
+
+  // ---- the walking player the contract prints ------------------------------------------------------
+  {
+    const contract = readFileSync(new URL('../../../../engine/program.d.ts', import.meta.url), 'utf8');
+    const text = /\* A walking player with a camera that follows, whole, for a box of 12 x 6 x 12 m:\n([\s\S]*?)\n \* THE OTHER END OF THE BLOCK\n/.exec(contract)[1].split('\n').map((line) => line.replace(/^ \*(?: {5})?/, '')).join('\n');
+    const id = await start({ 'main.js': text });
+    await enter(id);
+    const feet = async (count, given, rotation) => { let ctl; for (let n = 0; n < count; n++) { await step(page, id, n / 10, { delta: 0.05, given, rotation, feet: ctl && ctl.slice(0, 3) }); ctl = (await readOf(page, id)).lastState.ctl; } return ctl; };
+    const standing = await feet(2, { held: 1 });
+    // Ahead is -Z, into the pillar at z = -2 of radius 0.5: a body 0.3 wide stops at -1.2.
+    const stopped = await feet(40, { held: 1, move: [0, 1], keys: ['KeyW'] });
+    const jumped = await feet(4, { held: 1, keys: ['Space'] });
+    const landed = await feet(20, { held: 1, keys: ['Space'] });
+    // A quarter turn to the left: ahead is -X, and nothing stops them at the wall.
+    const out = await feet(50, { held: 1, move: [0, 1] }, [0, Math.SQRT1_2, 0, Math.SQRT1_2]);
+    check('control: the contract\'s walking player stands, is stopped by its pillar, jumps once for one press and lands', near(standing.slice(0, 3), [0, 0, 0]) && near(stopped.slice(0, 4), [0, 0, -1.2, 0], 0.01) && jumped[1] > 0.4 && landed[1] === 0, { standing, stopped, jumped, landed });
+    check('control: and walks out through the wall, with its camera in the box behind it', near([out[0], out[3]], [-6.5, Math.PI / 2], 0.01) && out[4] > -6 && Math.abs(out[7]) < 0.3 && out[8] > 0.6, out);
+    const after = await readOf(page, id);
+    check('control: nothing of it fails, and the log has nothing to say of it', after.fails.length === 0 && after.logs.every((l) => l.level === 0), { fails: after.fails, logs: after.logs.map((l) => l.text) });
+    await stop(id);
+  }
+}
+
+// ------------------------------------------------------------------------------------------
 
 // It answers nobody: a request is counted and its connection cut. (A port that answers a plain GET is
 // taken for a dev page by tools that watch this machine's loopback ports, and those ask for '/': such
@@ -1283,7 +1461,7 @@ try {
   page.on('console', (message) => { if (message.type() === 'error' && !/Content Security Policy|Refused to|net::ERR|violates the following/.test(message.text())) pageErrors.push(`console: ${message.text()}`); });
   await page.goto(`${BASE}tests/runtime/inside.html`);
   await page.waitForFunction(() => window.mvTestReady === true, null, { timeout: 30000 });
-  const cases = { modules: () => modules(page), failures: () => failures(page), outside: () => outsideCase(page), hostile: () => hostileCase(page, base, requests), scene: () => sceneCase(page), nodes: () => nodes(page), app: () => appCase(page), measure: () => measure(page) };
+  const cases = { modules: () => modules(page), failures: () => failures(page), outside: () => outsideCase(page), hostile: () => hostileCase(page, base, requests), scene: () => sceneCase(page), nodes: () => nodes(page), app: () => appCase(page), control: () => controlCase(page), measure: () => measure(page) };
   for (const [name, run] of Object.entries(cases)) {
     if (only && only !== name) continue;
     console.log(`--- ${name}`);

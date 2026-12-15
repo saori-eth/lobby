@@ -47,6 +47,16 @@
         border-bottom-width: 2px; border-radius: 5px; font: 600 11px/1.35 system-ui; color: white; }
       #notice { top: calc(88px + env(safe-area-inset-top)); padding: 8px 14px; text-align: center; }
       #notice:empty, body.inside #view, body.inside .outside { display: none; }
+      /* Only while a block's program holds the person, and a moment after. Its amber border is its own: nothing
+         a program names may be drawn like the way out of it. `engine/systems/Hud.ts` shows it, and it is
+         disabled once the person has the controls again. */
+      #control { position: fixed; left: 50%; transform: translateX(-50%); top: calc(88px + env(safe-area-inset-top));
+        display: flex; gap: 6px; align-items: baseline; width: max-content; max-width: 92vw; height: auto;
+        padding: 8px 14px; font: inherit; border-color: #ffbd70aa; }
+      #control:disabled { cursor: default; }
+      #control[hidden], #control:disabled .held, #control:not(:disabled) .back { display: none; }
+      #notice:not(:empty) ~ #control { top: calc(132px + env(safe-area-inset-top)); }
+      body.touch #control kbd { display: none; }
       @media (max-width: 700px), (max-height: 500px) {
         header { top: calc(10px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); }
         .location { padding: 6px 10px; gap: 7px; }
@@ -78,7 +88,7 @@
         will-change: transform;
       }
       body.touch #stick { display: block; }
-      @media (pointer: coarse) { #stick { display: block; } }
+      @media (pointer: coarse) { #stick { display: block; } #control kbd { display: none; } }
     </style>
   </head>
   <body>
@@ -104,6 +114,7 @@
       </div>
     </header>
     <div class="glass" id="notice" role="status"></div>
+    <button class="glass" id="control" hidden><span class="held">This block is steering you ·</span><span class="held"><kbd>Esc</kbd> Take back</span><span class="back">You have the controls again</span></button>
     <pre class="glass" id="hud" hidden>Starting…</pre>
     <div id="hint" class="glass">
       <span>Click to look</span><span><kbd>WASD</kbd> Move</span><span><kbd>Shift</kbd> Faster</span>

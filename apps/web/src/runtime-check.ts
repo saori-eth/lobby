@@ -258,7 +258,9 @@ async function main(): Promise<void> {
   };
   if (query.has('outside')) standOutside();
   else standInside();
+  const feet = new THREE.Vector3();
   const placeCamera = (): void => {
+    feet.set(eye.x, 0, eye.z);
     camera.position.set(eye.x, eye.y, eye.z);
     camera.rotation.set(eye.pitch, eye.yaw, 0, 'YXZ');
     camera.updateMatrixWorld();
@@ -353,6 +355,9 @@ async function main(): Promise<void> {
   const host: InteriorHost = {
     renderer,
     camera,
+    // Nobody is held on this page, so the visitor's head is what the picture is drawn from, over feet on the floor.
+    eye: camera,
+    feet,
     report(text) {
       if (state === 'starting') report(text);
     },

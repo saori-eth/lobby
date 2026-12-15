@@ -66,10 +66,20 @@
 //    version draws one mesh for everybody is a property of honest programs only. Nothing here
 //    relies on it: every mesh passes the rule on its own, at the visitor who draws it, and a raw
 //    mesh that came out of one visitor's sandbox is never handed to another visitor.
+// 10. Control. While the visitor is inside, their copy of the program may ask to hold them: where
+//    they stand and which way they face, and the camera the picture is drawn from, both together or
+//    neither. It asks with a `ctl` in the answer to a tick and lets go by leaving it out: there is no
+//    message for taking or releasing, so none can be lost. The gate holds the numbers to the box
+//    (`CTL`): the camera never leaves it, the feet no further than `EXIT_MARGIN`. The PAGE decides
+//    whether it gives what is asked, says so in every tick (`CONTROL.HELD`), and takes it back when
+//    it likes: a program can only ever ask. A `ctl` of the wrong shape and any `ctl` of the host's
+//    sandbox end the sandbox (`protocol`); nobody stands in front of the host's copy.
 //
-// What goes DOWN is the page's choice of what a program may know (see `TICK` and `PLAYER`): never a
-// key, an identity, a name or an address. The people inside a box are numbers that the block's host
-// engine gives out, one for each visit, derived from nothing.
+// What goes DOWN is the page's choice of what a program may know (see `TICK`, `CONTROL` and
+// `PLAYER`): never an identity, a name, an address or a secret. Of what the visitor presses it is told
+// the keys of `KEY_CODES` while the visitor is inside and means them for the block: never Escape, and
+// never a key that went into a text field or a shortcut of the page or the browser. The people inside
+// a box are numbers that the block's host engine gives out, one for each visit, derived from nothing.
 //
 // The page makes every GPU object itself from what passed, with three's own constructors and never
 // with three's loaders, which fetch whatever URLs their data names.
@@ -252,6 +262,34 @@ export const MAX_ACTS_A_SECOND = 5;
 /** An action whose place is an object is sent again when that object has moved by more than this, in metres. */
 export const ACT_MOVED = 0.01;
 
+// ---- control (rule 10) ----
+
+/**
+ * The keys and mouse buttons a program may read, by the name a `KeyboardEvent.code` has: the place of
+ * a key on the keyboard, whatever letter is printed on it. A key's place in this list is its bit in a
+ * tick's `CONTROL.KEYS`, which has room for 96. Escape is left out on purpose: it is the visitor's way
+ * to take themselves back, and no program hears of it. `Mouse0`, `Mouse1` and `Mouse2` are the left,
+ * the middle and the right button.
+ */
+export const KEY_CODES: readonly string[] = [
+  'KeyA', 'KeyB', 'KeyC', 'KeyD', 'KeyE', 'KeyF', 'KeyG', 'KeyH', 'KeyI', 'KeyJ', 'KeyK', 'KeyL', 'KeyM',
+  'KeyN', 'KeyO', 'KeyP', 'KeyQ', 'KeyR', 'KeyS', 'KeyT', 'KeyU', 'KeyV', 'KeyW', 'KeyX', 'KeyY', 'KeyZ',
+  'Digit0', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Enter', 'Tab', 'Backspace', 'ShiftLeft', 'ShiftRight',
+  'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash', 'Semicolon', 'Quote', 'Backquote', 'Comma', 'Period', 'Slash',
+  'Mouse0', 'Mouse1', 'Mouse2',
+];
+/** How many keys one float of `CONTROL.KEYS` holds: every whole number of 24 bits is exact as a 32-bit float. */
+export const KEY_BITS = 24;
+/** The field of view a program's camera may have, in degrees from top to bottom: the range it is clamped to, and what a number that is none becomes. */
+export const CTL_FOV: readonly [low: number, high: number, standard: number] = [20, 100, 50];
+/** How far past a wall a program may stand its visitor, in metres. It is more than the page's step at the wall (STEP in ../systems/Interiors), so a program can walk its visitor out, and far less than the ground between two blocks. */
+export const EXIT_MARGIN = 0.5;
+/** How far under the roof of the box the visitor's feet are held, in metres. At the roof the page would take them to be outside while they stand in the box's footprint. */
+export const PLAYER_HEADROOM = 2;
+/** How many times in any one second a sandbox may begin to ask for its visitor. An answer that begins once more counts as asking for nothing, so a program that goes on asking has its visitor when the second is over. */
+export const MAX_TAKES_A_SECOND = 2;
+
 /**
  * What the page says of one thing while the program goes on (the contract's ReportKind).
  * `outside-refused`: the mesh of the block's outside broke the rule (rule 9). The message is the
@@ -329,19 +367,40 @@ export type NetDown =
  * The places in a tick's floats, all in the block's frame: metres, +Y up, the origin at the middle of
  * the floor of the block's box, the axes the world's. `TIME` is the moment the picture this tick is
  * for will be shown, in seconds since the program started; `DELTA` is at most 0.1. The head's rotation
- * is a quaternion x, y, z, w. What goes down is the page's choice of what a program may know: never a
- * key, an identity, a name, an address, the page's URL, anything of another block, or the visitor's
- * pose while they are outside the box (ticks stop at the wall).
+ * is a quaternion x, y, z, w. What goes down is the page's choice of what a program may know: never an
+ * identity, a name, an address, the page's URL, anything of another block, or the visitor's pose and
+ * keys while they are outside the box (ticks stop at the wall). `FEET`, `HEAD` and `HEAD_ROTATION` are
+ * the visitor's own also while a program draws the picture from a camera of its own: the rotation is
+ * where they look, which the mouse still turns.
  *
  * `HANDS` is the visitor's two hands, the left at `HANDS` and the right at `HANDS + HAND.LENGTH`, each
  * laid out as `HAND`. A page without tracked hands leaves both at 0.
+ *
+ * `CONTROL` is what the page gives the program of the visitor and what the visitor presses, laid out
+ * as `CONTROL` below.
  *
  * The first `LENGTH` floats are the local visitor. A tick may be longer: the float at `OTHERS` is how
  * many other people follow, at most `MAX_PLAYERS`, and after it comes one record for each, laid out as
  * `PLAYER`. A tick of exactly `LENGTH` floats tells of nobody else. At the host there is no local
  * visitor: the first `LENGTH` floats hold the time alone, and the records are everyone inside.
  */
-export const TICK = { TIME: 0, DELTA: 1, FEET: 2, VELOCITY: 5, HEAD: 8, HEAD_ROTATION: 11, GROUNDED: 15, HANDS: 16, LENGTH: 32, OTHERS: 32 } as const;
+export const TICK = { TIME: 0, DELTA: 1, FEET: 2, VELOCITY: 5, HEAD: 8, HEAD_ROTATION: 11, GROUNDED: 15, HANDS: 16, CONTROL: 32, LENGTH: 39, OTHERS: 39 } as const;
+/**
+ * The places in a tick's floats of control, from `TICK.CONTROL` (rule 10).
+ *
+ * `HELD` is what the page says of the visitor: 0, the program does not hold them (it has not asked,
+ * the page has not answered yet, or the program was silent); 1, it does; 2, they were taken back for
+ * the rest of this visit, and asking again gets nothing until they have left and come in again.
+ *
+ * `MOVE` is where the visitor steers with their move keys or the touch stick: x to their right and y
+ * forwards, each from -1 to 1 and together never longer than 1, in steps of 1/32, so that a finger's
+ * exact place on the screen is not told. `KEYS` is four floats of `KEY_BITS` bits: bit i, counted
+ * through all four, is set while the key `KEY_CODES[i]` is down. Both are sent in every tick, whether
+ * or not the program holds the visitor. Where a tick is skipped because the one before is not
+ * answered, the gate keeps the keys that were down in it for the next one, so a short press is never
+ * lost to a slow program. At the host all of it is 0.
+ */
+export const CONTROL = { HELD: 0, MOVE: 1, KEYS: 3, LENGTH: 7 } as const;
 /** The places in one hand's floats: `TRACKED` is above 0.5 if the hand is there at all, then where it is and how it is turned (a quaternion x, y, z, w). */
 export const HAND = { TRACKED: 0, POSITION: 1, ROTATION: 4, LENGTH: 8 } as const;
 /**
@@ -599,7 +658,28 @@ export interface State {
   uni: Uint32Array; uv: Float32Array;
   /** Attributes sent again: the geometry, the name, and an array of the type and length of the one it replaces. */
   attrs: { geom: number; name: string; a: Attr['a'] }[];
+  /**
+   * Rule 10, from a visitor's sandbox only: exactly `CTL.LENGTH` floats, laid out as `CTL`. Present in
+   * the answer to a tick: "I ask to hold the visitor, like this". Absent in one: "I do not". It means
+   * nothing in a state that answers no tick. A state that is dropped whole takes its `ctl` with it and
+   * is no answer. The gate takes it out of the state and hands it on beside it (`FromGate`).
+   */
+  ctl?: Float32Array;
 }
+
+/**
+ * The places in a `ctl`, all in the block's frame. Each number is brought into its range and reported
+ * as `clamped`; one that is none becomes what it was in the answer before, if that asked too.
+ *
+ * - `PLAYER`: the visitor's feet. x and z reach `EXIT_MARGIN` past the walls, y from the floor to
+ *   `PLAYER_HEADROOM` under the roof.
+ * - `YAW`: which way they face, in radians about +Y: 0 is -Z and a positive yaw is to the left. Any
+ *   finite number is taken and wrapped into a turn, without a report.
+ * - `CAMERA`, `ROTATION`: where the picture is drawn from, inside the box, and how that is turned (a
+ *   quaternion x, y, z, w, made 1 long).
+ * - `FOV`: its field of view (`CTL_FOV`).
+ */
+export const CTL = { PLAYER: 0, YAW: 3, CAMERA: 4, ROTATION: 7, FOV: 11, LENGTH: 12 } as const;
 
 // ------------------------------------------------------------------------------------------
 // A node table: a surface, a sky, the final colour
@@ -694,12 +774,16 @@ export interface Refused { code: string; message: string }
  * and `share`, in the order they were sent, none merged with another (the gate reads no JSON, so it
  * cannot lay one patch over another). At most `MAX_WAITING_OUT` wait in one batch (./checks.ts).
  *
+ * `tick` is the newest tick that was answered since the batch before, or 0 if none was. With it, `ctl`
+ * is what that answer asked, held to its ranges, or null if it asked for nothing (rule 10). With a
+ * `tick` of 0 `ctl` is null and says nothing: what was asked before still stands.
+ *
  * `opening`, in everything that is of one sandbox, is the number its `open` came with.
  */
 export type FromGate =
   | { t: 'batch'; host: string; opening: number; items: Item[]; state: State | null; built: boolean;
       logs: { level: number; text: string }[]; fails: Extract<Up, { t: 'fail' }>[];
-      reports: { kind: ReportKind; about: number; message: string }[]; held: Held; out: NetUp[] }
+      reports: { kind: ReportKind; about: number; message: string }[]; held: Held; out: NetUp[]; tick: number; ctl: Float32Array | null }
   /**
    * The answer of a sandbox's outside phase (rule 9), posted at once and never folded into a batch.
    * Whatever of this host waited for a batch is handed over first, so what the program said before
@@ -723,13 +807,14 @@ export interface Held { bytes: number; objects: number; triangles: number; insta
 // ------------------------------------------------------------------------------------------
 
 /**
- * The numbers and names of the channel as plain data, for whoever puts the inside of a sandbox
- * together: ./inside/assemble.ts for a visitor's worker, and the host's process for the child its
- * half runs in. ./inside/app.js is handed this object as `wire`. A pattern goes as its source.
+ * The numbers and names of the channel and of control as plain data, for whoever puts the inside of a
+ * sandbox together: ./inside/assemble.ts for a visitor's worker, and the host's process for the child
+ * its half runs in. ./inside/app.js and ./inside/mv.js are handed this object as `wire`. A pattern
+ * goes as its source.
  */
 export const APP_TABLES = {
   EVENT_NAME: EVENT_NAME.source, LIFECYCLE_NAMES, MAX_SEND_BYTES, MAX_SENDS_A_SECOND, MAX_SEND_BYTES_A_SECOND, SEND_WINDOW_MS,
   MAX_HELD_SENDS, MAX_HELD_SEND_BYTES, MAX_STATE_BYTES, MAX_SHARE_NAMES, MAX_KEY_CHARS, SHARE_GAP_MS, SHARE_BYTES_A_SECOND,
   MAX_NUMBER, MAX_PLAYERS, MAX_ID, MAX_ACT_LABEL_CHARS, LABEL_STEERS: LABEL_STEERS.source, ACT_DISTANCE, ACT_MOVED, MAX_TEXT_CHARS,
-  HAND, PLAYER,
+  HAND, PLAYER, CONTROL, KEY_CODES, KEY_BITS, CTL, CTL_FOV, EXIT_MARGIN, PLAYER_HEADROOM,
 } as const;

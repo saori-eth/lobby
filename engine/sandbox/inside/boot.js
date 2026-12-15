@@ -64,8 +64,10 @@
 //   'tick'      the visitor's hands and the other people in the box are read from the tick's floats
 //               (TICK, HAND and PLAYER of ../wire.ts); who is new and who is gone since the tick
 //               before is raised as 'enter' and 'leave'; then frame(f) is called, with f.others the
-//               people and f.me.hands the hands. A frame has no `events`.
-//   'leave'     nobody is known any more, then the program's leave.
+//               people, f.me.hands the hands and f.input what the visitor steers and presses
+//               (CONTROL of ../wire.ts, read by ./mv.js). A frame has no `events`.
+//   'leave'     nobody is known any more, then the program's leave; then whatever it held of the
+//               visitor is let go (`control` of ./mv.js) and the input is at rest.
 //   'welcome', 'patch', 'event', 'offline'
 //               handed to ./app.js, which raises the program's handlers; then the scene is sent
 //               if it changed.
@@ -79,8 +81,8 @@
 //
 // THE ROLE comes with 'start'. A page runs visitors' copies, so `role` is 'visitor' here but in a
 // test; the host's process runs the host's copy with ./app.js and a runtime of its own. With the role
-// 'host' this runtime does what that one does: frame's `me` is null, enter and leave are never
-// called, and world.set, audio and action do nothing.
+// 'host' this runtime does what that one does: frame's `me` is null and its `input` at rest, enter
+// and leave are never called, and world.set, audio, action and control do nothing.
 //
 // MODULES. A program is ES modules as files. Each file's static imports are found by a small scanner
 // (./modules.js: comments, strings, templates and regular expressions are stepped over), every
@@ -336,9 +338,9 @@ function boot(MV_PARTS, MV_WIRE) {
         else if ((d.t === 'patch' || d.t === 'event') && early.length < EARLY_MESSAGES) early.push(d);
         return;
       }
-      if (d.t === 'enter') { if (!runtime.host) call('enter'); sync(0); }
-      else if (d.t === 'leave') { guarded(runtime.app.gone); if (!runtime.host) call('leave'); settle(); sync(0); }
-      else if (d.t === 'tick') { readTick(runtime.frame, d.f); readPeople(d.f); call('frame', runtime.frame); settle(); sync(d.n); }
+      if (d.t === 'enter') { if (!runtime.host) { runtime.mv.control.enter(); call('enter'); } sync(0); }
+      else if (d.t === 'leave') { guarded(runtime.app.gone); if (!runtime.host) { call('leave'); runtime.mv.control.leave(); } settle(); sync(0); }
+      else if (d.t === 'tick') { readTick(runtime, d.f); readPeople(d.f); call('frame', runtime.frame); settle(); sync(d.n); }
       else if (d.t === 'welcome' || d.t === 'patch' || d.t === 'event' || d.t === 'offline' || d.t === 'act') {
         guarded(() => runtime.app.down(d));
         settle();
@@ -366,14 +368,18 @@ function boot(MV_PARTS, MV_WIRE) {
       guarded(() => runtime.app.people(f, T.OTHERS + 1, f.length > T.OTHERS ? f[T.OTHERS] : 0, runtime.frame.me));
     }
 
-    /** Calls one of the program's functions. A throw is reported and the visit goes on. */
+    /**
+     * Calls one of the program's functions. A throw is reported and the visit goes on, but the visitor is
+     * let go: a program that broke down half way would leave them standing where they are.
+     */
     function call(name, argument) {
       const fn = runtime.program[name];
       if (typeof fn !== 'function') return;
+      const failed = (error) => { runtime.mv.control.drop(); fail('threw', error, null, true); };
       try {
         const result = fn(argument);
-        if (result && typeof result.then === 'function') result.then(undefined, (error) => fail('threw', error, null, true));
-      } catch (error) { fail('threw', error, null, true); }
+        if (result && typeof result.then === 'function') result.then(undefined, failed);
+      } catch (error) { failed(error); }
     }
 
     function sync(n) {
@@ -395,9 +401,10 @@ function boot(MV_PARTS, MV_WIRE) {
       // The people of a frame are the list ./app.js keeps: always the same array.
       runtime.frame.others = app.runtime.people(new Float32Array(0), 0, 0, null);
       if (runtime.host) runtime.frame.me = null;
-      const made = makeMv(THREE, { files, flush: () => { if (runtime.remote && afford('flush')) sync(0); }, app: app.mv, role });
+      const made = makeMv(THREE, { files, flush: () => { if (runtime.remote && afford('flush')) sync(0); }, app: app.mv, role, wire: MV_WIRE, log });
       runtime.mv = made;
-      runtime.remote = makeRemote(THREE, kit, MV_WIRE, { limits: d.limits, send, log, now, mv: made.state, scene: made.mv.scene });
+      runtime.frame.input = made.control.input;
+      runtime.remote = makeRemote(THREE, kit, MV_WIRE, { limits: d.limits, size: d.size, send, log, now, mv: made.state, scene: made.mv.scene });
       hold.mv = made.mv;
       builtin.mv = blobOf(`const mv = self.${HOLD}.mv;\nexport const { ${Object.keys(made.mv).join(', ')} } = mv;\nexport default mv;\n`);
 
@@ -563,13 +570,14 @@ function boot(MV_PARTS, MV_WIRE) {
   /**
    * The object `frame` is called with, reused for every tick (the contract says: copy what you keep).
    * `me` is the local visitor, null in the host's copy. `others` is the other people inside the box,
-   * as world.players() of ./app.js gives them, and the same objects.
+   * as world.players() of ./app.js gives them, and the same objects. `input` is what ./mv.js reads of
+   * the visitor's keys; it is put in when the program starts.
    */
   function makeFrame() {
     return {
       time: 0, delta: 0,
       me: { position: [0, 0, 0], velocity: [0, 0, 0], head: { position: [0, 0, 0], rotation: [0, 0, 0, 1] }, hands: [null, null], ray: { origin: [0, 0, 0], direction: [0, 0, -1] }, grounded: false },
-      others: [],
+      others: [], input: null,
     };
   }
 
@@ -582,8 +590,8 @@ function boot(MV_PARTS, MV_WIRE) {
     for (let k = 0; k < 4; k++) hand.rotation[k] = f[at + H.ROTATION + k];
   }
 
-  /** Writes the first LENGTH floats of a tick (TICK in ../wire.ts) into the frame object: the time, and the local visitor if there is one. */
-  function readTick(frame, f) {
+  /** Writes the first LENGTH floats of a tick (TICK in ../wire.ts) into the frame object: the time, and the local visitor and what they press if there is one. */
+  function readTick({ frame, mv }, f) {
     const T = MV_WIRE.TICK;
     if (!(f instanceof Float32Array) || f.length < T.LENGTH) return;
     frame.time = f[T.TIME];
@@ -598,6 +606,7 @@ function boot(MV_PARTS, MV_WIRE) {
     me.grounded = f[T.GROUNDED] > 0.5;
     readHand(me.hands, 0, f, T.HANDS);
     readHand(me.hands, 1, f, T.HANDS + MV_WIRE.HAND.LENGTH);
+    mv.control.tick(f, me);
   }
 
   start().catch((error) => {

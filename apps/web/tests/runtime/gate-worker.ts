@@ -21,7 +21,7 @@
 import { runGate } from 'mv-engine/sandbox/checks';
 import type { GateScope } from 'mv-engine/sandbox/checks';
 import { afterLoading, place } from 'mv-engine/sandbox/rule';
-import { LIMITS } from 'mv-engine/sandbox/wire';
+import { LIMITS, TICK } from 'mv-engine/sandbox/wire';
 import init from 'mv-engine/wasm/mv_mesh_web.js';
 import * as standin from './standin-ops';
 
@@ -88,7 +88,7 @@ function bench(): Record<string, number> {
   const start = { t: 'start', main: 'm', files: [], size: [1, 1, 1], limits: { ...LIMITS, triangles: 1e9 }, backend: 'webgpu', immersive: false, seed: new Uint8Array(32), outside: false, init: true, name: new Uint8Array(32) };
   inner.onmessage!({ data: { t: 'open', host: 'bench', port: fake, start } } as MessageEvent);
   const send = (data: unknown) => fake.onmessage!({ data, ports: [] });
-  const frame = () => inner.onmessage!({ data: { t: 'frame', n: 0, entered: null, f: new Float32Array(32) } } as MessageEvent);
+  const frame = () => inner.onmessage!({ data: { t: 'frame', n: 0, entered: null, f: new Float32Array(TICK.LENGTH) } } as MessageEvent);
 
   const make = firstMake(31 * 1024 * 1024, 25);
   let t = performance.now();
@@ -160,7 +160,7 @@ function moves(how: 'moves' | 'echo' | 'timeless'): unknown {
     // No time is no time: the first frame the gate is told of, however soon, finds the answer late.
     const until = performance.now() + 5;
     while (performance.now() < until) { /* the clock moves on */ }
-    inner.onmessage!({ data: { t: 'frame', n: 1, entered: null, f: new Float32Array(32) } } as MessageEvent);
+    inner.onmessage!({ data: { t: 'frame', n: 1, entered: null, f: new Float32Array(TICK.LENGTH) } } as MessageEvent);
     return posted;
   }
   const buffer = new ArrayBuffer(3 * 20 + 6);

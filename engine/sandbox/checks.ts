@@ -115,6 +115,24 @@
 //   main thread is the page's own, but the mesh may come from its disk, so nothing of it is believed:
 //   one that is no mesh at all is refused in the rule's own words, and nothing here throws for it.
 //
+// CONTROL (the wire's rule 10). What the gate does with the `ctl` of a state:
+//
+// - Breach: one that is no Float32Array over a plain buffer; one that is not `CTL.LENGTH` floats;
+//   any `ctl` from the host's sandbox. Also in a state that answers no tick, or is dropped whole.
+// - Ignored without a word: a good one in a state that answers no tick (`n` is 0, or the tick is
+//   late). An answer proves that the sandbox has taken this visit's `enter`, so nothing left over
+//   from the visit before is ever taken for a new wish.
+// - Brought in and reported as `clamped`: a place outside its range (`CTL` in the wire), a field of
+//   view outside `CTL_FOV`, a turn that is not 1 long by more than a thousandth. A number that is none
+//   becomes what it was in the answer before, or a standard one if that asked for nothing. A yaw is
+//   wrapped into one turn without a word.
+// - Dropped with `limit`: a take more than `MAX_TAKES_A_SECOND`. A take is a `ctl` after an answer
+//   that had none. Letting go is never refused.
+// - Reported at most once a second for each sandbox, with the count of the answers in between.
+//
+// And going down: a tick that is not sent because the last is unanswered leaves its keys behind. The
+// next tick that is sent says of every key that was down in one of them that it is down.
+//
 // Batches. What passed waits in one batch for each host. A batch is posted as soon as there is
 // something to hand over, unless one went out since the page's last `frame`; then it waits for the
 // next `frame` and whatever comes meanwhile is folded in: an item sent again replaces the one that
@@ -125,12 +143,12 @@
 // the other end (`out`) is never folded: every `send` and `share` that passed is handed on, in order.
 
 import {
-  ACT_DISTANCE, ATTRIBUTE_NAME, EVENT_NAME, FOG, LABEL_STEERS, LIFECYCLE_NAMES, LIGHT, MAT_ALL_FLAGS, MAT_COLORS, MAT_MAPS, MAT_NODES,
+  ACT_DISTANCE, ATTRIBUTE_NAME, CONTROL, CTL, CTL_FOV, EVENT_NAME, EXIT_MARGIN, FOG, LABEL_STEERS, LIFECYCLE_NAMES, LIGHT, MAT_ALL_FLAGS, MAT_COLORS, MAT_MAPS, MAT_NODES,
   MAT_NUMBERS, MAX_ACTS_A_SECOND, MAX_ACT_LABEL_CHARS, MAX_ANISOTROPY, MAX_ATTRIBUTES, MAX_BOX_SIDE, MAX_COUNT_SAID, MAX_ENV_OBJECTS, MAX_ID, MAX_KEY_CHARS,
   MAX_LOGS_A_SECOND, MAX_MESH_TRIANGLES, MAX_MESH_VERTICES, MAX_MESSAGES_A_SECOND, MAX_NUMBER, MAX_PATCH_BYTES, MAX_SENDS_A_SECOND, MAX_SEND_BYTES,
   MESH_TRIANGLE_BYTES, MESH_VERTEX_BYTES,
-  MAX_SEND_BYTES_A_SECOND, MAX_SHARE_NAMES, MAX_STATE_BYTES, MAX_TEXT_CHARS, MAX_UNIFORM_COUNT, OBJ, OBJ_ALL_FLAGS, SHADOW,
-  SHARE_BYTES_A_SECOND, SHARE_GAP_MS, SHARE_SLACK_MS, TEX_CHANNELS, TEX_TEXEL_BYTES, UNI_SIZE, WORLD_NUMBERS,
+  MAX_SEND_BYTES_A_SECOND, MAX_SHARE_NAMES, MAX_STATE_BYTES, MAX_TAKES_A_SECOND, MAX_TEXT_CHARS, MAX_UNIFORM_COUNT, OBJ, OBJ_ALL_FLAGS, PLAYER_HEADROOM, SHADOW,
+  SHARE_BYTES_A_SECOND, SHARE_GAP_MS, SHARE_SLACK_MS, TEX_CHANNELS, TEX_TEXEL_BYTES, TICK, UNI_SIZE, WORLD_NUMBERS,
 } from './wire';
 import type {
   Attr, Down, Failure, FromGate, Held, Item, LightKind, LimitName, MatType, NetDown, NetUp, NodeTable, ObjKind, PlacedMesh, RawMesh, Refused,
@@ -338,7 +356,49 @@ export function cleanLabel(label: string): string {
   return out;
 }
 
+/**
+ * Brings every number of a `ctl` into its range, in place (`CTL` in the wire), for a box of this
+ * size. `last` is the `ctl` of the answer before, or null if that asked for nothing: a number that is
+ * none becomes the one it has there. Gives a sentence for each thing that was brought in.
+ */
+export function holdCtl(ctl: Float32Array, last: Float32Array | null, size: [number, number, number]): string[] {
+  const said: string[] = [];
+  const [sizeX, sizeY, sizeZ] = size;
+  const before = (at: number, standard: number) => (last ? last[at] : standard);
+  const held = (at: number, low: number, high: number, standard: number, what: string) => {
+    const n = ctl[at];
+    if (n >= low && n <= high) return;
+    said.push(`${what} was ${n} and is held to ${low}..${high}`);
+    ctl[at] = n !== n ? before(at, standard) : n < low ? low : high;
+  };
+  const { PLAYER: P, YAW, CAMERA: C, ROTATION: R, FOV } = CTL;
+  held(P, -sizeX / 2 - EXIT_MARGIN, sizeX / 2 + EXIT_MARGIN, 0, 'the player\'s place along x');
+  held(P + 1, 0, Math.max(0, sizeY - PLAYER_HEADROOM), 0, 'the player\'s place along y');
+  held(P + 2, -sizeZ / 2 - EXIT_MARGIN, sizeZ / 2 + EXIT_MARGIN, 0, 'the player\'s place along z');
+  const yaw = ctl[YAW];
+  if (!Number.isFinite(yaw)) {
+    said.push(`the player's yaw was ${yaw} and is kept as it was`);
+    ctl[YAW] = before(YAW, 0);
+  } else if (Math.abs(yaw) > Math.PI) ctl[YAW] = Math.atan2(Math.sin(yaw), Math.cos(yaw));
+  held(C, -sizeX / 2, sizeX / 2, 0, 'the camera\'s place along x');
+  held(C + 1, 0, sizeY, Math.min(1.6, sizeY / 2), 'the camera\'s place along y');
+  held(C + 2, -sizeZ / 2, sizeZ / 2, 0, 'the camera\'s place along z');
+  const length = Math.hypot(ctl[R], ctl[R + 1], ctl[R + 2], ctl[R + 3]);
+  if (!(length >= 1e-6 && length < Infinity)) {
+    said.push('the camera\'s rotation was none and is kept as it was');
+    for (let k = 0; k < 4; k += 1) ctl[R + k] = before(R + k, k === 3 ? 1 : 0);
+  } else {
+    if (Math.abs(length - 1) > 1e-3) said.push(`the camera's rotation was ${length} long and is made 1 long`);
+    for (let k = 0; k < 4; k += 1) ctl[R + k] /= length;
+  }
+  held(FOV, CTL_FOV[0], CTL_FOV[1], CTL_FOV[2], 'the camera\'s field of view');
+  return said;
+}
+
 // ---- what the gate keeps for one host ----
+
+/** Something that is reported at most once a second: when it last was, and how often it happened since. */
+interface Pace { at: number; since: number }
 
 interface AttrInfo { kind: unknown; length: number; n: number; inst: boolean }
 interface GeomInfo {
@@ -423,6 +483,17 @@ interface Host {
   /** The ticks sent and not answered, oldest first, and when the last went out. */
   ticks: number[];
   tickAt: number;
+  /** The keys of the ticks that were not sent since the last one that was (`CONTROL.KEYS`). */
+  keys: Uint32Array;
+
+  // Control.
+  /** The newest tick answered since the last batch, 0 for none, and the `ctl` of the newest answer of this visit, null if it asked for nothing. */
+  tick: number;
+  ctl: Float32Array | null;
+  /** When the last `MAX_TAKES_A_SECOND` takes were let through, as a ring: the oldest is at `takeNext`. */
+  takeAt: Float64Array;
+  takeNext: number;
+  ctlTold: Pace;
 
   // The channel.
   /** A visitor's sandbox: a `welcome` was passed down and no `offline` since. */
@@ -442,9 +513,8 @@ interface Host {
   /** When the last `MAX_ACTS_A_SECOND` triggers went down, as a ring: the oldest is at `actNext`. */
   actAt: Float64Array;
   actNext: number;
-  /** When a drop of the channel was last reported, and how many were dropped since without a report. */
-  quietAt: number;
-  quiet: number;
+  /** The drops of the channel. */
+  netTold: Pace;
 
   // The outside.
   /** Whether this sandbox's `start` asked for its block's outside, and whether the answer is still to come or was taken. */
@@ -1170,13 +1240,20 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
 
   /** Reads a state. Types that are wrong are a breach; anything else that is wrong gives the sentence it is dropped with. */
   function readState(h: Host, value: unknown): State | string {
-    const raw = fields(value, 'a state', ['slots', 'm', 'inst', 'im', 'vis', 'uni', 'uv', 'attrs']);
+    const raw = fields(value, 'a state', ['slots', 'm', 'inst', 'im', 'vis', 'uni', 'uv', 'attrs'], ['ctl']);
     const u32 = (field: unknown, what: string) => typed<Uint32Array>(field, `a state's ${what}`, [Uint32Array]);
     const f32 = (field: unknown, what: string) => typed<Float32Array>(field, `a state's ${what}`, [Float32Array]);
     const s: State = {
       slots: u32(raw.slots, 'slots'), m: f32(raw.m, 'm'), inst: u32(raw.inst, 'inst'), im: f32(raw.im, 'im'), vis: u32(raw.vis, 'vis'),
       uni: u32(raw.uni, 'uni'), uv: f32(raw.uv, 'uv'), attrs: [],
     };
+    // Before anything the state could be dropped for: a wrong `ctl` is a breach whatever else it holds.
+    if ('ctl' in raw) {
+      if (h.role === 'host') throw breach('the host\'s sandbox asked for a visitor: nobody stands in front of it');
+      const ctl = f32(raw.ctl, 'ctl');
+      if (ctl.length !== CTL.LENGTH) throw breach(`a state's ctl is ${ctl.length} numbers and the wire names ${CTL.LENGTH}`);
+      s.ctl = tight(ctl);
+    }
     if (!Array.isArray(raw.attrs)) throw breach('a state\'s attrs is no array');
     if (raw.attrs.length > MAX_STATE_ATTRS) return `it sends ${raw.attrs.length} attributes again, more than ${MAX_STATE_ATTRS}`;
     for (let at = 0; at < raw.attrs.length; at += 1) {
@@ -1298,19 +1375,22 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     return out;
   }
 
-  function takeState(h: Host, raw: Record<string, unknown>): void {
+  function takeState(h: Host, raw: Record<string, unknown>, at: number): void {
     const n = whole(raw.n, 'a state\'s tick', 0, Number.MAX_SAFE_INTEGER);
     // An answer to a tick that is out answers it and every older one. An answer to any other tick is late: dropped, and no breach.
     if (n !== 0) {
-      const at = h.ticks.indexOf(n);
-      if (at < 0) {
+      const out = h.ticks.indexOf(n);
+      if (out < 0) {
         record(raw.s, 'a state');
         return;
       }
-      h.ticks.splice(0, at + 1);
+      h.ticks.splice(0, out + 1);
     }
     const s = readState(h, raw.s);
     if (typeof s === 'string') return report(h, s.includes('over the limit') ? 'limit' : 'not-mirrored', 0, `a state was dropped whole: ${s}`);
+    const ctl = s.ctl ?? null;
+    delete s.ctl;
+    if (n !== 0) takeAnswer(h, n, ctl, at);
     h.states.push(s);
     h.stateBytes += stateBytes(s);
     h.dirty = true;
@@ -1326,6 +1406,33 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
         report(h, 'limit', 0, `the states that wait for the page grew to more than ${4 * h.limits.frameBytes} bytes and were dropped`);
       }
     }
+  }
+
+  /** Takes what the answer to tick `n` asks of the visitor, or that it asks for nothing. */
+  function takeAnswer(h: Host, n: number, ctl: Float32Array | null, at: number): void {
+    h.tick = n;
+    if (ctl && !h.ctl) {
+      if (at - h.takeAt[h.takeNext] < 1000) {
+        paced(h, h.ctlTold, at, 'limit', `control was not passed on: more than ${MAX_TAKES_A_SECOND} takes in a second`, 'answers had something amiss in their control');
+        ctl = null;
+      } else {
+        h.takeAt[h.takeNext] = at;
+        h.takeNext = (h.takeNext + 1) % h.takeAt.length;
+      }
+    }
+    if (ctl) {
+      const said = holdCtl(ctl, h.ctl, h.size);
+      if (said.length > 0) paced(h, h.ctlTold, at, 'clamped', `control: ${said.join('; ')}`, 'answers had something amiss in their control');
+    }
+    h.ctl = ctl;
+  }
+
+  /** Forgets what the visit before this one asked and pressed. */
+  function newVisit(h: Host): void {
+    h.ticks = [];
+    h.keys.fill(0);
+    h.tick = 0;
+    h.ctl = null;
   }
 
   // ---- messages ----
@@ -1348,7 +1455,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       if (raw.items.length > MAX_ITEMS) throw new Breach('flood', `a make of ${raw.items.length} items, more than ${MAX_ITEMS}`);
       for (let n = 0; n < raw.items.length; n += 1) takeItem(h, raw.items[n]);
     } else if (t === 'state') {
-      takeState(h, fields(event.data, 'a state message', ['t', 'n', 's']));
+      takeState(h, fields(event.data, 'a state message', ['t', 'n', 's']), at);
     } else if (t === 'built') {
       number(fields(event.data, 'a built', ['t', 'ms']).ms, 'a built\'s time');
       if (!h.builtTaken) {
@@ -1397,15 +1504,20 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
 
   // ---- the channel ----
 
-  /** Reports a dropped message of the channel, at most once a second for each sandbox. Those dropped in between are counted and told with the next. */
-  function quietly(h: Host, at: number, kind: ReportKind, message: string): void {
-    if (at - h.quietAt < 1000) {
-      h.quiet += 1;
+  /** Reports something at most once a second for each `pace`. What happened in between is counted and told with the next: so many more of `others`. */
+  function paced(h: Host, pace: Pace, at: number, kind: ReportKind, message: string, others: string): void {
+    if (at - pace.at < 1000) {
+      pace.since += 1;
       return;
     }
-    report(h, kind, 0, h.quiet > 0 ? `${message} (${h.quiet} more messages of the channel were dropped since the last report)` : message);
-    h.quietAt = at;
-    h.quiet = 0;
+    report(h, kind, 0, pace.since > 0 ? `${message} (${pace.since} more ${others} since the last report)` : message);
+    pace.at = at;
+    pace.since = 0;
+  }
+
+  /** Reports a dropped message of the channel, at most once a second for each sandbox. */
+  function quietly(h: Host, at: number, kind: ReportKind, message: string): void {
+    paced(h, h.netTold, at, kind, message, 'messages of the channel were dropped');
   }
 
   /** Puts a send or a share that passed into the waiting batch, if there is room. */
@@ -1648,7 +1760,11 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       for (const array of [state.slots, state.m, state.inst, state.im, state.vis, state.uni, state.uv]) move.add(array.buffer as ArrayBuffer);
       for (const attr of state.attrs) move.add(attr.a.buffer as ArrayBuffer);
     }
-    scope.postMessage({ t: 'batch', host: h.name, opening: h.opening, items, state, built: h.built, logs: h.logs, fails: h.fails, reports: h.reports, held: { ...h.held }, out: h.out }, [...move]);
+    // The gate keeps its own: the next answer is held against it.
+    const ctl = h.tick !== 0 && h.ctl ? h.ctl.slice() : null;
+    if (ctl) move.add(ctl.buffer);
+    scope.postMessage({ t: 'batch', host: h.name, opening: h.opening, items, state, built: h.built, logs: h.logs, fails: h.fails, reports: h.reports, held: { ...h.held }, out: h.out, tick: h.tick, ctl }, [...move]);
+    h.tick = 0;
     h.out = [];
     h.items = [];
     h.waiting.clear();
@@ -1699,10 +1815,11 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       seconds: 0, shadows: 0, envs: 0, world: null, worldTexs: [], worldUnis: [],
       items: [], waiting: new Map(), reorder: false, states: [], stateBytes: 0, stale: false, built: false, builtTaken: false,
       logs: [], fails: [], reports: [], dirty: false, sent: false, told: 0, untold: 0, logSecond: -1, logCount: 0, logsDropped: 0,
-      inside: false, ticks: [], tickAt: -Infinity,
+      inside: false, ticks: [], tickAt: -Infinity, keys: new Uint32Array(CONTROL.LENGTH - CONTROL.KEYS),
+      tick: 0, ctl: null, takeAt: new Float64Array(MAX_TAKES_A_SECOND).fill(-Infinity), takeNext: 0, ctlTold: { at: -Infinity, since: 0 },
       joined: false, epoch: 0, out: [], sendAt: new Float64Array(MAX_SENDS_A_SECOND).fill(-Infinity), sendBytes: new Float64Array(MAX_SENDS_A_SECOND), sendNext: 0,
       shareCount: SHARE_BUCKET, shareBytes: SHARE_BYTES_BUCKET, shareAt: now(),
-      actAt: new Float64Array(MAX_ACTS_A_SECOND).fill(-Infinity), actNext: 0, quietAt: -Infinity, quiet: 0,
+      actAt: new Float64Array(MAX_ACTS_A_SECOND).fill(-Infinity), actNext: 0, netTold: { at: -Infinity, since: 0 },
       // The clock of the outside starts as `start` goes down, a few lines below.
       outside: message.start.outside === true ? 'owed' : 'unasked', outsideMs, outsideBy: now() + outsideMs,
     };
@@ -1743,7 +1860,11 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       if (!h || !h.inside) return;
       const at = now();
       const since = at - h.tickAt;
+      // A key that was down in a tick that is not sent is down in the next that is: `f` then holds both.
+      const keys = message.f.subarray(TICK.CONTROL + CONTROL.KEYS, TICK.CONTROL + CONTROL.LENGTH);
+      for (let k = 0; k < keys.length; k += 1) keys[k] = h.keys[k] |= keys[k];
       if (!(h.ticks.length === 0 || (h.ticks.length < 2 && since >= TICK_AGAIN_MS) || since >= TICK_LOST_MS)) return;
+      h.keys.fill(0);
       if (since >= TICK_LOST_MS) h.ticks = [];
       h.ticks.push(message.n);
       h.tickAt = at;
@@ -1757,7 +1878,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     if (message.t === 'net') return takeNet(h, message.down, now());
     if (message.t === 'act') return takeTrigger(h, message.id, now());
     h.inside = message.t === 'enter';
-    if (!h.inside) h.ticks = [];
+    newVisit(h);
     down(h, { t: message.t });
   };
 }

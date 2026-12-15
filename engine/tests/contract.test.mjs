@@ -96,7 +96,7 @@ function mvOf(role) {
   const self = evaluated(TEXTS.app, TEXTS.mv);
   const nothing = () => {};
   const app = self.__mv_app({ role, wire: wire.APP_TABLES, size: [6, 3, 6], limits: wire.LIMITS, send: nothing, log: nothing, fail: nothing, now: () => 0, later: nothing });
-  return self.__mv_mv({ Scene: class Scene {} }, { files: new Map(), flush: nothing, app: app.mv, role }).mv;
+  return self.__mv_mv({ Scene: class Scene {} }, { files: new Map(), flush: nothing, app: app.mv, role, wire: { ...wire.APP_TABLES, TICK: wire.TICK }, log: nothing }).mv;
 }
 
 /** The part of the contract that declares the module 'mv'. */
@@ -215,8 +215,30 @@ test('the numbers the contract repeats in its sentences are the code\'s', () => 
     A.MAX_SEND_BYTES, A.MAX_SENDS_A_SECOND, A.MAX_SEND_BYTES_A_SECOND / 1024, A.MAX_HELD_SENDS, A.MAX_HELD_SEND_BYTES / 1024, A.MAX_STATE_BYTES / 1024, 1000 / A.SHARE_GAP_MS,
     wire.MAX_PLAYERS, 1000 / hosting.HALF_TICK_MS, seconds(half.BUILT_MS), seconds(half.TICK_MS), constant(TEXTS.thread, 'HEAP_MEGABYTES'), Number(mebibytes[1]), hosting.HALF_EVENTS_A_SECOND);
   said(/are sent to the visitors' copies, at most (\d+) times a second/, 1000 / A.SHARE_GAP_MS);
+  // What it says of holding the visitor, and of the keys.
+  const silence = constant(read('../sandbox/control.ts'), 'CONTROL_SILENCE_MS');
+  const interiors = read('../systems/Interiors.ts');
+  const step = Number(/const STEP = ([\d.]+);/.exec(interiors)[1]);
+  said(/The feet reach ([\d.]+) m past a wall and from the floor to (\d+) m under the roof\./, wire.EXIT_MARGIN, wire.PLAYER_HEADROOM);
+  said(/The camera's `fov` is from (\d+) to (\d+) degrees/, wire.CTL_FOV[0], wire.CTL_FOV[1]);
+  said(/its `fov` \[(\d+) to (\d+), (\d+)\]/, ...wire.CTL_FOV);
+  said(/without an answer for (\d+) ms loses its visitor until it answers again, and the third time/, silence);
+  assert.equal(constant(interiors, 'MAX_SILENCES'), 3);
+  said(/They are outside once their feet are ([\d.]+) m past a wall/, step);
+  assert.ok(wire.EXIT_MARGIN - step >= 0.1, 'a program can no longer walk its visitor out: the page steps out where the gate holds the feet');
+  said(/may begin to hold them (\d+) times a second, must answer within (\d+) ms, and may stand them at most ([\d.]+) m past a wall/, wire.MAX_TAKES_A_SECOND, silence, wire.EXIT_MARGIN);
   said(/`name` is a letter and then up to (\d+) letters, digits and `_ \. : -`\./, 31);
   assert.ok(new RegExp(A.EVENT_NAME).test(`a${'b'.repeat(31)}`) && !new RegExp(A.EVENT_NAME).test(`a${'b'.repeat(32)}`), 'the name of an event is no longer 32 characters at most');
+});
+
+test('the keys a program can read are the ones the contract lists, and Escape is none of them', () => {
+  const text = /\* THE KEYS are in `f\.input`([\s\S]*?)Any other name throws\./.exec(CONTRACT)[1];
+  const named = new Set([...text.matchAll(/'(\w+)'/g)].map((match) => match[1]));
+  for (let at = 0; at < 26; at += 1) named.add(`Key${String.fromCharCode(65 + at)}`);
+  for (let at = 0; at < 10; at += 1) named.add(`Digit${at}`);
+  assert.deepEqual([...named].sort(), [...wire.KEY_CODES].sort());
+  assert.ok(!wire.KEY_CODES.includes('Escape') && new Set(wire.KEY_CODES).size === wire.KEY_CODES.length);
+  assert.ok(wire.KEY_CODES.length <= (wire.CONTROL.LENGTH - wire.CONTROL.KEYS) * wire.KEY_BITS, 'a tick has no room for every key');
 });
 
 test('LimitName is every name of LIMITS, which is what block.limits holds', () => {
@@ -274,7 +296,7 @@ test('what \'mv\' gives a program is what the contract declares, in a visitor\'s
   for (const role of ['visitor', 'host']) {
     const mv = mvOf(role);
     assert.deepEqual(Object.keys(mv).sort(), declared, `the 'mv' of a ${role}'s copy`);
-    for (const name of ['world', 'audio', 'app']) assert.deepEqual(Object.keys(mv[name]).sort(), members(name), `mv.${name} of a ${role}'s copy`);
+    for (const name of ['world', 'audio', 'app', 'control']) assert.deepEqual(Object.keys(mv[name]).sort(), members(name), `mv.${name} of a ${role}'s copy`);
     assert.equal(typeof mv.action, 'function');
     assert.equal(typeof mv.flush, 'function');
     assert.equal(typeof mv.asset, 'function');

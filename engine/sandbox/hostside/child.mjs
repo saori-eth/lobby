@@ -11,17 +11,19 @@
 //
 //   import ... from 'three'       three core, as at a visitor (and the same names for node materials)
 //   import ... from 'three/tsl'   the node kit, as at a visitor: it records and nothing reads it
-//   import ... from 'mv'          scene, flush, asset, world, audio, app, action (../inside/mv.js)
+//   import ... from 'mv'          scene, flush, asset, world, audio, app, action, control (../inside/mv.js)
 //   import ... from './its/own/files.js'
 //
 //   init(block)     block = { size: [x, y, z], seed: Uint8Array, limits: {}, backend: 'none', immersive: false }
-//   frame(f)        twenty times a second: f = { time, delta, me: null, others: Player[] }, `others`
-//                   being everyone the host's engine says is inside the box at this tick
+//   frame(f)        twenty times a second: f = { time, delta, me: null, others: Player[], input },
+//                   `others` being everyone the host's engine says is inside the box at this tick, and
+//                   `input` at rest for ever
 //   `enter` and `leave` are never called: nobody stands in front of this copy.
 //
 // `world.isHost` is true and `world.me` is 0. `app.state` is this copy's to write, and what changed
 // of it goes out after `init`, after each `frame` and after each event (../inside/app.js). `scene` is
-// there and nobody reads it; `flush`, `world.set`, `audio` and `action` do nothing. A program is one
+// there and nobody reads it; `flush`, `world.set`, `audio` and `action` do nothing, and
+// `control.take()` gives a handle that holds nobody. A program is one
 // text for both ends: the part that draws returns early when `world.isHost`.
 //
 // A program whose module does not load, that exports no `init`, or whose `init` throws, has no host
@@ -647,7 +649,8 @@ async function begin(d) {
   runtime.app = app.runtime;
   // The people of a frame are the list ../inside/app.js keeps: always the same array.
   runtime.frame.others = app.runtime.people(new Float32Array(0), 0, 0, null);
-  const made = makeMv(THREE, { files, flush() {}, app: app.mv, role });
+  const made = makeMv(THREE, { files, flush() {}, app: app.mv, role, wire: d.wire, log });
+  runtime.frame.input = made.control.input;
 
   // The three modules a program imports by a bare name. They are loaded here, while the objects
   // they export can be found, so that no program ever sees the name they are found under.

@@ -4,9 +4,10 @@
 // would have said (a block is listed, the visit stands, a scene is named, its files arrive, another
 // version is named, the visit ends, the block goes), and reads what the page made of it.
 //
-// The world here is the page's (engine/createBrowserWorld.ts) without what steers a person, and with
-// the stand-in network of engine/tests/fakes.mjs in the place of the real one, given the three things
-// the page's systems ask a network for: the bytes of a blob, where the visits stand, and how it is.
+// The world here is the page's (engine/createBrowserWorld.ts) without what shows or sends a person,
+// and with the stand-in network of engine/tests/fakes.mjs in the place of the real one, given the
+// three things the page's systems ask a network for: the bytes of a blob, where the visits stand, and
+// how it is.
 // A scene is packed by the real packer (`packProgram` of the client's WASM), so the names of its
 // version and of its blobs are the ones a host would give, and the numbers an outside is given in
 // place of chance are the ones every visitor of that version gets.
@@ -31,6 +32,7 @@ import { createOutsideCache } from 'mv-engine/outside/cache';
 import { Avatars } from 'mv-engine/systems/Avatars';
 import { Blocks } from 'mv-engine/systems/Blocks';
 import { Content } from 'mv-engine/systems/Content';
+import { Controls } from 'mv-engine/systems/Controls';
 import { Graphics } from 'mv-engine/systems/Graphics';
 import { Hud } from 'mv-engine/systems/Hud';
 import { Interiors } from 'mv-engine/systems/Interiors';
@@ -92,6 +94,7 @@ const world = new World();
 world.register('hud', Hud);
 world.register('graphics', Graphics);
 world.register('network', PlayedNetwork as never);
+world.register('controls', Controls);
 world.register('avatars', Avatars);
 world.register('blocks', Blocks);
 world.register('content', Content);

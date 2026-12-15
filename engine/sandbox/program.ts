@@ -13,6 +13,14 @@
 // and where the visitor's head and feet are inside the box. A place outside the box is never sent:
 // the page steps out a little beyond the wall (see STEP in ../systems/Interiors), and until then the place
 // that goes down is held at the wall. While nobody is inside nothing of the visitor goes down at all.
+// The head is the visitor's own (`eye` of the interior's host), never the camera the picture is drawn
+// from, which may be the program's. What the visitor steers and presses is what the page last gave
+// (`give`), and it goes down in every tick, whether or not the program holds the visitor.
+//
+// WHAT A PROGRAM ASKS OF ITS VISITOR (control, ./wire rule 10) comes up in the answers to the ticks.
+// Here it is only kept, as the gate let it through, for the page to ask for (`asked`), and so is how
+// long the program has left its ticks unanswered (`silent`). Whether the visitor is given, and when
+// they are taken back, is the page's to decide: nothing here moves them or the camera.
 //
 // The same tick tells of the other people inside the box, if whoever made the program hands their
 // poses in (`people`). They are the caller's to choose and this file's to hold to the box: a record
@@ -70,6 +78,8 @@
 
 import * as THREE from 'three/webgpu';
 import type { Interior, InteriorHost, Program } from '../systems/Interiors';
+import { CONTROL_SILENCE_MS, NOTHING, QUIET_FRAME_MS, readAsked, writeGiven } from './control';
+import type { Asked, Given } from './control';
 import { createRuntimeHost } from './host';
 import type { Batch, ProgramFiles, RuntimeHost } from './host';
 import { buildMaterial, buildUniform } from './materials';
@@ -630,7 +640,24 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
       const scale = new THREE.Vector3();
       const feet = new THREE.Vector3();
       const last = new THREE.Vector3();
+      const low = new THREE.Vector3(-sizeX / 2, 0, -sizeZ / 2);
+      const high = new THREE.Vector3(sizeX / 2, sizeY, sizeZ / 2);
       let moved = false;
+
+      // Control: what the page gives, and what the newest answer of this visit asked, read into `wish`.
+      let given: Given = NOTHING;
+      const wish: Asked = { player: { position: [0, 0, 0], yaw: 0 }, view: { position: [0, 0, 0], rotation: [0, 0, 0, 1], fov: 50 } };
+      let asked: Asked | null = null;
+      /** How long no tick was answered, in milliseconds of the page's frames. */
+      let quiet = 0;
+      /** The number of the page's frame this visit began after: an answer to an older tick is of the visit before. */
+      let since = 0;
+      const freshControl = (): void => {
+        given = NOTHING;
+        asked = null;
+        quiet = 0;
+        since = frames;
+      };
 
       const interior: Interior = {
         // The scene's own THREE.Scene: the mirror's root hangs in it since `attach`.
@@ -640,16 +667,11 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
           // A sandbox that was ended has no program to go on with: the page takes the visitor back to the world.
           if (ended) throw ended;
           if (!alive || !entered) return;
-          const { camera } = page;
-          camera.updateWorldMatrix(true, false);
-          camera.matrixWorld.decompose(head, turn, scale);
+          page.eye.updateWorldMatrix(true, false);
+          page.eye.matrixWorld.decompose(head, turn, scale);
           // Nothing outside the box goes down.
-          head.set(
-            Math.min(sizeX / 2, Math.max(-sizeX / 2, head.x)),
-            Math.min(sizeY, Math.max(0, head.y)),
-            Math.min(sizeZ / 2, Math.max(-sizeZ / 2, head.z)),
-          );
-          feet.set(head.x, 0, head.z);
+          head.clamp(low, high);
+          feet.copy(page.feet).clamp(low, high);
           const seconds = Math.min(0.1, Math.max(0, Number.isFinite(delta) ? delta : 0));
           const f = new Float32Array(TICK.LENGTH);
           f[TICK.TIME] = (performance.now() - startedAt) / 1000;
@@ -657,15 +679,18 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
           feet.toArray(f, TICK.FEET);
           if (moved && seconds > 0) {
             f[TICK.VELOCITY] = (feet.x - last.x) / seconds;
+            f[TICK.VELOCITY + 1] = (feet.y - last.y) / seconds;
             f[TICK.VELOCITY + 2] = (feet.z - last.z) / seconds;
           }
           last.copy(feet);
           moved = true;
           head.toArray(f, TICK.HEAD);
           turn.toArray(f, TICK.HEAD_ROTATION);
-          // The page walks its visitor on the floor: nothing here knows of a jump or a fall.
+          // The page walks its visitor on the floor. Where a program moves them it knows itself whether they stand.
           f[TICK.GROUNDED] = 1;
           // The page tracks no hands: both stay at 0, which says that they are not there.
+          writeGiven(f, given);
+          quiet += Math.min(QUIET_FRAME_MS, seconds * 1000);
           told = true;
           sandbox.frame((frames += 1), host, people ? withPeople(f, people(), size) : f);
         },
@@ -682,6 +707,7 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
           if (!alive || entered) return;
           entered = true;
           moved = false;
+          freshControl();
           scene.enter();
           sandbox.enter(host);
         },
@@ -689,9 +715,18 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
         leave() {
           if (!alive || !entered) return;
           entered = false;
+          freshControl();
           scene.leave();
           sandbox.leave(host);
         },
+
+        give(now) {
+          given = { held: now.held, move: [now.move[0], now.move[1]], keys: new Set(now.keys) };
+        },
+
+        asked: () => (alive && entered && !ended ? asked : null),
+
+        silent: () => quiet >= CONTROL_SILENCE_MS,
 
         dispose: free,
       };
@@ -700,6 +735,10 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
         batch(batch) {
           if (!alive) return;
           counted.set(host, batch.held);
+          if (entered && batch.tick > since) {
+            quiet = 0;
+            asked = batch.ctl ? readAsked(batch.ctl, wish) : null;
+          }
           // Actions are no things of the scene: they are taken out before the mirror sees the batch.
           let items = batch.items;
           if (items.some((item) => item.k === 'act' || (item.k === 'drop' && item.what === 'act'))) {

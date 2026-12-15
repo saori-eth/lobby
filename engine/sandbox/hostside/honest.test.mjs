@@ -83,6 +83,16 @@ test('the time of a tick reaches a frame exactly, however long the host has run'
   one.host.stop();
 });
 
+test('a host holds nobody: control.take() gives a handle that is not held, and the input is at rest', async () => {
+  const one = run(written(`import { app, control } from 'mv'; let c; export function init() { c = control.take(); } export function frame(f) { c.player.position.set(1, 0, 1); app.send('rest', [c.held, control.take().held, f.input.move, f.input.down('KeyW'), f.input.pressed('Space')]); }`));
+  await one.built();
+  const stop = one.ticking(() => people(person(7, 1)));
+  await one.until(() => one.sends().length >= 2, 10_000, 'two frames');
+  stop();
+  assert.equal(one.sends().find((send) => send.name === 'rest').json, '[false,false,[0,0],false,false]');
+  assert.deepEqual(one.logs().filter((line) => /control|input/.test(line)), []);
+});
+
 test('events that are not as the wire says never reach the program, and the log says so', async () => {
   const one = run(written(`import { app } from 'mv'; export function init() { for (const name of ['hit', 'state', 'enter']) app.on(name, (data, from) => app.send('got', [name, data, from])); }`));
   await one.built();

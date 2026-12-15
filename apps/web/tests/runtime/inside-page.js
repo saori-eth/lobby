@@ -12,6 +12,7 @@
 import * as THREE from 'three/webgpu';
 import { vec3 } from 'three/tsl';
 import { workerSource } from 'mv-engine/sandbox/inside/index.ts';
+import { writeGiven } from 'mv-engine/sandbox/control.ts';
 import { createMirror } from 'mv-engine/sandbox/mirror.ts';
 import { HAND, LIMITS, MAT, PLAYER, TICK } from 'mv-engine/sandbox/wire.ts';
 
@@ -119,6 +120,8 @@ window.mvTest = {
       sends: [], shares: [], acts: [],
       // The answer of the outside phase, or null while there is none, and the order of what came up.
       outside: null, outsides: 0, order: [],
+      // The tick that each state with a `ctl` answered, 0 for none.
+      ctls: [],
     };
     session.mirror = createMirror({
       buildMaterial: materials.buildMaterial, buildUniform: materials.buildUniform,
@@ -151,7 +154,8 @@ window.mvTest = {
         else if (up.t === 'state') {
           session.states++;
           session.stateBytes = up.s.m.byteLength + up.s.slots.byteLength + up.s.im.byteLength + up.s.uv.byteLength + up.s.attrs.reduce((sum, a) => sum + a.a.byteLength, 0);
-          session.lastState = { n: up.n, slots: up.s.slots.length, inst: Array.from(up.s.inst), vis: Array.from(up.s.vis), uni: up.s.uni.length / 2, attrs: up.s.attrs.map((a) => `${a.geom}.${a.name}`), bytes: session.stateBytes };
+          session.lastState = { n: up.n, slots: up.s.slots.length, inst: Array.from(up.s.inst), vis: Array.from(up.s.vis), uni: up.s.uni.length / 2, attrs: up.s.attrs.map((a) => `${a.geom}.${a.name}`), bytes: session.stateBytes, ctl: up.s.ctl ? Array.from(up.s.ctl) : null };
+          if (up.s.ctl) session.ctls.push(up.n);
           const t0 = performance.now(); session.mirror.applyState(up.s); session.lastState.applyMs = performance.now() - t0;
           for (const waiter of session.waiters.splice(0)) waiter(up.n);
         } else if (up.t === 'log') { session.logs.push({ level: up.level, text: up.text }); if (up.text.startsWith('order ')) session.order.push(up.text.slice(6)); }
@@ -198,7 +202,7 @@ window.mvTest = {
       logs: s.logs.slice(), fails: s.fails.slice(), reports: s.reports.slice(), others: s.others.slice(), kinds: { ...s.kinds }, bytes: { ...s.bytes }, makes: s.makes, states: s.states, builtMs: s.built,
       applyMs: s.applyMs, lastState: s.lastState, errors: s.errors.slice(), mirror: { drawnThings, lights, triangles, envThings: s.mirror.envRoot.children.length, lightsVersion: s.mirror.lightsVersion }, fromFrame: s.sandbox.fromFrame.slice(),
       sends: s.sends.slice(), shares: s.shares.slice(), acts: s.acts.slice(), now: performance.now(),
-      outside: s.outside, outsides: s.outsides, order: s.order.slice(),
+      outside: s.outside, outsides: s.outsides, order: s.order.slice(), ctls: s.ctls.slice(),
     };
   },
 
@@ -206,7 +210,8 @@ window.mvTest = {
   down(id, message) { sessions.get(id).sandbox.port.postMessage(message); },
 
   /**
-   * Sends one tick and waits for its answer. spec: { n, time, hands: [hand, hand], others: [{ id, position, head, rotation, left, right }] },
+   * Sends one tick and waits for its answer. spec: { n, time, delta, feet, head, rotation (the head's), given: { held, move, keys: [code] },
+   * floats (how many of the tick's are sent), hands: [hand, hand], others: [{ id, position, head, rotation, left, right }] },
    * a hand being { position, rotation } or null. Returns the round trip in ms, or -1 if no answer came.
    */
   async tick(id, spec) {
@@ -216,6 +221,11 @@ window.mvTest = {
     f[TICK.TIME] = spec.time || 0; f[TICK.DELTA] = 1 / 60; f[TICK.HEAD + 1] = 1.6; f[TICK.HEAD_ROTATION + 3] = 1; f[TICK.GROUNDED] = 1;
     const hand = (at, h) => { if (!h) return; f[at + HAND.TRACKED] = 1; f.set(h.position, at + HAND.POSITION); f.set(h.rotation || [0, 0, 0, 1], at + HAND.ROTATION); };
     (spec.hands || []).forEach((h, which) => hand(TICK.HANDS + which * HAND.LENGTH, h));
+    if (spec.delta !== undefined) f[TICK.DELTA] = spec.delta;
+    f.set(spec.feet || [0, 0, 0], TICK.FEET);
+    f.set(spec.head || [0, 1.6, 0], TICK.HEAD);
+    f.set(spec.rotation || [0, 0, 0, 1], TICK.HEAD_ROTATION);
+    if (spec.given) writeGiven(f, { held: 0, move: [0, 0], ...spec.given, keys: new Set(spec.given.keys) });
     f[TICK.OTHERS] = spec.count === undefined ? others.length : spec.count;
     others.forEach((o, n) => {
       const at = TICK.OTHERS + 1 + n * PLAYER.LENGTH;
@@ -224,7 +234,7 @@ window.mvTest = {
     });
     const t0 = performance.now();
     const answered = new Promise((resolve) => s.waiters.push(resolve));
-    s.sandbox.port.postMessage({ t: 'tick', n: spec.n, f });
+    s.sandbox.port.postMessage({ t: 'tick', n: spec.n, f: spec.floats ? f.slice(0, spec.floats) : f });
     const n = await Promise.race([answered, new Promise((resolve) => setTimeout(() => resolve(-1), 5000))]);
     return n === -1 ? -1 : performance.now() - t0;
   },

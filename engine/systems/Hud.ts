@@ -21,6 +21,9 @@ function sizes(bytes: number, total: number): string {
 /** How wide the column of names is, in characters. */
 const NAMES = 9;
 
+/** How long the page says that the person has the controls again, in milliseconds. */
+const BACK_MS = 4000;
+
 /** How long the panel's lines about the world stand before they are set again, in seconds. */
 const REFRESH_SECONDS = 0.5;
 
@@ -34,7 +37,8 @@ const REFUSED: Partial<Record<VisitStatus, string>> = {
 /**
  * The panel and the strip as a system. `say` sets a line of the panel at any time, and in every tick's
  * `postTick`, when the tick has been drawn, this counts it and twice a second sets the lines about the
- * world. It emits nothing.
+ * world. It also says when the program of a block holds the person, beside how they get themselves back,
+ * which the page says in its own words alone: nothing of a program's is ever written there. It emits nothing.
  */
 export class Hud extends System {
   readonly #element = document.getElementById('hud')!;
@@ -44,6 +48,10 @@ export class Hud extends System {
   readonly #population = document.getElementById('population')!;
   readonly #cell = document.getElementById('cell')!;
   readonly #coords = document.getElementById('coords')!;
+  readonly #control = document.getElementById('control') as HTMLButtonElement;
+
+  /** What takes away the word that the person has the controls again. */
+  #backTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** The panel's lines by name, in the order they were first set. */
   readonly #lines = new Map<string, string>();
@@ -64,7 +72,7 @@ export class Hud extends System {
     };
     this.#diagnostics.addEventListener('click', toggle);
     window.addEventListener('keydown', (event) => {
-      if (event.code === 'KeyI' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) toggle();
+      if (event.code === 'KeyI' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && !this.world.controls.carried) toggle();
     });
 
     this.say('node', 'starting');
@@ -75,6 +83,17 @@ export class Hud extends System {
     network.on('ready', (identity, key) => this.say('me', `${identity.slice(0, 8)} / ${key.slice(0, 8)}`));
     network.on('failed', (error) => this.say('node', `failed to start: ${error}`));
     interiors.on('said', (text) => this.say('interior', text));
+    interiors.on('steered', (on) => this.#steered(on));
+  }
+
+  /** Shows the button by which the person takes themselves back from a program that holds them, and for a while after that they have the controls again. */
+  #steered(on: boolean): void {
+    const control = this.#control;
+    clearTimeout(this.#backTimer);
+    control.hidden = false;
+    // `index.html` has the words for both.
+    control.disabled = !on;
+    if (!on) this.#backTimer = setTimeout(() => (control.hidden = true), BACK_MS);
   }
 
   /**

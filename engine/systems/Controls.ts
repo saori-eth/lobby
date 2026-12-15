@@ -4,10 +4,17 @@
 // Touch: a stick stays in the lower left corner, where index.html puts it, and does not appear
 // wherever the thumb lands. A finger that lands on it steers, and any other finger turns the view.
 // Pushing the stick to its edge runs.
+//
+// The program of the block the person is in may hold them (./Interiors): the rig is then placed by it,
+// and nothing the person presses moves them here or means anything else to the page (`carried`), but for
+// the mouse, which goes on turning their look. The program is given what they press (`input`), and that
+// is game input alone: never a key that is typed into the page's own fields, nor one that goes with ctrl,
+// alt or meta, and never Escape, which is how the person asks for themselves back (`back`).
 
 import * as THREE from 'three';
 import { EYE_HEIGHT } from '../avatar/skeleton';
 import { System } from '../core/System';
+import { KEY_CODES } from '../sandbox/wire';
 
 /** The camera is at the avatar's eyes, so the avatar others see stands as tall as this view. */
 export const HEAD_HEIGHT = EYE_HEIGHT;
@@ -32,6 +39,16 @@ const STICK_GRAB_RADIUS = STICK_OUTER_RADIUS * 1.4;
 const STICK_DEAD_ZONE = 6;
 /** The part of the stick's travel from which walking becomes running. */
 const STICK_RUN = 0.9;
+
+/** The codes a program may be told of. */
+const GAME_CODES: ReadonlySet<string> = new Set(KEY_CODES);
+
+/**
+ * How long after the pointer lock ended the page must still have the focus for that to have been Escape, in
+ * milliseconds. A browser that ends the lock on Escape tells the page of no key, and one that ends it
+ * because the focus goes elsewhere may say so a moment before the focus has gone.
+ */
+const UNLOCK_SETTLE_MS = 150;
 
 const HINT_TOUCH = 'stick to move · push it far to speed up · drag anywhere else to look';
 
@@ -60,17 +77,60 @@ function steer(held: Stick, clientX: number, clientY: number): void {
   held.y = dy * reach;
 }
 
+/** Whether something is typed into when it has the focus. */
+function isField(element: EventTarget | null | undefined): boolean {
+  return element instanceof HTMLElement && (element.isContentEditable || element.matches('input, textarea, select'));
+}
+
+/** Whether what is pressed now is typed into a field of the page. */
+function isTyping(): boolean {
+  return isField(document.activeElement);
+}
+
+/** Whether a key that goes with this event is a shortcut of the browser or the system and no game input. */
+function isShortcut(event: KeyboardEvent | MouseEvent): boolean {
+  return event.ctrlKey || event.altKey || event.metaKey;
+}
+
 function isFinger(event: PointerEvent): boolean {
   return event.pointerType === 'touch' || event.pointerType === 'pen';
+}
+
+/** What `Controls` emits. */
+export interface ControlsEvents {
+  /** The person asks for themselves back: they pressed Escape, or the page's own button for it. It is emitted whether or not anything holds them. */
+  back: [];
 }
 
 /**
  * The controls as a system. `init` puts the eye at head height on the rig and begins to listen to the
  * keyboard, the mouse and fingers; every tick's `update` moves the rig and turns the view by what they ask.
  */
-export class Controls extends System {
+export class Controls extends System<ControlsEvents> {
   /** Metres per second the person is moving, in the world. The same vector at all times: read it, do not set it. */
   readonly velocity = new THREE.Vector3();
+
+  /**
+   * What the person presses, for the program of the block they are in, as of this tick's `update`. `move` is
+   * where they steer by the keys or the stick: x to the right and y forwards, together no longer than 1.
+   * `keys` is the codes that are down (`KEY_CODES` in ../sandbox/wire), with every one that went down since
+   * the tick before, so that a press shorter than a tick is there for one.
+   */
+  readonly input: { readonly move: [number, number]; readonly keys: Set<string> } = { move: [0, 0], keys: new Set() };
+
+  /** Where the person looks, as the mouse or a finger has turned it, also while something else turns the rig. */
+  readonly look = new THREE.Quaternion();
+
+  /** Whether something else moves the rig, and where the rig was when `velocity` was last measured by it. */
+  #carried = false;
+  readonly #was = new THREE.Vector3();
+
+  /** The game input that is down, and what of it went down since the last tick. */
+  readonly #game = new Set<string>();
+  readonly #fresh = new Set<string>();
+
+  /** When the pointer lock ended with the page in focus, until that is taken for Escape or for nothing, in the milliseconds of `performance.now`. */
+  #unlockedAt: number | null = null;
 
   /** The velocity the keys or the stick ask for, which `velocity` goes towards. */
   readonly #desired = new THREE.Vector3();
@@ -81,6 +141,9 @@ export class Controls extends System {
   /** Where the view faces, in radians: `#yaw` to the left of -Z, `#pitch` up. */
   #yaw = 0;
   #pitch = 0;
+
+  /** Scratch of `update`. */
+  readonly #angles = new THREE.Euler();
 
   /** Whether the pointer that last went down on the canvas was a finger. */
   #touching = false;
@@ -102,18 +165,56 @@ export class Controls extends System {
     // Mouse and keyboard. A tap is no reason to lock the pointer: a touch screen has none to lock,
     // and the browsers that pretend otherwise put up a banner over the view.
     element.addEventListener('click', () => {
-      if (!this.#touching && document.pointerLockElement !== element) void element.requestPointerLock();
+      if (this.#touching || document.pointerLockElement === element) return;
+      // A browser refuses the lock for a moment after Escape, which is nothing to report. An older one gives no promise.
+      (element.requestPointerLock() as Promise<void> | undefined)?.catch(() => {});
     });
     document.addEventListener('mousemove', (event) => {
       if (document.pointerLockElement === element) this.#look(event.movementX, event.movementY, LOOK_SPEED);
     });
-    window.addEventListener('keydown', (event) => this.#keys.add(event.code));
-    window.addEventListener('keyup', (event) => this.#keys.delete(event.code));
+    window.addEventListener('keydown', (event) => {
+      // By its meaning and by its place: some people have Escape on another key.
+      const escape = event.code === 'Escape' || event.key === 'Escape';
+      if (escape && !event.repeat) this.emit('back');
+      // A field that gives up the focus on Enter has done so by now, and the key was its own all the same.
+      if (isTyping() || isField(event.composedPath()[0])) return;
+      // The key of a shortcut walks nobody: where the person stands would tell the block's program of it.
+      if (!isShortcut(event)) this.#keys.add(event.code);
+      // Held by a program, the person has the keys for it alone: Tab goes to no button of the page and Space presses none.
+      if (this.#carried && GAME_CODES.has(event.code) && !isShortcut(event)) event.preventDefault();
+      if (!event.repeat && !escape) this.#press(event.code, event);
+    });
+    window.addEventListener('keyup', (event) => {
+      this.#keys.delete(event.code);
+      this.#game.delete(event.code);
+    });
+    document.addEventListener('mousedown', (event) => {
+      if (document.pointerLockElement === element) this.#press(`Mouse${event.button}`, event);
+    });
+    document.addEventListener('mouseup', (event) => this.#game.delete(`Mouse${event.button}`));
+    const back = document.getElementById('control');
+    const askBack = () => {
+      back?.blur();
+      this.emit('back');
+    };
+    back?.addEventListener('click', askBack);
+    // A finger that taps while another is on the stick makes no click.
+    back?.addEventListener('pointerup', (event) => {
+      if (isFinger(event)) askBack();
+    });
 
     const hint = this.#hint;
     const coarse = window.matchMedia('(pointer: coarse)').matches;
     if (hint && coarse) hint.textContent = HINT_TOUCH;
-    document.addEventListener('pointerlockchange', () => this.#showHint(document.pointerLockElement !== element));
+    document.addEventListener('pointerlockchange', () => {
+      const locked = document.pointerLockElement === element;
+      this.#showHint(!locked);
+      this.#unlockedAt = !locked && document.hasFocus() && !document.hidden ? performance.now() : null;
+      if (locked) return;
+      // A browser that ends the lock on Escape keeps to itself that a key which was down then is lifted.
+      this.#keys.clear();
+      this.#letGo();
+    });
 
     // Touch.
     element.addEventListener('pointerdown', (event) => {
@@ -168,6 +269,8 @@ export class Controls extends System {
     // Nothing tells the page of a key or a finger lifted while it was not looking.
     const letGo = () => {
       this.#keys.clear();
+      this.#letGo();
+      this.#unlockedAt = null;
       this.velocity.set(0, 0, 0);
       this.#stick = null;
       this.#pan = null;
@@ -186,10 +289,36 @@ export class Controls extends System {
   }
 
   /**
+   * Whether something else moves the rig: the program of the block the person is in, for which ./Interiors
+   * sets this once the rig stands where the program wants it. `velocity` is then what the rig is measured to
+   * move at, and the page's own keys are to do nothing. When it ends the person walks on from standing still.
+   */
+  get carried(): boolean {
+    return this.#carried;
+  }
+
+  set carried(carried: boolean) {
+    if (this.#carried === carried) return;
+    this.#carried = carried;
+    this.velocity.set(0, 0, 0);
+    const { rig } = this.world.graphics;
+    this.#was.copy(rig.position);
+    // Their own way round at once, and not from the next tick on: this one may still be drawn through their eyes.
+    if (!carried) rig.rotation.y = this.#yaw;
+  }
+
+  /**
    * Moves the rig and turns the view by this tick. The person glides while the rig is in no block and
-   * walks inside one, so this asks the blocks where the rig is before it moves it.
+   * walks inside one, so this asks the blocks where the rig is before it moves it. While something else
+   * carries the rig this turns the view alone.
    */
   update(delta: number): void {
+    if (this.#unlockedAt !== null && performance.now() - this.#unlockedAt >= UNLOCK_SETTLE_MS) {
+      this.#unlockedAt = null;
+      if (document.hasFocus()) this.emit('back');
+    }
+    this.#readInput();
+    this.look.setFromEuler(this.#angles.set(this.#pitch, this.#yaw, 0, 'YXZ'));
     const { rig, camera } = this.world.graphics;
     const outside = !this.world.blocks.at(rig.position);
     const keys = this.#keys;
@@ -214,9 +343,16 @@ export class Controls extends System {
     }
     // The eye is part of the transmitted pose. Lowering it also bends the
     // knees of the avatar drawn by other clients, with no extra message.
-    const crouching = keys.has('KeyC');
+    const crouching = keys.has('KeyC') && !this.#carried;
     const height = HEAD_HEIGHT + (crouching ? -0.48 : outside ? HOVER_HEIGHT : 0);
     camera.position.y = THREE.MathUtils.damp(camera.position.y, height, 12, delta);
+    rig.rotation.y = this.#yaw;
+    camera.rotation.set(this.#pitch, 0, 0);
+    if (this.#carried) {
+      if (delta > 0) velocity.subVectors(rig.position, this.#was).divideScalar(delta).clampLength(0, BOOST_SPEED);
+      this.#was.copy(rig.position);
+      return;
+    }
     if (crouching) speed = Math.min(speed, CROUCH_SPEED);
     desired.normalize().multiplyScalar(speed).applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.#yaw);
     if (!outside) velocity.clampLength(0, fast);
@@ -224,8 +360,45 @@ export class Controls extends System {
     velocity.lerp(desired, 1 - Math.exp(-response * delta));
     if (velocity.lengthSq() < 1e-5) velocity.set(0, 0, 0);
     rig.position.addScaledVector(velocity, delta);
-    rig.rotation.y = this.#yaw;
-    camera.rotation.set(this.#pitch, 0, 0);
+    // Nothing here lifts the rig off the ground, but whatever carried it may have left it above.
+    if (rig.position.y !== 0) rig.position.y = Math.abs(rig.position.y) < 1e-3 ? 0 : THREE.MathUtils.damp(rig.position.y, 0, 12, delta);
+  }
+
+  /** Takes a key or a mouse button that went down as game input, if it is that. A shortcut lets go of all of it: some systems never tell of a key lifted while meta is down. */
+  #press(code: string, event: KeyboardEvent | MouseEvent): void {
+    if (isShortcut(event)) return this.#letGo();
+    if (!GAME_CODES.has(code)) return;
+    this.#game.add(code);
+    this.#fresh.add(code);
+  }
+
+  /** Lets go of all game input. */
+  #letGo(): void {
+    this.#game.clear();
+    this.#fresh.clear();
+  }
+
+  /** Sets `input` by what is down now and what went down since the tick before. */
+  #readInput(): void {
+    const { move, keys } = this.input;
+    // A key that was down when a field of the page took the focus is game input no longer.
+    if (isTyping()) this.#letGo();
+    keys.clear();
+    for (const code of this.#game) keys.add(code);
+    for (const code of this.#fresh) keys.add(code);
+    this.#fresh.clear();
+    const down = (...codes: string[]) => Number(codes.some((code) => keys.has(code)));
+    let x = down('KeyD', 'ArrowRight') - down('KeyA', 'ArrowLeft');
+    let y = down('KeyW', 'ArrowUp') - down('KeyS', 'ArrowDown');
+    let length = Math.min(1, Math.hypot(x, y));
+    const stick = this.#stick;
+    const pushed = stick ? Math.hypot(stick.x, stick.y) : 0;
+    if (stick && pushed > STICK_DEAD_ZONE) {
+      [x, y] = [stick.x, -stick.y];
+      length = Math.min(1, (pushed - STICK_DEAD_ZONE) / (STICK_TRAVEL - STICK_DEAD_ZONE));
+    }
+    const scale = length ? length / Math.hypot(x, y) : 0;
+    [move[0], move[1]] = [x * scale, y * scale];
   }
 
   /** Turns the view by a pointer's travel of `dx` by `dy` CSS pixels, at `speed` radians a pixel. */

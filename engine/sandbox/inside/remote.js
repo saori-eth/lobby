@@ -2,15 +2,18 @@
 //
 // A classic script of the sandbox worker. It leaves one function behind, which ./boot.js takes:
 //
-//   __mv_remote(THREE, kit, WIRE, { limits, send, log, now, mv, scene }) -> { sync(n), emptyState(), stats }
+//   __mv_remote(THREE, kit, WIRE, { limits, size, send, log, now, mv, scene }) -> { sync(n), emptyState(), stats }
 //
 // `kit` is the node kit (../kit/tsl.js: encode, isNode), `WIRE` the tables of ../wire.ts, `mv` the
-// state of ./mv.js (world settings, queued sounds), `scene` the program's scene.
+// state of ./mv.js (world settings, queued sounds, the visitor's hold), `scene` the program's scene,
+// `size` the block's box.
 //
 // sync(n) is called after init, after each frame (n is the tick it answers), after enter, leave and
 // flush (n = 0). It walks the scene once and sends AT MOST ONE 'make' (things that are new, changed
 // in a way a state cannot carry, or gone) and ONE 'state' (what moved), in that order. A tick is
-// always answered with a state, an empty one if nothing moved.
+// always answered with a state, an empty one if nothing moved. While the program holds its visitor
+// (`control` of ./mv.js) the answer to a tick also says where they stand and what camera the picture is
+// drawn from (`ctl`, the wire's rule 10), read after frame() and after the world matrices are right.
 //
 // WHAT IS LOOKED AT EACH TIME, so that a program written like any three.js program just works:
 //   objects     which geometry and material, the switches, renderOrder, an instanced mesh's count
@@ -46,8 +49,8 @@
 // not become a message of the wrong shape, for which the gate ends the sandbox.
 self.__mv_remote = function (THREE, kit, WIRE, deps) {
   'use strict';
-  const { limits, send, log, mv, scene } = deps;
-  const { MAT, OBJ, LIGHT, SHADOW, FOG } = WIRE;
+  const { limits, size, send, log, mv, scene } = deps;
+  const { MAT, OBJ, LIGHT, SHADOW, FOG, CTL } = WIRE;
   const NAME = new RegExp(WIRE.ATTRIBUTE_NAME);
   const CanvasOf = self.OffscreenCanvas;
   const BitmapOf = self.ImageBitmap;
@@ -590,6 +593,38 @@ self.__mv_remote = function (THREE, kit, WIRE, deps) {
 
   const emptyState = () => ({ slots: new Uint32Array(0), m: new Float32Array(0), inst: new Uint32Array(0), im: new Float32Array(0), vis: new Uint32Array(0), uni: new Uint32Array(0), uv: new Float32Array(0), attrs: [] });
 
+  const eye = new THREE.Vector3(), turn = new THREE.Quaternion(), scale = new THREE.Vector3();
+
+  /**
+   * What the program asks of its visitor as the wire's `ctl`, or null if it holds nobody. A program's
+   * numbers are brought into their ranges here, so that an honest one is never reported by the gate:
+   * one that is none stays as it was in the answer before. A player held at a wall is said to nobody,
+   * since walking into one is ordinary; a camera is, once.
+   */
+  function ctlOf() {
+    const hold = mv.hold;
+    if (hold === null) return null;
+    const { player, camera, last } = hold;
+    const ctl = new Float32Array(CTL.LENGTH);
+    const put = (at, value, low, high) => { ctl[at] = clamp(value, low, high, last[at]); return ctl[at] === Math.fround(value); };
+    const [x, y, z] = [size[0] / 2, size[1], size[2] / 2];
+    put(CTL.PLAYER, player.position.x, -x - WIRE.EXIT_MARGIN, x + WIRE.EXIT_MARGIN);
+    put(CTL.PLAYER + 1, player.position.y, 0, Math.max(0, y - WIRE.PLAYER_HEADROOM));
+    put(CTL.PLAYER + 2, player.position.z, -z - WIRE.EXIT_MARGIN, z + WIRE.EXIT_MARGIN);
+    ctl[CTL.YAW] = fin(player.yaw % (2 * Math.PI), last[CTL.YAW]);
+    camera.updateWorldMatrix(true, false);
+    camera.matrixWorld.decompose(eye, turn, scale);
+    const inX = put(CTL.CAMERA, eye.x, -x, x), inY = put(CTL.CAMERA + 1, eye.y, 0, y), inZ = put(CTL.CAMERA + 2, eye.z, -z, z);
+    if (!(inX && inY && inZ)) note('control-camera', 'control: a camera outside the box: it is held at the wall');
+    const length = turn.length();
+    const turned = length >= 1e-6 && length < Infinity;
+    for (let k = 0; k < 4; k++) ctl[CTL.ROTATION + k] = turned ? [turn.x, turn.y, turn.z, turn.w][k] / length : last[CTL.ROTATION + k];
+    if (!turned) note('control-turn', 'control: a camera whose turn is no number: it is kept as it was');
+    if (!put(CTL.FOV, camera.fov, WIRE.CTL_FOV[0], WIRE.CTL_FOV[1])) note('control-fov', `control: a camera.fov that is not from ${WIRE.CTL_FOV[0]} to ${WIRE.CTL_FOV[1]} degrees`);
+    last.set(ctl);
+    return ctl;
+  }
+
   /** Drops everything of one kind that this pass did not see. */
   function sweep(map, what, counterOf, each) {
     let gone = null;
@@ -699,6 +734,8 @@ self.__mv_remote = function (THREE, kit, WIRE, deps) {
 
     if (items.length > 0) { const message = { t: 'make', items }; const moving = transfer; items = []; transfer = []; stats.makes++; send(message, moving); }
     const empty = movedCount === 0 && state.vis.length === 0 && uniIds.length === 0 && state.attrs.length === 0 && ranges.length === 0;
+    const ctl = n === 0 ? null : ctlOf();
+    if (ctl !== null) { state.ctl = ctl; out.push(ctl.buffer); }
     if (n !== 0 || !empty) { stats.states++; send({ t: 'state', n, s: state }, out); }
 
     // Ids and slots dropped in this pass may be given out again from the next.

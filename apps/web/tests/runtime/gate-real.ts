@@ -14,7 +14,7 @@ import type { Batch } from 'mv-engine/sandbox/host';
 import { settled } from 'mv-engine/sandbox/guard';
 import { workerSource } from 'mv-engine/sandbox/inside/index';
 import { createSandboxes } from 'mv-engine/sandbox/sandboxes';
-import { LIMITS } from 'mv-engine/sandbox/wire';
+import { LIMITS, TICK } from 'mv-engine/sandbox/wire';
 import type { NetDown } from 'mv-engine/sandbox/wire';
 
 const PROGRAM = `
@@ -97,8 +97,8 @@ asHost.onbatch = (batch) => {
 };
 asHost.onended = (name, why, message) => void (talk.ended = { name, why, message });
 const beat = () => {
-  host.frame(n, entered, new Float32Array(32));
-  asHost.frame(n, talk.entered, new Float32Array(32));
+  host.frame(n, entered, new Float32Array(TICK.LENGTH));
+  asHost.frame(n, talk.entered, new Float32Array(TICK.LENGTH));
   n += 1;
   requestAnimationFrame(beat);
 };
