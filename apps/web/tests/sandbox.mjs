@@ -1,5 +1,5 @@
-// Checks where a stranger's module runs at a visitor (src/blueprint/sandbox.ts and what is inside
-// it) and the page's own worker that judges what comes back (src/blueprint/client.ts, worker.ts,
+// Checks where a stranger's module runs at a visitor (engine/blueprint/sandbox.ts and what is inside
+// it) and the page's own worker that judges what comes back (engine/blueprint/client.ts, worker.ts,
 // chunks.ts), in a real browser.
 //
 // Launches headless Chromium and two servers of its own on free loopback ports: "home", which
@@ -24,7 +24,7 @@
 //   blame     A build that ran into the clock right after another module of its pass is built
 //             once more, first in a fresh pass, before it is held to be at fault.
 //   pipeline  A scene through the whole of it: built, checked, placed, merged, and again on a
-//             reload. Needs src/wasm/mv_mesh_web.js (scripts/build-wasm.sh).
+//             reload. Needs engine/wasm/mv_mesh_web.js (scripts/build-wasm.sh).
 //   check     The page for a headset (sandbox-check.html) builds round after round. Its VR path
 //             needs a headset and is not run here.
 //
@@ -52,6 +52,7 @@ const { chromium } = require('playwright');
 
 const here = dirname(fileURLToPath(import.meta.url));
 const web = resolve(here, '..');
+const engine = resolve(web, '../../engine');
 const blueprintJs = resolve(web, '../../crates/blueprint/js');
 
 /** The longest the page's 4 ms timer may be late while a module does its worst, in milliseconds. */
@@ -99,7 +100,7 @@ const weakInside = {
   enforce: 'pre',
   load(id) {
     if (!/\/inside\/worker\.js\?raw$/.test(id)) return null;
-    const script = readFileSync(join(web, 'src/blueprint/inside/worker.js'), 'utf8');
+    const script = readFileSync(join(engine, 'blueprint/inside/worker.js'), 'utf8');
     const weak = script.replace("'postMessage', ", '');
     check(weak !== script, 'the worker script no longer takes postMessage away as this test expects');
     return `export default ${JSON.stringify(weak)};`;
@@ -118,7 +119,7 @@ async function startServers({ weak = false } = {}) {
     worker: { format: 'es' },
     optimizeDeps: { noDiscovery: true },
     plugins: weak ? [weakInside] : [],
-    server: { middlewareMode: true, hmr: false, ws: false, watch: null, fs: { allow: [web, blueprintJs] } },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null, fs: { allow: [web, engine, blueprintJs] } },
   });
   /** Every request to home that is not for the page or its sources, and every one to evil. */
   const heard = [];
@@ -210,10 +211,10 @@ async function open(browser, servers, context) {
 
 /** Loads the sandbox into a page that was just opened or loaded again. */
 function load(page) {
-  return page.evaluate(async () => {
-    window.sandbox = await import('/src/blueprint/sandbox.ts');
+  return page.evaluate(async (path) => {
+    window.sandbox = await import(path);
     window.boxes = new Map();
-  });
+  }, `/@fs${engine}/blueprint/sandbox.ts`);
 }
 
 /**
@@ -474,7 +475,7 @@ const hostile = (urls) => ({
   },
 });
 
-/** What stands in the page for the identity key: the root seed in localStorage (src/net.ts). */
+/** What stands in the page for the identity key: the root seed in localStorage (engine/systems/Network.ts). */
 const SECRET = 'c0ffee'.repeat(10) + 'abcd';
 
 async function hostileCase(browser, servers) {
@@ -770,8 +771,8 @@ async function guard(browser, servers) {
 // ---- the whole of it ----
 
 /** Runs in the page: a made-up host's scenes through `createBlueprints`, and what the page was told at each step. */
-async function pipelineInPage([sources, limits]) {
-  const { createBlueprints } = await import('/src/blueprint/client.ts');
+async function pipelineInPage([sources, limits, client]) {
+  const { createBlueprints } = await import(client);
   const utf8 = (text) => new TextEncoder().encode(text);
   const name = (n) => n.toString(16).padStart(2, '0').repeat(32);
   /** Every blob there is, by a made-up name. A real name is the hash of the bytes, and nothing here reads it as one. */
@@ -809,7 +810,7 @@ async function pipelineInPage([sources, limits]) {
     low: [position[0] - 0.5, position[1], position[2] - 0.5], high: [position[0] + 0.5, position[1] + 2, position[2] + 0.5], ...extra,
   });
   const scene = (manifest, modules, entities) => ({ manifest: name(manifest), blobs: modules.flat(), blueprints: modules.map((list, at) => Uint16Array.from(list, (_, k) => modules.slice(0, at).flat().length + k)), entities });
-  /** Hands a scene over as src/content.ts does: what is known of an entity that the scene no longer has is forgotten first. */
+  /** Hands a scene over as engine/systems/Content.ts does: what is known of an entity that the scene no longer has is forgotten first. */
   const show = (host, known, ready) => {
     const ids = new Set(known.entities.map((each) => String(each.id)));
     for (const id of Object.keys(told.states[host] ?? {})) if (!ids.has(id)) delete told.states[host][id];
@@ -881,7 +882,7 @@ async function pipelineInPage([sources, limits]) {
 }
 
 async function pipeline(browser, servers) {
-  check(existsSync(resolve(web, 'src/wasm/mv_mesh_web.js')), 'src/wasm/mv_mesh_web.js is not there: run scripts/build-wasm.sh');
+  check(existsSync(resolve(engine, 'wasm/mv_mesh_web.js')), 'engine/wasm/mv_mesh_web.js is not there: run scripts/build-wasm.sh');
   const { page, errors } = await open(browser, servers);
   const sources = {
     pillar: PILLAR,
@@ -893,7 +894,7 @@ async function pipeline(browser, servers) {
     // It reaches past the writer, whose own checks it thereby skips: a corner that is no number.
     forger: `export function build(mesh) { mesh.box(0, 0.5, 0, 1, 1, 1); mesh._position[0] = NaN; }`,
   };
-  const steps = await page.evaluate(pipelineInPage, [sources, LIMITS]);
+  const steps = await page.evaluate(pipelineInPage, [sources, LIMITS, `/@fs${engine}/blueprint/client.ts`]);
   const pillar = (await buildInNode(PILLAR, { params: new TextEncoder().encode('{"sides":8}'), size: [1, 2, 1], assets: [], seed: new Uint8Array(32) })).vertices;
   const pillar5 = (await buildInNode(PILLAR, { params: new TextEncoder().encode('{"sides":5}'), size: [1, 2, 1], assets: [], seed: new Uint8Array(32) })).vertices;
   const inside = (positions, boxes) => {
@@ -940,8 +941,8 @@ async function pipeline(browser, servers) {
 }
 
 /** Runs in the page: two made-up hosts through `createBlueprints`, each with a module that runs into the clock after another one. */
-async function blameInPage([sources]) {
-  const { createBlueprints } = await import('/src/blueprint/client.ts');
+async function blameInPage([sources, client]) {
+  const { createBlueprints } = await import(client);
   const utf8 = (text) => new TextEncoder().encode(text);
   const name = (n) => n.toString(16).padStart(2, '0').repeat(32);
   const blobs = new Map([[name(1), utf8(sources.lingers)], [name(2), utf8(sources.pillar)], [name(3), utf8(sources.loops)]]);
@@ -978,14 +979,14 @@ async function blameInPage([sources]) {
 }
 
 async function blame(browser, servers) {
-  check(existsSync(resolve(web, 'src/wasm/mv_mesh_web.js')), 'src/wasm/mv_mesh_web.js is not there: run scripts/build-wasm.sh');
+  check(existsSync(resolve(engine, 'wasm/mv_mesh_web.js')), 'engine/wasm/mv_mesh_web.js is not there: run scripts/build-wasm.sh');
   const { page, errors } = await open(browser, servers);
   const sources = {
     lingers: `const spin = () => Promise.resolve().then(spin); export function build(mesh) { spin(); mesh.box(0, 0.5, 0, 1, 1, 1); }`,
     pillar: PILLAR,
     loops: `export function build() { for (;;) {} }`,
   };
-  const { victim, culprit } = await page.evaluate(blameInPage, [sources]);
+  const { victim, culprit } = await page.evaluate(blameInPage, [sources, `/@fs${engine}/blueprint/client.ts`]);
   check(victim.frames === 2, `the build that ran into the clock after another module was to get one fresh pass, and ${victim.frames} frames were made`);
   check(culprit.states[2].code === 'clock' && culprit.frames === 4, `a module that loops was to fail as clock after one more pass of its own: ${JSON.stringify(culprit.states[2])}, ${culprit.frames - victim.frames} frames`);
   check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
@@ -994,7 +995,7 @@ async function blame(browser, servers) {
 
 /** The page for a headset (sandbox-check.html), as far as it goes with no headset: it builds round after round and says so. */
 async function checkPage(browser, servers) {
-  check(existsSync(resolve(web, 'src/wasm/mv_mesh_web.js')), 'src/wasm/mv_mesh_web.js is not there: run scripts/build-wasm.sh');
+  check(existsSync(resolve(engine, 'wasm/mv_mesh_web.js')), 'engine/wasm/mv_mesh_web.js is not there: run scripts/build-wasm.sh');
   const context = await browser.newContext();
   opened.push(context);
   const page = await context.newPage();

@@ -17,7 +17,8 @@ A peer-to-peer world: light nodes introduce people to each other, and their clie
 | `crates/client-web` | `client-core` compiled to WASM for the browser. |
 | `apps/node` | The node server. |
 | `apps/bot` | A headless client, alone or as a swarm. |
-| `apps/web` | The browser client: the page does the I/O (WebSocket, WebRTC, three.js) around the WASM client. `src/avatar` holds the shared skeleton, the mesh writer, the base humanoid and the animations. |
+| `apps/web` | The browser client: the page, its two check pages and their tests. What the page runs is in `engine`. |
+| `engine` | What the page runs, as the workspace package `mv-engine` (imported by path): it does the I/O (WebSocket, WebRTC, three.js) around the WASM client. `systems` holds the parts of the world, `sandbox` what runs a block's program behind the wall, `avatar` the shared skeleton, the mesh writer, the base humanoid and the animations; `wasm` is generated (not in git). |
 | `scripts/` | The development world: `dev.sh` and the user service that runs it. |
 | `dev/blocks` | What the development world shows: the sample block the bots serve and the five home blocks. |
 | `ref/` | Reference codebases (not in git). Read the matching one before designing a piece. |
@@ -29,7 +30,7 @@ The two `-core` crates hold all protocol behaviour and never touch a socket or a
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-scripts/build-wasm.sh                              # the browser client's WASM, into apps/web/src/wasm
+scripts/build-wasm.sh                              # the browser client's WASM, into engine/wasm
 (cd apps/web && pnpm install && pnpm exec tsc --noEmit -p .)
 ```
 

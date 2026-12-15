@@ -1,13 +1,13 @@
-// Checks the interior's scene (src/runtime/scene.ts) alone in a real browser with a real GPU.
+// Checks the interior's scene (engine/sandbox/scene.ts) alone in a real browser with a real GPU.
 //
 // The page imports the scene's source as the dev server serves it, and this test answers the page's
-// request for src/runtime/materials.ts with tests/runtime/scene-standin-materials.js, so the scene runs
+// request for engine/sandbox/materials.ts with tests/runtime/scene-standin-materials.js, so the scene runs
 // under a stand-in mirror the page builds by hand (tests/runtime/scene-page.js) and needs nothing of the
 // rest of the runtime. The test writes no file under the dev server's root: a file that changes there
 // has the server reload every page it serves, the dev world's too.
 //
 // One part is not of the scene alone: `restless` runs whole programs behind the wall on the check page
-// (runtime-check.html), since what is checked there is what src/runtime/program.ts does with a scene
+// (runtime-check.html), since what is checked there is what engine/sandbox/program.ts does with a scene
 // that never becomes warm. The programs are texts in this file: the test answers the page's request
 // for the text of tests/runtime/programs/calm/main.js with one of them.
 //
@@ -91,7 +91,7 @@ try {
     const problems = [];
     said.set(page, problems);
     page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') { problems.push(m.text().slice(0, 300)); console.log(`  [page ${m.type()}] ${m.text().slice(0, 300)}`); } });
-    await page.route(/\/src\/runtime\/materials\.ts/, (route) => route.fulfill({ contentType: 'text/javascript', body: STANDIN }));
+    await page.route(/\/sandbox\/materials\.ts/, (route) => route.fulfill({ contentType: 'text/javascript', body: STANDIN }));
     // A promise that is rejected and never handled comes here too.
     page.on('pageerror', (e) => { problems.push(String(e).slice(0, 300)); console.log(`  [page threw] ${String(e).slice(0, 400)}`); });
     await page.goto(`${BASE}tests/runtime/scene.html?${query}`);

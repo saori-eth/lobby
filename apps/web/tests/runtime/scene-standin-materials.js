@@ -1,4 +1,4 @@
-// Stands in for src/runtime/materials.ts in tests/runtime/scene.mjs, which answers the page's request
+// Stands in for engine/sandbox/materials.ts in tests/runtime/scene.mjs, which answers the page's request
 // for that file with this one: the scene is tested alone, without the builder of node tables. A "table"
 // here is one entry whose `s` names a function the test page registered, and that function builds the
 // node with three's own TSL from what the scene provides.

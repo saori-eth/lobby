@@ -1,12 +1,12 @@
 // The page of gate.mjs's case `real`: one small program through createRuntimeHost, which is the real
-// sandbox worker (src/runtime/inside), the real frame and the real gate with the real table of
+// sandbox worker (engine/sandbox/inside), the real frame and the real gate with the real table of
 // operations. It shows that the parts of several builders speak one wire: nothing the runtime inside
 // sends for an honest program may be a breach.
 
-import { createRuntimeHost } from '../../src/runtime/host';
-import type { Batch } from '../../src/runtime/host';
-import { settled } from '../../src/runtime/guard';
-import { LIMITS } from '../../src/runtime/wire';
+import { createRuntimeHost } from 'mv-engine/sandbox/host';
+import type { Batch } from 'mv-engine/sandbox/host';
+import { settled } from 'mv-engine/sandbox/guard';
+import { LIMITS } from 'mv-engine/sandbox/wire';
 
 const PROGRAM = `
 import * as THREE from 'three';

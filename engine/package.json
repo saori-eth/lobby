@@ -1,0 +1,13 @@
+{
+  "name": "mv-engine",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "The engine: a world and its systems, run by the page and by a block's host. Imported by path.",
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0"
+  }
+}

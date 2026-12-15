@@ -1,7 +1,7 @@
 // The page of the node-table test (nodes.mjs drives it; see there for what is checked and how to run it).
 //
 // It stands where three of the runtime's parts stand, with as little of its own as it can:
-//  - the sandbox: the kit (src/runtime/kit/tsl.js) is evaluated here, in the page, as the classic
+//  - the sandbox: the kit (engine/sandbox/kit/tsl.js) is evaluated here, in the page, as the classic
 //    script it is. No sandbox is needed to test what it writes.
 //  - the inside runtime and the gate: `cross()` below encodes a surface's nodes with the kit, makes
 //    the `uni` and `mat` items, passes every table through JSON (so only plain data is left) and
@@ -12,11 +12,11 @@
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { bloom as threeBloom } from 'three/addons/tsl/display/BloomNode.js';
-import kitText from '../../src/runtime/kit/tsl.js?raw';
-import { buildMaterial, buildNode, buildUniform } from '../../src/runtime/materials.ts';
-import { BUILDABLE } from '../../src/runtime/nodes.ts';
-import { OPS, checkTable, tableCost, tableTextures } from '../../src/runtime/ops.ts';
-import { LIMITS, MAT, MAT_COLORS, MAT_MAPS, MAT_NODES, MAT_NUMBERS } from '../../src/runtime/wire.ts';
+import kitText from 'mv-engine/sandbox/kit/tsl.js?raw';
+import { buildMaterial, buildNode, buildUniform } from 'mv-engine/sandbox/materials.ts';
+import { BUILDABLE } from 'mv-engine/sandbox/nodes.ts';
+import { OPS, checkTable, tableCost, tableTextures } from 'mv-engine/sandbox/ops.ts';
+import { LIMITS, MAT, MAT_COLORS, MAT_MAPS, MAT_NODES, MAT_NUMBERS } from 'mv-engine/sandbox/wire.ts';
 import { STREET, surfaces } from './nodes-surfaces.js';
 
 const query = new URLSearchParams(location.search), GL = query.has('gl');

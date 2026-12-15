@@ -10,6 +10,9 @@ const BLUEPRINT_JS = fileURLToPath(new URL('../../crates/blueprint/js', import.m
 // The dev world's blocks. A development build reads the files of their programs as text ('...?raw')
 // and runs them behind the wall (see src/dev-program.ts). The page imports none of them as a module.
 const DEV_BLOCKS = fileURLToPath(new URL('../../dev/blocks', import.meta.url));
+// The engine: the world and its systems, which this page and a block's host both run. It is a package
+// of the same workspace ('mv-engine'), imported by path and served as source.
+const ENGINE = fileURLToPath(new URL('../../engine', import.meta.url));
 
 // The dev server listens on loopback only. devhub puts it on the tailnet over HTTPS, so any host
 // name must be accepted here.
@@ -20,9 +23,11 @@ export default defineConfig({
     strictPort: true,
     allowedHosts: true,
     // The dev server serves nothing else from outside this directory.
-    fs: { allow: [HERE, BLUEPRINT_JS, DEV_BLOCKS] },
+    fs: { allow: [HERE, ENGINE, BLUEPRINT_JS, DEV_BLOCKS] },
   },
-  // The page's own worker is a module: it imports what wasm-bindgen writes to src/wasm, which finds
+  // The page and the engine are two packages that both import three: the page gets one copy.
+  resolve: { dedupe: ['three'] },
+  // The page's own worker is a module: it imports what wasm-bindgen writes to engine/wasm, which finds
   // its .wasm file beside itself.
   worker: { format: 'es' },
   build: {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compiles what the page runs as WebAssembly and writes it, with its JavaScript and TypeScript
-# bindings, to apps/web/src/wasm (which is not in git). The web client's dev server notices and
+# bindings, to engine/wasm (which is not in git). The web client's dev server notices and
 # reloads.
 #
 #   mv-client-web   the client state machine, for the page itself
@@ -19,13 +19,13 @@
 #        cargo install wasm-bindgen-cli --version 0.2.130 --locked   (the version in both crates' Cargo.toml)
 #
 # Settings, optional, from the environment:
-#   MV_WASM_OUT   where the output goes   [apps/web/src/wasm]
+#   MV_WASM_OUT   where the output goes   [engine/wasm]
 
 set -u
 cd "$(dirname "$0")/.."
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
-OUT="${MV_WASM_OUT:-apps/web/src/wasm}"
+OUT="${MV_WASM_OUT:-engine/wasm}"
 TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 STAGE="$TARGET_DIR/wasm-bindgen-stage"
 FAILED=0

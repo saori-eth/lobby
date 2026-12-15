@@ -1,8 +1,8 @@
 // Checks the node tables of the block runtime in a real browser with a real GPU.
 //
-// A surface a program writes with the sandbox's 'three/tsl' (src/runtime/kit/tsl.js) crosses as a
-// table (src/runtime/wire.ts NodeTable), is checked (src/runtime/ops.ts) and is rebuilt by the page
-// (src/runtime/nodes.ts, materials.ts). This drives tests/runtime/nodes.html, where the kit runs in
+// A surface a program writes with the sandbox's 'three/tsl' (engine/sandbox/kit/tsl.js) crosses as a
+// table (engine/sandbox/wire.ts NodeTable), is checked (engine/sandbox/ops.ts) and is rebuilt by the page
+// (engine/sandbox/nodes.ts, materials.ts). This drives tests/runtime/nodes.html, where the kit runs in
 // the page itself: what is tested is the table and both its ends, not the sandbox.
 //
 // Cases:

@@ -1,6 +1,6 @@
 // One program behind the wall, looked at by itself: a page with no node, no network and no world but
 // a dark ground, one box, and the program of ?program run through the sandbox exactly as the world's
-// page runs a block's program (./runtime/program). It is how a program is looked at while it is written,
+// page runs a block's program (mv-engine/sandbox/program). It is how a program is looked at while it is written,
 // and what scripts/look.mjs takes its pictures through. A development page: it reads the program's
 // files from the repository through the dev server, and is not part of a production build.
 //
@@ -20,11 +20,11 @@
 // stands at this page's origin, so the page's frame and the interior's are one, and one camera is both
 // the page's and the eye handed to the interior.
 //
-// The page drives the interior as ./interior does, so that what works here works in the world: `create`
+// The page drives the interior as mv-engine/systems/Interiors does, so that what works here works in the world: `create`
 // when the page starts (the visit begins), `resize`, `enter` when the eye is 0.3 m inside a wall,
 // `update` and `render` for each frame inside, `leave` when it is 0.3 m outside, `dispose` when the
 // page goes. Outside, the page draws its own ground and the box's edges. On leaving it checks that the
-// renderer came back as it was, as ./interior does, and warns if not.
+// renderer came back as it was, as mv-engine/systems/Interiors does, and warns if not.
 //
 // Drag to look, W A S D or the arrows to walk (Shift is faster), R and F up and down. For a test,
 // `window.check` holds the state, every line the interior reported, the views, and calls to place the
@@ -33,20 +33,20 @@
 
 import { Fn, abs, cameraPosition, fract, fwidth, min, oneMinus, positionWorld, smoothstep, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
-import type { Interior, InteriorHost, InteriorState } from './interior';
-import { heldFor, sandboxedProgram } from './runtime/program';
+import type { Interior, InteriorHost, InteriorState } from 'mv-engine/systems/Interiors';
+import { heldFor, sandboxedProgram } from 'mv-engine/sandbox/program';
 
-/** A program's files as `sandboxedProgram` takes them (ProgramFiles in ./runtime/host). */
+/** A program's files as `sandboxedProgram` takes them (ProgramFiles in mv-engine/sandbox/host). */
 type Files = Parameters<typeof sandboxedProgram>[0];
 type Vec = [number, number, number];
 /** A place to look from: the eye, what it looks at, the vertical field of view in degrees. In the box's frame. */
 type View = [eye: Vec, at: Vec, fov: number];
 
-/** How far past a wall the eye must be before the picture changes, as in ./interior. */
+/** How far past a wall the eye must be before the picture changes, as in mv-engine/systems/Interiors. */
 const STEP = 0.3;
-/** The most device pixels to one CSS pixel while an interior is drawn, as in ./interior. */
+/** The most device pixels to one CSS pixel while an interior is drawn, as in mv-engine/systems/Interiors. */
 const INSIDE_PIXEL_RATIO = 1.5;
-/** The dark the page clears to, as the screen shows it, as in ./world. */
+/** The dark the page clears to, as the screen shows it, as in mv-engine/systems/Graphics. */
 const DARK = new THREE.Color().setHex(0x000205, THREE.LinearSRGBColorSpace);
 /** Where a standing visitor's eye is above their feet, in metres. */
 const HEAD = 1.6;
@@ -140,7 +140,7 @@ async function main(): Promise<void> {
   const views = (test === null ? VIEWS[name] : undefined) ?? {};
   const said = document.getElementById('say')!;
 
-  // The renderer as the world makes it (./world): it converts no colours, maps no tones, has no shadow maps.
+  // The renderer as the world makes it (mv-engine/systems/Graphics): it converts no colours, maps no tones, has no shadow maps.
   const { gpu } = navigator as { gpu?: { requestAdapter(): Promise<object | null> } };
   const renderer = new THREE.WebGPURenderer({
     antialias: true,
@@ -409,7 +409,7 @@ async function main(): Promise<void> {
         interior = undefined;
         state = 'failed';
       },
-      /** What the gate counts for the program now (./runtime/wire Held). */
+      /** What the gate counts for the program now (mv-engine/sandbox/wire Held). */
       held: () => heldFor(HOST),
       /** How many frames the page holds: one for each sandbox that lives. */
       sandboxes: () => document.querySelectorAll('iframe').length,

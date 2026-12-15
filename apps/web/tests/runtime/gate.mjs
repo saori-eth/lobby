@@ -1,6 +1,6 @@
-// Checks the wall between a block's program and the page: the gate's checks (src/runtime/checks.ts),
-// the sandbox's frame and its policy (src/runtime/sandboxes.ts, inside/frame.js) and the crash guard
-// (src/runtime/guard.ts), in a real browser, with stand-in sandboxes (see gate-page.ts).
+// Checks the wall between a block's program and the page: the gate's checks (engine/sandbox/checks.ts),
+// the sandbox's frame and its policy (engine/sandbox/sandboxes.ts, inside/frame.js) and the crash guard
+// (engine/sandbox/guard.ts), in a real browser, with stand-in sandboxes (see gate-page.ts).
 //
 // Opens tests/runtime/gate.html as the dev server serves it and starts one server of its own on a
 // free loopback port, which only counts what reaches it.
@@ -21,7 +21,7 @@
 //   guard     A second page gets an interior while the first holds its mark; after the first
 //             crashed, a third skips that host.
 //   cost      What the checks cost on the gate's thread (printed, not judged).
-//   real      One small program through src/runtime/host.ts as the page will use it: the real
+//   real      One small program through engine/sandbox/host.ts as the page will use it: the real
 //             worker script, the real gate, the real table of operations (gate-real.html).
 //
 //   NODE_PATH=/path/to/node_modules node apps/web/tests/runtime/gate.mjs [case ...]
@@ -38,7 +38,7 @@ const { chromium } = require('playwright');
 
 const PAGE = `${process.env.MV_WEB_URL ?? 'http://127.0.0.1:7701/'}tests/runtime/gate.html`;
 const WAIT_MS = 30_000;
-/** src/runtime/checks.ts THING_BYTES. */
+/** engine/sandbox/checks.ts THING_BYTES. */
 const THING = 1024;
 
 function check(condition, message) {

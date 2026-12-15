@@ -1,0 +1,3 @@
+node_modules/
+# Generated from crates/client-web and crates/mesh-web by scripts/build-wasm.sh.
+wasm/

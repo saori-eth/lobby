@@ -1,7 +1,7 @@
 // Which blocks have a program: a table of the development build, which names the dev world's home
 // blocks and no others.
 //
-// A program runs behind the wall (./runtime/program) and nowhere else. Its files are the files of the
+// A program runs behind the wall (mv-engine/sandbox/program) and nowhere else. Its files are the files of the
 // block's folder under dev/blocks that make up its program: main.js and what it imports. The page reads
 // them as text from this repository, through the dev server, and hands that text to the sandbox. It
 // imports none of them and evaluates none of them itself.
@@ -11,8 +11,8 @@
 //
 // A production build has an empty table and holds no program.
 
-import type { BlockInfo } from './blocks';
-import type { Program, ProgramSource } from './interior';
+import type { BlockInfo } from 'mv-engine/systems/Blocks';
+import type { Program, ProgramSource } from 'mv-engine/systems/Interiors';
 
 /**
  * The home blocks' hosts, by identity, and the folder under dev/blocks each serves. They are the bots
@@ -41,7 +41,7 @@ function sandboxed(name: string): (block: BlockInfo) => Promise<Program> {
     const paths = Object.keys(sources).filter((path) => path.startsWith(folder) && !['exterior.js', 'program.js'].includes(path.slice(folder.length)));
     if (!paths.includes(`${folder}main.js`)) throw new Error(`dev/blocks/${name}/main.js is not there`);
     const files = await Promise.all(paths.map(async (path): Promise<[string, Uint8Array]> => [path.slice(folder.length), new TextEncoder().encode(await sources[path]())]));
-    const { sandboxedProgram } = await import('./runtime/program');
+    const { sandboxedProgram } = await import('mv-engine/sandbox/program');
     return sandboxedProgram({ main: 'main.js', files }, block.host, block.owner, [block.size.x, block.size.y, block.size.z]);
   };
 }

@@ -1,8 +1,8 @@
-// A stand-in for src/runtime/ops.ts with the same signatures, so that the gate's tests do not move
+// A stand-in for engine/sandbox/ops.ts with the same signatures, so that the gate's tests do not move
 // when the real table of operations does. Five operations: enough to refuse a table for each reason
 // the wire names (an unknown operation, a dead texture or uniform, too long, too dear, the wrong use).
 
-import type { NodeTable, TableUse } from '../../src/runtime/wire';
+import type { NodeTable, TableUse } from 'mv-engine/sandbox/wire';
 
 export const OPS: Readonly<Record<string, { r?: 'tex' | 'uni'; cost: number; only?: TableUse }>> = {
   const: { cost: 1 },

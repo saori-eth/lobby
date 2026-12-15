@@ -1,11 +1,11 @@
-// The gate as the tests run it: every check of src/runtime/checks.ts, with the stand-in table of
+// The gate as the tests run it: every check of engine/sandbox/checks.ts, with the stand-in table of
 // operations. One message more than the real gate hears, `bench`, measures what the checks cost on
 // this thread, with no sandbox and no copying in between: the items are made here and handed to a
 // gate of their own through a port that is none.
 
-import { runGate } from '../../src/runtime/checks';
-import type { GateScope } from '../../src/runtime/checks';
-import { LIMITS } from '../../src/runtime/wire';
+import { runGate } from 'mv-engine/sandbox/checks';
+import type { GateScope } from 'mv-engine/sandbox/checks';
+import { LIMITS } from 'mv-engine/sandbox/wire';
 import * as ops from './standin-ops';
 
 const scope = self as unknown as GateScope;

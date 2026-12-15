@@ -2,7 +2,7 @@
 // a wet road that reads the planar mirror, standard and physical things, glowing things, a spot light
 // with a shadow, point lights, an environment made of bright cards, fog, glow, vignette, ACES.
 //
-// ?mode=runtime (the default) draws it through src/runtime/scene.ts under a stand-in mirror, with the
+// ?mode=runtime (the default) draws it through engine/sandbox/scene.ts under a stand-in mirror, with the
 // renderer set up as the page's own (linear output, no tone mapping, no shadow maps).
 // ?mode=plain draws the same things with a plain three setup that leaves tone mapping and sRGB to the
 // renderer. The two pictures are to be the same.
@@ -131,7 +131,7 @@ if (mode === 'plain') {
     async shot(name) { place(camera, name); pipeline.render(); await gpuDone(); pipeline.render(); return base64(pixels(renderer.domElement)); },
   };
 } else {
-  // As ../../src/world.ts sets the page's renderer up.
+  // As engine/systems/Graphics.ts sets the page's renderer up.
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
   // What three makes, for the test to count. Every shader it builds from nodes: for which thing's own
   // material, and for which kind of picture (the shadow maps are drawn with a material of three's in
@@ -150,10 +150,10 @@ if (mode === 'plain') {
   renderer.initTexture = (texture) => { handed += 1; return initTexture(texture); };
   await renderer.init();
   // The test answers the scene's request for ./materials with a stand-in (see scene.mjs).
-  const { createInteriorScene } = await import('../../src/runtime/scene.ts');
+  const { createInteriorScene } = await import('mv-engine/sandbox/scene.ts');
   const reports = [];
   const scene = createInteriorScene(renderer, (kind, about, message) => reports.push([kind, about, message]));
-  // The stand-in mirror: what src/runtime/mirror.ts will be to the scene.
+  // The stand-in mirror: what engine/sandbox/mirror.ts will be to the scene.
   const fresh = [];
   const mirror = { root: new THREE.Group(), envRoot: new THREE.Group(), alive: { tex: () => undefined, uni: () => undefined, ...scene.special }, takeNewMaterials: () => fresh.splice(0), lightsVersion: 1, apply() {}, applyState() {}, dispose() {} };
   scene.attach(mirror);
@@ -300,7 +300,7 @@ if (mode === 'plain') {
     },
     /** A new thing whose one material reads three textures of `side` x `side` texels. */
     addTextured(side, x) { const tex = () => { const t = new THREE.DataTexture(new Uint8Array(side * side * 4).fill(180), side, side); t.needsUpdate = true; return t; }; const material = new THREE.MeshStandardNodeMaterial({ map: tex(), roughnessMap: tex(), emissiveMap: tex() }); const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material); mesh.position.set(x, 1, 3); mirror.root.add(mesh); fresh.push(material); made.materials.push(material); },
-    /** As src/runtime/program.ts frees an interior: the scene, then everything the mirror made. */
+    /** As engine/sandbox/program.ts frees an interior: the scene, then everything the mirror made. */
     dispose() { scene.dispose(); for (const material of made.materials) material.dispose(); for (const thing of made.things) thing.geometry?.dispose(); },
   };
 }

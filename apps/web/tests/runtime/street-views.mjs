@@ -24,7 +24,7 @@
 // THE WEATHER STANDS STILL at ten seconds. The mist drifts, and the means below drift with it (by up
 // to 1.6 for a whole picture between 2 s and 333 s), so the pictures are taken at the time the
 // recorded ones were. The time a program is told is the page's clock since the program was started
-// (src/runtime/program.ts). So this test puts a stand-in for `performance.now` into the page before
+// (engine/sandbox/program.ts). So this test puts a stand-in for `performance.now` into the page before
 // the page's own scripts run, and once the page is inside holds it ten seconds after the page's script
 // began. The program starts when the page has read its files, a few hundredths of a second later.
 // Nothing else of the page is changed, and nothing behind the wall.

@@ -2,7 +2,7 @@
 // build in the sandboxed frame here, and do they while a VR session runs (decision 42)?
 //
 // Nobody has run the sandbox on a headset. Once a second this page builds a few modules in the
-// real sandbox (./blueprint/sandbox.ts: a fresh frame for each round, as a block's pass gets),
+// real sandbox (mv-engine/blueprint/sandbox.ts: a fresh frame for each round, as a block's pass gets),
 // has the real check judge each mesh (mv_mesh::place) and says what happened: as text, and on a
 // panel in the world that is green or red and counts the rounds, since a page's text is not seen
 // in VR. "Enter VR" is offered where the browser has immersive VR, and the rounds go on inside.
@@ -10,9 +10,9 @@
 // The panel is drawn with three's WebGLRenderer, which has WebXR on every headset today.
 
 import * as THREE from 'three';
-import type { PageLimits } from './blueprint/protocol';
-import { createSandbox, skipped } from './blueprint/sandbox';
-import init, { limits as meshLimits, place } from './wasm/mv_mesh_web.js';
+import type { PageLimits } from 'mv-engine/blueprint/protocol';
+import { createSandbox, skipped } from 'mv-engine/blueprint/sandbox';
+import init, { limits as meshLimits, place } from 'mv-engine/wasm/mv_mesh_web.js';
 
 /** How long the page waits between two rounds, in milliseconds. */
 const ROUND_EVERY_MS = 1_000;

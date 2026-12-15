@@ -10,6 +10,7 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
+    "mv-engine": "workspace:*",
     "three": "^0.187.0"
   },
   "devDependencies": {

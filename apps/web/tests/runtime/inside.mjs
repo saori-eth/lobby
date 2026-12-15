@@ -1,4 +1,4 @@
-// Tries the sandbox worker (src/runtime/inside) and the page's mirror (src/runtime/mirror.ts) for real.
+// Tries the sandbox worker (engine/sandbox/inside) and the page's mirror (engine/sandbox/mirror.ts) for real.
 //
 //   NODE_PATH=/home/patrick/projects/browser/node_modules node tests/runtime/inside.mjs [--only name] [--pictures dir]
 //
@@ -17,7 +17,7 @@
 //   scene     a few hundred objects with instancing, textures, lights and sprites cross and the mirror
 //             draws them; matrices animate; dropping frees
 //   nodes     a surface written with 'three/tsl' crosses as node tables and the page builds it with
-//             src/runtime/materials.ts; a uniform changed in frame crosses in the state
+//             engine/sandbox/materials.ts; a uniform changed in frame crosses in the state
 //   measure   worker start; a scene the size of the street from start to applied; bytes copied and
 //             moved; a tick with 1,000 moving objects
 //

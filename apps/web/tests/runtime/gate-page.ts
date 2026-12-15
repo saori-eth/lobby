@@ -1,16 +1,16 @@
 // The page of the gate's tests (gate.mjs drives it through `window.mvt`).
 //
-// It makes sandboxes as the real page does (src/runtime/sandboxes.ts: the real frame, the real
+// It makes sandboxes as the real page does (engine/sandbox/sandboxes.ts: the real frame, the real
 // policy, the real crash guard) with two stand-ins: the gate runs a stand-in table of operations
 // (./gate-worker.ts), and the worker inside the frame is the few lines below in place of three.js and
 // the runtime. That worker speaks the start-up words honestly and then runs the "program" it is sent
 // as a function, with the port in its hand: so every test case is a few lines that say what a sandbox
 // sends, honest or hostile, and they run where a real program would.
 
-import { settled, skipped } from '../../src/runtime/guard';
-import { createSandboxes } from '../../src/runtime/sandboxes';
-import type { Batch, RuntimeHost } from '../../src/runtime/sandboxes';
-import { LIMITS } from '../../src/runtime/wire';
+import { settled, skipped } from 'mv-engine/sandbox/guard';
+import { createSandboxes } from 'mv-engine/sandbox/sandboxes';
+import type { Batch, RuntimeHost } from 'mv-engine/sandbox/sandboxes';
+import { LIMITS } from 'mv-engine/sandbox/wire';
 
 /** The stand-in for the sandbox worker's script: 'ready', the port, then the program, and 'stopped' on 'stop' unless the program made it deaf. */
 const STANDIN = `(() => {

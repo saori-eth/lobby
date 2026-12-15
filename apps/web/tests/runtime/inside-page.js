@@ -1,7 +1,7 @@
 // The page half of tests/runtime/inside.mjs.
 //
 // It stands in for what builder GATE and builder SCENE own, in the fewest lines that let the sandbox
-// worker (src/runtime/inside) and the mirror (src/runtime/mirror.ts) be tried for real:
+// worker (engine/sandbox/inside) and the mirror (engine/sandbox/mirror.ts) be tried for real:
 //   - a hidden <iframe sandbox="allow-scripts" srcdoc> whose policy is the one the real frame has
 //     (default-src 'none'; script-src '<hash>' 'unsafe-eval' blob:; worker-src blob:), with a frame
 //     script that starts the worker and relays messages without reading them;
@@ -11,9 +11,9 @@
 // The script drives it through window.mvTest.
 import * as THREE from 'three/webgpu';
 import { vec3 } from 'three/tsl';
-import { workerSource } from '/src/runtime/inside/index.ts';
-import { createMirror } from '/src/runtime/mirror.ts';
-import { LIMITS, TICK, MAT } from '/src/runtime/wire.ts';
+import { workerSource } from 'mv-engine/sandbox/inside/index.ts';
+import { createMirror } from 'mv-engine/sandbox/mirror.ts';
+import { LIMITS, TICK, MAT } from 'mv-engine/sandbox/wire.ts';
 
 const literal = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
 /** The frame's one script: starts the worker, passes messages both ways, reads none. */
@@ -48,7 +48,7 @@ async function openSandbox() {
   return { frame, port: channel.port1, readyMs, fromFrame, policy };
 }
 
-// A plain stand-in for ../../src/runtime/materials.ts, for when that file is not there or `plain` is asked for: numbers, colours, switches and maps, no node tables.
+// A plain stand-in for engine/sandbox/materials.ts, for when that file is not there or `plain` is asked for: numbers, colours, switches and maps, no node tables.
 const CLASSES = { standard: THREE.MeshStandardNodeMaterial, physical: THREE.MeshPhysicalNodeMaterial, basic: THREE.MeshBasicNodeMaterial, points: THREE.PointsNodeMaterial, sprite: THREE.SpriteNodeMaterial, line: THREE.LineBasicNodeMaterial };
 const plainMaterials = {
   buildUniform: (item) => ({ node: vec3(0, 0, 0), set() {} }),
@@ -101,7 +101,7 @@ window.mvTest = {
     const sandbox = await openSandbox();
     let materials = plainMaterials;
     let materialsUsed = 'plain stand-in';
-    if (!spec.plain) { try { materials = await import('/src/runtime/materials.ts'); materialsUsed = 'src/runtime/materials.ts'; } catch (error) { materialsUsed = `plain stand-in (materials.ts did not load: ${error.message})`; } }
+    if (!spec.plain) { try { materials = await import('mv-engine/sandbox/materials.ts'); materialsUsed = 'engine/sandbox/materials.ts'; } catch (error) { materialsUsed = `plain stand-in (materials.ts did not load: ${error.message})`; } }
     const session = {
       id: nextSession++, sandbox, logs: [], fails: [], reports: [], others: [], kinds: {}, bytes: { copied: 0, moved: 0 }, makes: 0, states: 0, built: null, applyMs: 0,
       waiters: [], lastState: null, stateBytes: 0, errors: [],

@@ -1,17 +1,18 @@
 import * as THREE from 'three';
-import type { Drive } from './avatar/avatar';
-import { createGreeting } from './avatar/greeting';
-import { createAvatars, spareAvatar } from './avatars';
-import { spareChunk } from './blueprint/material';
-import { createBlocks, spareBlock, type BlockInfo } from './blocks';
-import { createContent, spareContent } from './content';
-import { createControls } from './controls';
+import type { Drive } from 'mv-engine/avatar/avatar';
+import { createGreeting } from 'mv-engine/avatar/greeting';
+import { createAvatars, spareAvatar } from 'mv-engine/systems/Avatars';
+import { spareChunk } from 'mv-engine/blueprint/material';
+import { createBlocks, spareBlock, type BlockInfo } from 'mv-engine/systems/Blocks';
+import { createContent, spareContent } from 'mv-engine/systems/Content';
+import { createControls } from 'mv-engine/systems/Controls';
 import { programOf } from './dev-program';
-import { createFollowView } from './follow';
-import { hud } from './hud';
-import { createInteriors } from './interior';
-import { connect, type Net, type VisitStatus } from './net';
-import { CELL_SIZE, createWorld } from './world';
+import { createFollowView } from 'mv-engine/systems/Follow';
+import { hud } from 'mv-engine/systems/Hud';
+import { createInteriors } from 'mv-engine/systems/Interiors';
+import { connect, type Net, type VisitStatus } from 'mv-engine/systems/Network';
+import { CELL_SIZE } from 'mv-engine/lib/grid';
+import { createWorld } from 'mv-engine/systems/Graphics';
 
 hud('node', 'starting');
 hud('gpu', 'starting');
@@ -25,7 +26,7 @@ const blocks = createBlocks(world.scene);
 const avatars = createAvatars(world.scene, blocks);
 const view = createFollowView(world, blocks);
 // A block that has a program is another world inside: once the visitor has stepped through its wall,
-// the frame draws its interior in place of this world (see ./interior). Which block has one is the
+// the frame draws its interior in place of this world (see mv-engine/systems/Interiors). Which block has one is the
 // dev world's own table for now.
 const interiors = createInteriors(world, blocks, (block) => programOf(block.owner), (text) => hud('interior', text));
 
@@ -137,10 +138,10 @@ function blocksLine(): string {
 
 // For poking at the running world from the browser's console. `mv.visits` is every block this
 // client visits, asks to visit or waits to ask for, with where the visit stands (`VisitStatus` in
-// ./net), read from the state machine as it is asked for. `mv.content.list()` is what is known of the
-// content of each visited block (`ContentInfo` in ./content): what has arrived, how the build of its
+// mv-engine/systems/Network), read from the state machine as it is asked for. `mv.content.list()` is what is known of the
+// content of each visited block (`ContentInfo` in mv-engine/systems/Content): what has arrived, how the build of its
 // entities stands and why a build failed, which the page shows nowhere else. `mv.interiors.list()` is how
-// each block's interior stands (`InteriorInfo` in ./interior). `mv.blob(hash)` is the bytes of a blob that
+// each block's interior stands (`InteriorInfo` in mv-engine/systems/Interiors). `mv.blob(hash)` is the bytes of a blob that
 // has arrived.
 if (import.meta.env.DEV) {
   const mv = {
