@@ -760,10 +760,10 @@ impl Driver {
     /// Moves the avatar to where it has walked by now and hands the client its pose.
     ///
     /// This runs on every pass of the loop, and the loop wakes for each of the client's deadlines, so a pose
-    /// the client sends says where the avatar is at that moment. That is how Hyperfy's `PlayerLocal` does it
-    /// (it reads the position when it sends), and it matters: a bot that moved on a timer of its own, every
-    /// 100 ms, and sent every 125 ms had three poses in four carry one step and the fourth carry two, which
-    /// a viewer sees as the avatar slowing and then jolting forward.
+    /// the client sends says where the avatar is at that moment: the position is read when the pose is sent,
+    /// as the page reads its own. It matters: a bot that moved on a timer of its own, every 100 ms, and sent
+    /// every 125 ms had three poses in four carry one step and the fourth carry two, which a viewer sees as
+    /// the avatar slowing and then jolting forward.
     fn advance(&mut self, now_ms: u64) {
         let now = Instant::now();
         let elapsed = now.duration_since(self.moved_at);

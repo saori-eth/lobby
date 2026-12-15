@@ -1,10 +1,10 @@
 // Smoothing for a peer's poses, which arrive a few times a second.
 //
-// This is blockspace's PlayerInterpolation (ref/blockspace-engine/src/network/PlayerInterpolation.ts),
-// which is Hyperfy's buffered lerp (ref/hyperfy/src/core/extras/BufferedLerpVector3.js) on the
-// sender's timeline: keep the recent poses with the time the *sender* gave each, and draw the
-// avatar as it was one and a half send intervals ago, between the two poses around that moment.
-// Drawing slightly in the past means there is nearly always a later pose to move towards.
+// A buffered interpolation on the sender's timeline (the method of blockspace's PlayerInterpolation,
+// ref/blockspace-engine/src/network/PlayerInterpolation.ts): keep the recent poses with the time the
+// *sender* gave each, and draw the avatar as it was one and a half send intervals ago, between the
+// two poses around that moment. Drawing slightly in the past means there is nearly always a later
+// pose to move towards.
 //
 // Using the sender's times, not the times of arrival, is what keeps the motion even: a pose that
 // was sent or delivered late still says when it was true. And the sender says which interval it
@@ -16,7 +16,7 @@ interface Sample {
   pose: Float32Array;
 }
 
-/** The buffer is this many send intervals long, as in Hyperfy's PlayerRemote (`networkRate * 1.5`). */
+/** The buffer is this many send intervals long: one whole interval, and half of one more for a pose that comes late. */
 const BUFFER_INTERVALS = 1.5;
 /** How fast the buffer moves to a new length when the send interval changes, in seconds per second. */
 const BUFFER_SLEW = 0.5;

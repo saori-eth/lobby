@@ -5,9 +5,9 @@
 // bound to these joints; an animation is code that turns these joints. Neither needs to know
 // about the other.
 //
-// The joints and their names are the VRM humanoid's (the required bones, plus chest and neck), as
-// used by Hyperfy and blockspace, so that a rigged VRM or any mesh rigged to a humanoid skeleton
-// can stand in for the built-in body later, and animations written for one work on the other.
+// The joints and their names are the VRM humanoid's (the required bones, plus chest and neck), which
+// humanoid models and their tools already use, so that a rigged VRM or any mesh rigged to a humanoid
+// skeleton can stand in for the built-in body later, and animations written for one work on the other.
 //
 // Bind space, in which meshes are written and the skeleton rests:
 //   * metres, +Y up, the avatar faces −Z, so its right hand is at +X (as in WebXR and three.js);

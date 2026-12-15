@@ -16,11 +16,13 @@
 
 import { Fn, abs, cameraPosition, exp, fract, fwidth, max, min, mix, oneMinus, positionLocal, positionWorld, pow, saturate, smoothstep, step, userData, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
+import { System } from '../core/System';
 import type { Visits, VisitStatus } from './Network';
 import { identityTint } from '../lib/tint';
 import { HORIZON } from '../lib/sky';
 import { display } from '../lib/display';
 
+/** What is known of one block a node lists: whose it is, where its box stands and how this client's visit to it stands. */
 export interface BlockInfo {
   /** The peer that hosts it, in hex. A block is named by its host. */
   host: string;
@@ -34,20 +36,6 @@ export interface BlockInfo {
   maxVisitors: number;
   /** Where this client's visit to it stands, if it visits it, asks to or waits to ask. */
   visit: VisitStatus | undefined;
-}
-
-export interface Blocks {
-  /** A node listed a block, new or changed. `bounds` is the six numbers crates/client-web describes. */
-  seen(host: string, owner: string, bounds: Int32Array): void;
-  gone(host: string): void;
-  /** Where each of this client's visits stands now, by host. A block that is not among them is not visited. */
-  visits(all: Visits): void;
-  count(): number;
-  /** The block whose box holds this point, if any. Boxes never overlap. */
-  at(position: THREE.Vector3): BlockInfo | null;
-  list(): BlockInfo[];
-  /** Call once a frame: a box changes its look over a moment, not at once. */
-  update(delta: number): void;
 }
 
 /** How fast a box takes on a new look: it is most of the way there in a third of a second. */
@@ -234,6 +222,7 @@ class Box {
   readonly object = new THREE.Group();
   private readonly floor: THREE.Mesh;
   private readonly look: Look;
+  /** The block this box draws: its entry in the table of `Blocks`, so a visit that changes there is seen here. */
   info: BlockInfo;
 
   constructor(info: BlockInfo) {
@@ -271,59 +260,132 @@ class Box {
   }
 }
 
-/** A box for `World.keep` (see ./Graphics): of a block that is nowhere, never shown and never disposed of. */
-export function spareBlock(): THREE.Object3D {
+/** A box for `Graphics.keep` (see ./Graphics): of a block that is nowhere, never shown and never disposed of. */
+function spareBlock(): THREE.Object3D {
   const nowhere = { host: '', owner: '', min: { x: 0, z: 0 }, size: { x: 1, y: 1, z: 1 }, maxVisitors: 0, visit: undefined };
   return new Box(nowhere).object;
 }
 
-export function createBlocks(scene: THREE.Scene): Blocks {
-  const boxes = new Map<string, Box>();
+/** What `Blocks` emits. */
+export interface BlocksEvents {
+  /**
+   * The box of the block `host` hosts was put up, moved, changed or taken away: whatever stands in that
+   * box is to be placed again. It is emitted at the end of `seen` and of `gone`, so `list` and `at`
+   * already answer with what the node says now.
+   */
+  placed: [host: string];
+}
 
-  function remove(host: string): void {
-    const box = boxes.get(host);
-    if (!box) return;
-    boxes.delete(host);
-    scene.remove(box.object);
-    box.dispose();
+/**
+ * The blocks nearby as a system. It hears from the network which blocks a node lists and where this
+ * client's visits stand, and every tick's `lateUpdate` eases each box towards the look of its state.
+ *
+ * It keeps two things by host, apart from each other: the table of the blocks, which is all that `count`,
+ * `at` and `list` answer from, and the boxes that draw them.
+ */
+export class Blocks extends System<BlocksEvents> {
+  /** The table: every block a node lists, by its host, each as it stands now. */
+  readonly #table = new Map<string, BlockInfo>();
+
+  /** The drawing: the box of every block of the table, by its host. */
+  readonly #boxes = new Map<string, Box>();
+
+  /** Hands the renderer a spare box, so that no block's arrival costs a long frame (see `Graphics.keep`). */
+  init(): void {
+    this.world.graphics.keep(spareBlock());
   }
 
-  return {
-    seen(host, owner, bounds) {
-      const [minX, minZ, sizeX, sizeZ, height, maxVisitors] = bounds;
-      const known = boxes.get(host);
-      const info: BlockInfo = {
-        host,
-        owner,
-        min: { x: minX, z: minZ },
-        size: { x: sizeX, y: height, z: sizeZ },
-        maxVisitors,
-        // A block that changed keeps where the visit to it stands until `visits` says otherwise.
-        visit: known?.info.visit,
-      };
-      // The colour is the owner's, so a block whose owner changed is drawn afresh.
-      if (known && known.info.owner === owner) return known.place(info);
-      remove(host);
-      const box = new Box(info);
-      boxes.set(host, box);
-      scene.add(box.object);
-    },
-    gone: remove,
-    visits(all) {
-      for (const box of boxes.values()) box.info.visit = all.get(box.info.host);
-    },
-    count: () => boxes.size,
-    at(position) {
-      for (const { info } of boxes.values()) {
-        const insideX = position.x >= info.min.x && position.x < info.min.x + info.size.x;
-        const insideZ = position.z >= info.min.z && position.z < info.min.z + info.size.z;
-        if (insideX && insideZ && position.y >= 0 && position.y < info.size.y) return info;
-      }
-      return null;
-    },
-    list: () => [...boxes.values()].map((box) => box.info),
-    update(delta) {
-      for (const box of boxes.values()) box.update(delta);
-    },
-  };
+  /** Begins to listen to the network for the blocks a node lists and for where this client's visits stand. */
+  start(): void {
+    const { network } = this.world;
+    network.on('blockSeen', (host, owner, bounds) => this.seen(host, owner, bounds));
+    network.on('blockGone', (host) => this.gone(host));
+    network.on('visitsChanged', (visits) => this.visits(visits));
+  }
+
+  /**
+   * A node listed a block, new or changed. `bounds` is the six numbers crates/client-web describes. Its
+   * box is in the scene as `block <host>`. Emits `placed`.
+   */
+  seen(host: string, owner: string, bounds: Int32Array): void {
+    const [minX, minZ, sizeX, sizeZ, height, maxVisitors] = bounds;
+    const known = this.#table.get(host);
+    const info: BlockInfo = {
+      host,
+      owner,
+      min: { x: minX, z: minZ },
+      size: { x: sizeX, y: height, z: sizeZ },
+      maxVisitors,
+      // A block that changed keeps where the visit to it stands until `visits` says otherwise.
+      visit: known?.visit,
+    };
+    // A block whose owner changed is listed as a new one is, after the others.
+    if (known && known.owner !== owner) this.#table.delete(host);
+    this.#table.set(host, info);
+    this.#draw(info);
+    this.emit('placed', host);
+  }
+
+  /** No node lists the block `host` hosts any more. Emits `placed`, also for a host no block was known of. */
+  gone(host: string): void {
+    this.#table.delete(host);
+    this.#undraw(host);
+    this.emit('placed', host);
+  }
+
+  /** Where each of this client's visits stands now, by host. A block that is not among them is not visited. */
+  visits(all: Visits): void {
+    for (const info of this.#table.values()) info.visit = all.get(info.host);
+  }
+
+  /** How many blocks a node lists. */
+  count(): number {
+    return this.#table.size;
+  }
+
+  /** The block whose box holds this point, if any. Boxes never overlap. */
+  at(position: { x: number; y: number; z: number }): BlockInfo | null {
+    for (const info of this.#table.values()) {
+      const insideX = position.x >= info.min.x && position.x < info.min.x + info.size.x;
+      const insideZ = position.z >= info.min.z && position.z < info.min.z + info.size.z;
+      if (insideX && insideZ && position.y >= 0 && position.y < info.size.y) return info;
+    }
+    return null;
+  }
+
+  /** Every block a node lists, each as it stands now. */
+  list(): BlockInfo[] {
+    return [...this.#table.values()];
+  }
+
+  /** A box changes its look over a moment, not at once: every tick takes each box a little further. */
+  lateUpdate(delta: number): void {
+    for (const box of this.#boxes.values()) box.update(delta);
+  }
+
+  /** Draws a block of the table as it stands now: its box is put up, or the one it has is moved and sized. */
+  #draw(info: BlockInfo): void {
+    const box = this.#boxes.get(info.host);
+    // The colour is the owner's, so a block whose owner changed is drawn afresh.
+    if (box && box.info.owner === info.owner) return box.place(info);
+    this.#undraw(info.host);
+    const fresh = new Box(info);
+    this.#boxes.set(info.host, fresh);
+    this.world.graphics.scene.add(fresh.object);
+  }
+
+  /** Takes the box of a block out of the scene, if it has one. */
+  #undraw(host: string): void {
+    const box = this.#boxes.get(host);
+    if (!box) return;
+    this.#boxes.delete(host);
+    this.world.graphics.scene.remove(box.object);
+    box.dispose();
+  }
+}
+
+declare module '../core/World' {
+  interface Systems {
+    blocks: Blocks;
+  }
 }

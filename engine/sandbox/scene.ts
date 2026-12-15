@@ -167,7 +167,7 @@ function inBackground(renderer: THREE.WebGPURenderer, draw: () => void): number 
   };
   const create = backend.createRenderPipeline;
   if (typeof create !== 'function' || create.length !== 2) {
-    throw new Error('three has changed: the backend has no createRenderPipeline(renderObject, promises), which the warm pass of an interior needs (src/runtime/scene.ts, inBackground)');
+    throw new Error('three has changed: the backend has no createRenderPipeline(renderObject, promises), which the warm pass of an interior needs (engine/sandbox/scene.ts, inBackground)');
   }
   if (backend.isWebGPUBackend !== true) {
     draw();

@@ -7,7 +7,7 @@
 use mv_proto::{Pose, Transform};
 
 /// How high above the avatar's position its head is, in metres: the eye height of the base humanoid
-/// (`EYE_HEIGHT` in `apps/web/src/avatar/skeleton.ts`), so that a bot's avatar stands straight.
+/// (`EYE_HEIGHT` in `engine/avatar/skeleton.ts`), so that a bot's avatar stands straight.
 pub const HEAD_HEIGHT: f32 = 1.6;
 
 /// How a bot moves over the ground. Points are `[x, z]` in metres.

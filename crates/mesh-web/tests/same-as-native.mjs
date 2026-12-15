@@ -1,7 +1,7 @@
 // Shows that the WebAssembly build of the mesh rule answers as the native build does, to the byte.
 //
 //   cargo run -q -p mv-mesh-web --example verdicts > verdicts.json
-//   node crates/mesh-web/tests/same-as-native.mjs apps/web/src/wasm verdicts.json
+//   node crates/mesh-web/tests/same-as-native.mjs engine/wasm verdicts.json
 //
 // The first argument is the directory scripts/build-wasm.sh wrote to, the second the native
 // build's answers (examples/verdicts.rs, which says what the cases are). It ends with status 1 and

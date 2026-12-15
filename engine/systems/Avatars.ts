@@ -2,15 +2,16 @@
 //
 // A pose says where the person stands and where their head and (if tracked) hands are, all in
 // the world. This file smooths those over time (../lib/pose-interpolation.ts) and hands them to the
-// avatar (avatar/avatar.ts), which works out the rest of the body.
+// avatar (../avatar/avatar.ts), which works out the rest of the body.
 //
-// Everybody has the same body, the base humanoid (avatar/base.ts), in a colour taken from their
+// Everybody has the same body, the base humanoid (../avatar/base.ts), in a colour taken from their
 // identity, so that people can be told apart and the same person looks the same to everyone.
 
 import * as THREE from 'three';
 import { animations } from '../avatar/animations';
 import { Avatar, type Drive, type Tracked } from '../avatar/avatar';
-import type { Blocks } from './Blocks';
+import { System } from '../core/System';
+import type { World } from '../core/World';
 import { PoseInterpolation } from '../lib/pose-interpolation';
 import { identityTint } from '../lib/tint';
 
@@ -45,7 +46,7 @@ class Person {
     this.interpolation.push(pose, time / 1000, interval / 1000, now);
   }
 
-  update(now: number, delta: number, blocks: Blocks): void {
+  update(now: number, delta: number, blocks: World['blocks']): void {
     const drawn = this.interpolation.sample(now);
     if (!drawn) return;
     const { from, to, alpha } = drawn;
@@ -64,62 +65,89 @@ class Person {
   }
 }
 
-/** An avatar for `World.keep` (see ./Graphics): nobody's, never shown and never disposed of. */
-export function spareAvatar(): THREE.Object3D {
+/** An avatar for `Graphics.keep` (see ./Graphics): nobody's, never shown and never disposed of. */
+function spareAvatar(): THREE.Object3D {
   return new Avatar(0, 0).object;
 }
 
-export interface Avatars {
-  join(peer: string, identity: string): void;
+/**
+ * The other people as a system. It hears from the network who joins, what pose they send and who
+ * leaves, and every tick's `lateUpdate` moves each avatar to where its person was a moment ago, on the
+ * clock of `world.time`.
+ */
+export class Avatars extends System {
+  /** Everybody who has joined and not left, by peer. */
+  readonly #people = new Map<string, Person>();
+
+  /** Poses taken since `takePoseCount` was last called. */
+  #poses = 0;
+
+  /** Hands the renderer a spare avatar, so that nobody's arrival costs a long frame (see `Graphics.keep`). */
+  init(): void {
+    this.world.graphics.keep(spareAvatar());
+  }
+
+  /** Begins to listen to the network for who joins, what pose they send and who leaves. */
+  start(): void {
+    const { network } = this.world;
+    network.on('peerJoined', (peer, identity) => this.join(peer, identity));
+    network.on('peerPose', (peer, pose, time, interval) => this.pose(peer, pose, time, interval));
+    network.on('peerLeft', (peer) => this.leave(peer));
+  }
+
+  /** A peer joined: its avatar is put in the scene as `avatar <peer>`, in the colour of `identity`. One there already for that peer is replaced. */
+  join(peer: string, identity: string): void {
+    this.leave(peer);
+    const person = new Person(peer, identity);
+    this.#people.set(peer, person);
+    this.world.graphics.scene.add(person.avatar.object);
+  }
+
   /** `time` and `interval` are the sender's: its clock at that pose and how often it sends, in milliseconds. */
-  pose(peer: string, pose: Float32Array, time: number, interval: number): void;
-  leave(peer: string): void;
-  /** Has a peer's avatar play one of the named animations over what it is doing, for some seconds. */
-  play(peer: string, animation: string, seconds?: number): void;
-  /** Call once a frame with the frame's time, in seconds on the `performance.now()` clock, and its length. */
-  update(now: number, delta: number): void;
-  /** How many avatars there are. */
-  count(): number;
-  /** Poses taken since the last call. */
-  takePoseCount(): number;
-}
+  pose(peer: string, pose: Float32Array, time: number, interval: number): void {
+    this.#poses += 1;
+    this.#people.get(peer)?.pose(pose, time, interval, performance.now() / 1000);
+  }
 
-export function createAvatars(scene: THREE.Scene, blocks: Blocks): Avatars {
-  const people = new Map<string, Person>();
-  let poses = 0;
-
-  function leave(peer: string): void {
-    const person = people.get(peer);
+  /** A peer left: its avatar is taken out of the scene and what the renderer made for it is given up. */
+  leave(peer: string): void {
+    const person = this.#people.get(peer);
     if (!person) return;
-    people.delete(peer);
-    scene.remove(person.avatar.object);
+    this.#people.delete(peer);
+    this.world.graphics.scene.remove(person.avatar.object);
     person.avatar.dispose();
   }
 
-  return {
-    join(peer, identity) {
-      leave(peer);
-      const person = new Person(peer, identity);
-      people.set(peer, person);
-      scene.add(person.avatar.object);
-    },
-    pose(peer, pose, time, interval) {
-      poses += 1;
-      people.get(peer)?.pose(pose, time, interval, performance.now() / 1000);
-    },
-    leave,
-    play(peer, animation, seconds = 3) {
-      const found = animations[animation];
-      if (found) people.get(peer)?.avatar.play(found, seconds);
-    },
-    update(now, delta) {
-      for (const person of people.values()) person.update(now, delta, blocks);
-    },
-    count: () => people.size,
-    takePoseCount() {
-      const taken = poses;
-      poses = 0;
-      return taken;
-    },
-  };
+  /** Has a peer's avatar play one of the named animations over what it is doing, for some seconds: three if it is not said how many. */
+  play(peer: string, animation: string, seconds = 3): void {
+    const found = animations[animation];
+    if (found) this.#people.get(peer)?.avatar.play(found, seconds);
+  }
+
+  /** How many avatars there are. */
+  count(): number {
+    return this.#people.size;
+  }
+
+  /** Poses taken since the last call. */
+  takePoseCount(): number {
+    const taken = this.#poses;
+    this.#poses = 0;
+    return taken;
+  }
+
+  /**
+   * Moves every avatar on by one tick: to where its person was a moment before `world.time`, which is in
+   * seconds on the `performance.now()` clock, the clock `pose` notes arrivals on.
+   */
+  lateUpdate(delta: number): void {
+    const { time, blocks } = this.world;
+    for (const person of this.#people.values()) person.update(time, delta, blocks);
+  }
+}
+
+declare module '../core/World' {
+  interface Systems {
+    avatars: Avatars;
+  }
 }

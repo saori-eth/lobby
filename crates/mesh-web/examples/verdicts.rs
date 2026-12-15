@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! cargo run -q -p mv-mesh-web --example verdicts > verdicts.json
-//! node crates/mesh-web/tests/same-as-native.mjs apps/web/src/wasm verdicts.json
+//! node crates/mesh-web/tests/same-as-native.mjs engine/wasm verdicts.json
 //! ```
 //!
 //! Every float crosses as its bits, so that printing and reading a number cannot change it.

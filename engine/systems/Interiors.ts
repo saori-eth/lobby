@@ -13,12 +13,13 @@
 //
 // `Interior` is the seam. This file knows how the page gets an interior ready, when it steps in and
 // out, and how a frame of it is drawn. It does not know how a program is run or how its scene is
-// mirrored: `source` says which block has a program and how it is got (see apps/web/src/dev-program.ts), and what
-// stands behind `Interior` is always that mirror.
+// mirrored: the world's option `programs` says which block has a program and how it is got (see
+// apps/web/src/dev-program.ts), and what stands behind `Interior` is always that mirror.
 
 import * as THREE from 'three/webgpu';
-import type { BlockInfo, Blocks } from './Blocks';
-import type { World } from './Graphics';
+import { System } from '../core/System';
+import type { WorldOptions } from '../core/World';
+import type { BlockInfo } from './Blocks';
 
 /**
  * What the page gives an interior to draw with. None of it reaches the block's program: the program is
@@ -69,6 +70,7 @@ export interface Interior {
  * picture after `enter` does not stall. That may take seconds. It fails when the program does.
  */
 export interface Program {
+  /** Starts the program, with `host` to draw with, and answers with its interior once that is ready to be drawn. */
   create(host: InteriorHost): Promise<Interior>;
 }
 
@@ -81,6 +83,7 @@ export interface ProgramSource {
 /** Where an interior stands: `create` runs, it waits to be stepped into, it is what is drawn, or it failed. */
 export type InteriorState = 'starting' | 'ready' | 'entered' | 'failed';
 
+/** How the interior of one block stands, for `Interiors.list`. */
 export interface InteriorInfo {
   /** The peer that hosts the block, and the identity it belongs to, in hex. */
   host: string;
@@ -88,19 +91,6 @@ export interface InteriorInfo {
   state: InteriorState;
   /** The program's last line of progress, or why it failed. */
   report: string;
-}
-
-export interface Interiors {
-  /**
-   * Call once a frame, after the rig has moved and the world's matrices are up to date. Draws the
-   * interior the visitor is inside, if there is one and it is ready, and says whether it did: if not,
-   * the world is still to be drawn this frame.
-   */
-  draw(time: number, delta: number): boolean;
-  /** What is known of each interior. For a test or the console. */
-  list(): InteriorInfo[];
-  /** The interior of this host's block once it is ready. For a test or the console. */
-  of(host: string): Interior | undefined;
 }
 
 /** How far past the wall the rig must be before the picture changes, in metres, so standing on the line does not flicker. */
@@ -192,50 +182,99 @@ interface Held {
   drawing: boolean;
 }
 
+/** How the panel names the block of this owner, whose identity is in hex. */
+const whose = (owner: string) => `${owner.slice(0, 8)}'s`;
+
+/** What `Interiors` emits. */
+export interface InteriorsEvents {
+  /**
+   * The panel's line about interiors, whenever there is something new to say and not in every tick:
+   * the interior the visitor is in or the one being got ready, before any other.
+   */
+  said: [text: string];
+}
+
 /**
- * Keeps the interior of every visited block that has a program.
- *
- * `source` says whether a block has a program. `say` sets the panel's line about interiors; it is
- * called when there is something new to say, not every frame.
+ * The interiors as a system: it keeps the interior of every visited block that has a program, which
+ * `options.programs` says, and in every tick's `postLateUpdate`, when everything else of the tick is
+ * done, draws the one the visitor is inside in place of the world.
  */
-export function createInteriors(
-  world: World,
-  blocks: Blocks,
-  source: (block: BlockInfo) => ProgramSource | undefined,
-  say: (text: string) => void,
-): Interiors {
-  const held = new Map<string, Held>();
-  const { renderer } = world;
-  // The WebGL 2 the renderer falls back to draws the world (decision 34). An interior is not drawn with
-  // it yet: the panel says so and the world stays.
-  const drawable = world.backend === 'webgpu';
-  let undrawn = '';
+export class Interiors extends System<InteriorsEvents> {
+  /** Says whether a block has a program and how it is got: `options.programs` from `init` on, and until then no block has one. */
+  #source: (block: BlockInfo) => ProgramSource | undefined = () => undefined;
 
-  const whose = (owner: string) => `${owner.slice(0, 8)}'s`;
+  /** The interior of every block that has one, by the block's host. */
+  readonly #held = new Map<string, Held>();
 
-  /** The panel's line: the interior the visitor is in or the one being got ready, before any other. */
-  function tell(): void {
-    const all = [...held.values()];
+  /**
+   * What the panel says of a visited block whose program the renderer cannot draw, when no interior is
+   * held. It is empty until there is such a block.
+   */
+  #undrawn = '';
+
+  /** Scratch of `#place`: what takes the world's frame to an interior's, and the scale `decompose` hands back, which nothing reads. */
+  readonly #toInterior = new THREE.Matrix4();
+  readonly #scale = new THREE.Vector3();
+
+  /** Keeps the world's option `programs`: without it no block has a program. */
+  init(options: WorldOptions): void {
+    this.#source = options.programs ?? (() => undefined);
+  }
+
+  /** Begins to listen for the window changing its size, which every held interior is then given. */
+  start(): void {
+    // The renderer has its new size when this is heard (see `GraphicsEvents` in ./Graphics).
+    this.world.graphics.on('resize', (width, height) => this.#resized(width, height));
+  }
+
+  /** What is known of each interior. For a test or the console. */
+  list(): InteriorInfo[] {
+    return [...this.#held.values()].map(({ host, owner, state, report }) => ({ host, owner, state, report }));
+  }
+
+  /** The interior of this host's block once it is ready. For a test or the console. */
+  of(host: string): Interior | undefined {
+    return this.#held.get(host)?.interior;
+  }
+
+  /**
+   * Starts the interior of a block that is newly visited, steps in and out with the rig, gives up what
+   * has not been visited for a while, and draws the interior the visitor is inside, if there is one and
+   * it is ready. Whether it drew is what the page is told: the body has the class `inside` exactly
+   * then, and `graphics.covered` is set to it, so that the world is not drawn over the interior.
+   * Everything else of the tick goes on inside as it does outside.
+   */
+  postLateUpdate(delta: number): void {
+    const inside = this.#draw(this.world.time, delta);
+    document.body.classList.toggle('inside', inside);
+    this.world.graphics.covered = inside;
+  }
+
+  /** Emits the panel's line: the interior the visitor is in or the one being got ready, before any other. */
+  #tell(): void {
+    const all = [...this.#held.values()];
     const order: InteriorState[] = ['entered', 'starting', 'failed', 'ready'];
     const first = order.flatMap((state) => all.filter((one) => one.state === state))[0];
-    if (!first) return say(undrawn || 'none');
+    if (!first) return this.emit('said', this.#undrawn || 'none');
     const name = whose(first.owner);
-    if (first.state === 'entered') say(`inside ${name}`);
-    else if (first.state === 'starting') say(`${name} getting ready${first.report ? `: ${first.report}` : ''}`);
-    else if (first.state === 'failed') say(`${name} failed: ${first.report}`);
-    else say(`${name} ready`);
+    if (first.state === 'entered') this.emit('said', `inside ${name}`);
+    else if (first.state === 'starting') this.emit('said', `${name} getting ready${first.report ? `: ${first.report}` : ''}`);
+    else if (first.state === 'failed') this.emit('said', `${name} failed: ${first.report}`);
+    else this.emit('said', `${name} ready`);
   }
 
-  function fail(one: Held, error: unknown): void {
+  #fail(one: Held, error: unknown): void {
     // The whole error goes to the console; the panel has room for a line.
     console.error(`the interior of ${whose(one.owner)} block failed`, error);
-    if (one.state === 'entered') stepOut(one);
+    if (one.state === 'entered') this.#stepOut(one);
     one.state = 'failed';
     one.report = String(error).split('\n')[0].slice(0, 120);
-    tell();
+    this.#tell();
   }
 
-  function start(block: BlockInfo, from: ProgramSource): void {
+  /** Begins to hold the interior of `block`, whose program `from` gets: it is `starting` until `create` has answered. */
+  #begin(block: BlockInfo, from: ProgramSource): void {
+    const { renderer } = this.world.graphics;
     const one: Held = {
       host: block.host,
       owner: block.owner,
@@ -250,15 +289,15 @@ export function createInteriors(
       ratio: undefined,
       drawing: false,
     };
-    held.set(block.host, one);
-    project(one);
+    this.#held.set(block.host, one);
+    this.#project(one);
     const host: InteriorHost = {
       renderer,
       camera: one.camera,
-      report(text) {
+      report: (text) => {
         if (one.state !== 'starting' || !one.wanted) return;
         one.report = text;
-        tell();
+        this.#tell();
       },
     };
     from
@@ -271,19 +310,19 @@ export function createInteriors(
           interior.resize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
           one.state = 'ready';
           one.report = '';
-          tell();
+          this.#tell();
         },
       )
       .catch((error: unknown) => {
-        if (one.wanted) fail(one, error);
+        if (one.wanted) this.#fail(one, error);
       });
-    tell();
+    this.#tell();
   }
 
   /** Gives an interior up, for good. */
-  function drop(one: Held): void {
-    held.delete(one.host);
-    if (one.state === 'entered') stepOut(one);
+  #drop(one: Held): void {
+    this.#held.delete(one.host);
+    if (one.state === 'entered') this.#stepOut(one);
     one.wanted = false;
     try {
       one.interior?.dispose();
@@ -291,10 +330,11 @@ export function createInteriors(
       console.error(`the interior of ${whose(one.owner)} block failed as it was disposed of`, error);
     }
     one.interior = undefined;
-    tell();
+    this.#tell();
   }
 
-  function stepIn(one: Held): void {
+  #stepIn(one: Held): void {
+    const { renderer } = this.world.graphics;
     one.before = readState(renderer);
     one.state = 'entered';
     try {
@@ -305,14 +345,15 @@ export function createInteriors(
         one.interior!.resize(window.innerWidth, window.innerHeight, INSIDE_PIXEL_RATIO);
       }
       one.interior!.enter();
-      tell();
+      this.#tell();
     } catch (error) {
-      fail(one, error);
+      this.#fail(one, error);
     }
   }
 
   /** Has the interior give the renderer back, and makes sure of it: the world must come back exactly as it was. */
-  function stepOut(one: Held): void {
+  #stepOut(one: Held): void {
+    const { renderer } = this.world.graphics;
     one.state = 'ready';
     try {
       one.interior?.leave();
@@ -332,13 +373,13 @@ export function createInteriors(
       }
     }
     if (left.length) console.warn(`the interior of ${whose(one.owner)} block did not put back ${left.join(', ')} when the visitor left; the page did`);
-    tell();
+    this.#tell();
   }
 
   /** The interior's camera sees as the world's does: the same field of view for the same window. */
-  function project(one: Held): void {
+  #project(one: Held): void {
     const { camera } = one;
-    const from = world.camera;
+    const from = this.world.graphics.camera;
     if (camera.fov === from.fov && camera.aspect === from.aspect && camera.near === from.near && camera.far === from.far) return;
     camera.fov = from.fov;
     camera.aspect = from.aspect;
@@ -347,103 +388,122 @@ export function createInteriors(
     camera.updateProjectionMatrix();
   }
 
-  const toInterior = new THREE.Matrix4();
-  const scale = new THREE.Vector3();
-
   /**
    * Puts the interior's camera where the world's is, in the interior's frame: the block's box, whose
    * origin is the middle of the block's floor and whose axes are the world's.
    */
-  function place(one: Held, block: BlockInfo): void {
-    project(one);
-    toInterior.makeTranslation(-(block.min.x + block.size.x / 2), 0, -(block.min.z + block.size.z / 2));
-    one.camera.matrix.multiplyMatrices(toInterior, world.camera.matrixWorld).decompose(one.camera.position, one.camera.quaternion, scale);
-    one.camera.updateMatrixWorld();
+  #place(one: Held, block: BlockInfo): void {
+    this.#project(one);
+    this.#toInterior.makeTranslation(-(block.min.x + block.size.x / 2), 0, -(block.min.z + block.size.z / 2));
+    const { camera } = one;
+    camera.matrix.multiplyMatrices(this.#toInterior, this.world.graphics.camera.matrixWorld).decompose(camera.position, camera.quaternion, this.#scale);
+    camera.updateMatrixWorld();
   }
 
   /** Whether the rig is in the box, given whether it was: it is in from `STEP` inside the wall, and out from `STEP` outside. */
-  function isInside(block: BlockInfo, was: boolean): boolean {
+  #isInside(block: BlockInfo, was: boolean): boolean {
     const margin = was ? -STEP : STEP;
-    const { x, y, z } = world.rig.position;
+    const { x, y, z } = this.world.graphics.rig.position;
     const inX = x >= block.min.x + margin && x <= block.min.x + block.size.x - margin;
     const inZ = z >= block.min.z + margin && z <= block.min.z + block.size.z - margin;
     // Nobody walks through the floor or the roof, so there is no step there.
     return inX && inZ && y >= (was ? -STEP : 0) && y < block.size.y;
   }
 
-  // The world's own listener has given the renderer its new size by now: it was added first.
-  window.addEventListener('resize', () => {
-    for (const one of held.values()) {
-      project(one);
+  /**
+   * The window changed its size, and the renderer has the new one: every interior is given it. `width`
+   * and `height` are the canvas's, in CSS pixels.
+   */
+  #resized(width: number, height: number): void {
+    const { renderer } = this.world.graphics;
+    for (const one of this.#held.values()) {
+      this.#project(one);
       try {
-        one.interior?.resize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
+        one.interior?.resize(width, height, renderer.getPixelRatio());
       } catch (error) {
-        fail(one, error);
+        this.#fail(one, error);
       }
     }
-  });
+  }
 
-  return {
-    draw(time, delta) {
-      const near = new Map(blocks.list().map((block) => [block.host, block]));
-      for (const block of near.values()) {
-        if (held.has(block.host) || block.visit !== 'visiting') continue;
-        const from = source(block);
-        if (!from) continue;
-        if (drawable) start(block, from);
-        else if (!undrawn) {
-          undrawn = `${whose(block.owner)} is not drawn with WebGL 2`;
-          tell();
-        }
+  /**
+   * Called once a tick, after the rig has moved and the world's matrices are up to date. Draws the
+   * interior the visitor is inside, if there is one and it is ready, and says whether it did: if not,
+   * the world is still to be drawn this tick. `time` and `delta` are the tick's, in seconds.
+   */
+  #draw(time: number, delta: number): boolean {
+    const held = this.#held;
+    const near = new Map(this.world.blocks.list().map((block) => [block.host, block]));
+    for (const block of near.values()) {
+      if (held.has(block.host) || block.visit !== 'visiting') continue;
+      const from = this.#source(block);
+      if (!from) continue;
+      // The WebGL 2 the renderer falls back to draws the world (decision 34). An interior is not drawn
+      // with it yet: the panel says so and the world stays.
+      if (this.world.graphics.backend === 'webgpu') this.#begin(block, from);
+      else if (!this.#undrawn) {
+        this.#undrawn = `${whose(block.owner)} is not drawn with WebGL 2`;
+        this.#tell();
       }
+    }
 
-      let entered: Held | undefined;
-      let enteredBlock: BlockInfo | undefined;
-      for (const one of [...held.values()]) {
-        const block = near.get(one.host);
-        // A block that went, or went to another owner, takes its interior with it.
-        if (!block || block.owner !== one.owner) {
-          drop(one);
-          continue;
-        }
-        one.inside = isInside(block, one.inside);
-        if (one.state === 'ready' && one.inside) stepIn(one);
-        else if (one.state === 'entered' && !one.inside) stepOut(one);
-        // Whoever stands in an interior keeps it, visited or not.
-        one.unvisited = block.visit === 'visiting' || one.state === 'entered' ? 0 : one.unvisited + delta;
-        if (one.unvisited > LINGER_SECONDS) drop(one);
-        else if (one.state === 'entered') [entered, enteredBlock] = [one, block];
+    let entered: Held | undefined;
+    let enteredBlock: BlockInfo | undefined;
+    for (const one of [...held.values()]) {
+      const block = near.get(one.host);
+      // A block that went, or went to another owner, takes its interior with it.
+      if (!block || block.owner !== one.owner) {
+        this.#drop(one);
+        continue;
       }
-      if (!entered || !enteredBlock) return false;
+      one.inside = this.#isInside(block, one.inside);
+      if (one.state === 'ready' && one.inside) this.#stepIn(one);
+      else if (one.state === 'entered' && !one.inside) this.#stepOut(one);
+      // Whoever stands in an interior keeps it, visited or not.
+      one.unvisited = block.visit === 'visiting' || one.state === 'entered' ? 0 : one.unvisited + delta;
+      if (one.unvisited > LINGER_SECONDS) this.#drop(one);
+      else if (one.state === 'entered') [entered, enteredBlock] = [one, block];
+    }
+    if (!entered || !enteredBlock) return false;
 
-      // The picture before is still being drawn: it stays on the canvas, and the world is not drawn over it.
-      if (entered.drawing) return true;
-      const one = entered;
-      const interior = one.interior!;
-      place(one, enteredBlock);
-      // The other people inside would be drawn here. The world's scene draws avatars with materials that
-      // write the colours the screen shows (see ./Graphics), which would come out wrong through an
-      // interior's tone mapping, so for now nobody else is seen inside.
-      try {
-        interior.update(time, delta);
-        const drawn = interior.render();
-        if (drawn) {
-          one.drawing = true;
-          drawn.then(
-            () => (one.drawing = false),
-            (error: unknown) => {
-              one.drawing = false;
-              fail(one, error);
-            },
-          );
-        }
-      } catch (error) {
-        fail(one, error);
-        return false;
+    // The picture before is still being drawn: it stays on the canvas, and the world is not drawn over it.
+    if (entered.drawing) return true;
+    const one = entered;
+    const interior = one.interior!;
+    this.#place(one, enteredBlock);
+    // The other people inside would be drawn here. The world's scene draws avatars with materials that
+    // write the colours the screen shows (see ./Graphics), which would come out wrong through an
+    // interior's tone mapping, so for now nobody else is seen inside.
+    try {
+      interior.update(time, delta);
+      const drawn = interior.render();
+      if (drawn) {
+        one.drawing = true;
+        drawn.then(
+          () => (one.drawing = false),
+          (error: unknown) => {
+            one.drawing = false;
+            this.#fail(one, error);
+          },
+        );
       }
-      return true;
-    },
-    list: () => [...held.values()].map(({ host, owner, state, report }) => ({ host, owner, state, report })),
-    of: (host) => held.get(host)?.interior,
-  };
+    } catch (error) {
+      this.#fail(one, error);
+      return false;
+    }
+    return true;
+  }
+}
+
+declare module '../core/World' {
+  interface Systems {
+    interiors: Interiors;
+  }
+  interface WorldOptions {
+    /**
+     * Says how the program of a block is got, if the block has one. A block it answers nothing for has
+     * no interior, and left out, no block has one.
+     */
+    programs?: (block: BlockInfo) => ProgramSource | undefined;
+  }
 }

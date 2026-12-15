@@ -7,17 +7,18 @@
 //
 // Cases:
 //   text      A second page sends the first one text message on each channel of their link. Every message is
-//             to be binary, and a text is taken for its UTF-8 bytes (src/net.ts). It must never be taken for
-//             a number of bytes to make: the first page's WASM memory may not grow by it, and since the text
-//             decodes to nothing the link is closed and opened again.
-//   boxes     A made-up scene in a made-up block (src/content.ts): a thing lying flat on the ground still
-//             gets a box, nothing is drawn outside the block, and when no node lists the block any more no
-//             box counts as drawn.
+//             to be binary, and a text is taken for its UTF-8 bytes (engine/transport/browser.ts). It must
+//             never be taken for a number of bytes to make: the first page's WASM memory may not grow by it,
+//             and since the text decodes to nothing the link is closed and opened again.
+//   boxes     A made-up scene in a made-up block (engine/systems/Content.ts): a thing lying flat on the
+//             ground still gets a box, nothing is drawn outside the block, and when no node lists the block
+//             any more no box counts as drawn.
 //   player    Two visitors switch cameras, crouch and wave. The other sees the same pose.
 //   arrivals  An avatar, a block and its content arrive in an empty world and leave again, three times. The
-//             renderer builds nothing for them and gives nothing up (`World.keep` in src/world.ts): its count
-//             of shader programs stays what it was before the first of them came. The longest frame of each
-//             arrival is printed and not judged, since it depends on the machine.
+//             renderer builds nothing for them and gives nothing up (`Graphics.keep` in
+//             engine/systems/Graphics.ts): its count of shader programs stays what it was before the first of
+//             them came. The longest frame of each arrival is printed and not judged, since it depends on the
+//             machine.
 //   geometry  The sample block, served by a real host: every entity is built in the sandbox and drawn as
 //             triangles, as many vertices and triangles as `mv-bot validate` counts for the same folder. No
 //             box of a drawn entity shows, the panel says so, and nothing is drawn outside the block: with
@@ -301,7 +302,8 @@ async function boxes(browser, node) {
       low: min.toArray(),
       high: max.toArray(),
     };
-    // The node no longer lists the block while the scene is still known, as src/main.ts passes it on.
+    // The node no longer lists the block while the scene is still known. The blocks tell the content of it
+    // themselves (`placed` in engine/systems/Blocks.ts), so the call after it places the same once more.
     blocks.gone(host);
     content.placed(host);
     await frames(2);
@@ -586,7 +588,7 @@ async function shootSign(page, shoot) {
       const [block] = blocks.list();
       for (const id of ['hud', 'hint']) document.getElementById(id).style.visibility = 'hidden';
       world.rig.position.set(block.min.x + 2.0, 0, block.min.z + 0.2);
-      // Facing +x and +z, and a little down: 0.0022 radians to a pixel (src/controls.ts).
+      // Facing +x and +z, and a little down: 0.0022 radians to a pixel (engine/systems/Controls.ts).
       const { x, y, z } = world.camera.getWorldDirection(world.camera.position.clone());
       const turn = Math.atan2(-x, -z) + 0.75 * Math.PI;
       const tilt = Math.asin(y) + 0.25;

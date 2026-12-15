@@ -131,7 +131,8 @@ export interface Transport {
    * Starts a link to `peer`, in place of the one there is to that peer, if any, which is closed without a
    * report. The side that is `initiator` makes the offer and the other side waits for it. What follows is
    * reported: `linkSignal` for what the peer's transport has to hear, then `linkOpened`, or `linkClosed`
-   * if the link ends first.
+   * if the link ends first. A side that waits and for which `signal` has kept the peer's offer takes that
+   * offer at once.
    */
   openLink(peer: string, initiator: boolean): void;
 
@@ -141,6 +142,12 @@ export interface Transport {
   /**
    * Takes what the transport at `peer` reported with `linkSignal`. A payload that cannot be read, that comes
    * while there is no link to the peer, or that does not fit the link there is, is ignored.
+   *
+   * A second offer for a link that waits for one says that the peer gave its attempt up and started again.
+   * If the link has not opened yet, the transport replaces it without a report and takes the new offer. If
+   * the link is open, the transport ends it and reports `linkClosed` before this returns, and keeps the
+   * offer for a few seconds: the `openLink` that follows the report makes a link that takes the kept offer
+   * at once, so the two sides do not wait out a link's timeout before they try again.
    */
   signal(peer: string, payload: Uint8Array): void;
 

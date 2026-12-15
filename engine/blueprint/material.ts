@@ -6,7 +6,7 @@
 // buffer as it arrived. Nothing is copied but by the renderer, once, to the GPU.
 //
 // Every chunk of every block is drawn with this one material, so that the renderer builds its shader
-// once and not again for each block that comes into view (see `World.keep` in ../systems/Graphics). It lights a
+// once and not again for each block that comes into view (see `Graphics.keep` in ../systems/Graphics). It lights a
 // surface as the avatar material does (../lib/surface.ts), and it draws nothing outside the block's box:
 // a host's content is its own inside its block and nowhere else. A manifest is only checked against
 // the largest box a block can have, so the cut is made here, for each pixel, against the box as the
@@ -108,7 +108,7 @@ export function disposeChunk(mesh: THREE.Mesh): void {
   mesh.dispose();
 }
 
-/** A chunk for `World.keep` (see ../systems/Graphics): one triangle of no block, never shown and never disposed of. */
+/** A chunk for `Graphics.keep` (see ../systems/Graphics): one triangle of no block, never shown and never disposed of. */
 export function spareChunk(): THREE.Object3D {
   const buffer = new ArrayBuffer(3 * VERTEX_BYTES + 6);
   new Uint16Array(buffer, 3 * VERTEX_BYTES, 3).set([0, 1, 2]);

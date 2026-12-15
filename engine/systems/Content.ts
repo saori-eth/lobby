@@ -24,9 +24,11 @@
 
 import { Fn, attribute, cameraPosition, mix, positionWorld, smoothstep, userData, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
-import { createBlueprints, type EntityState } from '../blueprint/client';
-import { chunkMesh, contentLook, disposeChunk, resize, type ContentLook } from '../blueprint/material';
-import type { BlockInfo, Blocks } from './Blocks';
+import { createBlueprints, type Blueprints, type EntityState } from '../blueprint/client';
+import { chunkMesh, contentLook, disposeChunk, resize, spareChunk, type ContentLook } from '../blueprint/material';
+import { System } from '../core/System';
+import type { BlockInfo } from './Blocks';
+import type { WorldOptions } from '../core/World';
 import type { Scene, SceneProgress } from './Network';
 import { identityTint } from '../lib/tint';
 import { display } from '../lib/display';
@@ -66,34 +68,6 @@ export interface ContentInfo {
   chunks: number;
   vertices: number;
   triangles: number;
-}
-
-export interface Contents {
-  // What the network reports of a host's scene: see `NetHandlers` in ./Network, whose methods these mirror.
-  known(host: string, scene: Scene, ready: Uint8Array): void;
-  progress(host: string, progress: SceneProgress): void;
-  ready(host: string, ready: Uint8Array): void;
-  complete(host: string): void;
-  refused(host: string, why: string): void;
-  stalled(host: string): void;
-  gone(host: string): void;
-  /** A node listed the block `host` hosts anew, or no longer lists it: its box may have moved or changed. */
-  placed(host: string): void;
-  /** Every visited block whose scene is known or refused. */
-  list(): ContentInfo[];
-  /**
-   * The panel's text: a line for each of them, saying how much has arrived and how many entities are
-   * built, or why its scene is refused.
-   */
-  line(): string;
-}
-
-/** What the page gives so that blueprints can be built. */
-export interface ContentOptions {
-  /** The bytes of a blob that has arrived whole, by its name in hex (`Net.blob` in ./Network). */
-  blob(hash: string): Uint8Array | undefined;
-  /** Run no blueprint's code at all: every entity keeps its box. */
-  safemode: boolean;
 }
 
 /**
@@ -172,8 +146,8 @@ function lines(corners: number[], look: Look): THREE.LineSegments {
   return object;
 }
 
-/** A scene's boxes for `World.keep` (see ./Graphics): one line of no scene, never shown and never disposed of. */
-export function spareContent(): THREE.Object3D {
+/** A scene's boxes for `Graphics.keep` (see ./Graphics): one line of no scene, never shown and never disposed of. */
+function spareContent(): THREE.Object3D {
   return lines([0, 0, 0, 1, 0, 0], { ...contentLook(1, 1, 1), tint: new THREE.Color() });
 }
 
@@ -186,36 +160,225 @@ function sizes(bytes: number, total: number): string {
   return `${(bytes / unit).toFixed(1)} of ${(total / unit).toFixed(1)} ${name}`;
 }
 
-export function createContent(world: THREE.Scene, blocks: Blocks, options: ContentOptions): Contents {
-  const entries = new Map<string, Entry>();
+/** Takes the mesh of one chunk out of its group, and gives up what the renderer made for it and its buffers. */
+function drop(known: Entry, index: number): void {
+  const mesh = known.chunks[index];
+  if (!mesh) return;
+  known.chunks[index] = undefined;
+  known.group.remove(mesh);
+  disposeChunk(mesh);
+}
 
-  const blueprints = createBlueprints({
-    blob: options.blob,
-    safemode: options.safemode,
-    // A host's budget and the mark of a crash are kept by the identity its block belongs to.
-    owner: (host) => blocks.list().find((info) => info.host === host)?.owner,
-    chunk(host, index, buffer, vertices, triangles) {
-      // A chunk of a block that was left while it was made is nobody's.
-      const known = entries.get(host);
-      if (!known?.scene) return;
-      drop(known, index);
-      if (!buffer || triangles === 0) return;
-      const mesh = chunkMesh(buffer, vertices, triangles, known.look);
-      mesh.name = `chunk ${index}`;
-      known.chunks[index] = mesh;
-      known.group.add(mesh);
-    },
-    states(host, states) {
-      const known = entries.get(host);
-      if (!known?.scene) return;
-      // A report about an entity that a newer scene no longer has is about nothing.
-      for (const state of states) if (known.ids.has(state.id)) known.states.set(state.id, state);
-      light(known);
-    },
+/** Takes the boxes of a host's scene away, and gives up what the renderer made for them. */
+function clear(known: Entry): void {
+  if (!known.boxes) return;
+  known.group.remove(known.boxes);
+  known.boxes.geometry.dispose();
+  known.boxes.dispose();
+  known.boxes = undefined;
+}
+
+/**
+ * Writes how bright each entity's box is into the corners of the box. Until the entity's build is
+ * reported, that is by whether its blobs have arrived.
+ */
+function light(known: Entry): void {
+  const attribute = known.boxes?.geometry.getAttribute('light');
+  if (!attribute || !known.scene) return;
+  const { entities } = known.scene;
+  known.starts.forEach((start, index) => {
+    if (start < 0) return;
+    const build = known.states.get(entities[index].id)?.state ?? (known.ready[index] ? 'building' : 'waiting');
+    (attribute.array as Float32Array).fill(LIGHT[build], start, start + EDGES.length);
   });
+  attribute.needsUpdate = true;
+}
 
-  function entry(host: string): Entry {
-    let known = entries.get(host);
+/** How many entities stand in each state of their build. */
+function counts(known: Entry): Record<Build, number> {
+  const counted: Record<Build, number> = { waiting: 0, building: 0, drawn: 0, failed: 0, over: 0 };
+  for (const { state } of known.states.values()) counted[state] += 1;
+  return counted;
+}
+
+/** What `list` gives of one host's content. */
+function info(known: Entry): ContentInfo {
+  const meshes = known.chunks.filter((mesh) => mesh !== undefined);
+  return {
+    host: known.host,
+    owner: known.block?.owner,
+    scene: known.scene,
+    refused: known.refused,
+    stalled: known.stalled,
+    complete: known.complete,
+    progress: known.progress,
+    ready: known.ready.reduce((count, ready) => count + ready, 0),
+    drawn: known.starts.reduce((count, start) => count + Number(start >= 0), 0),
+    corner: known.block && { x: known.block.min.x, z: known.block.min.z },
+    states: counts(known),
+    failures: [...known.states.values()].filter(({ state }) => state === 'failed'),
+    chunks: meshes.length,
+    vertices: meshes.reduce((count, mesh) => count + mesh.geometry.getAttribute('position').count, 0),
+    triangles: meshes.reduce((count, mesh) => count + (mesh.geometry.getIndex()?.count ?? 0) / 3, 0),
+  };
+}
+
+/**
+ * What is inside the visited blocks, as a system. It hears from the network what is known of each
+ * host's scene and from the blocks when a box may have changed, and has no work in a tick: what it
+ * draws changes as those reports and the blueprints' builds come in.
+ */
+export class Content extends System {
+  /** What is known of the content of every host a scene was reported for, by host. */
+  readonly #entries = new Map<string, Entry>();
+
+  /** What has the blueprints of the scenes built, from `init` on. */
+  #blueprints!: Blueprints;
+
+  /**
+   * Starts what builds blueprints. With `safemode` no blueprint's code is run at all: every thing in a
+   * block keeps its box, which is the way back in when somebody's code takes the page down. It also
+   * hands the renderer a spare of a scene's boxes and one of a chunk (see `Graphics.keep`).
+   */
+  init(options: WorldOptions): void {
+    const { graphics, network, blocks } = this.world;
+    this.#blueprints = createBlueprints({
+      // What stands in a block is built from the blobs the state machine holds, which it gives by name
+      // once there is one: the bytes of a blob that has arrived whole, by its name in hex.
+      blob: (hash) => network.blob(hash),
+      safemode: options.safemode ?? false,
+      // A host's budget and the mark of a crash are kept by the identity its block belongs to.
+      owner: (host) => blocks.list().find((info) => info.host === host)?.owner,
+      chunk: (host, index, buffer, vertices, triangles) => {
+        // A chunk of a block that was left while it was made is nobody's.
+        const known = this.#entries.get(host);
+        if (!known?.scene) return;
+        drop(known, index);
+        if (!buffer || triangles === 0) return;
+        const mesh = chunkMesh(buffer, vertices, triangles, known.look);
+        mesh.name = `chunk ${index}`;
+        known.chunks[index] = mesh;
+        known.group.add(mesh);
+      },
+      states: (host, states) => {
+        const known = this.#entries.get(host);
+        if (!known?.scene) return;
+        // A report about an entity that a newer scene no longer has is about nothing.
+        for (const state of states) if (known.ids.has(state.id)) known.states.set(state.id, state);
+        light(known);
+      },
+    });
+    graphics.keep(spareContent(), spareChunk());
+  }
+
+  /** Begins to listen to the network for what is known of each host's scene, and to the blocks for a box that may have changed. */
+  start(): void {
+    const { network, blocks } = this.world;
+    network.on('sceneKnown', (host, scene, ready) => this.known(host, scene, ready));
+    network.on('sceneProgress', (host, progress) => this.progress(host, progress));
+    network.on('entitiesReady', (host, ready) => this.ready(host, ready));
+    network.on('sceneComplete', (host) => this.complete(host));
+    network.on('sceneRefused', (host, why) => this.refused(host, why));
+    network.on('sceneStalled', (host) => this.stalled(host));
+    network.on('sceneGone', (host) => this.gone(host));
+    // What is drawn of a block's content stands in the block's box, so it is placed again whenever the
+    // box may have changed.
+    blocks.on('placed', (host) => this.placed(host));
+  }
+
+  // What the network reports of a host's scene: see `NetworkEvents` in ./Network, whose events of a
+  // scene the next seven mirror.
+
+  /**
+   * The host's manifest has arrived: `scene` is what is in its block, in place of whatever was known of
+   * it, and `ready` says of each entity whether every blob of its blueprint is held (1) or not (0). All
+   * that is drawn of it hangs in a group named `inside <host>`, its boxes in an object `content <host>`
+   * and its built chunks in meshes `chunk <n>`.
+   */
+  known(host: string, scene: Scene, ready: Uint8Array): void {
+    const known = this.#entry(host);
+    Object.assign(known, { scene, ready, refused: undefined, stalled: false, complete: false, progress: NOTHING });
+    // An entity that is in the scene no longer has no state. The others keep theirs, and their meshes,
+    // until the blueprints report how the new scene changes them.
+    known.ids = new Set(scene.entities.map((entity) => entity.id));
+    for (const id of known.states.keys()) if (!known.ids.has(id)) known.states.delete(id);
+    this.#place(known);
+    this.#blueprints.scene(host, scene, ready);
+  }
+
+  /** More of the host's scene has arrived. */
+  progress(host: string, progress: SceneProgress): void {
+    const known = this.#entries.get(host);
+    if (known) Object.assign(known, { progress, stalled: false });
+  }
+
+  /** A blob of the host's scene has arrived whole, so `ready` may differ from what was last given. */
+  ready(host: string, ready: Uint8Array): void {
+    const known = this.#entries.get(host);
+    if (!known) return;
+    known.ready = ready;
+    light(known);
+    this.#blueprints.ready(host, ready);
+  }
+
+  /** Every blob of the host's scene has arrived. */
+  complete(host: string): void {
+    const known = this.#entries.get(host);
+    if (known) known.complete = true;
+  }
+
+  /** The scene the host named is refused, and `why` says why: nothing of that block is drawn, also not what was. */
+  refused(host: string, why: string): void {
+    const known = this.#entry(host);
+    this.#leave(known);
+    Object.assign(known, { scene: undefined, ready: new Uint8Array(), starts: new Int32Array(), refused: why });
+    Object.assign(known, { stalled: false, complete: false, progress: NOTHING });
+  }
+
+  /** The host has delivered nothing for a while. What is known stands. */
+  stalled(host: string): void {
+    // A host that has named a manifest and not delivered it is not listed, so there is nothing to mark.
+    const known = this.#entries.get(host);
+    if (known) known.stalled = true;
+  }
+
+  /** There is no scene of this host any more: all that was drawn of it is taken away for good. */
+  gone(host: string): void {
+    const known = this.#entries.get(host);
+    if (!known) return;
+    this.#leave(known);
+    this.#entries.delete(host);
+  }
+
+  /** A node listed the block `host` hosts anew, or no longer lists it: its box may have moved or changed. */
+  placed(host: string): void {
+    const known = this.#entries.get(host);
+    if (known) this.#place(known);
+  }
+
+  /** Every visited block whose scene is known or refused. */
+  list(): ContentInfo[] {
+    return [...this.#entries.values()].map(info);
+  }
+
+  /**
+   * The panel's text: a line for each of them, saying how much has arrived and how many entities are
+   * built, or why its scene is refused.
+   */
+  line(): string {
+    const parts = [...this.#entries.values()].map((known) => {
+      const whose = `${(known.block?.owner ?? known.host).slice(0, 8)}'s`;
+      if (known.refused !== undefined) return `${whose} refused: ${known.refused}`;
+      const { blobs, blobsTotal, bytes, bytesTotal } = known.progress;
+      const stalled = known.stalled ? ', stalled' : '';
+      return `${whose} ${blobs} of ${blobsTotal} blobs, ${sizes(bytes, bytesTotal)}${stalled}${this.#built(known)}`;
+    });
+    return parts.length ? parts.join('\n') : 'none';
+  }
+
+  /** What is known of a host's content, which is nothing yet if the host is new. */
+  #entry(host: string): Entry {
+    let known = this.#entries.get(host);
     if (!known) {
       known = {
         host,
@@ -235,38 +398,20 @@ export function createContent(world: THREE.Scene, blocks: Blocks, options: Conte
         look: { ...contentLook(0, 0, 0), tint: new THREE.Color() },
       };
       known.group.name = `inside ${host}`;
-      entries.set(host, known);
+      this.#entries.set(host, known);
     }
     return known;
   }
 
-  /** Takes the mesh of one chunk out of its group, and gives up what the renderer made for it and its buffers. */
-  function drop(known: Entry, index: number): void {
-    const mesh = known.chunks[index];
-    if (!mesh) return;
-    known.chunks[index] = undefined;
-    known.group.remove(mesh);
-    disposeChunk(mesh);
-  }
-
-  /** Takes the boxes of a host's scene away, and gives up what the renderer made for them. */
-  function clear(known: Entry): void {
-    if (!known.boxes) return;
-    known.group.remove(known.boxes);
-    known.boxes.geometry.dispose();
-    known.boxes.dispose();
-    known.boxes = undefined;
-  }
-
-  /** Takes all that is drawn of a host's content out of the world for good, and has its blueprints forgotten. */
-  function leave(known: Entry): void {
-    blueprints.gone(known.host);
+  /** Takes all that is drawn of a host's content out of the scene for good, and has its blueprints forgotten. */
+  #leave(known: Entry): void {
+    this.#blueprints.gone(known.host);
     clear(known);
     known.chunks.forEach((_, index) => drop(known, index));
     known.chunks = [];
     known.ids.clear();
     known.states.clear();
-    world.remove(known.group);
+    this.world.graphics.scene.remove(known.group);
   }
 
   /**
@@ -274,7 +419,8 @@ export function createContent(world: THREE.Scene, blocks: Blocks, options: Conte
    * afresh, since they are cut to the block. The chunks only move with the group and are cut to the new
    * size as they are drawn: nothing of them is built again.
    */
-  function place(known: Entry): void {
+  #place(known: Entry): void {
+    const { graphics, blocks } = this.world;
     clear(known);
     const block = blocks.list().find((info) => info.host === known.host);
     known.block = block;
@@ -284,13 +430,13 @@ export function createContent(world: THREE.Scene, blocks: Blocks, options: Conte
     // A scene whose block no node lists has nowhere to stand. The visit ends with the block, so
     // the scene is about to go too.
     if (!scene || !block) {
-      world.remove(known.group);
+      graphics.scene.remove(known.group);
       return;
     }
     known.look.tint.set(identityTint(block.owner));
     resize(known.look, block.size.x, block.size.y, block.size.z);
     known.group.position.set(block.min.x, 0, block.min.z);
-    world.add(known.group);
+    graphics.scene.add(known.group);
 
     const top = [block.size.x, block.size.y, block.size.z];
     const corners: number[] = [];
@@ -318,120 +464,26 @@ export function createContent(world: THREE.Scene, blocks: Blocks, options: Conte
   }
 
   /**
-   * Writes how bright each entity's box is into the corners of the box. Until the entity's build is
-   * reported, that is by whether its blobs have arrived.
-   */
-  function light(known: Entry): void {
-    const attribute = known.boxes?.geometry.getAttribute('light');
-    if (!attribute || !known.scene) return;
-    const { entities } = known.scene;
-    known.starts.forEach((start, index) => {
-      if (start < 0) return;
-      const build = known.states.get(entities[index].id)?.state ?? (known.ready[index] ? 'building' : 'waiting');
-      (attribute.array as Float32Array).fill(LIGHT[build], start, start + EDGES.length);
-    });
-    attribute.needsUpdate = true;
-  }
-
-  /** How many entities stand in each state of their build. */
-  function counts(known: Entry): Record<Build, number> {
-    const counted: Record<Build, number> = { waiting: 0, building: 0, drawn: 0, failed: 0, over: 0 };
-    for (const { state } of known.states.values()) counted[state] += 1;
-    return counted;
-  }
-
-  function info(known: Entry): ContentInfo {
-    const meshes = known.chunks.filter((mesh) => mesh !== undefined);
-    return {
-      host: known.host,
-      owner: known.block?.owner,
-      scene: known.scene,
-      refused: known.refused,
-      stalled: known.stalled,
-      complete: known.complete,
-      progress: known.progress,
-      ready: known.ready.reduce((count, ready) => count + ready, 0),
-      drawn: known.starts.reduce((count, start) => count + Number(start >= 0), 0),
-      corner: known.block && { x: known.block.min.x, z: known.block.min.z },
-      states: counts(known),
-      failures: [...known.states.values()].filter(({ state }) => state === 'failed'),
-      chunks: meshes.length,
-      vertices: meshes.reduce((count, mesh) => count + mesh.geometry.getAttribute('position').count, 0),
-      triangles: meshes.reduce((count, mesh) => count + (mesh.geometry.getIndex()?.count ?? 0) / 3, 0),
-    };
-  }
-
-  /**
    * The end of a host's line in the panel: how many of its entities are built, or why none is. Only
    * numbers and the page's own words: nothing a host or its code wrote.
    */
-  function built(known: Entry): string {
+  #built(known: Entry): string {
     if (known.states.size === 0) {
-      const note = blueprints.note();
+      const note = this.#blueprints.note();
       return note === undefined ? '' : `, ${note}`;
     }
     const { drawn, failed, over } = counts(known);
     if (failed === 0 && over === 0) return `, ${drawn} of ${known.scene?.entities.length ?? 0} drawn`;
     return `, ${drawn} drawn${failed ? `, ${failed} failed` : ''}${over ? `, ${over} over budget` : ''}`;
   }
+}
 
-  return {
-    known(host, scene, ready) {
-      const known = entry(host);
-      Object.assign(known, { scene, ready, refused: undefined, stalled: false, complete: false, progress: NOTHING });
-      // An entity that is in the scene no longer has no state. The others keep theirs, and their meshes,
-      // until the blueprints report how the new scene changes them.
-      known.ids = new Set(scene.entities.map((entity) => entity.id));
-      for (const id of known.states.keys()) if (!known.ids.has(id)) known.states.delete(id);
-      place(known);
-      blueprints.scene(host, scene, ready);
-    },
-    progress(host, progress) {
-      const known = entries.get(host);
-      if (known) Object.assign(known, { progress, stalled: false });
-    },
-    ready(host, ready) {
-      const known = entries.get(host);
-      if (!known) return;
-      known.ready = ready;
-      light(known);
-      blueprints.ready(host, ready);
-    },
-    complete(host) {
-      const known = entries.get(host);
-      if (known) known.complete = true;
-    },
-    refused(host, why) {
-      const known = entry(host);
-      leave(known);
-      Object.assign(known, { scene: undefined, ready: new Uint8Array(), starts: new Int32Array(), refused: why });
-      Object.assign(known, { stalled: false, complete: false, progress: NOTHING });
-    },
-    stalled(host) {
-      // A host that has named a manifest and not delivered it is not listed, so there is nothing to mark.
-      const known = entries.get(host);
-      if (known) known.stalled = true;
-    },
-    gone(host) {
-      const known = entries.get(host);
-      if (!known) return;
-      leave(known);
-      entries.delete(host);
-    },
-    placed(host) {
-      const known = entries.get(host);
-      if (known) place(known);
-    },
-    list: () => [...entries.values()].map(info),
-    line() {
-      const parts = [...entries.values()].map((known) => {
-        const whose = `${(known.block?.owner ?? known.host).slice(0, 8)}'s`;
-        if (known.refused !== undefined) return `${whose} refused: ${known.refused}`;
-        const { blobs, blobsTotal, bytes, bytesTotal } = known.progress;
-        const stalled = known.stalled ? ', stalled' : '';
-        return `${whose} ${blobs} of ${blobsTotal} blobs, ${sizes(bytes, bytesTotal)}${stalled}${built(known)}`;
-      });
-      return parts.length ? parts.join('\n') : 'none';
-    },
-  };
+declare module '../core/World' {
+  interface Systems {
+    content: Content;
+  }
+  interface WorldOptions {
+    /** Run no blueprint's code at all: every entity keeps its box. Left out, blueprints are built. */
+    safemode?: boolean;
+  }
 }

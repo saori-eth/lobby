@@ -35,6 +35,11 @@ export interface Hot {
 
 export interface World extends Systems {}
 
+/**
+ * A world: the systems that were registered with it, each also at its key (`world.blocks`), and the clock
+ * they are ticked by. It is made empty. `register` fills it, `init` initialises and starts what it holds,
+ * and from then on whoever has a clock calls `tick`.
+ */
 export class World {
   /**
    * The longest a tick is taken to be, in seconds. After a pause (a tab that was hidden, a breakpoint) the
