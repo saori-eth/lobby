@@ -83,7 +83,8 @@ pub use relay::*;
 ///   No message changed. A peer of version 2 cannot decode such a manifest and refuses the scene
 ///   of every block, and a peer of version 3 refuses every manifest a peer of version 2 makes.
 /// * Version 4 adds authenticated relay frames and overload reports on the node connection.
-pub const PROTOCOL_VERSION: u16 = 4;
+/// * Version 5 adds authenticated download acknowledgements to relay control.
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// The largest encoded [`ClientToNode`] or [`NodeToClient`] message. A longer one is a protocol
 /// error and the connection is closed.
@@ -1258,7 +1259,7 @@ mod tests {
 
     #[test]
     fn a_peer_of_version_1_reads_what_it_knows_and_cannot_decode_a_program() {
-        assert_eq!(PROTOCOL_VERSION, 4);
+        assert_eq!(PROTOCOL_VERSION, 5);
         let older = |bytes: &[u8]| postcard::from_bytes::<PeerReliableV1>(bytes);
         let device = RootKey::from_seed(&[1; 32]).device(&[2; 32], u64::MAX);
 

@@ -91,7 +91,9 @@ impl NodeServer {
         server_config.max_connections = options.max_connections;
         server_config.info = Some(info_page(&options.config.id));
         let server = Server::bind(server_config).await?;
-        let stun = tokio::net::UdpSocket::bind(server.local_addr()).await?;
+        let stun = tokio::net::UdpSocket::bind(server.local_addr())
+            .await
+            .map_err(|e| io::Error::new(e.kind(), format!("cannot bind UDP {} for STUN: {e}", server.local_addr())))?;
         let node = Node::new(options.config, random32());
         Ok(Self {
             server,

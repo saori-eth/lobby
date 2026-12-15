@@ -38,8 +38,8 @@
 //! The three pairs are independent and come in any order: a peer can be a visitor before its
 //! link is joined, a scene can arrive before the node says the visit began, and each can end and
 //! begin again while the others stand. The machine acts on what holds together at each moment.
-//! A link that closes and opens again is a new link: everything the machine kept for the old
-//! one is dropped at [`Content::peer_left`], also what it remembered of the peer's scene.
+//! A new link starts fresh requests and needs a new scene announcement. Within
+//! a visit, verified chunks can resume if the host names the same manifest.
 //!
 //! # Hosting
 //!
@@ -180,9 +180,9 @@
 //! * **The order of fetching** is the manifest's own, the host's suggestion.
 //! * **A blob two fetches want** is asked for by each that reaches it while the cache does not
 //!   hold it. The first to finish stores it.
-//! * **Chunks of an unfinished blob** are kept across requests of one fetch and dropped with
-//!   it. They are not kept across a link that closes and opens again, though the protocol would
-//!   allow it.
+//! * **Checked chunks of an unfinished blob** stay with the visit across a lost link.
+//!   A fresh announcement of the same manifest resumes at the first missing chunk.
+//!   A different announcement discards the paused fetch.
 //! * **A host that broke the protocol** is not remembered. `mv-client-core` opens the link again
 //!   later, and the machine fetches from it again.
 //! * **A `Scene` naming the manifest already being fetched** changes nothing but to allow asking
@@ -481,6 +481,9 @@ pub struct Content {
     /// What the client is doing about the scene of each host that is visited, joined and has
     /// named one.
     fetches: BTreeMap<PeerKey, Fetch>,
+    /// A disconnected visit can retain its existing partials until the host
+    /// names its scene again. At most one active or paused fetch per visit.
+    paused: BTreeMap<PeerKey, (BlobRef, BTreeMap<BlobRef, Partial>)>,
     /// Whole blobs, by name.
     cache: Cache,
     /// The host's upload rate.
@@ -916,6 +919,7 @@ impl Content {
             visiting: BTreeSet::new(),
             own: None,
             fetches: BTreeMap::new(),
+            paused: BTreeMap::new(),
             cache: Cache {
                 budget: config.cache_budget_bytes,
                 bytes: 0,
@@ -958,9 +962,10 @@ impl Content {
         self.serve(now_ms);
     }
 
-    /// The link to `peer` is gone (`ClientEvent::PeerLeft`). Everything kept for it is dropped:
+    /// The link to `peer` is gone (`ClientEvent::PeerLeft`). Drop the link's state, including
     /// its requests in both directions, the scene it named, and the fetch of that scene
     /// ([`ContentEvent::SceneGone`]). Whole blobs stay in the cache.
+    /// Verified chunks stay with the visit until a fresh announcement.
     pub fn peer_left(&mut self, peer: PeerKey, now_ms: u64) {
         self.forget_link(peer);
         self.serve(now_ms);
@@ -982,6 +987,7 @@ impl Content {
     /// a visitor of is ignored.
     pub fn visit_over(&mut self, host: PeerKey, now_ms: u64) {
         if self.visiting.remove(&host) {
+            self.paused.remove(&host);
             self.follow(host, false, now_ms);
         }
     }
@@ -1241,6 +1247,12 @@ impl Content {
     /// `Cancel`: there is no link to send one on.
     fn forget_link(&mut self, peer: PeerKey) {
         if self.links.remove(&peer).is_some() {
+            if let Some(fetch) = self.fetches.get_mut(&peer) {
+                fetch.partials.retain(|_, partial| !partial.data.is_empty() || partial.values.is_some());
+                if !fetch.partials.is_empty() {
+                    self.paused.insert(peer, (fetch.target, std::mem::take(&mut fetch.partials)));
+                }
+            }
             self.end_fetch(peer);
         }
     }
@@ -1365,6 +1377,9 @@ impl Content {
         let named = self.links.get(&host).and_then(|link| link.scene).flatten();
         let wanted = named.filter(|_| self.visiting.contains(&host));
         let Some(target) = wanted else {
+            if heard {
+                self.paused.remove(&host);
+            }
             self.give_up(host);
             return self.end_fetch(host);
         };
@@ -1394,7 +1409,13 @@ impl Content {
                 self.seek_manifest(host, now_ms);
             }
             None => {
-                self.fetches.insert(host, Fetch::new(target, now_ms));
+                let mut fetch = Fetch::new(target, now_ms);
+                if let Some((prior, partials)) = self.paused.remove(&host)
+                    && prior == target
+                {
+                    fetch.partials = partials;
+                }
+                self.fetches.insert(host, fetch);
                 self.seek_manifest(host, now_ms);
             }
         }

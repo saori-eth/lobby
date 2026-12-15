@@ -168,6 +168,9 @@ export interface Transport {
    */
   sendNode(bytes: Uint8Array, node?: number): void;
 
+  /** Bytes queued locally on a node WebSocket. */
+  nodeBuffered?(node: number): number;
+
   /**
    * Closes the node connection `node`, if there is one. What it was given to send before goes out first.
    * `nodeDisconnected` follows as for any other close.

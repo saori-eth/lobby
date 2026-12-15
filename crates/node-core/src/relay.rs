@@ -1,4 +1,4 @@
-//! Bounded relay scheduling. Charge both endpoints and the node before enqueue.
+//! Bound storage at enqueue and charge bandwidth when forwarding.
 //! A byte charge includes a conservative allowance for the wire envelope and queue
 //! metadata, so tiny frames cannot escape the memory or work limits.
 
@@ -45,16 +45,31 @@ impl Bucket {
 #[derive(Default, Clone, Copy)]
 pub(super) struct Quota {
     bytes: Bucket,
+    ordinary: Bucket,
+    excess: Bucket,
+    excess_blobs: Bucket,
+    pose_input: Bucket,
     blobs: Bucket,
     signals: Bucket,
     queued: u64,
 }
 
 impl Quota {
-    fn reserve(mut self, now: u64, limit: u32, blob_limit: u32, cost: u64, blob: bool) -> Option<Self> {
-        self.queued += cost;
-        if self.queued > u64::from(limit) {
-            return None;
+    // Keep capacity for compliant flows even when many pairs run above
+    // their fair share together. This applies at both endpoints and the node.
+    fn excess(mut self, now: u64, limits: (u32, u32), cost: u64, blob: bool) -> Option<Self> {
+        self.excess = self.excess.charged(now, (limits.0 / 2).max(65536), cost)?;
+        if blob {
+            self.excess_blobs = self.excess_blobs.charged(now, (limits.1 / 2).max(65536), cost)?;
+        }
+        Some(self)
+    }
+
+    fn reserve(mut self, now: u64, limit: u32, blob_limit: u32, cost: u64, blob: bool, ordinary: bool) -> Option<Self> {
+        // A heavy stream may not spend the last eighth. Each pair has
+        // a small separate allowance for control and another for movement.
+        if ordinary && limit >= 65536 {
+            self.ordinary = self.ordinary.charged(now, limit - limit / 8, cost)?;
         }
         self.bytes = self.bytes.charged(now, limit, cost)?;
         if blob {
@@ -64,26 +79,32 @@ impl Quota {
     }
 }
 
-struct Pending {
-    from: PeerKey,
-    frame: RelayFrame,
+fn cost_of(frame: &RelayFrame) -> u64 {
+    frame.ciphertext.len() as u64 + 128
 }
-impl Pending {
-    fn cost(&self) -> u64 {
-        self.frame.ciphertext.len() as u64 + 128
-    }
+
+// One entry per sender in a lane. Poses only ever use the head. A paced
+// stream can wait without scanning or reordering all its buffered packets.
+struct Stream {
+    from: PeerKey,
+    head: RelayFrame,
+    tail: VecDeque<RelayFrame>,
 }
 
 #[derive(Default)]
 struct Queue {
-    control: VecDeque<Pending>,
-    poses: VecDeque<Pending>,
-    blobs: VecDeque<Pending>,
+    control: VecDeque<Stream>,
+    poses: VecDeque<Stream>,
+    blobs: VecDeque<Stream>,
 }
 
 impl Queue {
-    fn pop(&mut self) -> Option<Pending> {
-        self.control.pop_front().or_else(|| self.poses.pop_front()).or_else(|| self.blobs.pop_front())
+    fn lane(&mut self, class: RelayClass) -> &mut VecDeque<Stream> {
+        match class {
+            RelayClass::Control => &mut self.control,
+            RelayClass::Pose => &mut self.poses,
+            RelayClass::Blob => &mut self.blobs,
+        }
     }
     fn empty(&self) -> bool {
         self.control.is_empty() && self.poses.is_empty() && self.blobs.is_empty()
@@ -107,8 +128,14 @@ pub(super) struct Relay {
 struct Route {
     request: Option<[u8; 16]>,
     accepted: bool,
+    expected: Option<(u8, [u8; 64])>,
     setup: Bucket,
-    bytes: Bucket,
+    pose_input: Bucket,
+    control: Bucket,
+    poses: Bucket,
+    rate: Quota,
+    offered: Bucket,
+    excess_until: u64,
     queued: u64,
 }
 fn pair(a: PeerKey, b: PeerKey) -> (PeerKey, PeerKey) {
@@ -117,7 +144,7 @@ fn pair(a: PeerKey, b: PeerKey) -> (PeerKey, PeerKey) {
 impl Relay {
     pub(super) fn remember(&mut self, peer: PeerKey, mut quota: Quota, now: u64) {
         quota.queued = 0;
-        if quota.bytes.debt == 0 && quota.signals.debt == 0 {
+        if quota.bytes.debt == 0 && quota.signals.debt == 0 && quota.pose_input.debt == 0 {
             return;
         }
         self.recent.insert(peer, (now, quota));
@@ -143,34 +170,56 @@ impl Relay {
 
 impl Node {
     pub(super) fn route_signal(&mut self, from: PeerKey, to: PeerKey, signal: &mv_proto::Signal) -> bool {
-        use mv_proto::RelaySignal;
-        let Some(kind) = signal.relay_signal() else { return false };
+        use mv_proto::RelaySignal::*;
         let key = pair(from, to);
-        let Some(rate) = self.relay.routes.entry(key).or_default().setup.charged(self.now_ms, 16, 1) else {
-            return false;
+        let route = self.relay.routes.entry(key).or_default();
+        let kind = signal.relay_signal();
+        // Withdrawal is idempotent and consumes an outstanding request.
+        // Neither a busy recipient nor a spent setup bucket may trap the link.
+        if let Some(Close(tag)) = kind
+            && route.request == Some(tag)
+        {
+            route.request = None;
+            route.accepted = false;
+            route.expected = None;
+            self.purge_relay(from, to);
+            return true;
+        }
+
+        let valid = match kind {
+            Some(Request(tag)) => from == key.0 && route.request != Some(tag),
+            Some(Reply(previous)) => from == key.1 && route.expected == Some((2, previous)),
+            Some(Finish(previous)) => from == key.0 && route.expected == Some((3, previous)),
+            Some(Ready(previous)) => from == key.1 && route.expected == Some((4, previous)),
+            _ => false,
         };
-        if !self.admit_handshake(from, to) {
+        let sender = &mut self.sessions.get_mut(&from).unwrap().quota;
+        let Some(sent) = sender.signals.charged(self.now_ms, 256, 1) else { return false };
+        sender.signals = sent;
+        if !valid {
             return false;
         }
-        self.relay.routes.get_mut(&key).unwrap().setup = rate;
+        let Some(setup) = route.setup.charged(self.now_ms, 16, 1) else { return false };
+        let Some(inbound) = self.sessions[&to].quota.signals.charged(self.now_ms, 256, 1) else { return false };
+        let Some(total) = self.relay.total.signals.charged(self.now_ms, 16384, 1) else { return false };
+        self.sessions.get_mut(&to).unwrap().quota.signals = inbound;
+        self.relay.total.signals = total;
+        route.setup = setup;
+        let signature = signal.signature.0.0;
         match kind {
-            RelaySignal::Request(tag) if from == key.0 => {
+            Some(Request(tag)) => {
+                route.request = Some(tag);
+                route.accepted = false;
+                route.expected = Some((2, signature));
                 self.purge_relay(from, to);
-                let r = self.relay.routes.get_mut(&key).unwrap();
-                r.request = Some(tag);
-                r.accepted = false;
             }
-            RelaySignal::Reply(tag) if from == key.1 && self.relay.routes[&key].request == Some(tag) => {
-                self.relay.routes.get_mut(&key).unwrap().accepted = true;
+            Some(Reply(_)) => {
+                route.accepted = true;
+                route.expected = Some((3, signature));
             }
-            RelaySignal::Close(tag) if self.relay.routes[&key].request == Some(tag) => {
-                self.purge_relay(from, to);
-                let r = self.relay.routes.get_mut(&key).unwrap();
-                r.request = None;
-                r.accepted = false;
-            }
-            RelaySignal::Confirm if self.relay.routes[&key].accepted => {}
-            _ => return false,
+            Some(Finish(_)) => route.expected = Some((4, signature)),
+            Some(Ready(_)) => route.expected = None,
+            _ => unreachable!(),
         }
         true
     }
@@ -178,6 +227,7 @@ impl Node {
     fn refuse(&mut self, from: PeerKey, to: PeerKey) {
         let r = self.relay.routes.get_mut(&pair(from, to)).unwrap();
         let Some(attempt) = r.request.take() else { return };
+        r.expected = None;
         r.accepted = false;
         self.purge_relay(from, to);
         for (a, b) in [(from, to), (to, from)] {
@@ -193,9 +243,16 @@ impl Node {
             self.relay.blocked.iter().filter_map(|(&p, &at)| (now.saturating_sub(at) >= 1000).then_some(p)).collect();
         for to in expired {
             self.relay.blocked.remove(&to);
-            while let Some(q) = self.relay.queues.get(&to) {
-                let from = q.control.front().or(q.poses.front()).or(q.blobs.front()).unwrap().from;
-                self.refuse(from, to);
+            // One bulky stream must not take all the other links with it.
+            if let Some(q) = self.relay.queues.get(&to)
+                && let Some(p) = q
+                    .control
+                    .iter()
+                    .chain(&q.blobs)
+                    .chain(&q.poses)
+                    .max_by_key(|p| self.relay.routes[&pair(p.from, to)].queued)
+            {
+                self.refuse(p.from, to);
             }
         }
     }
@@ -205,35 +262,86 @@ impl Node {
             && self.sessions.get(&to).is_some_and(|s| s.introduced.contains_key(&from))
     }
 
-    // Signed setup messages are small and go with coordination. Bound the work
-    // even for an introduced device that never completes a handshake.
-    pub(super) fn admit_handshake(&mut self, from: PeerKey, to: PeerKey) -> bool {
-        let Some(a) = self.sessions[&from].quota.signals.charged(self.now_ms, 256, 1) else { return false };
-        let Some(b) = self.sessions[&to].quota.signals.charged(self.now_ms, 256, 1) else { return false };
-        let Some(total) = self.relay.total.signals.charged(self.now_ms, 16384, 1) else { return false };
-        self.sessions.get_mut(&from).unwrap().quota.signals = a;
-        self.sessions.get_mut(&to).unwrap().quota.signals = b;
-        self.relay.total.signals = total;
+    // Rate and memory are independent. Charge tokens at dispatch, so a packet
+    // held for lack of credit backpressures just that sender via the blob ACK.
+    fn spend(&mut self, from: PeerKey, to: PeerKey, class: RelayClass, cost: u64, reserved_only: bool) -> bool {
+        let limits = self.config.relay;
+        let route = self.relay.routes.get_mut(&pair(from, to)).unwrap();
+        let now = self.now_ms;
+        let reserve = match class {
+            RelayClass::Control => route.control.charged(now, 8192, cost),
+            RelayClass::Pose => route.poses.charged(now, 4096, cost),
+            RelayClass::Blob => None,
+        };
+        let blob = class == RelayClass::Blob;
+        let ordinary = reserve.is_none();
+        if reserved_only && ordinary {
+            return false;
+        }
+        let Some(pair_rate) = route.rate.reserve(now, 256 * 1024, 256 * 1024, cost, blob, ordinary) else {
+            return false;
+        };
+        let charge = |quota: Quota, rate, download| {
+            let q = quota.reserve(now, rate, download, cost, blob, ordinary)?;
+            if ordinary && route.excess_until > now { q.excess(now, (rate, download), cost, blob) } else { Some(q) }
+        };
+        let peer = |p| charge(self.sessions[&p].quota, limits.peer, limits.peer_blob);
+        let (Some(a), Some(b)) = (peer(from), peer(to)) else { return false };
+        let Some(total) = charge(self.relay.total, limits.total, limits.total_blob) else { return false };
+        if let Some(bucket) = reserve {
+            if class == RelayClass::Pose {
+                route.poses = bucket;
+            } else {
+                route.control = bucket;
+            }
+        }
+        route.rate = pair_rate;
+        self.sessions.get_mut(&from).unwrap().quota = a;
+        self.sessions.get_mut(&to).unwrap().quota = b;
+        self.relay.total = total;
         true
     }
 
-    fn reserve(&mut self, from: PeerKey, to: PeerKey, cost: u64, blob: bool) -> Option<()> {
+    // If a hard memory limit really is reached, shed the largest contributor
+    // to that particular queue. Never evict a lighter pair for a heavier one.
+    fn make_room(&mut self, from: PeerKey, to: PeerKey, class: RelayClass, cost: u64) -> bool {
         let limits = self.config.relay;
-        let route = self.relay.routes.get_mut(&pair(from, to))?;
-        let cap = limits.peer.clamp(65536, 256 * 1024);
-        let bytes = route.bytes.charged(self.now_ms, cap, cost)?;
-        if route.queued + cost > 128 * 1024 {
-            return None;
+        let key = pair(from, to);
+        let route = &self.relay.routes[&key];
+        let heavy = class == RelayClass::Blob || cost > 8192;
+        let cap = |limit: u32| u64::from(if heavy && limit >= 65536 { limit - limit / 8 } else { limit });
+        let local = cap(limits.peer);
+        let global = cap(limits.total);
+        if route.queued + cost > 128 * 1024
+            || cost > local.min(global)
+            || (class == RelayClass::Blob && cost > u64::from(limits.peer_blob.min(limits.total_blob)))
+        {
+            return false;
         }
-        let charge = |peer| self.sessions[&peer].quota.reserve(self.now_ms, limits.peer, limits.peer_blob, cost, blob);
-        let a = charge(from)?;
-        let b = charge(to)?;
-        self.relay.total = self.relay.total.reserve(self.now_ms, limits.total, limits.total_blob, cost, blob)?;
-        route.bytes = bytes;
-        route.queued += cost;
-        self.sessions.get_mut(&from).unwrap().quota = a;
-        self.sessions.get_mut(&to).unwrap().quota = b;
-        Some(())
+        let wanted = route.queued + cost;
+        loop {
+            let full = [from, to].into_iter().find(|p| self.sessions[p].quota.queued + cost > local);
+            if full.is_none() && self.relay.total.queued + cost <= global {
+                break;
+            }
+            if class == RelayClass::Pose {
+                return false;
+            }
+            let largest = self
+                .relay
+                .routes
+                .iter()
+                .filter(|((a, b), r)| r.queued > wanted && full.is_none_or(|p| *a == p || *b == p))
+                .max_by_key(|(_, r)| r.queued)
+                .map(|(&k, _)| k);
+            let Some((a, b)) = largest else { return false };
+            self.refuse(a, b);
+        }
+        self.relay.total.queued += cost;
+        self.relay.routes.get_mut(&key).unwrap().queued += cost;
+        self.sessions.get_mut(&from).unwrap().quota.queued += cost;
+        self.sessions.get_mut(&to).unwrap().quota.queued += cost;
+        true
     }
 
     fn release_bytes(&mut self, from: PeerKey, to: PeerKey, cost: u64) {
@@ -260,32 +368,74 @@ impl Node {
             return;
         }
         let class = frame.class;
-        let pending = Pending { from, frame };
-        // Charge the replacement before discarding a previously admitted pose.
-        let old = if class == RelayClass::Pose {
-            self.relay.queues.get(&to).and_then(|q| q.poses.iter().position(|p| p.from == from))
-        } else {
-            None
-        };
-        if self.reserve(from, to, pending.cost(), class == RelayClass::Blob).is_none() {
+        let cost = cost_of(&frame);
+        let mut replace = None;
+        if class == RelayClass::Pose {
+            // Count every attempt, including a replacement or a refused pose,
+            // against the sender. Only work actually forwarded costs the recipient.
+            let sender = &mut self.sessions.get_mut(&from).unwrap().quota;
+            let Some(debt) = sender.pose_input.charged(self.now_ms, self.config.relay.peer, cost) else { return };
+            sender.pose_input = debt;
+            let route = self.relay.routes.get_mut(&pair(from, to)).unwrap();
+            let Some(debt) = route.pose_input.charged(self.now_ms, 16 * 1024, cost) else { return };
+            route.pose_input = debt;
+            replace = self.relay.queues.get(&to).and_then(|q| q.poses.iter().position(|p| p.from == from));
+        }
+        // Measure offered load, including bytes that wait for credit. Give
+        // a paced upload room for acknowledgements, poses and a 64 KiB burst.
+        // Reopening a route does not clear its recent demand.
+        let route = self.relay.routes.get_mut(&pair(from, to)).unwrap();
+        let rate = 224 * 1024;
+        route.offered = route
+            .offered
+            .charged(self.now_ms, rate, cost)
+            .unwrap_or(Bucket { at: self.now_ms, debt: u64::from(rate) * 1000 });
+        if route.offered.debt > 65536 * 1000 {
+            route.excess_until = self.now_ms.saturating_add(1000);
+        }
+        let old = replace.map_or(0, |i| cost_of(&self.relay.queues[&to].poses[i].head));
+        if !self.make_room(from, to, class, cost.saturating_sub(old)) {
             if class != RelayClass::Pose {
                 self.refuse(from, to);
             }
             return;
         }
-        if let Some(i) = old {
-            let previous = self.relay.queues.get_mut(&to).unwrap().poses.remove(i).unwrap();
-            self.release_bytes(from, to, previous.cost());
+        if let Some(i) = replace {
+            self.relay.queues.get_mut(&to).unwrap().poses[i].head = frame;
+            if cost < old {
+                self.release_bytes(from, to, old - cost);
+            }
+            return;
         }
         let q = self.relay.queues.entry(to).or_insert_with(|| {
             self.relay.ready.push_back(to);
             Queue::default()
         });
-        match class {
-            RelayClass::Control => q.control.push_back(pending),
-            RelayClass::Pose => q.poses.push_back(pending),
-            RelayClass::Blob => q.blobs.push_back(pending),
+        let lane = q.lane(class);
+        if let Some(stream) = lane.iter_mut().find(|s| s.from == from) {
+            stream.tail.push_back(frame);
+        } else {
+            lane.push_back(Stream { from, head: frame, tail: VecDeque::new() });
         }
+    }
+
+    fn next_packet(&mut self, to: PeerKey, q: &mut Queue) -> Option<(PeerKey, RelayFrame)> {
+        use RelayClass::*;
+        // A slow writer may only get one turn every few hundred ms. Give
+        // reserved traffic priority even if bulky control data is waiting.
+        for (class, reserved_only) in [(Control, true), (Pose, true), (Control, false), (Pose, false), (Blob, false)] {
+            let lane = q.lane(class);
+            let Some(i) = lane.iter().position(|s| self.spend(s.from, to, class, cost_of(&s.head), reserved_only))
+            else {
+                continue;
+            };
+            let Stream { from, head, mut tail } = lane.remove(i)?;
+            if let Some(next) = tail.pop_front() {
+                lane.push_back(Stream { from, head: next, tail });
+            }
+            return Some((from, head));
+        }
+        None
     }
 
     /// Coordination always goes first. The driver may withhold a recipient until
@@ -307,21 +457,16 @@ impl Node {
                 continue;
             }
             self.relay.blocked.remove(&to);
-            let q = self.relay.queues.get_mut(&to).unwrap();
-            let pending = q.pop();
-            if q.empty() {
-                self.relay.queues.remove(&to);
-            } else {
+            let mut q = self.relay.queues.remove(&to).unwrap();
+            let pending = self.next_packet(to, &mut q);
+            if !q.empty() {
+                self.relay.queues.insert(to, q);
                 self.relay.ready.push_back(to);
             }
-            if let Some(pending) = pending {
-                let from = pending.from;
-                self.release_bytes(from, to, pending.cost());
+            if let Some((from, frame)) = pending {
+                self.release_bytes(from, to, cost_of(&frame));
                 if self.introduced(from, to) {
-                    return Some(NodeOutput::Send {
-                        conn,
-                        message: NodeToClient::Relay { from, frame: pending.frame },
-                    });
+                    return Some(NodeOutput::Send { conn, message: NodeToClient::Relay { from, frame } });
                 }
             }
         }
@@ -346,7 +491,7 @@ impl Node {
                     if p.from != from {
                         return true;
                     }
-                    bytes += p.cost();
+                    bytes += cost_of(&p.head) + p.tail.iter().map(cost_of).sum::<u64>();
                     false
                 });
             }

@@ -58,7 +58,7 @@ fn connect(a: &mut Client, b: &mut Client, now: u64) {
 fn seal(a: &mut Client, b: &Client, class: RelayClass, bytes: &[u8]) -> RelayFrame {
     let now = T + 100;
     assert!(a.send_relay_at(b.key(), class, bytes, now));
-    if a.relay_queued(b.key()) != 0 {
+    if a.relay_upload.deadline().is_some() {
         a.tick(now + 100);
     }
     let [ClientOutput::SendNode { node: N0, message: ClientToNode::Relay { frame, .. } }]: [ClientOutput; 1] =
@@ -287,4 +287,127 @@ fn fresh_request_replaces_orphan_after_lost_close() {
     step(&mut a, &mut b, T + 2);
     step(&mut b, &mut a, T + 2);
     assert!(matches!(a.poll_relay(), Some(RelayEvent::Opened(_))));
+}
+
+#[test]
+fn replays_of_every_signal_never_cut_an_open_link() {
+    let (mut a, mut b) = pair();
+    let mut seen = vec![];
+    for round in 0..3 {
+        let now = T + round * 10;
+        assert!(a.start_relay(b.key(), N0, now));
+        assert!(b.start_relay(a.key(), N0, now));
+        for i in 0..4 {
+            let s = if i % 2 == 0 { take(&mut a) } else { take(&mut b) };
+            let (from, to) = if i % 2 == 0 { (&mut a, &mut b) } else { (&mut b, &mut a) };
+            deliver_signal(to, N0, &from.identity, s.clone(), now);
+            seen.push((i % 2 == 0, s));
+        }
+        while a.poll_relay().is_some() {}
+        while b.poll_relay().is_some() {}
+        for (to_b, s) in &seen {
+            if *to_b {
+                deliver_signal(&mut b, N0, &a.identity, s.clone(), now);
+            } else {
+                deliver_signal(&mut a, N0, &b.identity, s.clone(), now);
+            }
+        }
+        assert!(a.poll_relay().is_none() && b.poll_relay().is_none());
+        for class in [Control, Blob, Pose] {
+            let f = seal(&mut a, &b, class, b"ok");
+            assert!(receive(&mut b, &a, f).is_some());
+        }
+        drain(&mut b); // the blob acknowledgement
+        if round == 2 {
+            break;
+        }
+        a.close_relay(b.key());
+        let s = take(&mut a);
+        deliver_signal(&mut b, N0, &a.identity, s.clone(), now);
+        seen.push((true, s));
+        while a.poll_relay().is_some() {}
+        while b.poll_relay().is_some() {}
+        a.tick(now + 2000);
+        b.tick(now + 2000);
+        drain(&mut a);
+        drain(&mut b);
+    }
+}
+#[test]
+fn another_node_cannot_cut_a_link_it_does_not_carry() {
+    let (mut a, mut b) = pair();
+    sign_in(&mut a, N1, T);
+    introduce(&mut a, N1, &b.identity, true, true, T);
+    drain(&mut a);
+    sign_in(&mut b, N1, T);
+    introduce(&mut b, N1, &a.identity, true, true, T);
+    drain(&mut b);
+    // N1 withholds a request and its close, then the pair opens on N0.
+    assert!(a.start_relay(b.key(), N1, T));
+    let grab = |c: &mut Client| {
+        drain(c)
+            .into_iter()
+            .filter_map(|o| match o {
+                ClientOutput::SendNode { message: ClientToNode::Signal { signal, .. }, .. } => Some(signal),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut held = grab(&mut a);
+    a.close_relay(b.key());
+    held.extend(grab(&mut a));
+    assert_eq!(held.len(), 2);
+    while a.poll_relay().is_some() {}
+    assert!(a.start_relay(b.key(), N0, T + 1));
+    assert!(b.start_relay(a.key(), N0, T + 1));
+    let mut tag = [0; 16];
+    for i in 0..4 {
+        let (f, t) = if i % 2 == 0 { (&mut a, &mut b) } else { (&mut b, &mut a) };
+        let s = take(f);
+        if i == 0 {
+            tag = s.signature.0.0[..16].try_into().unwrap();
+        }
+        deliver_signal(t, N0, &f.identity, s, T + 1);
+    }
+    while a.poll_relay().is_some() {}
+    while b.poll_relay().is_some() {}
+    for s in held {
+        deliver_signal(&mut b, N1, &a.identity, s.clone(), T + 2);
+        deliver_signal(&mut b, N0, &a.identity, s, T + 2);
+    }
+    let keys = [a.key(), b.key()];
+    for c in [&mut a, &mut b] {
+        for p in keys {
+            c.node_received(N1, NodeToClient::RelayBusy { peer: p, attempt: tag }, T + 2);
+        }
+        assert!(c.poll_relay().is_none());
+    }
+}
+
+#[test]
+fn only_fresh_authenticated_receipts_release_sealed_blob_bytes() {
+    let (mut a, mut b) = pair();
+    connect(&mut a, &mut b, T);
+    let first = seal(&mut a, &b, Blob, &[1; 4096]);
+    assert!(a.send_relay(b.key(), Blob, &[2; 2048]));
+    assert_eq!(a.relay_queued(b.key()), 6144);
+    assert!(receive(&mut b, &a, first.clone()).is_some());
+    assert!(receive(&mut b, &a, first).is_none());
+    let [ClientOutput::SendNode { message: ClientToNode::Relay { frame, .. }, .. }]: [ClientOutput; 1] =
+        drain(&mut b).try_into().unwrap()
+    else {
+        panic!("expected exactly one receipt")
+    };
+    let mut bad = frame.clone();
+    bad.ciphertext[0] ^= 1;
+    assert_eq!(receive(&mut a, &b, bad), None);
+    assert_eq!(a.relay_queued(b.key()), 6144);
+    for _ in 0..2 {
+        assert_eq!(receive(&mut a, &b, frame.clone()), None);
+        assert_eq!(a.relay_queued(b.key()), 2048);
+    }
+    // An authenticated peer cannot acknowledge unsent bytes.
+    let excess = seal(&mut b, &a, Control, &[0xfe, 0, 0, 0, 1]);
+    assert_eq!(receive(&mut a, &b, excess), Some(RelayEvent::Closed(b.key())));
+    assert_eq!(a.relay_queued(b.key()), 0);
 }

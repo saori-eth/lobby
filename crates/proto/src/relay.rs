@@ -29,9 +29,11 @@ pub enum RelaySignal {
     /// Open a new route named by the first 16 bytes of the request signature.
     Request([u8; 16]),
     /// Accept this exact request.
-    Reply([u8; 16]),
-    /// Confirm keys.
-    Confirm,
+    Reply([u8; 64]),
+    /// The initiator confirms the responder's reply.
+    Finish([u8; 64]),
+    /// The responder confirms the initiator's proof.
+    Ready([u8; 64]),
     /// Signed withdrawal, carrying the request signature prefix.
     Close([u8; 16]),
 }
@@ -43,14 +45,21 @@ impl crate::Signal {
         let (&kind, body) = bytes.strip_prefix(&[RELAY_VERSION])?.split_first()?;
         match (kind, body.len()) {
             (1, 32) => Some(RelaySignal::Request(self.signature.0.0[..16].try_into().ok()?)),
-            (2, 112) => Some(RelaySignal::Reply(body[..16].try_into().ok()?)),
-            (3 | 4, 80) => Some(RelaySignal::Confirm),
+            (2, 112) => Some(RelaySignal::Reply(body[..64].try_into().ok()?)),
+            (3, 80) => Some(RelaySignal::Finish(body[..64].try_into().ok()?)),
+            (4, 80) => Some(RelaySignal::Ready(body[..64].try_into().ok()?)),
             (5, 16) => Some(RelaySignal::Close(body.try_into().ok()?)),
             _ => None,
         }
     }
 }
 
+/// On relay control, 0xfe followed by one big-endian u32 acknowledges that
+/// many plaintext blob bytes received since the previous acknowledgement.
+/// These messages share the authenticated ordered control sequence. Discard
+/// the old byte counts with the keys. Neither reserved marker decodes as an
+/// application message.
+///
 /// On promotion to direct WebRTC, each side sends a single byte 0xff as
 /// the last plaintext on both reliable relay streams. It is not a valid
 /// application message. Once both arrive, acknowledge with a single 0xff

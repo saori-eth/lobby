@@ -962,3 +962,186 @@ test('delayed direct checks promote an active encrypted link without a second jo
     assert.equal(heard(log, 'peerLeft').length, 0);
   }
 });
+
+// Real node, client WASM and host worlds. Pace the downstream socket so that
+// the receiver, rather than the loopback interface, determines delivery time.
+async function relayDownload(t, index, node, box, at) {
+  const transport = createNodeTransport({ bind: '127.0.0.1', hideIp: true });
+  t.after(() => transport.close());
+  const files = { 'block.json': blockFile('m.js'), 'm.js': '// ' + String(index).repeat(3_000_000) };
+  return host(t, { nodes: [node], n: 10 + index, files, options: { transport }, hosting: { box, at } });
+}
+
+async function downloadClient(t, address, at) {
+  const transport = createNodeTransport({ bind: '127.0.0.1', hideIp: true });
+  t.after(() => transport.close());
+  return client(t, { nodes: [{ address }], at, n: 1, options: { transport } });
+}
+
+async function downloaded(visitor, count, timeout) {
+  await until('all 3 MB files arrive without retries', () => {
+    assert.equal(heard(visitor.log, 'peerLeft').length, 0, 'link was cut');
+    assert.equal(heard(visitor.log, 'nodeLost').length, 0);
+    return heard(visitor.log, 'sceneComplete').length === count;
+  }, timeout);
+  assert.equal(heard(visitor.log, 'peerJoined').length, count);
+  const bytes = visitor.network.counters().blobBytesReceived;
+  assert.ok(bytes >= count * 3000000 && bytes < count * 3100000, String(bytes));
+}
+
+test('two concurrent relayed downloads share a single visitor budget', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const hosts = [
+    await relayDownload(t, 1, node, BOX, [30, 30]),
+    await relayDownload(t, 2, node, [39, 25, 10, 10, 5], [44, 30]),
+  ];
+  await until('both hosts serve their files', () => hosts.every(h => heard(h.log, 'blockLive').length));
+  const visitor = await downloadClient(t, node.address, [37, 37]);
+  await downloaded(visitor, 2, 100000);
+  for (const h of hosts) assert.equal(visitor.network.peerRoute(h.network.key), 'relay');
+});
+
+test('a 96 KiB/s visitor receives 3 MB and live poses on one relay', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const served = await relayDownload(t, 1, node, BOX, [30, 30]);
+  const proxy = spawn('python3', [fileURLToPath(new URL('./fixtures/slow-reader.py', import.meta.url)), String(node.port)]);
+  t.after(() => proxy.kill());
+  const port = await new Promise((resolve, reject) => {
+    proxy.once('error', reject);
+    proxy.once('exit', () => reject(new Error('proxy failed to start')));
+    proxy.stdout.once('data', (line) => resolve(Number(line)));
+  });
+  const visitor = await downloadClient(t, { id: node.id, url: 'ws://127.0.0.1:' + port }, INSIDE);
+  const timer = setInterval(() => served.network.setPose(poseAt([30, 30])), 25);
+  t.after(() => clearInterval(timer));
+  let worst = 0, last = 0, gap = 0, poses = 0;
+  visitor.network.on('peerPose', (_, pose, time) => {
+    const now = Date.now();
+    worst = Math.max(worst, now - time);
+    if (last) gap = Math.max(gap, now - last);
+    last = now;
+    poses++;
+  });
+  await downloaded(visitor, 1, 90000);
+  t.diagnostic(`${poses} poses, worst age ${worst} ms, longest gap ${gap} ms`);
+  assert.ok(poses > 50 && worst < 1500 && gap < 1500);
+});
+
+test('direct opening during the last handshake flight joins only once', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const peers = [];
+  const held = [];
+  const opened = [];
+  let release = false;
+  let directAttempts = 0;
+  let ready;
+  const flight = (kind) => Buffer.concat([Buffer.of(255), Buffer.from('mv-relay'), Buffer.of(1, kind)]);
+  for (const n of [0, 1]) {
+    const transport = createNodeTransport({ bind: '127.0.0.1' });
+    t.after(() => transport.close());
+    const { start, signal, openLink } = transport;
+    transport.openLink = (...args) => { directAttempts++; openLink(...args); };
+    transport.signal = (peer, bytes) => {
+      if (release) return signal(peer, bytes);
+      const copy = bytes.slice();
+      held.push(() => signal(peer, copy));
+    };
+    transport.start = (events, settings) => start({
+      ...events,
+      linkOpened(peer) { opened.push(() => events.linkOpened(peer)); },
+      nodeFrame(bytes, slot) {
+        const copy = Buffer.from(bytes);
+        if (copy.includes(flight(2))) {
+          release = true;
+          held.splice(0).forEach((pass) => pass());
+        }
+        // Allow the signed WebRTC answer to precede the final handshake
+        // flight. Keep READY and all later frames on that socket in order.
+        if (copy.includes(flight(4))) ready = [];
+        if (ready) ready.push(() => events.nodeFrame(copy, slot));
+        else setTimeout(() => events.nodeFrame(copy, slot), 50);
+      },
+    }, settings);
+    peers.push(await client(t, { nodes: [node], n, at: INSIDE, options: { transport } }));
+  }
+  await until('both channels open while READY is in transit', () => ready && opened.length === 2);
+  opened.forEach((pass) => pass());
+  const pending = ready;
+  ready = undefined;
+  pending.forEach((pass) => pass());
+  await until('both peers joined on direct', () => peers.every(({ network, log }, i) =>
+    network.peerRoute(peers[1 - i].network.key) === 'direct' && heard(log, 'peerJoined').length > 0));
+  assert.equal(directAttempts, 2);
+  for (const { log } of peers) {
+    assert.equal(heard(log, 'peerJoined').length, 1);
+    assert.equal(heard(log, 'peerLeft').length, 0);
+  }
+});
+
+test('direct promotion during downloads preserves ordered programs and live poses', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const count = Number(process.env.MV_SWITCH_VISITORS ?? 6);
+  // Switch every host download at once. Let unrelated visitor-to-visitor
+  // connections open normally. Otherwise 30 visitors would synchronously
+  // negotiate another 435 native connections on the same JS thread.
+  const held = [];
+  let hold = true;
+  function make(isHost = false) {
+    const transport = createNodeTransport({ bind: '127.0.0.1' });
+    t.after(() => transport.close());
+    const signal = transport.signal;
+    transport.signal = (peer, bytes) => {
+      if (!hold || (!isHost && peer !== hostKey)) return signal(peer, bytes);
+      const copy = bytes.slice();
+      held.push(() => signal(peer, copy));
+    };
+    return transport;
+  }
+  const files = { 'block.json': blockFile('m.js'), 'm.js': '// ' + 'x'.repeat(3_000_000) };
+  const served = await host(t, { nodes: [node], files, options: { transport: make(true) }, hosting: { maxVisitors: 32 } });
+  const hostKey = served.network.key;
+  const stand = setInterval(() => served.network.setPose(poseAt([30, 30])), 25);
+  t.after(() => clearInterval(stand));
+  const visitors = [];
+  for (let n = 1; n <= count; n++) {
+    const c = await client(t, { nodes: [node], n, at: INSIDE, options: { transport: make() } });
+    const v = { ...c, sent: 0, returned: 0, toHost: [], toVisitor: [], last: 0, gap: 0 };
+    c.network.on('peerPose', (p) => {
+      if (p !== hostKey) return;
+      const now = Date.now();
+      if (v.last) v.gap = Math.max(v.gap, now - v.last);
+      v.last = now;
+    });
+    c.network.on('peerProgram', (p, b) => { if (p === hostKey) v.toVisitor.push(b[0]); });
+    visitors.push(v);
+  }
+  served.network.on('peerProgram', (p, b) => visitors.find((v) => v.network.key === p)?.toHost.push(b[0]));
+  await until('every visitor downloads over relay', () => visitors.every((v) =>
+    v.network.peerRoute(hostKey) === 'relay' && v.network.counters().blobBytesReceived > 40000 && v.last), 40000);
+  const talk = setInterval(() => {
+    for (const v of visitors) {
+      if (served.network.sendProgram(v.network.key, Uint8Array.of(v.sent)) === 'queued') v.sent++;
+      if (v.network.sendProgram(hostKey, Uint8Array.of(v.returned)) === 'queued') v.returned++;
+    }
+  }, 45);
+  t.after(() => clearInterval(talk));
+  await sleep(1500);
+  hold = false;
+  held.splice(0).forEach((pass) => pass());
+  await until('every visitor switches', () => visitors.every((v) => v.network.peerRoute(hostKey) === 'direct'), 15000);
+  const switched = Date.now();
+  await sleep(500);
+  clearInterval(talk);
+  await until('program traffic drains', () => visitors.every((v) =>
+    v.toHost.length === v.returned && v.toVisitor.length === v.sent));
+  const worst = Math.max(...visitors.map(v => v.gap));
+  t.diagnostic(`${count} visitors, longest pose gap ${worst} ms`);
+  for (const v of visitors) {
+    assert.ok(v.sent && v.returned);
+    assert.ok(v.last > switched, 'poses stopped on direct');
+    assert.deepEqual(v.toVisitor, Array.from({ length: v.sent }, (_, i) => i % 256));
+    assert.deepEqual(v.toHost, Array.from({ length: v.returned }, (_, i) => i % 256));
+    assert.equal(heard(v.log, 'peerLeft').filter(([peer]) => peer === hostKey).length, 0);
+  }
+  assert.ok(worst < 1000);
+});

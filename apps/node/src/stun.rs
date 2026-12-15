@@ -24,8 +24,7 @@ pub async fn serve(socket: UdpSocket) {
             limits = Limits::default();
         }
         if source.port() != 0
-            && limits.allow(source.ip())
-            && let Some(reply) = binding(&packet[..size], source)
+            && let Some(reply) = limits.reply(&packet[..size], source)
         {
             let _ = socket.send_to(&reply, source).await;
         }
@@ -39,11 +38,23 @@ struct Limits {
 }
 
 impl Limits {
+    fn reply(&mut self, packet: &[u8], source: SocketAddr) -> Option<Vec<u8>> {
+        if self.total >= TOTAL {
+            return None;
+        }
+        let reply = binding(packet, source)?;
+        self.allow(source.ip()).then_some(reply)
+    }
+
     fn allow(&mut self, ip: IpAddr) -> bool {
         if self.total >= TOTAL {
             return false;
         }
-        let count = self.sources.entry(ip.to_canonical()).or_default();
+        let network = match ip.to_canonical() {
+            IpAddr::V6(addr) => IpAddr::V6((u128::from(addr) & (u128::MAX << 64)).into()),
+            v4 => v4,
+        };
+        let count = self.sources.entry(network).or_default();
         if *count >= PER_IP {
             return false;
         }
@@ -91,6 +102,7 @@ fn binding(packet: &[u8], source: SocketAddr) -> Option<Vec<u8>> {
         attrs = attrs.get(4 + size.next_multiple_of(4)..)?;
     }
 
+    let source = SocketAddr::new(source.ip().to_canonical(), source.port());
     let mut reply = Vec::with_capacity(52);
     reply.extend_from_slice(&[1, 1, 0, 0]);
     reply.extend_from_slice(&packet[4..20]);
@@ -149,6 +161,22 @@ mod tests {
         assert_eq!(&reply[20..28], &[0, 32, 0, 20, 0, 2, 0x11, 0x2b]);
         assert_eq!(&reply[28..43], &REQUEST[4..19]);
         assert_eq!(reply[43], 13);
+    }
+
+    #[test]
+    fn mapped_v4_gets_ipv4_and_ipv6_hosts_share_a_prefix_limit() {
+        let mapped = "[::ffff:192.0.2.7]:12345".parse().unwrap();
+        let v4 = "192.0.2.7:12345".parse().unwrap();
+        let mut limits = Limits::default();
+        for _ in 0..TOTAL {
+            assert!(limits.reply(&[0; 20], v4).is_none());
+        }
+        assert_eq!(limits.reply(&REQUEST, mapped).unwrap(), binding(&REQUEST, v4).unwrap());
+        for host in 0..PER_IP {
+            assert!(limits.allow(IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, host as u16])));
+        }
+        assert!(!limits.allow("2001:db8::ffff".parse().unwrap()));
+        assert!(limits.allow("2001:db8:0:1::1".parse().unwrap()));
     }
 
     #[test]

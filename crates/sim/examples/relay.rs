@@ -141,10 +141,15 @@ impl World {
         let mut sample = Sample::default();
         let mut expected = 0;
         let mut delivered = 0;
-        for tick in 0..seconds * 8 {
+        let mut acks = 0;
+        // The extra tick delivers the last acknowledgements.
+        for tick in 0..=seconds * 8 {
             let now = START + 1000 + tick as u64 * 125;
 
             for (i, c) in self.clients.iter_mut().enumerate() {
+                if tick == seconds * 8 {
+                    break;
+                }
                 let message =
                     PeerDatagram::Pose { sequence: tick as u16, time_ms: now, interval_ms: 125, pose: pose(i) };
                 assert!(c.send_relay(self.keys[i ^ 1], RelayClass::Pose, &message.encode()));
@@ -152,7 +157,9 @@ impl World {
                 // Spread one 16 KiB chunk per pair per two seconds across ticks.
                 if downloads && i % 2 == 0 && (i / 2) % 16 == tick % 16 {
                     let chunk = PeerBlob::Chunk { id: 1, index: (tick / 16) as u32, data: vec![42; 16384] };
-                    assert!(c.send_relay_at(self.keys[i ^ 1], RelayClass::Blob, &chunk.encode(), now));
+                    let bytes = chunk.encode();
+                    assert_eq!(c.relay_queued(self.keys[i ^ 1]), 0);
+                    assert!(c.send_relay_at(self.keys[i ^ 1], RelayClass::Blob, &bytes, now));
                     expected += 1;
                 }
             }
@@ -167,15 +174,19 @@ impl World {
                         }
                         RelayClass::Blob => {
                             PeerBlob::decode(&data).unwrap();
+                            acks += 1;
                         }
-                        _ => unreachable!(),
+                        RelayClass::Control => panic!("internal acknowledgement reached application"),
                     }
                     delivered += 1;
                 }
             }
         }
+        for (i, c) in self.clients.iter().enumerate() {
+            assert_eq!(c.relay_queued(self.keys[i ^ 1]), 0);
+        }
         assert_eq!(expected, delivered);
-        assert_eq!(expected, sample.frames);
+        assert_eq!(expected + acks, sample.frames);
         sample
     }
 }
@@ -200,6 +211,6 @@ fn every_encrypted_frame_reaches_the_right_recipient() {
     world.connect(&mut setup);
     assert_eq!(setup.frames, 40);
     let sample = world.run(2, true);
-    assert_eq!(sample.frames, 330);
+    assert_eq!(sample.frames, 340);
     assert_eq!(sample.incoming, sample.outgoing);
 }

@@ -22,6 +22,9 @@ interface Path {
   active?: 'direct' | 'relay';
   attempting?: number;
   probing?: boolean;
+  directReady?: boolean;
+  pendingBlobBytes: number;
+  bufferedTimer?: ReturnType<typeof setTimeout>;
   fallback?: ReturnType<typeof setTimeout>;
   probe?: ReturnType<typeof setTimeout>;
   timeout?: ReturnType<typeof setTimeout>;
@@ -54,6 +57,7 @@ export function routes(raw: Transport, client: WebClient, pump: () => void): Rou
     clearTimeout(path.probe);
     clearTimeout(path.fallback);
     clearTimeout(path.timeout);
+    clearTimeout(path.bufferedTimer);
     if (path.probing) raw.closeLink(peer);
     if (path.attempting !== undefined) client.relay_close(peer, Date.now());
   }
@@ -64,19 +68,29 @@ export function routes(raw: Transport, client: WebClient, pump: () => void): Rou
     events.linkClosed(path.peer);
   }
 
+  function relayFailed(path: Path): void {
+    if (path.attempting !== undefined) {
+      retry.set(path.peer, { after: path.attempting, until: Date.now() + 60000 });
+      path.attempting = undefined;
+    }
+    if (path.active || !path.probing) return fail(path);
+    if (path.directReady) return directOpened(path.peer);
+    // The physical connection still has the rest of its original ICE
+    // deadline. Try the next introducing node without replacing it.
+    clearTimeout(path.fallback);
+    path.fallback = setTimeout(() => fallback(path), FALLBACK_MS);
+  }
+
   function fallback(path: Path): void {
     if (path.active || path.attempting !== undefined || paths.get(path.peer) !== path) return;
     const now = Date.now();
     const available = client.relay_routes(path.peer);
-    if (!available.length) return fail(path);
+    if (!available.length) return relayFailed(path);
     const last = retry.get(path.peer);
     const next = last && last.until > now && path.initiator ? available.indexOf(last.after) + 1 : 0;
     const node = available[next % available.length];
-    if (!client.relay_start(path.peer, node, now)) {
-      fail(path);
-      return;
-    }
     path.attempting = node;
+    if (!client.relay_start(path.peer, node, now)) return relayFailed(path);
     pump();
   }
 
@@ -91,7 +105,7 @@ export function routes(raw: Transport, client: WebClient, pump: () => void): Rou
   function openLink(peer: string, initiator: boolean): void {
     closeLink(peer);
     for (const [key, value] of retry) if (value.until <= Date.now()) retry.delete(key);
-    const path: Path = { peer, initiator, ended: new Set(), pending: [], bytes: 0 };
+    const path: Path = { peer, initiator, pendingBlobBytes: 0, ended: new Set(), pending: [], bytes: 0 };
     paths.set(peer, path);
     if (hide) return fallback(path);
     path.fallback = setTimeout(() => fallback(path), FALLBACK_MS);
@@ -109,14 +123,17 @@ export function routes(raw: Transport, client: WebClient, pump: () => void): Rou
     if (!path?.active) return;
     if (path.active === 'direct') return sendDirect(peer, lane, bytes);
     if (path.switching) {
-      if (lane === POSE) return;
+      if (lane === POSE) return sendDirect(peer, lane, bytes);
       path.bytes += bytes.length;
       if (path.bytes > MAX_PENDING) return fail(path);
       path.pending.push([lane, bytes.slice()]);
     } else if (!client.relay_send(peer, lane, bytes, Date.now())) {
       return fail(path);
     }
-    if (lane === BLOB) backlogs.set(peer, -1);
+    if (lane === BLOB) {
+      if (path.switching) path.pendingBlobBytes += bytes.length;
+      backlogs.set(peer, -1);
+    }
   }
 
   function advance(path: Path): void {
@@ -129,6 +146,8 @@ export function routes(raw: Transport, client: WebClient, pump: () => void): Rou
     }
     if (!path.acknowledged || paths.get(peer) !== path) return;
     path.active = 'direct';
+    path.pendingBlobBytes = 0;
+    clearTimeout(path.bufferedTimer);
     clearTimeout(path.timeout);
     path.switching = false;
     path.attempting = undefined;
@@ -147,7 +166,11 @@ export function routes(raw: Transport, client: WebClient, pump: () => void): Rou
     if (!path) return;
     clearTimeout(path.fallback);
     clearTimeout(path.probe);
+    path.directReady = true;
     if (path.active !== 'relay') {
+      // If the other side may already have committed to relay, finish the
+      // handshake and use the same ordered switch as an established link.
+      if (path.attempting !== undefined && client.relay_committing(peer)) return;
       path.active = 'direct';
       if (path.attempting !== undefined) client.relay_close(peer, Date.now());
       path.attempting = undefined;
@@ -155,6 +178,13 @@ export function routes(raw: Transport, client: WebClient, pump: () => void): Rou
       return;
     }
     path.switching = true;
+    // The upload clock may still hold seconds of unsealed data. Move that
+    // suffix to direct. END now follows just the packets already in flight.
+    for (const bytes of client.take_relay_upload(peer)) {
+      path.pending.push([BLOB, bytes]);
+      path.pendingBlobBytes += bytes.length;
+      path.bytes += bytes.length;
+    }
     path.timeout ??= setTimeout(() => fail(path), SWITCH_MS);
     if (!client.relay_send(peer, CONTROL, END, Date.now()) || !client.relay_send(peer, BLOB, END, Date.now())) {
       return fail(path);
@@ -167,6 +197,7 @@ export function routes(raw: Transport, client: WebClient, pump: () => void): Rou
     const path = paths.get(peer);
     if (!path) return;
     path.probing = false;
+    path.directReady = false;
     if (path.active === 'direct' || path.switching || path.ended.size) return fail(path);
     fallback(path);
   }
@@ -184,7 +215,7 @@ export function routes(raw: Transport, client: WebClient, pump: () => void): Rou
       advance(path);
       return;
     }
-    if (direct && path.active === 'relay' && path.ended.size !== 2) return;
+    if (direct && path.active === 'relay' && lane !== POSE && path.ended.size !== 2) return;
     if (!direct && (path.active !== 'relay' || path.ended.has(lane))) return;
     if (lane === CONTROL) events.linkReliable(peer, bytes);
     if (lane === BLOB) events.linkBlob(peer, bytes);
@@ -222,14 +253,14 @@ export function routes(raw: Transport, client: WebClient, pump: () => void): Rou
       switch (kind) {
         case 'relay-open':
           path.active = 'relay';
+          path.attempting = client.relay_node(peer) ?? path.attempting;
           events.linkOpened(peer);
+          if (path.directReady && paths.get(peer) === path) directOpened(peer);
           break;
         case 'relay-closed':
           // A signed close can arrive before the ACK on the other socket.
           if (path.switching && path.ended.size === 2) return;
-          retry.set(peer, { after: path.attempting, until: Date.now() + 60000 });
-          path.attempting = undefined;
-          fail(path);
+          relayFailed(path);
           break;
         case 'relay-control': receive(peer, CONTROL, bytes, false); break;
         case 'relay-pose': receive(peer, POSE, bytes, false); break;
@@ -243,7 +274,17 @@ export function routes(raw: Transport, client: WebClient, pump: () => void): Rou
       const queues = raw.takeBlobQueues() ?? [];
       for (const [peer, last] of backlogs) {
         const path = paths.get(peer);
-        const queued = client.relay_queued(peer) + (path?.bytes ?? 0);
+        if (!path) continue;
+        const buffered = path.attempting === undefined ? 0 : raw.nodeBuffered?.(path.attempting) ?? 0;
+        // Rust counts the unsealed queue and bytes in flight. During a
+        // switch we also hold an unsent tail. WebSockets have no low-water event.
+        const queued = client.relay_queued(peer) + path.pendingBlobBytes + buffered;
+        if (buffered && !path.bufferedTimer) {
+          path.bufferedTimer = setTimeout(() => {
+            path.bufferedTimer = undefined;
+            pump();
+          }, 25);
+        }
         if (last !== queued && !queues.some(([key]) => key === peer)) queues.push([peer, queued]);
         if (queued === 0) backlogs.delete(peer);
         else backlogs.set(peer, queued);

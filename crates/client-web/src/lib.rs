@@ -850,7 +850,28 @@ impl WebClient {
         sent
     }
 
-    /// Bytes waiting for the shared upload budget for this link.
+    /// Node carrying the active relay.
+    pub fn relay_node(&self, peer: &str) -> Option<u16> {
+        self.client.relay_node(peer_key(peer)?).map(|n| n.0)
+    }
+
+    /// The remote peer may have opened its relay already.
+    pub fn relay_committing(&self, peer: &str) -> bool {
+        peer_key(peer).is_some_and(|key| self.client.relay_committing(key))
+    }
+
+    /// Move unsent blob messages to the pending direct stream.
+    pub fn take_relay_upload(&mut self, peer: &str) -> js_sys::Array {
+        let pending = js_sys::Array::new();
+        if let Some(key) = peer_key(peer) {
+            for bytes in self.client.take_relay_upload(key) {
+                pending.push(&js_sys::Uint8Array::from(bytes.as_slice()));
+            }
+        }
+        pending
+    }
+
+    /// Blob bytes waiting to be sent or acknowledged on this link.
     pub fn relay_queued(&self, peer: &str) -> usize {
         peer_key(peer).map_or(0, |key| self.client.relay_queued(key))
     }

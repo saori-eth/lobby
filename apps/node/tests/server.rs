@@ -91,10 +91,10 @@ async fn sign_in(url: &str, seed: u8) -> Client {
     client
 }
 
-/// The previous version cannot decode relay messages. Keep its peers out of this world.
+/// The previous version cannot acknowledge relayed blob bytes. Keep its peers out of this world.
 #[tokio::test]
 async fn a_peer_that_speaks_the_version_before_is_refused_and_one_that_speaks_this_version_is_welcomed() {
-    assert_eq!(PROTOCOL_VERSION, 4);
+    assert_eq!(PROTOCOL_VERSION, 5);
     let options = NodeOptions::new("127.0.0.1:0".parse().unwrap(), node_id([7; 32]));
     let node = NodeServer::bind(options).await.unwrap().spawn();
 
@@ -224,4 +224,14 @@ async fn node_forwards_an_opaque_relay_frame_on_the_existing_websockets() {
     assert!(a.send(ClientToNode::Relay { to, frame: frame.clone() }.encode()));
     assert_eq!(next_message(&mut b).await, Some(NodeToClient::Relay { from, frame }));
     node.stop().await;
+}
+
+#[tokio::test]
+async fn an_occupied_stun_port_is_reported_as_udp() {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    let options = NodeOptions::new(address, node_id([7; 32]));
+    let Err(error) = NodeServer::bind(options).await else { panic!("bound an occupied UDP port") };
+    assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+    assert!(error.to_string().contains(&format!("UDP {address}")), "{error}");
 }

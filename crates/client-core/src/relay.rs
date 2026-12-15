@@ -19,6 +19,8 @@ const FINISH: u8 = 3;
 const READY: u8 = 4;
 // Each direction has its own key. Class 3 is never used for application data.
 const CONFIRM: u64 = 3;
+const BLOB_ACK: u8 = 0xfe;
+const END: [u8; 1] = [0xff];
 const LIMIT: u64 = 1 << 62;
 
 /// Events for the caller that armed a relay. Drain alongside Client::poll_output.
@@ -52,11 +54,15 @@ struct Channel {
     keys: StatelessTransportState,
     send: [u64; 3],
     receive: [u64; 3],
+    // Plaintext blob bytes already sealed on this attempt. Acknowledgements
+    // are authenticated, ordered and replay checked like all control frames.
+    unacked: usize,
+    control_ended: bool,
 }
 
 impl Channel {
     fn new(keys: StatelessTransportState) -> Self {
-        Self { keys, send: [0; 3], receive: [0; 3] }
+        Self { keys, send: [0; 3], receive: [0; 3], unacked: 0, control_ended: false }
     }
 
     fn seal(&mut self, class: RelayClass, data: &[u8]) -> Option<RelayFrame> {
@@ -269,12 +275,14 @@ impl Client {
         if data.is_empty() || data.len() > class.max_plaintext() {
             return false;
         }
-        if class == RelayClass::Blob {
+        // END follows every already sealed packet. The caller moves the still
+        // unsealed tail to direct before sending this boundary.
+        if class == RelayClass::Blob && data != END {
             if !self.peers.get(&peer).and_then(|p| p.relay.as_ref()).is_some_and(|r| matches!(r.state, State::Open(_)))
             {
                 return false;
             }
-            if !self.relay_upload.push(peer, data) {
+            if self.relay_queued(peer) + data.len() > 256 * 1024 || !self.relay_upload.push(peer, data) {
                 return false;
             }
             self.service_relay_upload(self.relay_upload.clock);
@@ -290,6 +298,11 @@ impl Client {
             self.close_relay(peer);
             return false;
         };
+        if class == RelayClass::Blob && data != END {
+            channel.unacked += data.len();
+        } else if class == RelayClass::Control && data == END {
+            channel.control_ended = true;
+        }
         let exhausted = channel.send[class as usize] == LIMIT;
         self.outputs
             .push_back(ClientOutput::SendNode { node: a.node, message: ClientToNode::Relay { to: peer, frame } });
@@ -308,8 +321,26 @@ impl Client {
         let class = frame.class;
         match channel.open(frame) {
             Some(Received::Data(data)) => {
-                self.relay_events.push_back(RelayEvent::Message(peer, class, data));
-                if channel.receive[class as usize] == LIMIT {
+                let exhausted = channel.receive[class as usize] == LIMIT;
+                if class == RelayClass::Control && data.len() == 5 && data[0] == BLOB_ACK {
+                    let count = u32::from_be_bytes(data[1..].try_into().unwrap()) as usize;
+                    if count == 0 || count > channel.unacked {
+                        return self.close_relay(peer);
+                    }
+                    channel.unacked -= count;
+                } else {
+                    // After END the direct handoff acknowledges both entire
+                    // streams. Nothing can follow END on relay control.
+                    if class == RelayClass::Blob && data != END && !channel.control_ended {
+                        let mut ack = [BLOB_ACK; 5];
+                        ack[1..].copy_from_slice(&(data.len() as u32).to_be_bytes());
+                        if !self.send_frame(peer, RelayClass::Control, &ack) {
+                            return self.close_relay(peer);
+                        }
+                    }
+                    self.relay_events.push_back(RelayEvent::Message(peer, class, data));
+                }
+                if exhausted {
                     self.close_relay(peer);
                 }
             }
@@ -372,7 +403,7 @@ impl Upload {
         self.pending.get(&peer).map_or(0, |q| q.iter().map(Vec::len).sum())
     }
     fn push(&mut self, peer: PeerKey, data: &[u8]) -> bool {
-        if self.bytes(peer) + data.len() > 256 * 1024 || self.pending.get(&peer).is_some_and(|q| q.len() >= 256) {
+        if self.pending.get(&peer).is_some_and(|q| q.len() >= 256) {
             return false;
         }
         self.pending
@@ -391,9 +422,33 @@ impl Upload {
     }
 }
 impl Client {
-    /// Bytes waiting on the shared relay upload clock.
+    /// A responder can follow a verified request on a different node from
+    /// the one it originally armed. Charge the socket actually in use.
+    pub fn relay_node(&self, peer: PeerKey) -> Option<NodeSlot> {
+        Some(self.peers.get(&peer)?.relay.as_ref()?.node)
+    }
+
+    /// Once the initiator sends its confirmation, the responder may already
+    /// be delivering data. Wait for the outcome before choosing direct.
+    pub fn relay_committing(&self, peer: PeerKey) -> bool {
+        self.peers
+            .get(&peer)
+            .and_then(|p| p.relay.as_ref())
+            .is_some_and(|a| matches!(a.state, State::Ready(_) | State::Open(_)))
+    }
+
+    /// Take only plaintext that never received a sequence number, in send order.
+    pub fn take_relay_upload(&mut self, peer: PeerKey) -> Vec<Vec<u8>> {
+        let upload = &mut self.relay_upload;
+        upload.order.retain(|p| *p != peer);
+        upload.pending.remove(&peer).map(Vec::from).unwrap_or_default()
+    }
+
+    /// Bytes waiting for the upload clock or a remote acknowledgement.
     pub fn relay_queued(&self, peer: PeerKey) -> usize {
-        self.relay_upload.bytes(peer)
+        let Some(attempt) = self.peers.get(&peer).and_then(|p| p.relay.as_ref()) else { return 0 };
+        let State::Open(channel) = &attempt.state else { return 0 };
+        self.relay_upload.bytes(peer) + channel.unacked
     }
 
     pub(super) fn service_relay_upload(&mut self, now: u64) {

@@ -103,6 +103,7 @@ export function browserTransport(options: PeerOptions & { nodes?: readonly NodeA
       },
     } : {}),
     relay: { hideIp: !!options.hideIp },
+    nodeBuffered: (node) => sockets.get(node)?.queued() ?? 0,
     start(listener, settings) {
       events = listener;
       links.start(listener, settings);

@@ -259,6 +259,9 @@ fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
     // would let another program take over a port that is in use.
     #[cfg(not(windows))]
     socket.set_reuseaddr(true)?;
+    // Inherited by accepted sockets. Leave bulk traffic in the scheduler,
+    // where coordination and movement can still go first.
+    socket.set_send_buffer_size(16 * 1024)?;
     socket.bind(addr)?;
     socket.listen(LISTEN_BACKLOG)
 }
