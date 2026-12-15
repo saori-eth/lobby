@@ -40,7 +40,7 @@ test('the six folders of dev/blocks pass, each with the counts of its outside', 
     rave: [24928, 19984],
     mulholland: [27631, 19836],
     penthouse: [11978, 7352],
-    rainforest: [35324, 26168],
+    rainforest: [33808, 25036],
     sample: [961, 712],
   };
   for (const [name, [vertices, triangles]] of Object.entries(counts)) {
