@@ -2658,7 +2658,8 @@ impl Sim {
                     | ClientToNode::Claim { .. }
                     | ClientToNode::Release
                     | ClientToNode::Visit { .. }
-                    | ClientToNode::Leave { .. } => P_NODE_OTHER,
+                    | ClientToNode::Leave { .. }
+                    | ClientToNode::Relay { .. } => P_NODE_OTHER,
                 };
                 core.received(ConnId(id), message, unix);
                 kind

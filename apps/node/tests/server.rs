@@ -91,12 +91,10 @@ async fn sign_in(url: &str, seed: u8) -> Client {
     client
 }
 
-/// A node speaks one version. A peer of the version before cannot read every manifest a peer of
-/// this version may name to it (a manifest is one program since version 3), so the node does not
-/// let it in, and so never introduces it to anybody.
+/// The previous version cannot decode relay messages. Keep its peers out of this world.
 #[tokio::test]
 async fn a_peer_that_speaks_the_version_before_is_refused_and_one_that_speaks_this_version_is_welcomed() {
-    assert_eq!(PROTOCOL_VERSION, 3);
+    assert_eq!(PROTOCOL_VERSION, 4);
     let options = NodeOptions::new("127.0.0.1:0".parse().unwrap(), node_id([7; 32]));
     let node = NodeServer::bind(options).await.unwrap().spawn();
 
@@ -189,4 +187,27 @@ async fn a_plain_web_request_to_a_node_is_told_its_id_and_protocol() {
     let body = answer.split("\r\n\r\n").nth(1).expect("a body");
     assert!(body.contains(&format!("\"id\":\"{}\"", "07".repeat(32))), "{body}");
     assert!(body.contains(&format!("\"protocol\":{}", mv_proto::PROTOCOL_VERSION)), "{body}");
+}
+
+#[tokio::test]
+async fn node_forwards_an_opaque_relay_frame_on_the_existing_websockets() {
+    let mut options = NodeOptions::new("127.0.0.1:0".parse().unwrap(), node_id([7; 32]));
+    options.config.flush_interval_ms = 10;
+    let node = NodeServer::bind(options).await.unwrap().spawn();
+    let (mut a, mut b) = (sign_in(&node.url(), 1).await, sign_in(&node.url(), 2).await);
+    for client in [&mut a, &mut b] {
+        assert!(client.send(ClientToNode::Announce { position: [0.; 3], velocity: [0.; 3] }.encode()));
+    }
+    let Some(NodeToClient::Peers { updates, .. }) = next_message(&mut a).await else { panic!() };
+    let to = updates[0].peer;
+    let Some(NodeToClient::Peers { updates, .. }) = next_message(&mut b).await else { panic!() };
+    let from = updates[0].peer;
+    let frame = mv_proto::RelayFrame {
+        class: mv_proto::RelayClass::Blob,
+        sequence: 0,
+        ciphertext: vec![9; mv_proto::MAX_PEER_BLOB_LEN + 16],
+    };
+    assert!(a.send(ClientToNode::Relay { to, frame: frame.clone() }.encode()));
+    assert_eq!(next_message(&mut b).await, Some(NodeToClient::Relay { from, frame }));
+    node.stop().await;
 }

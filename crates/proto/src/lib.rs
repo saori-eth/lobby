@@ -9,9 +9,8 @@
 //!   ([`IdentityId`]) may have several peers online at once, such as a host machine and a headset.
 //! * A **node** is a light server. It signs peers in, learns where each one is, decides who should
 //!   hear whom (see `mv-interest`), and passes signalling between peers so they can open a direct
-//!   link. It never carries poses.
-//! * Two peers the node has introduced open a **link** directly between them and exchange poses on
-//!   it.
+//!   link. It can also relay encrypted peer frames.
+//! * Two introduced peers exchange poses on a **link**, directly or through a relay.
 //! * A **block** is a box of the world that one peer, its **host**, has claimed and serves content
 //!   in for as long as it is signed in. Each cell of the world's grid has one node that arbitrates
 //!   it ([`cell_owner`]): that node decides whose claim stands there ([`ClientToNode::Claim`]) and
@@ -38,8 +37,9 @@
 //! | peer and peer, `pose` channel | [`PeerDatagram`] | unreliable, unordered, one message per datagram |
 //! | peer and peer, `blob` channel | [`PeerBlob`] | reliable, ordered, one message per frame |
 //!
-//! Bulk bytes have a channel of their own so that a lost packet of a blob never holds up what
-//! follows it on `ctl`. The channels of a link keep no order between them: what is sent first
+//! Direct links keep bulk bytes off the control channel. On a relay, all three channels
+//! share the same ordered WebSocket and a lost TCP segment can delay them all.
+//! The channels of a link keep no order between them: what is sent first
 //! on one can arrive after what is sent later on another.
 //!
 //! # Encoding
@@ -64,9 +64,11 @@ pub use mv_identity;
 
 pub mod blob;
 pub mod manifest;
+mod relay;
 
 pub use blob::*;
 pub use manifest::*;
+pub use relay::*;
 
 /// The protocol version a peer offers in [`ClientToNode::Auth`]. A node rejects versions it does
 /// not speak with [`RejectReason::UnsupportedVersion`].
@@ -80,7 +82,8 @@ pub use manifest::*;
 ///   box it is written for, behind a version byte of the manifest's own ([`MANIFEST_VERSION`]).
 ///   No message changed. A peer of version 2 cannot decode such a manifest and refuses the scene
 ///   of every block, and a peer of version 3 refuses every manifest a peer of version 2 makes.
-pub const PROTOCOL_VERSION: u16 = 3;
+/// * Version 4 adds authenticated relay frames and overload reports on the node connection.
+pub const PROTOCOL_VERSION: u16 = 4;
 
 /// The largest encoded [`ClientToNode`] or [`NodeToClient`] message. A longer one is a protocol
 /// error and the connection is closed.
@@ -282,6 +285,18 @@ pub enum NodeToClient {
         /// The peer that was a visitor.
         peer: PeerKey,
     },
+    /// An opaque frame from an introduced peer. Verify it before delivery.
+    Relay {
+        /// Sender on this node.
+        from: PeerKey,
+        /// The unchanged envelope.
+        frame: RelayFrame,
+    },
+    /// A reliable frame could not be queued. Abandon the affected link and retry.
+    RelayBusy {
+        /// Intended recipient.
+        peer: PeerKey,
+    },
 }
 
 /// What a peer sends a node.
@@ -414,6 +429,13 @@ pub enum ClientToNode {
     Leave {
         /// The host of the block.
         host: PeerKey,
+    },
+    /// Forward only between mutually introduced sessions. Poses may be superseded.
+    Relay {
+        /// Destination on this node.
+        to: PeerKey,
+        /// One authenticated ciphertext.
+        frame: RelayFrame,
     },
 }
 
@@ -1234,7 +1256,7 @@ mod tests {
 
     #[test]
     fn a_peer_of_version_1_reads_what_it_knows_and_cannot_decode_a_program() {
-        assert_eq!(PROTOCOL_VERSION, 3);
+        assert_eq!(PROTOCOL_VERSION, 4);
         let older = |bytes: &[u8]| postcard::from_bytes::<PeerReliableV1>(bytes);
         let device = RootKey::from_seed(&[1; 32]).device(&[2; 32], u64::MAX);
 

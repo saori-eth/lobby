@@ -122,7 +122,7 @@ Agreed on 2026-12-15, and built the same day. What a program writes is in `engin
 
 ## Direct links and node relay
 
-Proposed implementation of decision 4.
+Agreed on 2026-12-15 for decision 4. See [relay measurements](relay.md) for the scope tested so far.
 
 57. **One link between two devices.** Try WebRTC first. Each node can answer STUN, so a home host can discover its public mapping through the same UDP socket it binds to one named interface. Keep the loopback default and no TCP listener. When direct checks fail, use the peers' existing WebSockets to a node. Keep trying direct while relayed. Switch at an acknowledged boundary for reliable data, or reopen the link on failure. With "Hide my IP" set before connecting, skip WebRTC, STUN and all address signalling, including on retries. The node still sees the client's IP.
 58. **The peers seal relay traffic.** Use a fresh Noise_NN_25519_ChaChaPoly_SHA256 handshake per link. NN alone has no identity authentication. Carry both handshake messages in the existing verified device signals, bind the protocol version and ordered device keys in the prologue, and require key confirmation before accepting application data. Authenticate the visible traffic class and sequence. Give control, poses and blobs independent ordered sequences with disjoint nonce spaces per direction. Require the next sequence on each reliable channel and accept gaps only for poses, dropping stale ones. A node can see endpoints, class, size and timing, and can delay or drop traffic. It cannot silently change the order within a channel. There is no ordering between channels.

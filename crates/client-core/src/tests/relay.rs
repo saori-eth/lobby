@@ -1,0 +1,210 @@
+//! Signed signals and actual Noise transport between two clients.
+use super::*;
+
+use mv_proto::{
+    RELAY_PREFIX,
+    RelayClass::{self, *},
+    RelayFrame,
+};
+
+fn pair() -> (Client, Client) {
+    let (mut a, mut b) = (client(1), client(2));
+    if !is_initiator(&a.key(), &b.key()) {
+        std::mem::swap(&mut a, &mut b);
+    }
+    sign_in(&mut a, N0, T);
+    sign_in(&mut b, N0, T);
+    introduce(&mut a, N0, &b.identity, true, true, T);
+    introduce(&mut b, N0, &a.identity, true, true, T);
+    drain(&mut a);
+    drain(&mut b);
+    (a, b)
+}
+
+fn arm(a: &mut Client, b: &mut Client, now: u64) {
+    assert!(a.start_relay(b.key(), N0, now));
+    assert!(b.start_relay(a.key(), N0, now));
+    assert!(!a.start_relay(b.key(), N0, now));
+    assert!(!b.start_relay(a.key(), N0, now));
+    assert!(drain(b).is_empty());
+}
+
+fn take(c: &mut Client) -> Signal {
+    let [ClientOutput::SendNode { node: N0, message: ClientToNode::Signal { signal, .. } }]: [ClientOutput; 1] =
+        drain(c).try_into().unwrap()
+    else {
+        panic!("one handshake signal")
+    };
+    assert!(signal.payload.starts_with(RELAY_PREFIX));
+    signal
+}
+
+fn step(a: &mut Client, b: &mut Client, now: u64) {
+    let signal = take(a);
+    deliver_signal(b, N0, &a.identity, signal.clone(), now);
+    deliver_signal(b, N0, &a.identity, signal, now);
+}
+
+fn connect(a: &mut Client, b: &mut Client, now: u64) {
+    arm(a, b, now);
+    for _ in 0..2 {
+        step(a, b, now);
+        step(b, a, now);
+    }
+    assert_eq!(a.poll_relay(), Some(RelayEvent::Opened(b.key())));
+    assert_eq!(b.poll_relay(), Some(RelayEvent::Opened(a.key())));
+}
+
+fn seal(a: &mut Client, b: &Client, class: RelayClass, bytes: &[u8]) -> RelayFrame {
+    assert!(a.send_relay(b.key(), class, bytes));
+    let [ClientOutput::SendNode { node: N0, message: ClientToNode::Relay { frame, .. } }]: [ClientOutput; 1] =
+        drain(a).try_into().unwrap()
+    else {
+        panic!("one frame")
+    };
+    frame
+}
+
+fn receive(b: &mut Client, a: &Client, frame: RelayFrame) -> Option<RelayEvent> {
+    b.node_received(N0, NodeToClient::Relay { from: a.key(), frame }, T);
+    b.poll_relay()
+}
+
+#[test]
+fn simultaneous_start_and_duplicates_open_once_and_authenticate_each_channel() {
+    let (mut a, mut b) = pair();
+    connect(&mut a, &mut b, T);
+    for class in [Control, Pose, Blob] {
+        let data = vec![0xab; class.max_plaintext()];
+        let frame = seal(&mut a, &b, class, &data);
+        assert_eq!(frame.sequence, 0);
+        assert!(
+            ClientToNode::Relay { to: b.key(), frame: frame.clone() }.encode().len() <= mv_proto::MAX_NODE_MESSAGE_LEN
+        );
+        assert_ne!(&frame.ciphertext[..data.len()], data);
+        let mut bad = frame.clone();
+        bad.ciphertext[0] ^= 1;
+        assert_eq!(receive(&mut b, &a, bad), None);
+        assert_eq!(receive(&mut a, &b, frame.clone()), None);
+        assert_eq!(receive(&mut b, &a, frame.clone()), Some(RelayEvent::Message(a.key(), class, data)));
+        assert_eq!(receive(&mut b, &a, frame), None);
+    }
+}
+
+#[test]
+fn class_and_sequence_are_authenticated_and_only_poses_can_skip() {
+    for class in [Control, Blob, Pose] {
+        let (mut a, mut b) = pair();
+        connect(&mut a, &mut b, T);
+        let first = seal(&mut a, &b, class, b"hello");
+        let second = seal(&mut a, &b, class, b"later");
+        let changed = RelayFrame { class: Pose, sequence: 42, ..first.clone() };
+        assert_eq!(receive(&mut b, &a, changed), None);
+        if class == Control {
+            assert_eq!(receive(&mut b, &a, RelayFrame { class: Blob, ..first.clone() }), None);
+        }
+        if class == Pose {
+            assert!(receive(&mut b, &a, second).is_some());
+            assert_eq!(receive(&mut b, &a, first), None);
+        } else {
+            let forged_gap = RelayFrame { sequence: 42, ..first.clone() };
+            assert_eq!(receive(&mut b, &a, forged_gap), None);
+            assert_eq!(receive(&mut b, &a, second), Some(RelayEvent::Closed(a.key())));
+            assert_eq!(receive(&mut b, &a, first), None);
+        }
+    }
+}
+
+#[test]
+fn lost_handshake_steps_expire_and_retry_with_fresh_keys() {
+    for dropped in 0..4 {
+        let (mut a, mut b) = pair();
+        arm(&mut a, &mut b, T);
+        for i in 0..dropped {
+            if i % 2 == 0 { step(&mut a, &mut b, T) } else { step(&mut b, &mut a, T) }
+        }
+        let stale = take(if dropped % 2 == 0 { &mut a } else { &mut b });
+        assert!(a.poll_relay().is_none());
+        a.tick(T + 5000);
+        b.tick(T + 5000);
+        assert_eq!(a.poll_relay(), Some(RelayEvent::Closed(b.key())));
+        // When the final acknowledgement was lost the other end has already
+        // confirmed the keys. Its caller closes it after the missing peer Hello.
+        b.close_relay(a.key());
+        while b.poll_relay().is_some() {}
+        drain(&mut a);
+        drain(&mut b);
+        connect(&mut a, &mut b, T + 5001);
+        deliver_signal(&mut a, N0, &b.identity, stale, T + 5002);
+        assert!(a.poll_relay().is_none());
+    }
+}
+
+#[test]
+fn wrong_peer_version_type_signature_and_stale_reply_never_advance_an_attempt() {
+    let (mut a, mut b) = pair();
+    arm(&mut a, &mut b, T);
+    let request = take(&mut a);
+    let stranger = device(3);
+    let wrong = signed(&stranger, &b.key(), T, &request.payload);
+    deliver_signal(&mut b, N0, &a.identity, wrong, T);
+    for offset in [RELAY_PREFIX.len(), RELAY_PREFIX.len() + 1] {
+        let mut bytes = request.payload.clone();
+        bytes[offset] += 1;
+        let invalid = signed(&a.identity, &b.key(), T + 100, &bytes);
+        deliver_signal(&mut b, N0, &a.identity, invalid, T);
+    }
+    let mut forged = request.clone();
+    forged.payload[RELAY_PREFIX.len() + 2] ^= 1;
+    deliver_signal(&mut b, N0, &a.identity, forged, T);
+    assert!(drain(&mut b).is_empty());
+    deliver_signal(&mut b, N0, &a.identity, request, T);
+    let old = take(&mut b);
+    a.close_relay(b.key());
+    b.close_relay(a.key());
+    a.poll_relay();
+    b.poll_relay();
+    arm(&mut a, &mut b, T + 1);
+    deliver_signal(&mut a, N0, &b.identity, old, T + 1);
+    assert!(a.poll_relay().is_none());
+    step(&mut a, &mut b, T + 1);
+    step(&mut b, &mut a, T + 1);
+    step(&mut a, &mut b, T + 1);
+    step(&mut b, &mut a, T + 1);
+    assert_eq!(a.poll_relay(), Some(RelayEvent::Opened(b.key())));
+}
+
+#[test]
+fn routes_use_node_ids_and_losing_the_route_forgets_the_keys() {
+    let (mut a, mut b) = pair();
+    connect(&mut a, &mut b, T);
+    let frame = seal(&mut a, &b, Pose, b"old");
+    sign_in(&mut b, N1, T);
+    introduce(&mut b, N1, &a.identity, true, true, T);
+    assert_eq!(b.relay_routes(a.key()), [N0, N1]);
+    b.node_disconnected(N0, T);
+    assert_eq!(b.relay_routes(a.key()), [N1]);
+    assert_eq!(b.poll_relay(), Some(RelayEvent::Closed(a.key())));
+    a.close_relay(b.key());
+    a.poll_relay();
+    sign_in(&mut b, N0, T + 1);
+    introduce(&mut b, N0, &a.identity, true, true, T + 1);
+    drain(&mut b);
+    connect(&mut a, &mut b, T + 1);
+    assert_eq!(receive(&mut b, &a, frame), None);
+    let fresh = seal(&mut a, &b, Pose, b"old");
+    assert!(receive(&mut b, &a, fresh).is_some());
+}
+
+#[test]
+fn the_last_nonce_closes_the_link() {
+    let (mut a, mut b) = pair();
+    connect(&mut a, &mut b, T);
+    super::super::relay::set_last_nonce(&mut a, b.key());
+    let frame = seal(&mut a, &b, Pose, b"last");
+    assert_eq!(frame.sequence, (1 << 62) - 1);
+    assert_eq!(a.poll_relay(), Some(RelayEvent::Closed(b.key())));
+    assert!(!a.send_relay(b.key(), Pose, b"again"));
+    assert!(receive(&mut b, &a, frame).is_some());
+    assert_eq!(b.poll_relay(), Some(RelayEvent::Closed(a.key())));
+}

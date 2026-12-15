@@ -6512,3 +6512,5 @@ fn the_same_inputs_always_give_the_same_outputs() {
     assert!(first.len() > 200);
     assert_eq!(first, run());
 }
+
+mod relay;

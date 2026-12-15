@@ -124,7 +124,9 @@ impl NodeServer {
         loop {
             // The counters are shown inside `pass`, which cannot send. So nothing of a pass is sent before
             // the counters tell of it.
-            pass(&mut self.node, self.clock.now_ms(), &mut counters, &self.counters, &mut due);
+            pass(&mut self.node, self.clock.now_ms(), &mut counters, &self.counters, &mut due, |conn| {
+                self.server.writer_idle(conn)
+            });
             for (conn, frame) in due.drain(..) {
                 match frame {
                     Some(bytes) => {
@@ -201,11 +203,15 @@ fn pass(
     counters: &mut NodeCounters,
     shown: &Mutex<NodeCounters>,
     due: &mut Vec<(u64, Option<Vec<u8>>)>,
+    writable: impl Fn(u64) -> bool,
 ) {
     node.tick(now_ms);
-    while let Some(output) = node.poll_output() {
+    // At most one relay per idle writer per pass, behind any pending coordination.
+    let mut scheduled = std::collections::BTreeSet::new();
+    while let Some(output) = node.poll_output_when(|conn| !scheduled.contains(&conn) && writable(conn.0)) {
         match output {
             NodeOutput::Send { conn, message } => {
+                scheduled.insert(conn);
                 let bytes = message.encode();
                 counters.frames_out += 1;
                 counters.bytes_out += bytes.len() as u64;
@@ -349,7 +355,7 @@ mod tests {
         // over, which is before anything of it is sent: `due` is all the pass leaves to send.
         let mut pass_at = |node: &mut Node, now_ms: u64, due: &mut Vec<(u64, Option<Vec<u8>>)>| {
             due.clear();
-            pass(node, now_ms, &mut counters, &shown, due);
+            pass(node, now_ms, &mut counters, &shown, due, |_| true);
             *shown.lock().unwrap()
         };
         let only_frame = |due: &[(u64, Option<Vec<u8>>)]| match due {

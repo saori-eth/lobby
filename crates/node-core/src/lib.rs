@@ -68,6 +68,8 @@ use mv_proto::{
 use crate::claims::Claims;
 
 mod claims;
+mod relay;
+pub use relay::RelayLimits;
 #[cfg(test)]
 mod tests;
 
@@ -117,6 +119,8 @@ pub struct NodeConfig {
     /// away in each direction. See [`NodeToClient::Blocks`]. Default 2, which is every block
     /// within 128 m and none beyond 192 m.
     pub block_view_cells: u16,
+    /// Per-session and aggregate relay limits.
+    pub relay: RelayLimits,
 }
 
 impl NodeConfig {
@@ -135,6 +139,7 @@ impl NodeConfig {
             max_sessions: 100_000,
             nodes: vec![id],
             block_view_cells: 2,
+            relay: RelayLimits::default(),
         }
     }
 }
@@ -230,6 +235,7 @@ struct Session {
     /// What this peer has been told in [`NodeToClient::Peers`]: every peer it is introduced to,
     /// with the flags last sent. [`ClientToNode::Signal`] is checked against this.
     introduced: BTreeMap<PeerKey, Flags>,
+    quota: relay::Quota,
     /// Peers this one was introduced to whose sessions have ended since the last flush. They are
     /// listed in `gone` at the next flush, even if the same device has signed in again by then.
     departed: BTreeSet<PeerKey>,
@@ -289,6 +295,7 @@ pub struct Node {
     visitors: BTreeMap<PeerKey, BTreeSet<PeerKey>>,
     /// How many visits there are: the sum of the sizes in `visitors`.
     visits: usize,
+    relay: relay::Relay,
     outputs: VecDeque<NodeOutput>,
 }
 
@@ -320,6 +327,7 @@ impl Node {
             changed_hosts: BTreeMap::new(),
             visitors: BTreeMap::new(),
             visits: 0,
+            relay: relay::Relay::default(),
             outputs: VecDeque::new(),
             config,
         }
@@ -357,6 +365,7 @@ impl Node {
                 self.announce(conn, peer, position, now);
             }
             (Conn::SignedIn { peer }, ClientToNode::Signal { to, signal }) => self.signal(peer, to, signal),
+            (Conn::SignedIn { peer }, ClientToNode::Relay { to, frame }) => self.enqueue_relay(peer, to, frame),
             (Conn::SignedIn { peer }, ClientToNode::Claim { bounds, max_visitors }) => {
                 self.claim(conn, peer, bounds, max_visitors, now);
             }
@@ -422,13 +431,12 @@ impl Node {
     pub fn next_deadline_ms(&self) -> Option<u64> {
         let auth = self.auth_deadlines.first().map(|&(at, _)| at);
         let expiry = self.expiries.first().map(|&(at, _)| at);
-        [auth, expiry, self.flush_at_ms].into_iter().flatten().min()
+        [auth, expiry, self.flush_at_ms, self.relay.retry].into_iter().flatten().min()
     }
 
-    /// The next thing the node wants done, oldest first. Outputs for one connection come out in
-    /// the order they were produced.
+    /// Drain coordination first, then relay traffic for writable recipients.
     pub fn poll_output(&mut self) -> Option<NodeOutput> {
-        self.outputs.pop_front()
+        self.poll_output_when(|_| true)
     }
 
     /// How busy the node is.
@@ -487,6 +495,7 @@ impl Node {
                 expires_at_ms,
                 place: None,
                 introduced: BTreeMap::new(),
+                quota: relay::Quota::default(),
                 departed: BTreeSet::new(),
                 cell: None,
                 blocks: BTreeMap::new(),
@@ -554,6 +563,11 @@ impl Node {
         }
         let knows = |a: &PeerKey, b: &PeerKey| self.sessions.get(a).is_some_and(|s| s.introduced.contains_key(b));
         if !knows(&from, &to) || !knows(&to, &from) {
+            return;
+        }
+        if signal.payload.starts_with(mv_proto::RELAY_PREFIX)
+            && (signal.payload.len() > 128 || !self.admit_handshake(from, to))
+        {
             return;
         }
         let conn = self.sessions[&to].conn;
@@ -892,6 +906,9 @@ impl Node {
             let session = self.sessions.get_mut(&member).expect("looked up above");
             session.introduced = wanted;
             session.departed.clear();
+            for &other in &gone {
+                self.forget_relay(member, other);
+            }
             for message in peers_messages(updates, gone.into_iter().collect()) {
                 self.send(conn, message);
             }
@@ -965,6 +982,7 @@ impl Node {
             self.schedule_flush(now);
         }
         for other in session.introduced.keys() {
+            self.forget_relay(peer, *other);
             if let Some(other_session) = self.sessions.get_mut(other)
                 && other_session.introduced.remove(&peer).is_some()
             {
