@@ -10,7 +10,7 @@
 // may lie anywhere.
 //
 //   NODE_PATH=<where playwright is> node apps/web/scripts/look.mjs <program> [--view name ...] [--eye x,y,z,yaw,pitch[,fov]]
-//       [--out dir] [--webgl] [--scale 2] [--size x,y,z] [--url http://127.0.0.1:7701/] [--page runtime-check.html] [--wait seconds]
+//       [--out dir] [--webgl] [--scale 2] [--size x,y,z] [--serve | --url http://127.0.0.1:7701/] [--page runtime-check.html] [--wait seconds]
 //
 //   <program>   a folder with a block.json: its name under dev/blocks, e.g. street, or a path to it
 //   --view      a view of the program by name, as often as wanted. Without --view and --eye: every view
@@ -20,15 +20,17 @@
 //   --webgl     draw with WebGL 2
 //   --scale     device pixels to a CSS pixel; the picture is 1280 x 720 CSS pixels   [1]
 //   --size      the block's box in metres, if not the one the folder's block.json says
-//   --url       the dev server that serves apps/web   [the dev world's, http://127.0.0.1:7701/]
+//   --serve     start a dev server of this tree for the pictures alone, on a free port of 127.0.0.1, and end
+//               it afterwards: for a machine where no world runs
+//   --url       the dev server that serves apps/web, if one runs already   [the dev world's, http://127.0.0.1:7701/]
 //   --wait      how long to wait for the interior to be ready, in seconds   [120]
 //
-// It starts no server: the page comes from a dev server that already runs, and nothing else is asked
-// of any network. Exits 0 if the interior got ready and every picture was taken, 1 otherwise.
+// Without --serve it starts no server: the page comes from a dev server that already runs. Nothing else
+// is asked of any network. Exits 0 if the interior got ready and every picture was taken, 1 otherwise.
 //
 // Environment: NODE_PATH must lead to a `playwright` package if Node cannot find one from here;
 // CHROMIUM_ARGS adds Chromium flags, space separated.
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -40,7 +42,7 @@ const values = (name) => args.flatMap((arg, i) => (arg === name && args[i + 1] !
 const TAKING = ['--view', '--eye', '--out', '--scale', '--size', '--url', '--page', '--wait'];
 const asked = args.find((arg, i) => !arg.startsWith('--') && !TAKING.includes(args[i - 1]));
 if (!asked) {
-  console.error('usage: node look.mjs <program> [--view name ...] [--eye x,y,z,yaw,pitch] [--out dir] [--webgl] [--scale 2] [--size x,y,z] [--url http://127.0.0.1:7701/]');
+  console.error('usage: node look.mjs <program> [--view name ...] [--eye x,y,z,yaw,pitch] [--out dir] [--webgl] [--scale 2] [--size x,y,z] [--serve | --url http://127.0.0.1:7701/]');
   process.exit(1);
 }
 
@@ -96,21 +98,44 @@ try {
   for (const line of error.message.split('\n')) console.log(`  ${line}`);
   process.exit(1);
 }
-const base = values('--url')[0] ?? 'http://127.0.0.1:7701/';
 const scale = Number(values('--scale')[0] ?? 1);
 const waitMs = Number(values('--wait')[0] ?? 120) * 1000;
 const out = values('--out')[0] ? resolve(values('--out')[0]) : mkdtempSync(join(tmpdir(), `mv-look-${program}-`));
 mkdirSync(out, { recursive: true });
 
-const { chromium } = createRequire(import.meta.url)('playwright');
+let chromium;
+try {
+  ({ chromium } = createRequire(import.meta.url)('playwright'));
+} catch (error) {
+  if (error.code !== 'MODULE_NOT_FOUND') throw error;
+  console.error('no pictures: the package playwright, which drives the browser, is not found from here (NODE_PATH can say where it is), so look at the block in the live world instead, by walking up to it in the page while its host runs.');
+  process.exit(1);
+}
 const thousands = (n) => Math.round(n).toLocaleString('en-US');
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-const browser = await chromium.launch({
-  args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required', ...(process.env.CHROMIUM_ARGS?.split(' ').filter(Boolean) ?? [])],
-});
+/** Starts a dev server of this tree on a port the system picks, with a cache of its own, so that it shares nothing with one that runs beside it. */
+async function serve() {
+  const { createServer } = await import('vite');
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const cacheDir = mkdtempSync(join(tmpdir(), 'mv-look-cache-'));
+  const vite = await createServer({ root, configFile: join(root, 'vite.config.ts'), cacheDir, logLevel: 'error', server: { port: 0 } });
+  await vite.listen();
+  const close = async () => {
+    await vite.close();
+    rmSync(cacheDir, { recursive: true, force: true });
+  };
+  return { url: `http://127.0.0.1:${vite.httpServer.address().port}/`, close };
+}
+
+const served = args.includes('--serve') ? await serve() : undefined;
+const base = served?.url ?? values('--url')[0] ?? 'http://127.0.0.1:7701/';
+let browser;
 let ok = true;
 try {
+  browser = await chromium.launch({
+    args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required', ...(process.env.CHROMIUM_ARGS?.split(' ').filter(Boolean) ?? [])],
+  });
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: scale })).newPage();
   // The folder's files, there before the page's own code runs.
   await page.addInitScript((handed) => {
@@ -183,6 +208,7 @@ try {
   }
   for (const [ms, type, text] of lines) console.log(`${type === 'log' || type === 'info' || type === 'debug' ? 'log' : type} ${thousands(ms).padStart(7)} ms: ${text}`);
 } finally {
-  await browser.close();
+  await browser?.close();
+  await served?.close();
 }
 process.exit(ok ? 0 : 1);

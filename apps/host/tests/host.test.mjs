@@ -54,6 +54,7 @@ async function handed(t, nodes, over = {}) {
     source: createFolderSource(folder),
     check: undefined,
     nodes,
+    page: 'https://world.example/',
     box: BOX,
     at: [30, 30],
     maxVisitors: 4,
@@ -154,7 +155,7 @@ test('a host that has signed in nowhere yet says who it is, answers status and r
     key: names.key,
     identity: names.identity,
     nodes: [{ id: node.id, url: node.url, ready: false, state: 'waiting', lastLost: null }],
-    block: { box: BOX, maxVisitors: 4, live: false },
+    block: { box: BOX, maxVisitors: 4, live: false, refused: null, place: null },
     scene: null,
     files: 0,
     outside: null,
@@ -171,7 +172,7 @@ test('a host that has signed in nowhere yet says who it is, answers status and r
   });
   assert.ok(first.counters.sceneLoadFailures >= 1);
   assert.deepEqual(Object.keys(first), ['key', 'identity', 'nodes', 'block', 'scene', 'files', 'outside', 'folderErrors', 'visitors', 'serving', 'links', 'program', 'counters']);
-  assert.deepEqual(Object.keys(first.block), ['box', 'maxVisitors', 'live']);
+  assert.deepEqual(Object.keys(first.block), ['box', 'maxVisitors', 'live', 'refused', 'place']);
   assert.deepEqual(Object.keys(first.nodes[0]), ['id', 'url', 'ready', 'state', 'lastLost']);
   // As a line of JSON, a host with no scene has the members, and they say so.
   assert.ok(JSON.stringify(first).includes('"scene":null,"files":0,"outside":null,"folderErrors":['));
@@ -263,7 +264,7 @@ test('a host with its check serves a folder once its outside was run, says what 
   });
   const still = host.status();
   assert.deepEqual([still.scene, still.files, still.outside, still.folderErrors], [good.manifest, 1, loaded.outside, resized.errors]);
-  assert.deepEqual(still.block, { box: BOX, maxVisitors: 4, live: false });
+  assert.deepEqual(still.block, { box: BOX, maxVisitors: 4, live: false, refused: null, place: null });
   assert.deepEqual(reported.filter((event) => event.event === 'folder-failed').map((event) => [event.lines, event.inForce]), [
     [failed.errors, good.manifest], [refused.errors, good.manifest], [resized.errors, good.manifest],
   ]);
@@ -393,7 +394,7 @@ test('a claim that cannot pass is reported once with its reason and no time to t
   assert.equal(JSON.stringify(refused), '{"event":"block-refused","reason":"out-of-bounds","retryMs":null}');
   const now = host.status();
   assert.deepEqual(now.nodes, [{ id: node.id, url: node.url, ready: true, state: 'ready', lastLost: null }]);
-  assert.deepEqual(now.block, { box: [60, 60, 10, 10, 5], maxVisitors: 4, live: false });
+  assert.deepEqual(now.block, { box: [60, 60, 10, 10, 5], maxVisitors: 4, live: false, refused: 'out-of-bounds', place: null });
   await new Promise((resolve) => setTimeout(resolve, 200));
   assert.equal(reported.filter((event) => event.event === 'block-refused').length, 1);
   assert.deepEqual(warned, []);

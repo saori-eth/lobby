@@ -207,6 +207,9 @@ export class FakeNetwork extends System {
   /** The keys of the visitors. */
   peers = [];
 
+  /** The nodes of the world, and whether this client is signed in to each. A test sets them as it goes. */
+  listed = [{ ready: true }];
+
   /** If set, `setScene` throws an error with this message. */
   refuses = undefined;
 
@@ -214,6 +217,10 @@ export class FakeNetwork extends System {
   leaving = undefined;
 
   #scene = undefined;
+
+  nodes() {
+    return this.listed;
+  }
 
   claim(box, maxVisitors) {
     this.log.push(['claim', [...box], maxVisitors]);

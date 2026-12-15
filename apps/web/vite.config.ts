@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
+import { readyWasm } from '../../engine/prebuilt.ts';
 
 /** This directory, and the directories outside it that the page takes files from. */
 const HERE = fileURLToPath(new URL('.', import.meta.url));
@@ -11,17 +12,24 @@ const DEV_BLOCKS = fileURLToPath(new URL('../../dev/blocks', import.meta.url));
 // The engine: the world and its systems, which this page and a block's host both run. It is a package
 // of the same workspace ('mv-engine'), imported by path and served as source.
 const ENGINE = fileURLToPath(new URL('../../engine', import.meta.url));
+// The list of the world's nodes, which the page is made with (src/main.ts).
+const WORLD = fileURLToPath(new URL('../../world.json', import.meta.url));
+
+// The page imports the engine's WASM, which a fresh checkout does not have yet.
+readyWasm();
 
 // The dev server listens on loopback only. devhub puts it on the tailnet over HTTPS, so any host
 // name must be accepted here.
 export default defineConfig({
+  // What scripts/dev.sh says of itself in the environment, for src/main.ts.
+  envPrefix: ['VITE_', 'MV_DEV_WORLD'],
   server: {
     host: '127.0.0.1',
     port: Number(process.env.MV_DEV_WEB_PORT ?? 7701),
     strictPort: true,
     allowedHosts: true,
     // The dev server serves nothing else from outside this directory.
-    fs: { allow: [HERE, ENGINE, DEV_BLOCKS] },
+    fs: { allow: [HERE, ENGINE, DEV_BLOCKS, WORLD] },
   },
   // The page and the engine are two packages that both import three: the page gets one copy.
   resolve: { dedupe: ['three'] },

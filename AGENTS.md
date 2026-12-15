@@ -1,3 +1,12 @@
+# First: what is the person here for?
+
+Whoever cloned this repository and asks you for help wants one of four things. If they did not say which, ask them. Then read that one file and begin:
+
+- **Host a block**, a place of their own that others can visit: [docs/host.md](docs/host.md)
+- **Run a node**, which introduces people to each other: [docs/node.md](docs/node.md)
+- **Visit**, to walk around: [docs/visit.md](docs/visit.md)
+- **Work on the project itself**: the rest of this file. It is for nobody else.
+
 # Working on metaverse
 
 Read [docs/decisions.md](docs/decisions.md) first. Append decisions as the owner settles them. Distinguish agreed choices, proposals and measurements. See [README.md](README.md) for the workspace map, toolchain and test commands.

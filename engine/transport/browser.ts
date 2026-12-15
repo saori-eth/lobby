@@ -3,7 +3,8 @@
 // (./links, which keeps the rules of a link), reports what arrives on them and carries out what it is
 // asked. It decides nothing about the protocol.
 //
-// An explicit list uses Network's multi-node dialler. With no list we discover one node.
+// The nodes named in the page's address come first, then those the page was given. An explicit list uses
+// Network's multi-node dialler. With no list we discover one node.
 //
 // What only a browser has is named in few places: the page's address and a request in `findNode`, the
 // browser's storage in `browserSeed`, the page going away in `onLeaving`, and the line that makes an
@@ -22,10 +23,15 @@ const RECONNECT_MS = 2000;
 /**
  * Makes the page's transport (`Transport` in ./types, which says what each member promises). It does
  * nothing until it is started.
+ *
+ * `nodes` is the world's list of nodes. `?node=<id>@<ws url>` in the page's address, once or several times,
+ * goes before it. An empty list is a world without a node, which is said like a node that was not found.
+ * Left out, this is the development world (see `findNode`).
  */
 export function browserTransport(options: PeerOptions & { nodes?: readonly NodeAddress[] } = {}): Transport {
   const names = new URLSearchParams(globalThis.location?.search).getAll('node');
-  const nodes = options.nodes ?? (names.length > 1 ? names.map(namedNode) : undefined);
+  const listed = names.length > 1 ? names.map(namedNode) : names.length === 0 ? options.nodes : undefined;
+  const nodes = listed?.length ? listed : undefined;
   const servers = new Map<number, string>();
   const sockets = new Map<number, NodeSocket>();
   /** Who is told what happens, from `start` on. */
@@ -49,6 +55,7 @@ export function browserTransport(options: PeerOptions & { nodes?: readonly NodeA
   /** Looks for the node and connects to it. Whatever way that ends, it is called again `RECONNECT_MS` later. */
   async function dial(): Promise<void> {
     try {
+      if (listed) throw new Error('the world file names no node');
       const address = await findNode();
       if (stopped) return;
       // The listener refuses the id by throwing, which ends here like a node that was not found.

@@ -1,7 +1,7 @@
-// Holds the seven development folders to what they are meant to be: each draws the outside it is
-// known to draw (for the six older ones, the one it drew before it became one program), stays inside
+// Holds the eight development folders to what they are meant to be: each draws the outside it is
+// known to draw (for the six oldest, the one it drew before it became one program), stays inside
 // its box, names only plain files, and carries copies of the shared files that are equal to their
-// masters in ../lib.
+// masters in ../lib. The starter, which is copied and then given another size, is held to more sizes.
 //
 //   node --test dev/blocks/tests/dev-blocks.test.mjs
 //
@@ -18,7 +18,7 @@ import { checkFolder, readBlock } from '../check-outside.mjs';
 const BLOCKS = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
- * What each folder is: its box, the vertices and triangles of its outside (for the six older ones as
+ * What each folder is: its box, the vertices and triangles of its outside (for the six oldest as
  * they were counted before the folders became programs), whether it has an inside, and the files of
  * ../lib it carries a copy of.
  */
@@ -30,6 +30,7 @@ const FOLDERS = {
   rainforest: { size: [20, 22, 20], vertices: 33808, triangles: 25036, inside: true, copies: ['sandbox.js', 'sound.js', 'studio.js'] },
   sample: { size: [6, 3, 6], vertices: 961, triangles: 712, inside: false, copies: [] },
   plate: { size: [8, 4, 8], vertices: 415, triangles: 456, inside: true, copies: [] },
+  starter: { size: [12, 6, 12], vertices: 3083, triangles: 3712, inside: true, copies: [] },
 };
 
 /** Every entry under a folder, as its path from the folder, without following a link. */
@@ -40,7 +41,7 @@ function entries(dir, under = '') {
   });
 }
 
-test('the folders under dev/blocks are the seven, lib and tests', () => {
+test('the folders under dev/blocks are the eight, lib and tests', () => {
   const folders = readdirSync(BLOCKS, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   assert.deepEqual(folders, [...Object.keys(FOLDERS), 'lib', 'tests'].sort());
 });
@@ -95,6 +96,42 @@ for (const [name, expected] of Object.entries(FOLDERS)) {
     }
   });
 }
+
+// ---- the starter at other sizes ----
+
+/** Whether a wall stands in the middle of one side of a box: whether the mesh has a triangle there, 1 m up and at most 1 m in. */
+function walled({ vertices, triangles, buffer }, size, side) {
+  const position = new Float32Array(buffer, 0, 3 * vertices);
+  const index = new Uint16Array(buffer, 20 * vertices, 3 * triangles);
+  const along = side.endsWith('x') ? 0 : 2;
+  const way = side.startsWith('+') ? 1 : -1;
+  for (let t = 0; t < triangles; t++) {
+    const corners = [0, 1, 2].map((n) => 3 * index[3 * t + n]);
+    if (!corners.every((at) => way * position[at + along] > size[along] / 2 - 1)) continue;
+    // Seen along the axis, the point is in the triangle if it lies on the same side of all three edges.
+    // It is a hand's breadth beside the middle, where no edge of a wall runs.
+    const turns = corners.map((at, n) => {
+      const next = corners[(n + 1) % 3];
+      const [ax, ay, bx, by] = [position[at + 2 - along] - 0.1, position[at + 1] - 1, position[next + 2 - along] - 0.1, position[next + 1] - 1];
+      return Math.sign(ax * by - bx * ay);
+    });
+    if (turns[0] !== 0 && turns[0] === turns[1] && turns[1] === turns[2]) return true;
+  }
+  return false;
+}
+
+test('starter: at any size, and with its gate in any side, the outside stays in its box and is open on that side alone', async () => {
+  const main = readFileSync(join(BLOCKS, 'starter', 'main.js'), 'utf8');
+  const line = "const FRONT = '+z';";
+  assert.ok(main.includes(line), `main.js has the line ${line}`);
+  for (const size of [[6, 4, 6], [6, 20, 60], [60, 4, 6], [13, 7, 31], [60, 20, 60]]) {
+    for (const front of ['+z', '-z', '+x', '-x']) {
+      const found = await checkFolder(folder({ size }, { 'main.js': main.replace(line, `const FRONT = '${front}';`) }));
+      assert.equal(found.failed?.message ?? found.refused?.message, undefined, `${size}, gate in ${front}`);
+      assert.deepEqual(['+z', '-z', '+x', '-x'].filter((side) => !walled(found.outside, size, side)), [front], `${size}, gate in ${front}`);
+    }
+  }
+});
 
 // ---- the check itself ----
 

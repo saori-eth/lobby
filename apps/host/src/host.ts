@@ -17,11 +17,12 @@ import { hostProgram, hostWorld } from './engine.ts';
 import { Refusal, messageOf } from './errors.ts';
 import { clientModule, loadFormat } from './format.ts';
 import { cut } from './journal.ts';
-import type { HostEvent, OutsideSaid } from './journal.ts';
+import type { HostEvent, OutsideSaid, PlaceSaid } from './journal.ts';
 import type { Seeds } from './key.ts';
+import { placeSaid } from './place.ts';
 import { createTransport } from './transport.ts';
 import type { HostTransport, MakeTransport } from './transport.ts';
-import type { Box, FolderCheck, FolderSource, Outcome, Outside } from './types.ts';
+import type { Box, FolderCheck, FolderSource, Outcome, Outside, Placing } from './types.ts';
 
 /** How long before its certificate runs out a host begins to say so, in milliseconds: three days. */
 const CERTIFICATE_WARNING_MS = 3 * 24 * 60 * 60 * 1000;
@@ -55,12 +56,19 @@ export interface HostOptions {
    * test that looks at something else.
    */
   check: FolderCheck | undefined;
-  /** Every `--node`, in the order given: the world's whole list of nodes. */
+  /** The world's whole list of nodes, in the order given. */
   nodes: NodeAddress[];
-  /** The box to claim: the corner the command line gave and the size the folder's block.json gives. It has passed the rules a block's box has. */
-  box: Box;
-  /** Where the host stands, as `[x, z]` in metres. */
-  at: [x: number, z: number];
+  /** The address of the world's page, for the links to the block. */
+  page: string;
+  /**
+   * With `--corner`: the box to claim, which is that corner and the size the folder's block.json gives. It
+   * has passed the rules a block's box has. `box` and `at` are given, or `place` is.
+   */
+  box?: Box;
+  /** With `box`: where the host stands, as `[x, z]` in metres. */
+  at?: [x: number, z: number];
+  /** Without `--corner`: what the host goes by to find the ground for its block itself. */
+  place?: Placing;
   /** The most visitors the host says it will serve: 0 to 65535. */
   maxVisitors: number;
   /** The two seeds of the key file, 32 bytes each. They are never printed, logged or reported. */
@@ -131,8 +139,14 @@ export interface HostStatus {
    * `node-lost`, or `null` if it lost none.
    */
   nodes: NodeStanding[];
-  /** The box the host claims, the most visitors it serves, and whether a node has granted the claim. */
-  block: { box: Box; maxVisitors: number; live: boolean };
+  /**
+   * The box the host claims, the most visitors it serves, whether a node has granted the claim, and while one
+   * stands refused, why, as `block-refused` does (`null` otherwise). `box` is `null` while a host that finds
+   * its own place has chosen none yet. `place` says where the block stands as
+   * `block-placed` does, with what is known of its neighbours now, and is `null` until a claim was granted
+   * and from when the host lost its ground until it has found another.
+   */
+  block: { box: Box | null; maxVisitors: number; live: boolean; refused: string | null; place: PlaceSaid | null };
   /** The name of the scene in force, or `null` while no reading of the folder has been served. */
   scene: string | null;
   /** How many files the program of the scene in force has. 0 while there is none. */
@@ -250,7 +264,7 @@ function programSaid(now: ReturnType<import('../../../engine/systems/HostProgram
 }
 
 /**
- * Starts a host: claims the box, serves the folder, and resolves once the world runs, which is before it
+ * Starts a host: claims a box, serves the folder, and resolves once the world runs, which is before it
  * has signed in anywhere. The host's key and identity are known from then on. It rejects with a `Refusal`
  * of status 2 for a bind address that cannot be bound, and with any other error for anything else that
  * keeps it from starting: a module of the engine that is not built, seeds that are none. A host that did
@@ -295,6 +309,9 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
   hosting.on('claimRefused', (reason, retryMs) => {
     options.report({ event: 'block-refused', reason, retryMs: retryMs ?? null });
   });
+  hosting.on('placed', (placed) => {
+    options.report({ event: 'block-placed', box: placed.box, ...placeSaid(placed, hosting.neighbours(), options.page) });
+  });
   hosting.on('sceneLoaded', (manifest, reading, outside) => {
     // A scene that was served without a check is said to draw nothing: nothing is known of what it draws.
     options.report({ event: 'scene-loaded', manifest, files: reading.files.length, outside: outsideSaid(outside) ?? { drawn: false } });
@@ -329,9 +346,8 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
       nodes: options.nodes,
       ...(options.uploadBytesPerSecond === undefined ? {} : { uploadBytesPerSecond: options.uploadBytesPerSecond }),
       hosting: {
-        box: options.box,
+        ...(options.place === undefined ? { box: options.box, at: options.at } : { place: options.place }),
         maxVisitors: options.maxVisitors,
-        at: options.at,
         folder: options.source,
         format,
         ...(options.check === undefined ? {} : { check: options.check }),
@@ -382,7 +398,13 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
           const state = ready ? 'ready' : retired ? 'retired' : connection === 'open' ? 'signing-in' : connection ?? 'waiting';
           return { id, url, ready, state, lastLost: lastLost.get(id) ?? null };
         }),
-        block: { box: now.block.box, maxVisitors: now.block.maxVisitors, live: now.block.live },
+        block: {
+          box: now.block.box ?? null,
+          maxVisitors: now.block.maxVisitors,
+          live: now.block.live,
+          refused: now.block.refused ?? null,
+          place: now.block.placed === undefined ? null : placeSaid(now.block.placed, hosting.neighbours(), options.page),
+        },
         scene: now.scene ?? null,
         files: now.files,
         outside: outsideSaid(now.outside),

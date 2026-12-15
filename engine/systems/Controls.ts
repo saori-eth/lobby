@@ -15,6 +15,8 @@ import * as THREE from 'three';
 import { useGhost } from '../avatar/avatar';
 import { EYE_HEIGHT } from '../avatar/skeleton';
 import { System } from '../core/System';
+import type { WorldOptions } from '../core/World';
+import type { Start } from '../lib/start';
 import { KEY_CODES } from '../sandbox/wire';
 
 /** The camera is at the avatar's eyes, so the avatar others see stands as tall as this view. */
@@ -157,11 +159,15 @@ export class Controls extends System<ControlsEvents> {
   readonly #stickBase = document.getElementById('stick');
   readonly #stickKnob = document.getElementById('stick-knob');
 
-  /** Puts the eye at head height on the rig, and begins to listen to the keyboard, the mouse and fingers. */
-  init(): void {
-    const { camera, renderer } = this.world.graphics;
+  /** Puts the eye at head height on the rig and the rig where the person starts, and begins to listen to the keyboard, the mouse and fingers. */
+  init({ start }: WorldOptions): void {
+    const { camera, renderer, rig } = this.world.graphics;
     const element = renderer.domElement;
     camera.position.set(0, HEAD_HEIGHT, 0);
+    if (start) {
+      rig.position.set(start.x, 0, start.z);
+      this.#yaw = start.yaw;
+    }
 
     // Mouse and keyboard. A tap is no reason to lock the pointer: a touch screen has none to lock,
     // and the browsers that pretend otherwise put up a banner over the view.
@@ -423,5 +429,9 @@ export class Controls extends System<ControlsEvents> {
 declare module '../core/World' {
   interface Systems {
     controls: Controls;
+  }
+  interface WorldOptions {
+    /** Where the person starts and which way they look. Left out, they start at 0,0 and look along -Z. */
+    start?: Start;
   }
 }

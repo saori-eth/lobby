@@ -22,6 +22,30 @@ import type { Box } from './types.ts';
  */
 export type OutsideSaid = { drawn: false } | { drawn: true; vertices: number; triangles: number; ms: number; reach: number[] };
 
+/**
+ * What a host says of where its block stands (`placeSaid` of `./place.ts`).
+ *
+ * * `how`: `given` (`--corner` said so), `new` (the host found the place), `back` (it is where the block
+ *   stood when the host last ran) or `moved` (the block stands elsewhere than before). With `moved`, `from`
+ *   is the box it stood in and `why` is `taken` (another block is there now), `size` (block.json gives
+ *   another size now) or `silent` (the node that decides over that ground does not answer).
+ * * `faces`: the side of the block that faces the start of the world, `+x`, `-x`, `+z` or `-z`. A block is
+ *   not turned, so these are the axes the block's program has.
+ * * `metres`: how far the middle of the block is from the start of the world, in whole metres.
+ * * `look`: the address of the world's page that starts somebody in front of that side, `?at=<x>,<z>,<yaw>`
+ *   being in it.
+ * * `text`: all of it as sentences for a person.
+ */
+export interface PlaceSaid {
+  how: 'given' | 'new' | 'back' | 'moved';
+  from?: Box;
+  why?: 'taken' | 'size' | 'silent';
+  faces: '+x' | '-x' | '+z' | '-z';
+  metres: number;
+  look: string;
+  text: string;
+}
+
 /** How many events a journal keeps: the newest, not counting visitors that come and go and the lines of the program. */
 export const JOURNAL_LENGTH: number = 2000;
 
@@ -48,18 +72,22 @@ export function cut(text: string): string {
 }
 
 /**
- * Something that happened at a host. Every name is one of the fourteen below and has exactly the members
+ * Something that happened at a host. Every name is one of the fifteen below and has exactly the members
  * written here. A peer, a node, a key, an identity and a manifest are named by 64 lower-case hex digits.
  *
  * * `started`: the host runs. `folder` is the folder it serves as an absolute path, `key` its device
  *   key (the name peers know it by), `identity` the identity the key acts for, `box` and `maxVisitors`
- *   what it claims, and `control` the path of its control socket.
+ *   what it claims, and `control` the path of its control socket. `box` is `null` for a host that finds the
+ *   place for its block itself.
  * * `node-ready`: the host is signed in at the node `node`.
  * * `node-lost`: the connection to the node `node` ended. `reason` is what the node said last, or empty.
  * * `block-live`: the node granted the claim, and the block is in the world.
+ * * `block-placed`: the block stands at `box`, where it did not stand before in this run. It follows the
+ *   first `block-live`, and the first after the host lost its ground to another block and had to move. The
+ *   other members are those of `PlaceSaid`.
  * * `block-refused`: the node refused the claim. `reason` is why (`taken`, `identity-hosting`,
  *   `out-of-bounds`, `not-owner`), and `retryMs` is in how many milliseconds the host claims again, or
- *   `null` if it does not.
+ *   `null` if it does not. After `taken`, a host that finds its own place claims another one then.
  * * `block-suspended`: the node that held the claim is gone, and the block with it until the host has
  *   signed in and claimed again.
  * * `scene-loaded`: a reading of the folder is in force as a new scene. `manifest` is the scene's name,
@@ -97,10 +125,11 @@ export function cut(text: string): string {
  *   error says. It is the last event of a run: what happens while the host leaves is not reported.
  */
 export type HostEvent =
-  | { event: 'started'; folder: string; key: string; identity: string; box: Box; maxVisitors: number; control: string }
+  | { event: 'started'; folder: string; key: string; identity: string; box: Box | null; maxVisitors: number; control: string }
   | { event: 'node-ready'; node: string }
   | { event: 'node-lost'; node: string; reason: string }
   | { event: 'block-live' }
+  | ({ event: 'block-placed'; box: Box } & PlaceSaid)
   | { event: 'block-refused'; reason: string; retryMs: number | null }
   | { event: 'block-suspended' }
   | { event: 'scene-loaded'; manifest: string; files: number; outside: OutsideSaid }
@@ -120,6 +149,7 @@ const MEMBERS: Record<HostEvent['event'], string[]> = {
   'node-ready': ['node'],
   'node-lost': ['node', 'reason'],
   'block-live': [],
+  'block-placed': ['box', 'how', 'from', 'why', 'faces', 'metres', 'look', 'text'],
   'block-refused': ['reason', 'retryMs'],
   'block-suspended': [],
   'scene-loaded': ['manifest', 'files', 'outside'],

@@ -298,6 +298,20 @@ pub fn parse_hex32(text: &str) -> Option<[u8; 32]> {
     Some(bytes)
 }
 
+/// Reads the names of the world's nodes from the text of a world file, `world.json`: an object whose
+/// `nodes` is a list of objects, each with its name in `id`. A node needs no more of the file than that,
+/// so everything else in it is left unread. What is wrong with a text that is no world file is said in
+/// words for a person.
+pub fn world_nodes(text: &str) -> Result<Vec<NodeId>, String> {
+    let world: serde_json::Value = serde_json::from_str(text).map_err(|error| format!("it is not JSON: {error}"))?;
+    let nodes = world.get("nodes").and_then(|nodes| nodes.as_array()).ok_or("it has no list \"nodes\"")?;
+    let name = |(index, node): (usize, &serde_json::Value)| {
+        let id = node.get("id").and_then(|id| id.as_str()).and_then(parse_hex32);
+        id.map(node_id).ok_or_else(|| format!("the \"id\" of node {} of its list is not 64 hex digits", index + 1))
+    };
+    nodes.iter().enumerate().map(name).collect()
+}
+
 /// Writes bytes as lower-case hex digits.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -350,6 +364,26 @@ mod tests {
         assert_eq!(parse_hex32(&"é".repeat(32)), None);
         // A sign is not a digit, though Rust reads "+f" as a number.
         assert_eq!(parse_hex32(&"+f".repeat(32)), None);
+    }
+
+    #[test]
+    fn a_world_file_gives_the_names_of_its_nodes_and_a_bad_one_says_what_is_wrong() {
+        let (one, two) = ("0a".repeat(32), "F7".repeat(32));
+        let text = format!(
+            r#"{{ "page": "https://world.example/", "nodes": [
+                {{ "id": "{one}", "url": "wss://one.example" }}, {{ "id": "{two}", "url": "ws://192.0.2.7:7700" }} ] }}"#
+        );
+        assert_eq!(world_nodes(&text), Ok(vec![node_id([0x0a; 32]), node_id([0xf7; 32])]));
+        assert_eq!(world_nodes(r#"{ "nodes": [] }"#), Ok(Vec::new()));
+
+        assert!(world_nodes("nodes").unwrap_err().starts_with("it is not JSON: "));
+        for text in ["[]", "{}", r#"{ "nodes": {} }"#] {
+            assert_eq!(world_nodes(text).unwrap_err(), "it has no list \"nodes\"");
+        }
+        let short = format!(r#"{{ "nodes": [{{ "id": "{one}" }}, {{ "id": "0a" }}] }}"#);
+        for text in [&short, &format!(r#"{{ "nodes": [{{ "id": "{one}" }}, "{two}"] }}"#)] {
+            assert_eq!(world_nodes(text).unwrap_err(), "the \"id\" of node 2 of its list is not 64 hex digits");
+        }
     }
 
     #[test]

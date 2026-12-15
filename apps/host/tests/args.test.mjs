@@ -37,7 +37,9 @@ test('run with only what it needs gets every default', () => {
     command: 'run',
     folder: 'my-block',
     nodes: [{ id: ID, url: 'ws://127.0.0.1:7700' }],
+    world: undefined,
     corner: [2, 2],
+    near: undefined,
     at: undefined,
     maxVisitors: 16,
     key: undefined,
@@ -69,7 +71,9 @@ test('run reads every flag, in any order, with the folder anywhere', () => {
     command: 'run',
     folder: 'blocks/my block',
     nodes: [{ id: ID, url: 'ws://127.0.0.1:7700' }, { id: 'cd'.repeat(32), url: 'wss://node.example/ws' }],
+    world: undefined,
     corner: [-62, 66],
+    near: undefined,
     at: [-33.5, 70],
     maxVisitors: 2,
     key: 'keys/a.key',
@@ -81,19 +85,35 @@ test('run reads every flag, in any order, with the folder anywhere', () => {
   });
 });
 
-test('run without a folder, a node or a corner is refused', () => {
+test('run needs a folder and nothing else: the nodes are the world file\'s, and the host finds the place', () => {
+  const call = parse('run', 'my-block');
+  assert.deepEqual([call.folder, call.nodes, call.world, call.corner, call.near, call.at], ['my-block', [], undefined, undefined, undefined, undefined]);
   refused(['run', '--node', NODE, '--corner', '2,2'], 'run needs a folder');
-  refused(['run', 'my-block', '--corner', '2,2'], 'at least one --node is needed');
-  refused(['run', 'my-block', '--node', NODE], '--corner is needed: where the block stands, as the x,z of its corner');
   refused(['run', 'a', 'b', '--node', NODE, '--corner', '2,2'], 'unexpected argument b');
   refused(['run', '', '--node', NODE, '--corner', '2,2'], "a folder's path must not be empty");
+});
+
+test('--near is a point in metres as the page shows it, and goes without --corner and --at', () => {
+  const near = (text, ...rest) => parse('run', 'my-block', '--near', text, ...rest).near;
+  assert.deepEqual(near('12.0,-30.5'), [12, -30.5]);
+  assert.deepEqual(near('-12, 90000'), [-12, 90000]);
+  for (const text of ['', '12', '1,2,3', 'a,b', '1,', 'NaN,0']) refused(['run', 'my-block', '--near', text], '--near is written x,z in metres');
+  for (const text of ['90001,0', '0,-1e9']) refused(['run', 'my-block', '--near', text], '--near is at most 90000 m from 0,0 along x and along z');
+  runRefused(['--near', '1,2'], '--near and --corner both say where the block goes: give one of them');
+  refused(['run', 'my-block', '--at', '3,3'], '--at needs --corner: a host that finds the place for its block stands in the middle of it');
+});
+
+test('--world names the file the nodes are read from, and --node takes its place', () => {
+  assert.equal(parse('run', 'my-block', '--world', 'other/world.json').world, 'other/world.json');
+  refused(['run', 'my-block', '--world', ''], '--world must not be empty');
+  runRefused(['--world', 'w.json'], '--world and --node both name the nodes: give one of them');
 });
 
 test('a flag that is unknown, has no value or comes twice is refused by name', () => {
   runRefused(['--max-visitor', '2'], 'unknown argument --max-visitor');
   runRefused(['-x'], 'unknown argument -x');
   runRefused(['--corner=2,2'], 'unknown argument --corner=2,2');
-  for (const flag of ['--node', '--corner', '--at', '--max-visitors', '--key', '--rtc-bind', '--upload', '--control']) {
+  for (const flag of ['--node', '--world', '--near', '--corner', '--at', '--max-visitors', '--key', '--rtc-bind', '--upload', '--control']) {
     refused(['run', 'my-block', flag], `${flag} needs a value`);
   }
   runRefused(['--corner', '2,2'], '--corner is given twice');
@@ -220,6 +240,7 @@ test('--rtc-bind is an address of one of this machine\'s interfaces, with a port
   assert.deepEqual(run('--rtc-bind', '::1').rtcBind, { address: '::1', port: undefined });
   assert.deepEqual(run('--rtc-bind', '[::1]').rtcBind, { address: '::1', port: undefined });
   assert.deepEqual(run('--rtc-bind', '[::1]:65535').rtcBind, { address: '::1', port: 65535 });
+  assert.equal(run('--rtc-bind', 'auto').rtcBind, 'auto');
   // An address is the machine's own however it is spelled.
   assert.deepEqual(run('--rtc-bind', '[FD7A:115C:A1E0::1]:9').rtcBind, { address: 'fd7a:115c:a1e0::1', port: 9 });
   assert.deepEqual(run('--rtc-bind', '0:0:0:0:0:0:0:1').rtcBind, { address: '::1', port: undefined });
@@ -246,9 +267,9 @@ test('--rtc-bind refuses every interface at once, an empty value and an address 
   runRefused(['--rtc-bind', '2001:db8::1'], foreign('2001:db8::1'));
   runRefused(['--rtc-bind', '::ffff:127.0.0.1'], foreign('::ffff:127.0.0.1'));
 
-  const form = (text) => `--rtc-bind: ${text} is not an address (write 127.0.0.1, 127.0.0.1:47700 or [::1]:47700)`;
+  const form = (text) => `--rtc-bind: ${text} is not an address (write auto, 127.0.0.1, 127.0.0.1:47700 or [::1]:47700)`;
   // Brackets are for an IPv6 address alone.
-  for (const text of ['localhost', 'localhost:47700', '127.0.0', '127.0.0.1.1', '[127.0.0.1', ':47700', 'fe80::1%lo', '*', '[127.0.0.1]', '[127.0.0.1]:5000']) {
+  for (const text of ['auto:47700', 'localhost', 'localhost:47700', '127.0.0', '127.0.0.1.1', '[127.0.0.1', ':47700', 'fe80::1%lo', '*', '[127.0.0.1]', '[127.0.0.1]:5000']) {
     runRefused(['--rtc-bind', text], form(text));
   }
   const port = '--rtc-bind: the port must be a whole number from 0 to 65535';

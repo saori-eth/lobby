@@ -1,7 +1,7 @@
 # A sample block folder
 
-The example to copy when writing a block by hand, and the smallest kind of block there is: a
-program that draws an outside and has no inside.
+The smallest kind of block there is: a program that draws an outside and has no inside, out of
+small drawing functions in files of their own. (The folder to copy for a new block is `../starter`.)
 
 A block is one program, served from a folder. This folder holds:
 
@@ -48,4 +48,4 @@ It loads the program with Node, calls `outside`, and prints the vertices, the tr
 far the mesh reaches (961 vertices and 712 triangles here), or what is wrong by file and line. It
 is a development check: it runs the folder's code with the rights of whoever runs it, which the
 check a host makes before serving does not. `node --test dev/blocks/tests/dev-blocks.test.mjs`
-holds this folder, the five homes and the plate to their counts.
+holds every folder here to its counts.

@@ -65,6 +65,8 @@
  *   +size[0]/2 along x, from 0 to size[1] along y, and from -size[2]/2 to +size[2]/2 along z.
  * - A thing drawn at one place by `outside` and at the same place by the inside stands in the
  *   same spot seen from the street and from within.
+ * - People walk with their feet at y = 0 and through everything, unless the program holds them. So
+ *   what they are to walk on has its top there, or a few centimetres above.
  *
  * The outside must stay inside the box: a mesh with a vertex outside it is refused whole
  * (`mesh-outside`). Keep what touches a wall a centimetre inside it. The inside is drawn only for
@@ -151,9 +153,10 @@
  *   canvas made at the top level fails the host's check, which has none. And they are made in a
  *   visitor's copy only, after `if (world.isHost) return ...`: the host half has no canvas either.
  * - The time from the start of loading the files to the finished mesh is limited: 4,000 ms at a
- *   visitor and 500 ms at the host. That is plenty: drawing 35,000 vertices takes about 10 ms on
- *   a desktop. A mesh that is not finished in time is the failure `clock`, and the sandbox is
- *   closed.
+ *   visitor and 500 ms at the host. On a fast desktop programs that draw 25,000 to 35,000 vertices
+ *   took 35 to 55 ms of it, and one that draws 54,000 took 200. A small home computer can be several
+ *   times slower, so stay below 100 ms where you write it: `mv-host validate` prints the time. A mesh
+ *   that is not finished in time is the failure `clock`, and the sandbox is closed.
  * - `init` must not rely on `outside` having run: for a version whose mesh the browser already
  *   holds, `outside` is not called again.
  * - The mesh is one mesh of at most 65,535 vertices and 131,070 triangles. It has no textures: a

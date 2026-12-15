@@ -14,6 +14,7 @@ import { resolve } from 'node:path';
 
 import { USAGE, claimedBox, parseArgs, standingPlace } from './args.ts';
 import type { Call, KeyCall, LogsCall, ReloadCall, RunCall, StatusCall } from './args.ts';
+import { addressTowards } from './bind.ts';
 import { createCheck, printable } from './check.ts';
 import type { HostCheck } from './check.ts';
 import { ask, controlPlace, realFolder, serveControl } from './control.ts';
@@ -27,8 +28,12 @@ import { Journal, eventJson, eventLine } from './journal.ts';
 import type { HostEvent, JournalEvent, LogsAnswer, LogsQuery } from './journal.ts';
 import { defaultKeyPath, loadKey } from './key.ts';
 import type { Seeds } from './key.ts';
+import { keepPlace, placeFile, readPlace } from './place.ts';
+import type { Kept } from './place.ts';
 import type { Outcome } from './types.ts';
 import { validateFolder } from './validate.ts';
+import { LOCAL_PAGE, WORLD_FILE, readWorld } from './world.ts';
+import type { WorldFile } from './world.ts';
 
 /**
  * What a command works with besides its words. A test gives its own; the command `mv-host` gives none
@@ -179,7 +184,7 @@ function sleep(ms: number, hold: boolean): Promise<void> {
  * `mv-host run`. It exits with 0 after a signal, with 3 when the host was retired, with 4 when something
  * in the host threw that nothing caught, and with 2 for a folder that is none or whose block.json does
  * not say the block's size, a box that no block may have where `--corner` puts it, a place to stand that
- * is not in the box, a key file that is not in order, or a control socket that is taken.
+ * is not in the box, a world file or a key file that is not in order, or a control socket that is taken.
  *
  * However it ends, it ends the same way: `stopping` is printed with the reason, the check that runs is
  * ended, the host gives its block up and says goodbye, for which it has `STOP_TIMEOUT_MS`, and the control
@@ -194,13 +199,32 @@ async function run(call: RunCall, surroundings: Surroundings): Promise<number> {
       ? { path: resolve(call.control), folder: undefined }
       : await controlPlace(folder, surroundings.env);
   await realFolder(folder);
-  // The box is the corner the call gave and the size the folder gives, so the folder is asked first. It
-  // is claimed once, with this size: see `Hosting` in the engine for what a later change of size comes to.
+  const warn = (line: string): void => surroundings.err(`mv-host: ${line}`);
+  // The size of the box is the folder's to say, so the folder is asked first. It is the size for as long as
+  // the host runs: see `Hosting` in the engine for what a later change of it comes to.
   const source = createFolderSource(folder);
-  const box = claimedBox(call.corner, await sizeOf(source));
-  const at = standingPlace(call.at, box);
+  const size = await sizeOf(source);
+  const box = call.corner && claimedBox(call.corner, size);
+  const at = box && standingPlace(call.at, box);
+  const world: WorldFile = call.nodes.length > 0 ? { nodes: call.nodes, page: LOCAL_PAGE } : await readWorld(call.world === undefined ? WORLD_FILE : resolve(call.world));
+  const rtcBind = call.rtcBind === 'auto' ? { address: await addressTowards(world.nodes[0].url), port: undefined } : call.rtcBind;
+  if (call.rtcBind === 'auto') warn(`--rtc-bind auto: the links to visitors use ${rtcBind.address}`);
   const keyFile = await loadKey(call.key ?? defaultKeyPath(surroundings.env));
-  if (keyFile.made) surroundings.err(`mv-host: made the key file ${keyFile.path}`);
+  if (keyFile.made) warn(`made the key file ${keyFile.path}`);
+  // The place the block stood at the last time, unless the call asks for another.
+  const keptFile = placeFile(keyFile.path);
+  let kept: Kept | undefined = box ? undefined : await readPlace(keptFile, warn);
+  if (call.near && call.near.join() !== kept?.near?.join()) kept = undefined;
+  const near = call.near ?? kept?.near ?? null;
+  const ground = box
+    ? { box, at }
+    : {
+        place: {
+          size: [size[0], size[2], size[1]] as [number, number, number],
+          near: near ?? ([0, 0] as [number, number]),
+          ...(kept === undefined ? {} : { before: claimedBox(kept.corner, kept.size) }),
+        },
+      };
 
   const journal = new Journal();
   journal.listen((event: JournalEvent) => surroundings.out(call.json ? eventJson(event) : eventLine(event)));
@@ -240,20 +264,24 @@ async function run(call: RunCall, surroundings: Surroundings): Promise<number> {
       folder,
       source,
       check,
-      nodes: call.nodes,
-      box,
-      at,
+      nodes: world.nodes,
+      page: world.page,
+      ...ground,
       maxVisitors: call.maxVisitors,
       identity: keyFile.seeds,
-      rtc: { bind: call.rtcBind.address, port: call.rtcBind.port, ...(call.hideIp ? { hideIp: true } : {}) },
+      rtc: { bind: rtcBind.address, port: rtcBind.port, ...(call.hideIp ? { hideIp: true } : {}) },
       uploadBytesPerSecond: call.uploadBytesPerSecond,
       hostHalf: call.hostHalf,
       report: (event: HostEvent): void => {
+        if (event.event === 'block-placed') {
+          const [x, z] = event.box;
+          keepPlace(keptFile, { corner: [x, z], size, near }, warn);
+        }
         if (stopping) return;
         if (early) early.push({ event, t: Date.now() });
         else journal.add(event);
       },
-      warn: (line: string): void => surroundings.err(`mv-host: ${line}`),
+      warn,
     });
     // A host that fails to start while the process is being stopped has nobody left to tell.
     starting.catch(() => {});
@@ -278,7 +306,7 @@ async function run(call: RunCall, surroundings: Surroundings): Promise<number> {
         folder,
         key: now.key,
         identity: now.identity,
-        box,
+        box: box ?? null,
         maxVisitors: call.maxVisitors,
         control: place.path,
       },
@@ -446,14 +474,24 @@ function nodeSaid({ ready, state, lastLost }: NodeStanding): string {
   return `not ready: ${how}${lastLost === null ? '' : ` (last lost: ${printable(lastLost)})`}`;
 }
 
+/** Why a claim stands refused, for a person, by the name `block-refused` gives it. */
+const REFUSED: Record<string, string> = {
+  taken: 'another block stands there',
+  'identity-hosting': 'another host of this identity has a block',
+  'out-of-bounds': 'no block may stand there',
+  'not-owner': "the node says this ground is another node's, so the world file here is not the one the node has: get the newest, and start the host again",
+};
+
 /** A status as lines of text for a person. */
 function statusLines(now: HostStatus): string[] {
-  const { box, maxVisitors, live } = now.block;
+  const { box, maxVisitors, live, refused, place } = now.block;
   const lines = [
     `key        ${now.key}`,
     `identity   ${now.identity}`,
     ...now.nodes.map((node) => `node       ${node.id} ${node.url} ${nodeSaid(node)}`),
-    `block      ${box.join(',')}, at most ${maxVisitors} visitors, ${live ? 'live' : 'not live'}`,
+    `block      ${box === null ? 'looking for a place' : box.join(',')}, at most ${maxVisitors} visitors, ${live ? 'live' : 'not live'}${refused == null ? '' : `: ${REFUSED[refused] ?? printable(refused)}`}`,
+    // A host of another version says nothing of the place, nor why it was refused.
+    ...(place == null ? [] : [`place      ${place.text}`]),
     `scene      ${now.scene ?? 'none'}${now.scene === null ? '' : `, ${now.files} ${now.files === 1 ? 'file' : 'files'}`}`,
     ...(now.outside === null
       ? []

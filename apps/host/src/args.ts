@@ -1,12 +1,14 @@
 // The command line of `mv-host`, read: which command, and what its flags say, and the two rules of where a
-// block may stand that need the folder's own word on its size. Nothing is done here and
-// nothing outside the process is touched, except that the addresses of this machine's interfaces are
-// asked for once, to hold `--rtc-bind` to one of them.
+// block may stand that need the folder's own word on its size. Nothing is done here and nothing outside the
+// process is touched, except that the addresses of this machine's interfaces are asked for once, to hold
+// `--rtc-bind` to one of them.
 //
 // A call that cannot be read is refused with one sentence, and the process exits with status 2.
 
 import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
+
+import { BLOCK_MARGIN_M, CELL_SIZE_M } from '../../../engine/host/place.ts';
 
 import { Refusal } from './errors.ts';
 import type { Box } from './types.ts';
@@ -16,9 +18,9 @@ export const USAGE: string = `\
 mv-host: a block's host. It serves one folder as one block of the world.
 
 USAGE:
-    mv-host run <folder> --node <id>@<ws url> [--node ...] --corner <x,z>
-                [--at <x,z>] [--max-visitors <n>] [--key <file>] [--rtc-bind <address>[:<port>]] [--hide-ip]
-                [--upload <KiB/s>] [--no-host-half] [--json] [--control <path>]
+    mv-host run <folder> [--near <x,z> | --corner <x,z> [--at <x,z>]]
+                [--world <file> | --node <id>@<ws url> ...] [--rtc-bind auto | <address>[:<port>]] [--hide-ip]
+                [--max-visitors <n>] [--key <file>] [--upload <KiB/s>] [--no-host-half] [--json] [--control <path>]
     mv-host validate <folder>
     mv-host --api
     mv-host reload <folder> [--control <path>]
@@ -28,23 +30,23 @@ USAGE:
 
 THE FOLDER holds a file block.json and the files of one program, which is JavaScript:
     { "size": [6, 3, 6], "main": "main.js", "files": ["main.js", "parts/lamp.js"] }
-size is the block's box in whole metres along x, y (up) and z, and is needed. main is main.js
-if left out. files is every file of the program, and the main file alone if left out. Only
-block.json and the files it names are read, each a plain file in the folder: a link is not
-followed, wherever it points. mv-host --api prints what a program may do.
+size is the block's box in whole metres along x, y (up) and z, at most [60, 64, 60], and is
+needed. main is main.js if left out. files is every file of the program, and the main file
+alone if left out. Only block.json and the files it names are read, each a plain file in the
+folder: a link is not followed, wherever it points. mv-host --api prints what a program may do.
 
 COMMANDS:
-    run          Claim the box and serve the folder in it until told to stop. The box has its
-                 corner at --corner and the size block.json gives. A folder is served only
-                 once its program's outside was run here and what it drew passed the rule every
-                 visitor holds it to; a folder that fails changes nothing, and the last one
-                 that passed stays served. A program with an inside also runs once here, as
-                 its host half, which every visitor's copy of it talks to: it is started
-                 again when the folder changes, on reload, and some time after it failed.
-                 Exits with 0 after Ctrl-C or a terminate signal, 2
-                 for a call, a block.json, a key file or a bind address that is not in order,
-                 3 when another host with the same key took its place, 4 when the host itself
-                 broke.
+    run          Claim ground for the block and serve the folder in it until told to stop. The
+                 host finds the place, says where it is, and goes back to it when it is started
+                 again: see WHERE THE BLOCK GOES. A folder is served only once its program's
+                 outside was run here and what it drew passed the rule every visitor holds it
+                 to; a folder that fails changes nothing, and the last one that passed stays
+                 served. A program with an inside also runs once here, as its host half, which
+                 every visitor's copy of it talks to: it is started again when the folder
+                 changes, on reload, and some time after it failed.
+                 Exits with 0 after Ctrl-C or a terminate signal, 2 for a call, a world file, a
+                 block.json, a key file or a bind address that is not in order, 3 when another
+                 host with the same key took its place, 4 when the host itself broke.
     validate     Check a folder as a host checks it before it serves it, and print the one
                  verdict: exits with 0 if the folder is a program whose outside passes, 1 if
                  the outside fails or what it draws is refused, 2 if the folder cannot be
@@ -58,25 +60,42 @@ COMMANDS:
     key          Makes the key file if it is not there, and prints the identity and the device
                  key it gives. It never prints a seed.
 
+WHERE THE BLOCK GOES: without --corner the host takes the free ground nearest to the start
+of the world (0,0), or to --near. The place is remembered in <key file>.place.json, so a host
+that is started again goes back to it; if another block stands there by then, it takes the
+nearest free ground and says so. It also moves if it loses its ground while it runs. The event
+block-placed, and mv-host status, say where the block stands, which of its sides faces the
+start (the door goes there: a block is not turned), and give the address of the page that
+starts somebody in front of it. An identity has one block: another folder with the same key
+file takes the same place. To give a block another size, stop the host and start it again.
+
 OPTIONS:
-    --node <id>@<ws url>     A node of the world: its 64 hex digit name, an @, and its address,
-                             ws://host:port or wss://host. Give every node of the world: the list
-                             decides which node the block is claimed at.
-    --corner <x,z>           Where the block stands, in whole metres: its corner with the lowest
-                             x and z. The box runs from there as far as block.json's size says,
-                             and must lie inside one 64 m cell, 2 m from the cell's edges. A
-                             host claims its box once: to host the block in another size, stop
-                             the host and start it again.
-    --at <x,z>               Where the host stands, in metres: a place in the box [default: its
-                             middle]
+    --near <x,z>             Take the free ground nearest to this point, in metres, as the page
+                             shows it at its top left. It wins over the remembered place, unless
+                             that was found with the same --near.
+    --corner <x,z>           Take this ground and no other, in whole metres: the block's corner
+                             with the lowest x and z. The box runs from there as far as
+                             block.json's size says, and must lie inside one 64 m cell, 2 m from
+                             the cell's edges. Refused as taken, the host asks for it again.
+    --at <x,z>               With --corner: where the host stands, in metres, a place in the box
+                             [default: its middle]
+    --world <file>           The world file: { "page": "https://...", "nodes": [{ "id": "<64 hex
+                             digits>", "url": "wss://..." }] }, page being optional [default:
+                             world.json at the top of this repository]
+    --node <id>@<ws url>     A node of the world, in place of the world file: its 64 hex digit
+                             name, an @, and its address, ws://host:port or wss://host. Give
+                             every node of the world: the list decides which node the block is
+                             claimed at.
     --max-visitors <n>       The most visitors the host says it will serve [default: 16]
     --key <file>             The key file [default: $XDG_CONFIG_HOME/metaverse/host.key, or
                              ~/.config/metaverse/host.key]
     --hide-ip                Relay every link through a node. Send visitors no address candidates.
-    --rtc-bind <address>[:<port>]
+    --rtc-bind auto | <address>[:<port>]
                              Where the one UDP socket for the links to visitors is bound: an
                              address of one of this machine's interfaces, never every interface at
-                             once. Without a port the host takes a free one [default: 127.0.0.1]
+                             once. Without a port the host takes a free one. auto is the address
+                             of the interface that leads to the first node, which is what visitors
+                             on other machines need [default: 127.0.0.1, this machine alone]
     --upload <KiB/s>         The most the host sends of its content, in KiB a second
     --no-host-half           Run no host half of the program: the block is served and its
                              outside checked as ever, and the program runs at its visitors
@@ -115,16 +134,24 @@ export interface RunCall {
   command: 'run';
   /** The folder as written on the command line. */
   folder: string;
-  /** The nodes in the order given, each once. */
+  /** Every `--node` in the order given, each once. None if the world file names the nodes. */
   nodes: NodeAddress[];
-  /** The corner of the block with the lowest x and z, in whole metres. The rest of the box is the folder's to say: see `claimedBox`. */
-  corner: [x: number, z: number];
-  /** Where the host stands, as `[x, z]` in metres, or `undefined` for the middle of its box: see `standingPlace`. */
+  /** The world file, or `undefined` for the repository's own. It is not read if there are `nodes`. */
+  world: string | undefined;
+  /**
+   * The corner of the block with the lowest x and z, in whole metres. The rest of the box is the folder's to
+   * say: see `claimedBox`. `undefined` if the host is to find its ground itself.
+   */
+  corner: [x: number, z: number] | undefined;
+  /** The point the block is to be near to, as `[x, z]` in metres. Never with `corner`. */
+  near: [x: number, z: number] | undefined;
+  /** Where the host stands, as `[x, z]` in metres, or `undefined` for the middle of its box: see `standingPlace`. Only with `corner`. */
   at: [x: number, z: number] | undefined;
   maxVisitors: number;
   /** The key file, or `undefined` for the default one. */
   key: string | undefined;
-  rtcBind: Bind;
+  /** `auto` is the address `addressTowards` of `./bind.ts` gives for the first node. */
+  rtcBind: Bind | 'auto';
   hideIp?: boolean;
   /** `--upload` in bytes a second, or `undefined` if it was not given. */
   uploadBytesPerSecond: number | undefined;
@@ -202,10 +229,8 @@ export function thisMachine(): Machine {
   return { addresses };
 }
 
-/** The side of a cell of the world's grid, in metres (`mv_proto::CELL_SIZE_M`). */
-const CELL_SIZE_M = 64;
-/** How far a block stays from each edge of its cell, in metres (`mv_proto::BLOCK_MARGIN_M`). */
-const BLOCK_MARGIN_M = 2;
+/** The farthest `--near` may be from 0,0 along x and z, in metres. The page starts nobody farther out than 100 km. */
+const FARTHEST_M = 90_000;
 /** The most nodes a world's list holds: a node is counted in 16 bits. */
 const MAX_NODES = 65535;
 
@@ -293,12 +318,12 @@ function parseCorner(text: string): [number, number] {
   return [x, z];
 }
 
-/** Reads `--at`: two numbers. Whether they are a place in the block is `standingPlace`'s to say, once the box is known. */
-function parsePoint(text: string): [number, number] {
+/** Reads the two numbers of `--at` or `--near`. Whether `--at` is a place in the block is `standingPlace`'s to say, once the box is known. */
+function parsePoint(flag: '--at' | '--near', text: string): [number, number] {
   const numbers = text.split(',').map(decimal);
   const [x, z] = numbers;
   if (numbers.length !== 2 || x === undefined || z === undefined) {
-    throw new Refusal('--at is written x,z in metres');
+    throw new Refusal(`${flag} is written x,z in metres`);
   }
   return [x, z];
 }
@@ -360,15 +385,27 @@ function parseUrl(text: string): URL | undefined {
 function parseNode(text: string): NodeAddress {
   const cut = text.indexOf('@');
   if (cut < 0) throw new Refusal('--node is written <64 hex digits>@<ws url>');
-  const [id, url] = [text.slice(0, cut), text.slice(cut + 1)];
-  if (!/^[0-9a-fA-F]{64}$/.test(id)) throw new Refusal("--node: a node's name is 64 hex digits");
+  return nodeAddress(text.slice(0, cut), text.slice(cut + 1), '--node');
+}
+
+/** A node by its name and its address, which are held to their form. `where` is what a refusal says they come from. */
+export function nodeAddress(id: string, url: string, where: string): NodeAddress {
+  if (!/^[0-9a-fA-F]{64}$/.test(id)) throw new Refusal(`${where}: a node's name is 64 hex digits`);
   if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
-    throw new Refusal("--node: a node's address starts with ws:// or wss://");
+    throw new Refusal(`${where}: a node's address starts with ws:// or wss://`);
   }
   if (parseUrl(url)?.hostname === undefined || parseUrl(url)?.hostname === '') {
-    throw new Refusal(`--node: ${url} is not an address`);
+    throw new Refusal(`${where}: ${url} is not an address`);
   }
   return { id: id.toLowerCase(), url };
+}
+
+/** The nodes of a world's list. Refused are a node that comes twice and a list no world can have. */
+export function nodeList(nodes: NodeAddress[], where: string): NodeAddress[] {
+  const twice = nodes.find((node, index) => nodes.findIndex((each) => each.id === node.id) < index);
+  if (twice !== undefined) throw new Refusal(`${where}: the node ${twice.id} is given twice`);
+  if (nodes.length > MAX_NODES) throw new Refusal('too many nodes');
+  return nodes;
 }
 
 /**
@@ -404,7 +441,7 @@ export function parseBind(text: string, machine: Machine): Bind {
   const spelled = oneSpelling(address);
   // Brackets are how an IPv6 address is told from its port, and are not written around anything else.
   if (spelled === undefined || (bracketed && isIP(address) !== 6)) {
-    throw new Refusal(`--rtc-bind: ${text} is not an address (write 127.0.0.1, 127.0.0.1:47700 or [::1]:47700)`);
+    throw new Refusal(`--rtc-bind: ${text} is not an address (write auto, 127.0.0.1, 127.0.0.1:47700 or [::1]:47700)`);
   }
   let port: number | undefined;
   if (portText !== undefined) {
@@ -429,21 +466,23 @@ function parseRun(sorted: Sorted, machine: Machine): RunCall {
   const folder = folderOf(sorted);
   if (folder === undefined) throw new Refusal('run needs a folder');
 
-  const nodes: NodeAddress[] = [];
-  for (const text of sorted.values.get('--node') ?? []) {
-    const node = parseNode(text);
-    if (nodes.some((each) => each.id === node.id)) throw new Refusal(`--node: the node ${node.id} is given twice`);
-    nodes.push(node);
-  }
-  if (nodes.length === 0) throw new Refusal('at least one --node is needed');
-  if (nodes.length > MAX_NODES) throw new Refusal('too many nodes');
+  const nodes = nodeList((sorted.values.get('--node') ?? []).map(parseNode), '--node');
+  const world = pathOf(sorted, '--world');
+  if (world !== undefined && nodes.length > 0) throw new Refusal('--world and --node both name the nodes: give one of them');
 
   const cornerText = value(sorted, '--corner');
-  if (cornerText === undefined) throw new Refusal('--corner is needed: where the block stands, as the x,z of its corner');
-  const corner = parseCorner(cornerText);
+  const corner = cornerText === undefined ? undefined : parseCorner(cornerText);
+
+  const nearText = value(sorted, '--near');
+  const near = nearText === undefined ? undefined : parsePoint('--near', nearText);
+  if (near && corner) throw new Refusal('--near and --corner both say where the block goes: give one of them');
+  if (near?.some((place) => Math.abs(place) > FARTHEST_M)) throw new Refusal(`--near is at most ${FARTHEST_M} m from 0,0 along x and along z`);
 
   const atText = value(sorted, '--at');
-  const at = atText === undefined ? undefined : parsePoint(atText);
+  const at = atText === undefined ? undefined : parsePoint('--at', atText);
+  if (at && !corner) throw new Refusal('--at needs --corner: a host that finds the place for its block stands in the middle of it');
+
+  const bindText = value(sorted, '--rtc-bind') ?? '127.0.0.1';
 
   let maxVisitors = 16;
   const visitorsText = value(sorted, '--max-visitors');
@@ -469,12 +508,14 @@ function parseRun(sorted: Sorted, machine: Machine): RunCall {
     command: 'run',
     folder,
     nodes,
+    world,
     corner,
+    near,
     at,
     maxVisitors,
     key: pathOf(sorted, '--key'),
     ...(sorted.values.has('--hide-ip') ? { hideIp: true } : {}),
-    rtcBind: parseBind(value(sorted, '--rtc-bind') ?? '127.0.0.1', machine),
+    rtcBind: bindText === 'auto' ? 'auto' : parseBind(bindText, machine),
     uploadBytesPerSecond,
     hostHalf: !sorted.values.has('--no-host-half'),
     json: sorted.values.has('--json'),
@@ -512,7 +553,7 @@ export function parseArgs(words: string[], machine?: Machine): Call {
   switch (command) {
     case 'run': {
       const sorted = sort(rest, {
-        '--node': 'repeat', '--corner': 'value', '--at': 'value', '--max-visitors': 'value', '--key': 'value',
+        '--node': 'repeat', '--world': 'value', '--near': 'value', '--corner': 'value', '--at': 'value', '--max-visitors': 'value', '--key': 'value',
         '--hide-ip': 'switch', '--rtc-bind': 'value', '--upload': 'value', '--no-host-half': 'switch', '--json': 'switch', '--control': 'value',
       });
       return sorted.help ? { command: 'help' } : parseRun(sorted, machine ?? thisMachine());

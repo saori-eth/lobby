@@ -75,6 +75,7 @@ test('run hands startHost everything the command line decided', async (t) => {
   assert.deepEqual(handed(plain), {
     folder,
     nodes: [{ id: ID, url: 'ws://127.0.0.1:7700' }],
+    page: 'http://localhost:7701/',
     box: [2, 2, 10, 10, 10],
     at: [7, 7],
     maxVisitors: 16,
@@ -101,6 +102,7 @@ test('run hands startHost everything the command line decided', async (t) => {
   assert.deepEqual(handed(full), {
     folder,
     nodes: [{ id: ID, url: 'ws://127.0.0.1:7700' }, { id: 'cd'.repeat(32), url: 'wss://node.example/ws' }],
+    page: 'http://localhost:7701/',
     box: [2, 2, 10, 10, 10],
     at: [3.5, 4],
     maxVisitors: 2,
@@ -252,7 +254,8 @@ test('a host that is told to stop while it is still starting exits with 0, and s
 test('a host that comes up after it was told to stop is stopped as any other, and nothing is printed of it', async (t) => {
   const { env, place, words } = await world(t);
   const host = start(t, FAKE_HOST, words(), { ...env, FAKE_HOST: 'slow' });
-  await until(() => exists(place.path));
+  // The socket is there a moment before the signals are listened for, so the start itself is waited for.
+  await until(() => host.err.some((line) => line.startsWith('options ')));
   host.child.kill('SIGTERM');
   const ended = await host.ended;
   assert.equal(ended.status, 0, ended.err);
@@ -288,7 +291,11 @@ test('run exits with 2 for a call, a key file, a folder or a surrounding that is
   await refused(words('--rtc-bind', '::'), env, /is every interface at once/);
   await refused(words('--rtc-bind', ''), env, /--rtc-bind must not be empty/);
   await refused(words('--rtc-bind', '192.0.2.7'), env, /is not an address of one of this machine's interfaces/);
-  await refused(['run', folder, '--corner', '2,2'], env, /^mv-host: at least one --node is needed/);
+  // Without --node the world file names the nodes, and the repository's own may name none.
+  const worldFile = join(top, 'world.json');
+  await writeFile(worldFile, '{ "nodes": [] }');
+  await refused(['run', folder, '--world', worldFile], env, new RegExp(`^mv-host: the world file ${worldFile} lists no node, so there is nobody to ask for ground: write the world's nodes into it, name another file with --world <file>, or give each node with --node <id>@<ws url>$`));
+  await refused(['run', folder, '--world', join(top, 'absent.json')], env, /^mv-host: the world file .*absent\.json cannot be read \(ENOENT\)$/);
   await refused(words('--corner', '1,1'), env, /--corner is given twice/);
   // A host cannot be started without its check, and the flags that once chose one are gone.
   await refused(words('--no-check'), env, /^mv-host: unknown argument --no-check/);

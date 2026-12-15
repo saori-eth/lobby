@@ -6,7 +6,7 @@
   "description": "The browser client: a visitor in the world.",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "vite build && tsc --noEmit",
     "check": "tsc --noEmit"
   },
   "dependencies": {

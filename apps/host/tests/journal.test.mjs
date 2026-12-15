@@ -16,6 +16,12 @@ const EVERY = [
   [{ node: HEX('ab'), event: 'node-ready' }, `{"t":1000,"event":"node-ready","node":"${HEX('ab')}"}`, `1970-01-01T00:00:01.000Z node-ready node=${HEX('ab')}`],
   [{ reason: 'bye: Replaced', node: HEX('ab'), event: 'node-lost' }, `{"t":1000,"event":"node-lost","node":"${HEX('ab')}","reason":"bye: Replaced"}`, `1970-01-01T00:00:01.000Z node-lost node=${HEX('ab')} reason="bye: Replaced"`],
   [{ event: 'block-live' }, '{"t":1000,"event":"block-live"}', '1970-01-01T00:00:01.000Z block-live'],
+  [{ text: 'It stands there.', look: '?at=6,-5,0', metres: 13, faces: '+z', how: 'new', box: [2, -16, 8, 8, 5], event: 'block-placed' },
+    '{"t":1000,"event":"block-placed","box":[2,-16,8,8,5],"how":"new","faces":"+z","metres":13,"look":"?at=6,-5,0","text":"It stands there."}',
+    '1970-01-01T00:00:01.000Z block-placed box=[2,-16,8,8,5] how=new faces=+z metres=13 look="?at=6,-5,0" text="It stands there."'],
+  [{ text: 'It moved.', look: '?at=6,-5,0', metres: 13, faces: '+z', why: 'taken', from: [2, 8, 8, 8, 5], how: 'moved', box: [2, -16, 8, 8, 5], event: 'block-placed' },
+    '{"t":1000,"event":"block-placed","box":[2,-16,8,8,5],"how":"moved","from":[2,8,8,8,5],"why":"taken","faces":"+z","metres":13,"look":"?at=6,-5,0","text":"It moved."}',
+    '1970-01-01T00:00:01.000Z block-placed box=[2,-16,8,8,5] how=moved from=[2,8,8,8,5] why=taken faces=+z metres=13 look="?at=6,-5,0" text="It moved."'],
   [{ retryMs: 10000, reason: 'taken', event: 'block-refused' }, '{"t":1000,"event":"block-refused","reason":"taken","retryMs":10000}', '1970-01-01T00:00:01.000Z block-refused reason=taken retryMs=10000'],
   [{ event: 'block-refused', reason: 'out-of-bounds', retryMs: null }, '{"t":1000,"event":"block-refused","reason":"out-of-bounds","retryMs":null}', '1970-01-01T00:00:01.000Z block-refused reason=out-of-bounds retryMs=null'],
   [{ event: 'block-suspended' }, '{"t":1000,"event":"block-suspended"}', '1970-01-01T00:00:01.000Z block-suspended'],
@@ -48,7 +54,7 @@ const EVERY = [
 test('the journal knows exactly the events of the plan', () => {
   const names = [...new Set(EVERY.map(([event]) => event.event))];
   assert.deepEqual(names, [
-    'started', 'node-ready', 'node-lost', 'block-live', 'block-refused', 'block-suspended', 'scene-loaded',
+    'started', 'node-ready', 'node-lost', 'block-live', 'block-placed', 'block-refused', 'block-suspended', 'scene-loaded',
     'folder-failed', 'visitor-joined', 'visitor-left', 'program-started', 'program-ended', 'program-log', 'stopping',
   ]);
   assert.throws(() => new Journal().add({ event: 'retired' }), TypeError);

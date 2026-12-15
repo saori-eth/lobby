@@ -12,6 +12,8 @@ export type {
   Look,
   Outcome,
   Outside,
+  Placed,
+  Placing,
   Unusable,
 } from '../../../engine/systems/Hosting.ts';
 

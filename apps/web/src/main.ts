@@ -1,7 +1,15 @@
 // The page: a visitor's world, made of the engine's systems and started here.
 
 import { createBrowserWorld } from 'mv-engine/createBrowserWorld';
+import { parseStart } from 'mv-engine/lib/start';
 import { browserSeed, browserTransport } from 'mv-engine/transport/browser';
+import { nodes } from '../../../world.json';
+
+const asked = new URLSearchParams(location.search);
+// The page signs in to the nodes that world.json at the top of the repository lists. In the development
+// world it signs in to that world's node instead, whatever the file says: scripts/dev.sh says so with
+// MV_DEV_WORLD, and a dev server takes it to be so as long as the file lists no node.
+const devWorld = import.meta.env.MV_DEV_WORLD || (import.meta.env.DEV && nodes.length === 0);
 
 const world = createBrowserWorld();
 await world.init({
@@ -9,19 +17,22 @@ await world.init({
   // is is read as the network begins: in a browser that refuses its storage the network fails to start
   // and says so in the panel, and the world is drawn all the same.
   // `?hideip` in the address keeps this machine's address from the peers: no direct connection is
-  // tried, and every link goes through a node (see docs/relay.md).
-  transport: browserTransport({ hideIp: new URLSearchParams(location.search).has('hideip') }),
+  // tried, and every link goes through a node (see docs/relay.md). `?node=<id>@<ws url>`, once or several
+  // times, names the nodes to sign in to in place of those above.
+  transport: browserTransport({ hideIp: asked.has('hideip'), nodes: devWorld ? undefined : nodes }),
   seed: browserSeed,
+  // `?at=<x>,<z>` or `?at=<x>,<z>,<degrees>` has the person start there, looking that far to the left of -Z.
+  start: parseStart(asked.get('at')),
   // `?safemode` in the address has nobody's program run at all: every block is its plain box, which
   // is the way back in when somebody's code takes the page down. A block's program comes from the
   // block's host and from nowhere else (see mv-engine/systems/Programs): it draws what the block
   // looks like from the street, and it is another world inside, which the frame draws in place of
   // this one once the visitor has stepped through the wall (see mv-engine/systems/Interiors).
-  safemode: new URLSearchParams(location.search).has('safemode'),
+  safemode: asked.has('safemode'),
   // `?forget` has this browser forget what it remembers of the blocks it has drawn: the outsides it
   // keeps so that a block seen again is drawn at once, which are also a list of where it has been
   // (see mv-engine/outside/cache).
-  forgetOutsides: new URLSearchParams(location.search).has('forget'),
+  forgetOutsides: asked.has('forget'),
 });
 
 // For poking at the running world from the browser's console. `mv.engine` is the world itself, with

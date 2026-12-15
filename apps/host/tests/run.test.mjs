@@ -26,6 +26,12 @@ const NOT_BUILT = NO_NODE;
 
 /** The box of a host of the sample folder at the corner the tests give: the sample's block.json says [6, 3, 6]. */
 const BOX = [25, 25, 6, 6, 3];
+/** What a host says of that place. */
+const PLACED = {
+  how: 'given', faces: '-z', metres: 40, look: 'http://localhost:7701/?at=28,18,180',
+  text: 'The block stands at 25,25, where --corner puts it. That is its corner with the lowest x and z; it is 6 m along x, 6 m along z and 3 m high. '
+    + 'Its -z side faces the start of the world, 40 m away: that is the side for the door. To stand in front of it, open http://localhost:7701/?at=28,18,180',
+};
 /** How many files the sample folder's block.json names: three at its top and three in `parts`. */
 const FILES = 6;
 /** What the sample's outside draws. */
@@ -92,6 +98,8 @@ test('the command runs a host as the bot\'s tests start it: its events, its stat
   assert.deepEqual(await event(host, 'node-ready'), { t: (await event(host, 'node-ready')).t, event: 'node-ready', node: node.id });
   const live = await event(host, 'block-live');
   assert.deepEqual(Object.keys(live), ['t', 'event']);
+  const placed = await event(host, 'block-placed');
+  assert.deepEqual(placed, { t: placed.t, event: 'block-placed', box: BOX, ...PLACED });
   const loaded = await event(host, 'scene-loaded');
   assert.deepEqual(Object.keys(loaded), ['t', 'event', 'manifest', 'files', 'outside']);
   assert.match(loaded.manifest, HEX);
@@ -114,7 +122,7 @@ test('the command runs a host as the bot\'s tests start it: its events, its stat
     key: started.key,
     identity: started.identity,
     nodes: [{ id: node.id, url: node.url, ready: true, state: 'ready', lastLost: null }],
-    block: { box: BOX, maxVisitors: 4, live: true },
+    block: { box: BOX, maxVisitors: 4, live: true, refused: null, place: PLACED },
     scene: loaded.manifest,
     files: FILES,
     outside: loaded.outside,
@@ -491,7 +499,7 @@ test('a host of a world of two nodes signs in to both, and a claim another host 
   assert.deepEqual(Object.keys(refused), ['t', 'event', 'reason', 'retryMs']);
   assert.deepEqual([refused.reason, refused.retryMs], ['taken', 10_000]);
   const waiting = await status(t, rival);
-  assert.deepEqual(waiting.block, { box: BOX, maxVisitors: 4, live: false });
+  assert.deepEqual(waiting.block, { box: BOX, maxVisitors: 4, live: false, refused: 'taken', place: null });
   assert.notEqual(waiting.key, now.key);
 
   for (const each of [host, other]) each.child.kill('SIGTERM');

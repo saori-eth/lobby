@@ -70,7 +70,6 @@
 //             Somebody else sees them in the box and its margin, also while the program asks for a place past
 //             the wall and a kilometre up. What a real Escape does to a locked pointer is not to be had here: a
 //             browser under test is sent its keys past the part that ends the lock.
-//
 //   others    Two people inside blocks that real hosts serve (runtime/programs/people, twice)
 //             are drawn to each other there, where they stand. In every frame of both pages the other one is
 //             in the scene that is drawn and in no second one, or, seen from inside and standing outside, in
@@ -85,6 +84,10 @@
 //             in is killed: bob is drawn until the next one has welcomed them both, and then is not. The
 //             program draws whom it is told of while people are off, and from the kill on each of the two is
 //             drawn once in every frame, by the page or by the program.
+//   start     With `?at=` in its address a page starts at that place, looks the way it says and walks that
+//             way. One whose address names a place out of reach starts at 0,0.
+//   world     A page with no node in its address signs in to those that world.json lists, one or several,
+//             also where another of them is down. A node in the address goes before the list.
 //
 // What the page makes of a program is checked without a node and without a host, case by case, by
 // tests/programs.mjs.
@@ -343,9 +346,10 @@ const opened = [];
 /**
  * Opens the page on the private node, as a person of its own, and waits for its first frames. Collects what
  * it throws, and apart from that what it writes to the console as an error. `query` is added to its
- * address, and `scale` is how many device pixels its pictures have to a CSS pixel.
+ * address, and `scale` is how many device pixels its pictures have to a CSS pixel. With `world` it is served
+ * a world.json that lists these nodes, and `node` may be left out.
  */
-async function openPage(browser, node, { query = '', scale = 1, reducedMotion = 'no-preference' } = {}) {
+async function openPage(browser, node, { query = '', scale = 1, reducedMotion = 'no-preference', world } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: scale, reducedMotion });
   opened.push(context);
   const page = await context.newPage();
@@ -354,9 +358,13 @@ async function openPage(browser, node, { query = '', scale = 1, reducedMotion = 
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => message.type() === 'error' && complaints.push(message.text()));
   await page.addInitScript(reachIn);
+  if (world) {
+    const body = `export const nodes = ${JSON.stringify(world)};`;
+    await page.route(/\/world\.json/, (route) => route.fulfill({ contentType: 'text/javascript', body }));
+  }
   const url = new URL(webUrl);
   for (const [name, value] of new URLSearchParams([process.env.MV_WEB_QUERY ?? '', query].join('&'))) url.searchParams.set(name, value);
-  url.searchParams.set('node', node);
+  if (node) url.searchParams.set('node', node);
   await page.goto(url.href);
   await page.waitForFunction(() => window.mv && document.getElementById('hud').textContent.includes('fps'), null, {
     timeout: WAIT_MS,
@@ -1820,7 +1828,48 @@ async function unknown(browser, node) {
   return `with people off the one who is welcomed is gone (${bobs[0]} pixels) and the one who is not is drawn (${cats[1]} pixels); while no host half ran both were drawn, and the next one hid the first again; each was drawn once in all of those ${frames} frames, the first by the program in ${marked} and else by the page`;
 }
 
-const cases = { text, player, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings, others, unknown };
+/** What `?at=` makes of the start: the place, as the chip at the top left says it too, and the way to look. */
+async function start(browser, node) {
+  const stands = ({ page }) => page.evaluate(() => {
+    const { position, rotation } = window.mv.world.rig;
+    return { at: position.toArray(), yaw: rotation.y, says: document.getElementById('coords').textContent };
+  });
+  const placed = await openPage(browser, node, { query: 'at=12,-30.5,90' });
+  const there = await stands(placed);
+  check(JSON.stringify(there) === JSON.stringify({ at: [12, 0, -30.5], yaw: Math.PI / 2, says: 'X 12.0 · Z -30.5' }), `the page started at ${JSON.stringify(there)}`);
+  // A quarter turn to the left of -Z is -X.
+  await placed.page.keyboard.down('KeyW');
+  await placed.page.waitForFunction(() => window.mv.world.rig.position.x < 10, null, { timeout: 10_000 });
+  await placed.page.keyboard.up('KeyW');
+  const gone = await stands(placed);
+  check(Math.abs(gone.at[2] + 30.5) < 1e-6, `walking ahead led to ${JSON.stringify(gone)}`);
+  const beyond = await openPage(browser, node, { query: 'at=1e9,0,90' });
+  const here = await stands(beyond);
+  check(JSON.stringify(here) === JSON.stringify({ at: [0, 0, 0], yaw: 0, says: 'X 0.0 · Z 0.0' }), `a place out of reach started the page at ${JSON.stringify(here)}`);
+  for (const { errors } of [placed, beyond]) check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
+  return `${there.says} looking along -X, and 0,0 for a place out of reach`;
+}
+
+/** Which nodes a page signs in to: those of world.json, unless its address names one. */
+async function world(browser, node) {
+  const [id, url] = [node.slice(0, 64), node.slice(65)];
+  const up = { id, url };
+  const down = { id: 'ef'.repeat(32), url: `ws://127.0.0.1:${await freePort()}` };
+  const ready = async (how, given, options, expected) => {
+    const { page, errors } = await openPage(browser, given, options);
+    await page.waitForFunction((id) => window.mv.engine.network.nodes().some((node) => node.id === id && node.ready), id, { timeout: WAIT_MS })
+      .catch(() => { throw new Error(`${how}: the page did not sign in`); });
+    const listed = await page.evaluate(() => window.mv.engine.network.nodes().map((node) => node.id));
+    check(JSON.stringify(listed) === JSON.stringify(expected), `${how}: the page goes by the nodes ${listed.join(', ')}`);
+    check(errors.length === 0, `${how}: the page threw: ${errors.join('; ')}`);
+  };
+  await ready('one node in the file', undefined, { world: [up] }, [id]);
+  await ready('two nodes in the file', undefined, { world: [down, up] }, [down.id, id]);
+  await ready('a node in the address', node, { world: [down] }, [id]);
+  return 'signed in to the one node of the file, to the one of two that is up, and to the one of the address';
+}
+
+const cases = { text, player, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings, others, unknown, start, world };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

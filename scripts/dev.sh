@@ -109,6 +109,8 @@ HOME_VISITORS="${MV_DEV_HOME_VISITORS:-32}"
 HOME_RETRY="${MV_DEV_HOME_RETRY:-10}"
 STATS="${MV_DEV_STATS:-30}"
 export MV_DEV_WEB_PORT="${MV_DEV_WEB_PORT:-7701}"
+# Tells the web client that it belongs to this world: it signs in to the node here, whatever world.json lists.
+export MV_DEV_WORLD=1
 NODE_ID="$(printf 'ab%.0s' {1..32})"
 RTC_IP="${MV_DEV_RTC_IP:-$(tailscale ip -4 2>/dev/null | head -n1)}"
 RTC_IP="${RTC_IP:-127.0.0.1}"

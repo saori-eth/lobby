@@ -1,4 +1,7 @@
 /ref/
 /target/
 stuff
-/node_modules/
+# Without a slash at its end, so that a link of that name is meant too.
+/node_modules
+# The blocks this machine's owner makes and hosts (docs/host.md).
+/blocks/

@@ -345,7 +345,7 @@ test('a host world reports a refusal that cannot pass once, and claims again aft
   assert.deepEqual(rival.hosting.status().block, { box: BOX, maxVisitors: CAP, live: false, refused: 'taken' });
   holder.network.release();
   await until('the rival is live', () => rival.hosting.status().block.live);
-  assert.deepEqual(rival.hosting.status().block, { box: BOX, maxVisitors: CAP, live: true });
+  assert.deepEqual(rival.hosting.status().block, { box: BOX, maxVisitors: CAP, live: true, placed: { box: BOX, how: 'given' } });
 
   const lost = await host(t, { hub, nodes: [node], n: 3, hosting: { box: [60, 60, 10, 10, 5], claimRetryMs: 20 } });
   await until('the box is refused', () => heard(lost.hosted, 'claimRefused').length > 0);

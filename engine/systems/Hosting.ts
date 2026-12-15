@@ -1,8 +1,8 @@
-// Hosting: what makes a world the host of one block. It claims the block's box of ground, stands the
-// host's figure in it, and serves a folder as the block's scene, which is one program: it watches the
-// folder, reads it again when one of its files has changed, has what it read checked, and puts it in
-// force only if it passed. A folder that cannot be used changes nothing, so the last scene that was
-// good stays in force.
+// Hosting: what makes a world the host of one block. It claims the block's box of ground, which it is
+// told or finds by itself, and stands the host's figure in it; that part is ../host/ground. And it serves a
+// folder as the block's scene, which is one program: it watches the folder, reads it again when one of its
+// files has changed, has what it read checked, and puts it in force only if it passed. A folder that cannot
+// be used changes nothing, so the last scene that was good stays in force.
 //
 // This file touches no file system and no clock of its own. The folder is reached only through the
 // `FolderSource` it is given, what a folder's files mean is asked of the `FolderFormat` it is given, and
@@ -13,6 +13,7 @@
 
 import { System } from '../core/System';
 import type { WorldOptions } from '../core/World';
+import { OwnGround } from '../host/ground';
 
 /**
  * The box of ground a block claims: the x and z of its corner with the lowest x and z, then its width
@@ -186,8 +187,12 @@ export interface ProgramInForce {
   /** The scene's name in hex: the name of the manifest the files were packed as. */
   manifest: string;
 
-  /** The box the block was claimed with, in which the program runs. */
-  box: Box;
+  /**
+   * The box the block is claimed with now, in which the program runs. It is another one after the host had
+   * to move its block, of the same size. While a host still looks for ground it is one of that size around
+   * where the host stands, and nobody visits the block then.
+   */
+  readonly box: Box;
 
   /** The box the program is written for, along x, y and z in whole metres: the width, the height and the depth of `box`. */
   size: [x: number, y: number, z: number];
@@ -214,19 +219,59 @@ export interface ProgramInForce {
  */
 export type FolderCheck = (reading: FolderReading, files: ReadonlyMap<string, Uint8Array>) => Promise<Checked>;
 
-/** What a host world is told about its block. */
+/** What a host goes by that finds the ground for its block by itself: see `OwnGround` of ../host/ground. */
+export interface Placing {
+  /** The box the block needs, in whole metres: its width along x, its depth along z, and its height. */
+  size: [width: number, depth: number, height: number];
+
+  /** The point the block is to stand as near to as it can, x and z in metres. It is not read if `before` is given. */
+  near: [x: number, z: number];
+
+  /**
+   * Where the block stood when this host last ran. If it has the same size the host claims that very box
+   * first, and otherwise, or if that is taken, the ground nearest to its middle.
+   */
+  before?: Box;
+}
+
+/** Where the block stands, and how it came to stand there. */
+export interface Placed {
+  box: Box;
+
+  /**
+   * `given`: the host was told the box. `new`: the host found the ground. `back`: it is where the block
+   * stood when the host last ran. `moved`: it is other ground than the block stood on, and `from` and
+   * `why` say which and why.
+   */
+  how: 'given' | 'new' | 'back' | 'moved';
+
+  /** With `moved`: where the block stood. */
+  from?: Box;
+
+  /**
+   * With `moved`: `taken`, somebody else's block is there now; `size`, the block has another size now; or
+   * `silent`, the node that decides over that ground does not answer.
+   */
+  why?: 'taken' | 'size' | 'silent';
+}
+
+/** What a host world is told about its block. It is given `box` and `at`, or `place`. */
 export interface HostingOptions {
   /**
-   * The box of ground to claim. The block file's size has to be this box's width, height and depth, at the
-   * start and for as long as the host runs: see `Hosting` for what happens to a reading that says another.
+   * The box of ground to claim, and no other. The block file's size has to be this box's width, height and
+   * depth, at the start and for as long as the host runs: see `Hosting` for what happens to a reading that
+   * says another.
    */
-  box: Box;
+  box?: Box;
+
+  /** With `box`: where the host's figure stands, x and z in metres, in the world's frame. The middle of the box if left out. */
+  at?: [x: number, z: number];
+
+  /** Has the host find its ground by itself. The figure stands in the middle of the block. */
+  place?: Placing;
 
   /** How many visitors the block takes at once. */
   maxVisitors: number;
-
-  /** Where the host's figure stands: x and z in metres, in the world's frame. */
-  at: [x: number, z: number];
 
   /** The folder to serve. */
   folder: FolderSource;
@@ -266,9 +311,10 @@ export interface HostingStatus {
 
   /**
    * The block: the box and the cap that are claimed, whether the claim is granted at this moment, and, while
-   * a claim stands refused, why.
+   * a claim stands refused, why. There is no `box` while a host that finds its own ground has chosen none.
+   * `placed` is there from when a claim was granted until the ground is lost for good.
    */
-  block: { box: Box; maxVisitors: number; live: boolean; refused?: string };
+  block: { box?: Box; maxVisitors: number; live: boolean; refused?: string; placed?: Placed };
 
   /** The name in hex of the scene in force, left out if there is none. */
   scene?: string;
@@ -323,9 +369,13 @@ export interface HostingEvents {
 
   /**
    * The claim was refused, and `why` is the node's reason. `retryMs` is how long from now the block is
-   * claimed again, or undefined if this refusal cannot pass and the block is not claimed again.
+   * claimed again, or undefined if this refusal cannot pass and the block is not claimed again. A host that
+   * finds its own ground claims other ground then, if `why` is `taken`.
    */
   claimRefused: [why: string, retryMs: number | undefined];
+
+  /** The block stands on ground it did not stand on before in this run: its first claim was granted, or the first after it had to move. */
+  placed: [placed: Placed];
 }
 
 /** What the network system emits that a host world goes by: for each name, what its listeners are given. */
@@ -350,15 +400,27 @@ export interface HostingNetEvents {
 
   /** The peer with this key in hex is no longer a visitor of the own block. */
   visitorLeft: [peer: string];
+
+  /** The host is signed in to a node. From then on that node tells of the blocks near where the host stands. */
+  nodeReady: [node: string];
+
+  /** A node listed the block that the peer `host` hosts, new or changed. `bounds` begins with the five numbers of its box. */
+  blockSeen: [host: string, owner: string, bounds: Int32Array];
+
+  /** No node lists the block `host` hosted any more: it is gone, or out of view of where this host stands. */
+  blockGone: [host: string];
 }
 
 /**
  * What `Hosting` needs of the network system. Each member is one call of the client state machine with
  * the time filled in, or one kind of its outputs as an event, and nothing is worked out in between.
- * `Hosting` itself listens to the three events about the block; the two about visitors are named here
- * because a host goes by them too, so whatever stands in for the network in a host world emits all five.
+ * The ground of `Hosting` (../host/ground) listens to all the events but the two about visitors, which are
+ * named here because a host goes by them too.
  */
 export interface HostingNet {
+  /** The nodes of the world, and whether the host is signed in to each at this moment. */
+  nodes(): { ready: boolean }[];
+
   /**
    * Asks the node for this box of ground, for at most `maxVisitors` visitors at once. It answers nothing:
    * `blockLive` or `blockRefused` follows. Claiming the box that is held again, with another cap, changes
@@ -407,22 +469,6 @@ export interface HostingNet {
   /** Calls `heard` whenever the network emits `name`. Returns what takes the listener off again. */
   on<K extends keyof HostingNetEvents>(name: K, heard: (...args: HostingNetEvents[K]) => void): () => void;
 }
-
-/** How many numbers a pose crosses to the network as. */
-const POSE_FLOATS = 29;
-
-/** Where in a pose the position of the head begins, and where the last number of its rotation is. */
-const HEAD_POSITION = 6;
-const HEAD_ROTATION_W = 12;
-
-/** How high above the ground the head of a standing figure is, in metres. */
-const HEAD_HEIGHT = 1.6;
-
-/**
- * The refusals of a claim that can pass by themselves: the ground is taken by a block that may go, or the
- * identity is hosting from another device, which may be this host's own session from before a restart.
- */
-const PASSING = ['taken', 'identity-hosting'];
 
 /**
  * How long after a check that could not be made the folder is checked again, in milliseconds, if the world
@@ -513,9 +559,9 @@ function messageOf(error: unknown): string {
 /**
  * The host of one block. Once the world has started it does the following.
  *
- *   * It claims the box. A refusal that can pass (`taken`, `identity-hosting`) is answered by claiming
- *     again `claimRetryMs` later; any other is reported and left at that.
- *   * Every tick it hands the network the pose of a figure standing at `at`, so that the pose's time moves.
+ *   * It holds the ground of its block through its `OwnGround` (../host/ground), which claims the box it was
+ *     given or finds one, claims again after a refusal, and stands the figure there. This system starts it,
+ *     calls it every tick, emits what it tells of, and ends it.
  *   * It looks at the folder whenever a look is due and none runs. The first is due at the first tick, and
  *     each next one `pollMs` after the one before began, or as soon as that one is over if it took longer.
  *     A look reads the folder only if the block file, or a file the last reading named, looks different
@@ -526,8 +572,8 @@ function messageOf(error: unknown): string {
  *     looks different from how it looked just before it was read, what was read may be half of what was
  *     being written: nothing is put in force, nothing is reported, and the next look reads again.
  *   * A reading whose size is not the size of the box that was claimed is not put in force, and is reported
- *     as a folder that failed, with a line that says to stop the host and start it again. The box is
- *     claimed once, when the host starts, and is not claimed anew while it runs: a claim is this host's
+ *     as a folder that failed, with a line that says to stop the host and start it again. Every box a
+ *     host claims has the size it started with, and no other is claimed while it runs: a claim is this host's
  *     word to the node and to its neighbours about which ground is taken, a larger box can be refused
  *     where the smaller one was granted, and giving up one box to ask for another would throw every
  *     visitor out in between. So the last good scene stays in force, in the box it was checked for, until
@@ -545,25 +591,15 @@ function messageOf(error: unknown): string {
  * Looking and reading wait for the folder and the check, and the world ticks on meanwhile.
  */
 export class Hosting extends System<HostingEvents> {
-  /** What `init` was given, with the two times filled in. Undefined before `init`. */
-  #options: (HostingOptions & { pollMs: number; claimRetryMs: number; checkRetryMs: number[] }) | undefined;
+  /** What `init` was given, with the times of the folder filled in. Undefined before `init`. */
+  #options: (HostingOptions & { pollMs: number; checkRetryMs: number[] }) | undefined;
 
-  /** The pose handed to the network every tick. */
-  readonly #pose = new Float32Array(POSE_FLOATS);
-
-  /** What takes this system's listeners off the network. */
-  #offs: (() => void)[] = [];
+  /** The ground of the block. Undefined before `init`. */
+  #ground: OwnGround | undefined;
 
   /** Whether `start` has run, and whether `destroy` has. */
   #started = false;
   #ended = false;
-
-  /** Whether the claim is granted at this moment, and why it stands refused if it does. */
-  #live = false;
-  #refused: string | undefined;
-
-  /** When to claim again, in milliseconds on the world's clock. Undefined while no claim is to be made. */
-  #claimDue: number | undefined;
 
   /** When the next look is due, in milliseconds on the world's clock. */
   #lookDue = 0;
@@ -624,55 +660,31 @@ export class Hosting extends System<HostingEvents> {
     return Math.round(this.world.time * 1000);
   }
 
-  /** Takes the `hosting` options. It throws if the world was given none. */
+  /** Takes the `hosting` options. It throws if the world was given none, or neither a box nor how to find one. */
   override init(options: WorldOptions): void {
     const hosting = options.hosting;
     if (!hosting) throw new Error('a world that hosts needs the `hosting` options');
+    this.#ground = new OwnGround(this.#net, hosting, () => this.#now, {
+      placed: (placed) => this.emit('placed', placed),
+      claimRefused: (why, retryMs) => this.emit('claimRefused', why, retryMs),
+    });
     const checkRetryMs = hosting.checkRetryMs?.length ? hosting.checkRetryMs : CHECK_RETRY_MS;
-    this.#options = { ...hosting, pollMs: hosting.pollMs ?? 1000, claimRetryMs: hosting.claimRetryMs ?? 10_000, checkRetryMs };
-    const [x, z] = hosting.at;
-    this.#pose.set([x, 0, z]);
-    this.#pose.set([x, HEAD_HEIGHT, z], HEAD_POSITION);
-    this.#pose[HEAD_ROTATION_W] = 1;
+    this.#options = { ...hosting, pollMs: hosting.pollMs ?? 1000, checkRetryMs };
   }
 
-  /** Begins to listen to the network, claims the box and makes the first look due. */
+  /** Makes the first look at the folder due, and starts the ground: it listens to the network, and claims the box or begins to look for one. */
   override start(): void {
-    const options = this.#options!;
-    const net = this.#net;
-    this.#offs = [
-      net.on('blockLive', () => {
-        this.#live = true;
-        this.#refused = undefined;
-        this.#claimDue = undefined;
-      }),
-      net.on('blockSuspended', () => {
-        this.#live = false;
-      }),
-      net.on('blockRefused', (_bounds, why) => {
-        this.#live = false;
-        this.#refused = why;
-        const retryMs = PASSING.includes(why) ? options.claimRetryMs : undefined;
-        this.#claimDue = retryMs === undefined ? undefined : this.#now + retryMs;
-        this.emit('claimRefused', why, retryMs);
-      }),
-    ];
     this.#started = true;
     this.#lookDue = -Infinity;
-    net.claim(options.box, options.maxVisitors);
+    this.#ground!.start();
   }
 
-  /** The tick's step: claims again if that is due, hands on the pose, and starts a look if one is due and none runs. */
+  /** The tick's step: the ground's, and then a look at the folder is started if one is due and none runs. */
   override update(_delta: number): void {
-    const options = this.#options;
-    if (!options || !this.#started || this.#ended) return;
-    const now = this.#now;
-    if (this.#claimDue !== undefined && now >= this.#claimDue) {
-      this.#claimDue = undefined;
-      this.#net.claim(options.box, options.maxVisitors);
-    }
-    this.#net.setPose(this.#pose);
-    if (!this.#looking && (this.#asked.length > 0 || now >= this.#lookDue)) this.#beginLook();
+    const ground = this.#ground;
+    if (!ground || !this.#started || this.#ended) return;
+    ground.update();
+    if (!this.#looking && (this.#asked.length > 0 || this.#now >= this.#lookDue)) this.#beginLook();
   }
 
   /**
@@ -698,12 +710,7 @@ export class Hosting extends System<HostingEvents> {
     const scene = this.#net.ownScene();
     return {
       folder: options.folder.label,
-      block: {
-        box: options.box,
-        maxVisitors: options.maxVisitors,
-        live: this.#live,
-        ...(this.#refused === undefined ? {} : { refused: this.#refused }),
-      },
+      block: this.#ground!.status(),
       ...(scene === undefined ? {} : { scene }),
       files: scene === undefined ? 0 : this.#sceneFiles,
       ...(scene === undefined || this.#outside === undefined ? {} : { outside: this.#outside }),
@@ -712,6 +719,11 @@ export class Hosting extends System<HostingEvents> {
       sceneLoads: this.#sceneLoads,
       sceneLoadFailures: this.#sceneLoadFailures,
     };
+  }
+
+  /** The boxes of other blocks that this host has heard of, near where it stands. */
+  neighbours(): Box[] {
+    return this.#ground?.neighbours() ?? [];
   }
 
   /**
@@ -732,9 +744,6 @@ export class Hosting extends System<HostingEvents> {
     if (this.#ended) return;
     const started = this.#started;
     this.#ended = true;
-    for (const off of this.#offs) off();
-    this.#offs = [];
-    this.#claimDue = undefined;
     const waiting = [...this.#owed, ...this.#asked];
     this.#owed = [];
     this.#asked = [];
@@ -743,7 +752,7 @@ export class Hosting extends System<HostingEvents> {
       for (const resolve of waiting) resolve(outcome);
     }
     if (!started) return;
-    this.#net.release();
+    this.#ground!.end();
     this.#left = this.#net.leave().catch(() => {});
   }
 
@@ -774,7 +783,7 @@ export class Hosting extends System<HostingEvents> {
    * changed, or a file changed while it was read.
    */
   async #read(forced: boolean): Promise<Read | undefined> {
-    const { folder, format, check, box } = this.#options!;
+    const { folder, format, check } = this.#options!;
     try {
       if (!forced && this.#seen !== undefined) {
         const now = await this.#looks(this.#files);
@@ -796,7 +805,7 @@ export class Hosting extends System<HostingEvents> {
       let inside: boolean | undefined;
       if (lines.length === 0 && (reading.manifest === undefined || reading.size === undefined)) lines = [`${format.blockFile}: gave no manifest`];
       if (lines.length === 0) {
-        const [, , width, depth, height] = box;
+        const [, , width, depth, height] = this.#ground!.box;
         const [x, y, z] = reading.size!;
         if (x !== width || y !== height || z !== depth) {
           lines = [`${format.blockFile}: its size is now [${x}, ${y}, ${z}], and this host claimed the ground for [${width}, ${height}, ${depth}] when it started: stop the host and start it again to host the block in its new size`];
@@ -893,7 +902,17 @@ export class Hosting extends System<HostingEvents> {
     // The program in force is the reading that made the scene. A reading that came to the same scene is the
     // same program, file for file, so what is held stays.
     if (changed || this.#program === undefined) {
-      this.#program = { manifest, box: this.#options!.box, size: reading.size!, main: reading.main ?? programFiles[0]?.[0] ?? '', files: programFiles, inside: read.inside };
+      const ground = this.#ground!;
+      this.#program = {
+        manifest,
+        get box() {
+          return ground.box;
+        },
+        size: reading.size!,
+        main: reading.main ?? programFiles[0]?.[0] ?? '',
+        files: programFiles,
+        inside: read.inside,
+      };
     }
     const asked = this.#takeOwed();
     for (const resolve of asked) resolve({ ok: true, manifest, changed });

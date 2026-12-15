@@ -18,6 +18,7 @@ import { FakeFolder, FakeNetwork, deferred, fakeFormat, nameOf, blockOf } from '
 // Imported only now, so that the hook of ./resolve-ts.mjs is there for what these import in turn.
 const { System } = await import('../core/System.ts');
 const { World } = await import('../core/World.ts');
+const { bestCorner, inView } = await import('../host/place.ts');
 const { Hosting } = await import('../systems/Hosting.ts');
 const { Ticker, TICK_MS } = await import('../systems/Ticker.ts');
 
@@ -27,6 +28,8 @@ const POLL = 1000;
 
 const BOX = [10, -20, 16, 12, 8];
 const BOUNDS = Int32Array.of(...BOX, 8);
+/** What is said of where the block stands by a host that was told its box. */
+const GIVEN = { box: BOX, how: 'given' };
 
 /** A folder whose block file names one file, `pillar.js`. */
 const ONE_PILLAR = { 'block.json': blockOf(['pillar.js']), 'pillar.js': '// a pillar' };
@@ -48,10 +51,11 @@ async function host({ files = {}, options = {}, limits = {} } = {}) {
   const network = world.register('network', FakeNetwork);
   const hosting = world.register('hosting', Hosting);
   const events = [];
-  for (const name of ['sceneLoaded', 'folderFailed', 'claimRefused']) {
+  for (const name of ['sceneLoaded', 'folderFailed', 'claimRefused', 'placed']) {
     hosting.on(name, (...given) => events.push([name, ...given]));
   }
-  await world.init({ hosting: { box: BOX, maxVisitors: 8, at: [12.5, -3], folder, format, ...options } });
+  const ground = options.place ? {} : { box: BOX, at: [12.5, -3] };
+  await world.init({ hosting: { ...ground, maxVisitors: 8, folder, format, ...options } });
   world.resync(T);
   const tick = async (ms) => {
     world.tick(ms);
@@ -325,7 +329,7 @@ test('1. on start the box is claimed, and the first look is due at the first tic
   await tick(T);
   assert.deepEqual(folder.reads(), ['block.json', 'pillar.js']);
   network.say('blockLive', BOUNDS);
-  assert.deepEqual(hosting.status().block, { box: BOX, maxVisitors: 8, live: true });
+  assert.deepEqual(hosting.status().block, { box: BOX, maxVisitors: 8, live: true, placed: GIVEN });
   network.say('blockSuspended');
   assert.equal(hosting.status().block.live, false);
   assert.equal(network.calls('claim').length, 1, 'a block that is suspended is claimed again by the client itself');
@@ -792,7 +796,7 @@ for (const why of ['taken', 'identity-hosting']) {
     await tick(T + 40_000);
     assert.equal(network.calls('claim').length, 3);
     network.say('blockLive', BOUNDS);
-    assert.deepEqual(hosting.status().block, { box: BOX, maxVisitors: 8, live: true });
+    assert.deepEqual(hosting.status().block, { box: BOX, maxVisitors: 8, live: true, placed: GIVEN });
     await tick(T + 60_000);
     assert.equal(network.calls('claim').length, 3);
     assert.equal(heard(events, 'claimRefused').length, 2);
@@ -828,6 +832,244 @@ test('9. claimRetryMs says how long after a refusal the block is claimed again, 
   network.say('blockLive', BOUNDS);
   await tick(T + 1_000);
   assert.equal(network.calls('claim').length, 2);
+});
+
+// --- a host that finds its own ground ---
+
+/** A block of 8 by 8 m, 5 high, and where it goes in an empty world: see ./place.test.mjs. */
+const SIZE = [8, 8, 5];
+const FIRST = [-10, -16, ...SIZE];
+/** The numbers a node gives with a box. */
+const bounds = (box) => Int32Array.of(...box, 8);
+
+/**
+ * A host that finds its own ground, as `place` says. `pass(ms)` lets that much time go by for it, ticking
+ * the world ten times a second as a host's ticker does. `nodes` says of each node whether the host gets to
+ * sign in to it: it does so once the world has ticked, as no node answers before that.
+ */
+async function finder(place = {}, nodes = [true]) {
+  const size = place.size ?? SIZE;
+  const files = { ...ONE_PILLAR, 'block.json': blockOf(['pillar.js'], {}, [size[0], size[2], size[1]]) };
+  const made = await host({ files, options: { place: { size, near: [0, 0], ...place } } });
+  made.network.listed = nodes.map(() => ({ ready: false }));
+  let now = T;
+  const pass = async (ms) => {
+    for (const end = now + ms; now < end; ) await made.tick((now += 100));
+  };
+  await made.tick(T);
+  nodes.forEach((ready, index) => {
+    made.network.listed[index] = { ready };
+    if (ready) made.network.say('nodeReady', `node ${index}`);
+  });
+  const standing = () => [made.network.poses.at(-1)[0], made.network.poses.at(-1)[2]];
+  return { ...made, pass, standing, claims: () => made.network.calls('claim').map(([box]) => box) };
+}
+
+test('11. a host is given a box or how to find one, and not both or neither', async () => {
+  const given = { box: BOX, place: { size: SIZE, near: [0, 0] } };
+  await assert.rejects(host({ options: given }), /a box, or how to find one/);
+  await assert.rejects(host({ options: { box: undefined } }), /a box, or how to find one/);
+});
+
+test('11. a host that finds its ground stands at the wanted point, listens for a second, and claims the nearest that is free', async () => {
+  const { network, hosting, events, pass, standing, claims } = await finder({ near: [100, -30] }, [false]);
+  // Nobody is asked and nothing is heard of before a node is there.
+  await pass(60_000);
+  assert.deepEqual(claims(), []);
+  assert.deepEqual(standing(), [100, -30]);
+  assert.deepEqual(hosting.status().block, { maxVisitors: 8, live: false });
+  assert.deepEqual(hosting.program().size, [8, 5, 8], 'the folder is read and served all the same');
+  assert.deepEqual(hosting.program().box, [96, -34, 8, 8, 5], 'and its program has a box of the right size');
+
+  network.listed = [{ ready: true }];
+  network.say('nodeReady', 'aa');
+  await pass(300);
+  network.say('blockSeen', 'one', 'owner', bounds([94, -38, 10, 10, 9]));
+  network.say('blockSeen', 'two', 'owner', bounds([66, -38, 10, 10, 9]));
+  network.say('blockSeen', 'three', 'owner', bounds([94, -24, 10, 10, 9]));
+  network.say('blockGone', 'three');
+  await pass(600);
+  assert.deepEqual(claims(), [], 'it claims before the nodes had time to tell');
+  await pass(200);
+  // The block at the point is in the way, and the one that has gone is not: 4 m beside it on the near side.
+  assert.deepEqual(claims(), [[96, -24, ...SIZE]]);
+  await pass(60_000);
+  assert.equal(claims().length, 1, 'a claim that is not answered yet is waited for');
+
+  network.say('blockLive', bounds([96, -24, ...SIZE]));
+  await pass(200);
+  const placed = { box: [96, -24, ...SIZE], how: 'new' };
+  assert.deepEqual(heard(events, 'placed'), [[placed]]);
+  assert.deepEqual(hosting.status().block, { box: placed.box, maxVisitors: 8, live: true, placed });
+  assert.deepEqual(hosting.program().box, placed.box);
+  assert.deepEqual(standing(), [100, -20], 'the host stands in the middle of its block');
+  assert.deepEqual(hosting.neighbours(), [[94, -38, 10, 10, 9], [66, -38, 10, 10, 9]]);
+
+  // The node is gone for a while, and the client wins the same ground back by itself: there is nothing to say.
+  network.say('blockSuspended');
+  await pass(20_000);
+  network.say('blockLive', bounds(placed.box));
+  await pass(20_000);
+  assert.deepEqual([claims().length, heard(events, 'placed').length], [1, 1]);
+});
+
+test('11. ground refused as taken is remembered, and the next best is claimed a second later', async () => {
+  const { network, hosting, events, pass, claims } = await finder({ near: [100, -30] });
+  await pass(1_000);
+  const first = [96, -34, ...SIZE];
+  assert.deepEqual(claims(), [first]);
+  // Nobody has told of a block there, so only the box itself is known to be taken.
+  network.say('blockRefused', bounds(first), 'taken');
+  assert.deepEqual(heard(events, 'claimRefused'), [['taken', 1000]]);
+  assert.equal(hosting.status().block.refused, 'taken');
+  await pass(900);
+  assert.equal(claims().length, 1);
+  await pass(100);
+  const second = [96, -46, ...SIZE];
+  assert.deepEqual(claims(), [first, second]);
+
+  // Refused again, and this time it is heard what stands there: two small blocks, so that some of the ground
+  // the refusals shut is free after all.
+  network.say('blockRefused', bounds(second), 'taken');
+  network.say('blockSeen', 'one', 'owner', bounds([96, -34, 1, 1, 4]));
+  network.say('blockSeen', 'two', 'owner', bounds([97, -45, 1, 1, 4]));
+  await pass(1_000);
+  const third = [101, -34, ...SIZE];
+  assert.deepEqual(claims(), [first, second, third]);
+  network.say('blockLive', bounds(third));
+  assert.deepEqual(heard(events, 'placed'), [[{ box: third, how: 'new' }]]);
+  await pass(30_000);
+  assert.equal(claims().length, 3);
+});
+
+test('11. a host goes back to where it stood at once, and moves only if that ground is taken', async () => {
+  const before = [70, 70, ...SIZE];
+  const back = await finder({ before });
+  assert.deepEqual(back.claims(), [before], 'the ground it had is claimed without a look around');
+  await back.pass(200);
+  assert.deepEqual(back.standing(), [74, 74]);
+  back.network.say('blockLive', bounds(before));
+  assert.deepEqual(heard(back.events, 'placed'), [[{ box: before, how: 'back' }]]);
+  await back.pass(60_000);
+  assert.equal(back.claims().length, 1);
+
+  const moved = await finder({ before });
+  moved.network.say('blockSeen', 'one', 'owner', bounds([71, 71, 5, 5, 5]));
+  moved.network.say('blockRefused', bounds(before), 'taken');
+  await moved.pass(1_100);
+  // The nearest to where it stood, and not to 0,0.
+  const box = [...bestCorner([8, 8], [74, 74], [[71, 71, 5, 5, 5]]), ...SIZE];
+  assert.deepEqual(moved.claims(), [before, box]);
+  moved.network.say('blockLive', bounds(box));
+  assert.deepEqual(heard(moved.events, 'placed'), [[{ box, how: 'moved', from: before, why: 'taken' }]]);
+});
+
+test('11. a block of another size than it had goes as near as it can to where its middle was', async () => {
+  const before = [70, 70, 8, 8, 3];
+  for (const size of [[12, 10, 3], [8, 8, 5]]) {
+    const { network, events, pass, claims } = await finder({ before, size });
+    assert.deepEqual(claims(), [], 'ground of another size is looked for like any other');
+    await pass(1_100);
+    const box = [...bestCorner([size[0], size[1]], [74, 74], []), ...size];
+    assert.deepEqual(claims(), [box]);
+    network.say('blockLive', bounds(box));
+    assert.deepEqual(heard(events, 'placed'), [[{ box, how: 'moved', from: before, why: 'size' }]]);
+  }
+});
+
+test('11. a node that is down is waited for ten seconds, and ground it decides over is passed over', async () => {
+  const { network, events, pass, claims } = await finder({}, [true, false]);
+  await pass(9_900);
+  assert.deepEqual(claims(), []);
+  await pass(100);
+  assert.deepEqual(claims(), [FIRST]);
+  // Nobody answers, so the node that is down is the one to ask: the next cell is tried.
+  await pass(2_900);
+  assert.equal(claims().length, 1);
+  await pass(100);
+  assert.deepEqual(claims(), [FIRST, [2, -16, ...SIZE]]);
+  network.say('blockLive', bounds(claims()[1]));
+  assert.deepEqual(heard(events, 'placed'), [[{ box: claims()[1], how: 'new' }]]);
+
+  // A node that comes in time is heard like the others.
+  const late = await finder({}, [true, false]);
+  await late.pass(5_000);
+  late.network.listed[1] = { ready: true };
+  late.network.say('nodeReady', 'node 1');
+  await late.pass(900);
+  assert.deepEqual(late.claims(), []);
+  late.network.say('blockSeen', 'one', 'owner', bounds(FIRST));
+  await late.pass(100);
+  assert.deepEqual(late.claims(), [[2, -16, ...SIZE]]);
+
+  // Ground it stood on is passed over too, and that is said.
+  const before = [70, 70, ...SIZE];
+  const back = await finder({ before }, [true, false]);
+  await back.pass(10_000);
+  assert.equal(back.claims().length, 2);
+  back.network.say('blockLive', bounds(back.claims()[1]));
+  assert.deepEqual(heard(back.events, 'placed'), [[{ box: back.claims()[1], how: 'moved', from: before, why: 'silent' }]]);
+});
+
+test('11. ground that is out of view is gone to and looked at before it is claimed', async () => {
+  const { network, events, pass, standing, claims } = await finder();
+  // Every cell in view has one block that fills it.
+  const full = [];
+  for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) full.push([x * 64 + 2, z * 64 + 2, 60, 60, 5]);
+  full.forEach((box, index) => network.say('blockSeen', `host ${index}`, 'owner', bounds(box)));
+  await pass(1_100);
+  assert.deepEqual(claims(), [], 'it claims ground it never looked at');
+  const first = [...bestCorner([8, 8], [0, 0], full), ...SIZE];
+  assert.ok(!inView([0, 0], first));
+  assert.deepEqual(standing(), [first[0] + 4, first[1] + 4]);
+
+  // There it hears of a block on that very ground, and no longer of those it left behind.
+  full.forEach((box, index) => inView(standing(), box) || network.say('blockGone', `host ${index}`));
+  network.say('blockSeen', 'there', 'owner', bounds(first));
+  await pass(800);
+  assert.deepEqual(claims(), []);
+  await pass(1_500);
+  const second = [...bestCorner([8, 8], [0, 0], [...full, first]), ...SIZE];
+  assert.deepEqual(claims(), [second]);
+  network.say('blockLive', bounds(second));
+  assert.deepEqual(heard(events, 'placed'), [[{ box: second, how: 'new' }]]);
+});
+
+test('11. a host that loses its ground while it runs finds other ground and says so', async () => {
+  const { network, hosting, events, pass, claims } = await finder();
+  await pass(1_100);
+  network.say('blockLive', bounds(FIRST));
+  await pass(5_000);
+  network.say('blockSuspended');
+  network.say('nodeReady', 'aa');
+  network.say('blockRefused', bounds(FIRST), 'taken');
+  assert.equal(hosting.status().block.placed, undefined);
+  network.say('blockSeen', 'one', 'owner', bounds(FIRST));
+  await pass(1_100);
+  assert.equal(claims().length, 2);
+  const box = claims()[1];
+  assert.deepEqual(box.slice(0, 2), bestCorner([8, 8], [-6, -12], [FIRST]));
+  network.say('blockLive', bounds(box));
+  const placed = { box, how: 'moved', from: FIRST, why: 'taken' };
+  assert.deepEqual(heard(events, 'placed'), [[{ box: FIRST, how: 'new' }], [placed]]);
+  assert.deepEqual(hosting.status().block, { box, maxVisitors: 8, live: true, placed });
+  assert.deepEqual(hosting.program().box, box);
+});
+
+test('11. a refusal that is not about the ground does not make a host move', async () => {
+  const { network, events, pass, claims } = await finder();
+  await pass(1_100);
+  // Another host of the same person is there, or was a moment ago.
+  network.say('blockRefused', bounds(FIRST), 'identity-hosting');
+  await pass(9_900);
+  assert.equal(claims().length, 1);
+  await pass(200);
+  assert.deepEqual(claims(), [FIRST, FIRST]);
+  // What cannot pass ends the search.
+  network.say('blockRefused', bounds(FIRST), 'not-owner');
+  await pass(60_000);
+  assert.equal(claims().length, 2);
+  assert.deepEqual(heard(events, 'claimRefused'), [['identity-hosting', 10_000], ['not-owner', undefined]]);
 });
 
 test('reload reads the folder now, changed or not, and gives what became of the reading', async () => {
@@ -1101,7 +1343,7 @@ test('a world of a ticker, a network and the hosting claims, stands, serves and 
 });
 
 test('the sources of the host world import only the engine, need no Node and no page, and run as they are', () => {
-  const files = ['systems/Hosting.ts', 'systems/Ticker.ts', 'systems/Network.ts', 'systems/HostPrograms.ts', 'systems/programs/host.ts', 'systems/programs/frames.ts', 'createHostWorld.ts'];
+  const files = ['host/place.ts', 'host/ground.ts', 'systems/Hosting.ts', 'systems/Ticker.ts', 'systems/Network.ts', 'systems/HostPrograms.ts', 'systems/programs/host.ts', 'systems/programs/frames.ts', 'createHostWorld.ts'];
   for (const file of files) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
     // This is asked of the code, without what the comments say.
@@ -1110,7 +1352,7 @@ test('the sources of the host world import only the engine, need no Node and no 
     // The frames' codec stands alone: it imports nothing at all.
     assert.ok(imported.length > 0 || file === 'systems/programs/frames.ts');
     for (const from of imported) {
-      assert.match(from, /^\.{1,2}\/((core|systems|transport|wasm|programs)\/)*[A-Za-z_]+$/, `${file} imports ${from}`);
+      assert.match(from, /^\.{1,2}\/((core|host|systems|transport|wasm|programs)\/)*[A-Za-z_]+$/, `${file} imports ${from}`);
     }
     assert.doesNotMatch(code, /\b(import|require)\s*\(/, `${file} imports at run time`);
     assert.doesNotMatch(

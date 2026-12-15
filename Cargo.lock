@@ -944,6 +944,7 @@ dependencies = [
  "mv-node-core",
  "mv-proto",
  "mv-ws",
+ "serde_json",
  "tokio",
 ]
 
