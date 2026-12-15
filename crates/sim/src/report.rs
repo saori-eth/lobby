@@ -326,7 +326,8 @@ pub struct TruthReport {
     pub programs_out_of_order: u64,
     /// A `Program` message a client sent sooner than the two rates of
     /// `mv_proto::PeerReliable::Program` allow a sender, by the simulator's own count of what
-    /// that client had sent the peer since the peer joined.
+    /// that client had sent the peer since the client came online, over every link between
+    /// the two: a sender counts for the peer, and a new link gives it nothing more to send.
     pub programs_over_rate: u64,
 }
 
@@ -410,7 +411,9 @@ pub struct Anomalies {
     /// allows, or one with a payload longer than any may be
     /// (`mv_proto::PeerReliable::Program`). A client that keeps the sender's rates never causes
     /// one, however the network holds its messages up for less than
-    /// `mv_proto::PROGRAM_SLACK_MS`.
+    /// `mv_proto::PROGRAM_SLACK_MS` and however often its links close and open again. A
+    /// receiver counts for the peer and not for the link, so a peer that is cut off and links
+    /// again is cut off again, and each time is counted here.
     pub program_floods: u64,
 }
 

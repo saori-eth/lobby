@@ -67,7 +67,8 @@
 //!   travel on the reliable channel like `Hello` and `Scene`, and what a client passes up is
 //!   checked against the events it reported and the number in the payload
 //!   ([`TruthReport::programs_from_strangers`], [`TruthReport::programs_out_of_order`]). What a
-//!   client sends is counted against the sender's two rates by the simulator's own count
+//!   client sends is counted against the sender's two rates by the simulator's own count,
+//!   which like the client's is kept for the peer over every link to it
 //!   ([`TruthReport::programs_over_rate`]). A `Program` that a client drops, because the node's
 //!   word of a visit reached the sender first, is in the event list ([`What::ProgramDropped`])
 //!   and is no fault.
@@ -103,7 +104,10 @@
 //! ([`TruthReport::blobs_corrupt`]). [`Action::ForgeProgram`] makes a transport send `Program`
 //! messages past its client and the rates that client keeps. A sound receiver closes the link
 //! at the first that no stall of the network explains, which is counted
-//! ([`Anomalies::program_floods`]).
+//! ([`Anomalies::program_floods`]), and does so again on every link the two open after it
+//! until the time that has passed explains what comes. [`Action::BreakLink`] is no fault of
+//! either client: it breaks the link between two of them, to show that a sound sender is not
+//! taken for a flood however often that happens.
 //!
 //! A check that was never applied proves as little: what a visitor holds of a scene is looked
 //! at only when the scene has stood for the time it takes to fetch, and

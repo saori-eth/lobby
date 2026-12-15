@@ -219,7 +219,10 @@ type Hash = [u8; 32];
 pub struct ContentConfig {
     /// How many bytes of `Hashes` and `Chunk` messages the host sends in a second, to all its
     /// visitors together. A host sets it below what its upload carries, so that poses and `ctl`
-    /// messages keep their share. A value of 0 is treated as 1. Default 1 MiB.
+    /// messages keep their share. A host leaves room besides for the payloads of its block's
+    /// program, which this machine does not count: up to [`mv_proto::PROGRAM_BYTES_PER_S`] to
+    /// each visitor, so that many bytes a second times the cap of visitors it claimed with. A
+    /// value of 0 is treated as 1. Default 1 MiB.
     pub upload_bytes_per_s: u32,
     /// The machine sends a request or an answer on a link's `blob` channel only while its count
     /// of what is queued there is at most this many bytes (see the crate docs under

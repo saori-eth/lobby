@@ -23,19 +23,23 @@
 //!   pool in rust-nostr (`nostr-sdk/src/pool` and `relay`): each relay keeps its own status and
 //!   its own view, and the pool merges the views.
 //! * Per introduced peer: the merged `receive` and `send` flags, where its link stands, the
-//!   signalling counters for that pair, and once joined the pose cadence, the latest pose, and
-//!   for [`PeerReliable::Program`] the messages that wait to be sent and what both ends have
-//!   left to send (see *Programs* below).
+//!   signalling counters for that pair, what the client and the peer have left to send each
+//!   other of [`PeerReliable::Program`], and once joined the pose cadence, the latest pose and
+//!   the `Program` messages that wait to be sent (see *Programs* below).
 //!
 //! * The blocks each node currently lists, merged the same way, and the block the application
 //!   wants to host with where its claim stands (see *Hosting* below).
 //! * The blocks it visits, is asking to visit or waits to ask for, and when hosting, its own
 //!   visitors (see *Visiting* below).
 //!
-//! A peer is *introduced* while any signed-in node lists it, and forgotten completely when none
-//! does, so memory is bounded by what the nodes currently list. The same goes for blocks. The
-//! one thing kept about a block that is no longer listed is when its host may next be asked for
-//! a visit, and that is dropped when the time has passed.
+//! A peer is *introduced* while any signed-in node lists it, and forgotten when none does, so
+//! memory is bounded by what the nodes currently list. The same goes for blocks. Two things
+//! are kept beyond that, each for a time and no longer. About a block that is no longer listed
+//! it is when its host may next be asked for a visit, which is dropped when the time has
+//! passed. About a peer that is no longer introduced it is what the client and the peer had
+//! left to send each other of [`PeerReliable::Program`], which is dropped when all of it would
+//! be there again, twelve seconds later at the most, and is kept for no more than
+//! [`PROGRAM_PEERS_REMEMBERED`] peers at once (see *Programs* below).
 //!
 //! # Hosting
 //!
@@ -184,9 +188,9 @@
 //!   visit that may begin.
 //! * **Pace.** A payload that is taken waits in a queue for that peer, of at most
 //!   [`PROGRAM_QUEUE_MESSAGES`] messages and [`PROGRAM_QUEUE_BYTES`] bytes, and is sent when
-//!   the two rates of [`PeerReliable::Program`] allow it: at once if the link has been quiet,
-//!   otherwise by a later [`Client::tick`], which [`Client::next_deadline_ms`] counts in. So
-//!   the engine may hand over a burst and the client spreads it out.
+//!   the two rates of [`PeerReliable::Program`] allow it: at once if the peer has been sent
+//!   little of late, otherwise by a later [`Client::tick`], which [`Client::next_deadline_ms`]
+//!   counts in. So the engine may hand over a burst and the client spreads it out.
 //! * **Order.** Payloads go out in the order they were taken. A [`Client::send_scene`] for a
 //!   peer that has payloads waiting takes its place behind them, so that a `Scene` and the
 //!   `Program`s around it arrive in the order the caller gave them.
@@ -198,6 +202,40 @@
 //!   receiver's allowance of [`PeerReliable::Program`], whether or not the message is dropped.
 //!   A message beyond it, or one with a payload longer than
 //!   [`MAX_PROGRAM_PAYLOAD_LEN`], closes the link as undecodable bytes do.
+//! * **What a new link does not start afresh.** Both counts, of what the client may send a
+//!   peer and of what it takes from that peer, are kept for the peer's key and not for the
+//!   link, as [`PeerReliable::Program`] has both ends keep them. They stand while the link is
+//!   closed and fill for that time as for any other, and the next link to the peer goes on
+//!   from them, and so does the next visit. A peer that was cut off for sending too much
+//!   therefore finds on its next link only what the time since has filled. A link is opened
+//!   again [`ClientConfig::link_retry_ms`] after it closed, by default two seconds, which is
+//!   room for 60 messages and 32 KiB, and sooner with less room if the peer makes the offer.
+//!   A peer that is new to the client has room for 360 messages and 192 KiB. However often a
+//!   peer comes back, over any stretch of time the client takes from its key what the two
+//!   rates give for that time and at most those 360 messages and 192 KiB besides.
+//! * **Forgetting is no way round that.** When a peer is no longer introduced, the two counts
+//!   are remembered under its key, unless every bucket is full and there is nothing to
+//!   remember. They go on filling, and a peer that is introduced again goes on from them.
+//!   [`Client::tick`] drops them once every bucket would be full, which is twelve seconds
+//!   after the peer's last message at the latest and two after the client's own: from then on
+//!   they say what the count for a new peer says. [`Client::leave`] remembers them in the same
+//!   way. So that this is bounded whatever the nodes list and take away, the client remembers
+//!   no more than [`PROGRAM_PEERS_REMEMBERED`] such peers. When one more is to be remembered,
+//!   the one whose buckets would be full soonest is dropped instead, which is the one that
+//!   gains the least by it. A peer can only get itself counted afresh that way while the
+//!   client remembers as many other keys as that whose buckets are all further from full than
+//!   its own. Each of those was joined to the client and sent it programs in its last twelve
+//!   seconds, out of a whole allowance of its own, or was sent programs by the client in its
+//!   last two.
+//! * **A sender that starts afresh.** A client that is made anew remembers nothing, so it
+//!   starts with a full count for a peer that may still hold the count of the client before
+//!   it. That lets it send up to one burst more than the client before it could have: 60
+//!   messages and 32 KiB, less what the rates give for the time nothing was sent in. What a
+//!   receiver takes beyond a burst, its slack, is 300 messages and 160 KiB, five times that. So
+//!   the peer takes five such bursts in a row, with no time between them, before it finds a
+//!   bucket empty, and a client that was down for two seconds takes nothing of the slack at
+//!   all. The same holds for a peer the client forgot the count of because it remembered too
+//!   many.
 //!
 //! # What the link transport must do
 //!
@@ -238,9 +276,11 @@
 //!   and before the transport has said the link is open, instead of holding it for the join. A
 //!   peer that keeps the rules on those messages sends none that early: it waits for this
 //!   client's `Hello`, which goes out when the link opens.
-//! * **A new link starts the count of [`PeerReliable::Program`] afresh**, at both ends: what
-//!   each may send and what each allows the other. A link is opened again no sooner than
-//!   [`ClientConfig::link_retry_ms`] after it closed.
+//! * **The count of [`PeerReliable::Program`] is kept for as long as it says anything.** The
+//!   protocol lets a receiver start a peer's buckets full again at any time and has a sender
+//!   wait until its own would be full. The client does neither sooner than it must: it keeps
+//!   both counts until every bucket would be full anyway, for a peer it has forgotten too, and
+//!   gives one up early only to stay within [`PROGRAM_PEERS_REMEMBERED`] (see *Programs*).
 //! * **A peer in both lists of one [`NodeToClient::Peers`]** ends up gone, and so does a block in
 //!   both lists of one [`NodeToClient::Blocks`].
 //! * **A block a node should not have listed** (its bounds fail [`BlockBounds::check`], its host
@@ -275,6 +315,10 @@ pub const PROGRAM_QUEUE_MESSAGES: usize = 64;
 /// The most bytes of [`PeerReliable::Program`] payload that wait to be sent to one peer: four
 /// payloads of the largest size. See [`Client::send_program`].
 pub const PROGRAM_QUEUE_BYTES: usize = 64 * 1024;
+/// For how many peers that are no longer introduced the client remembers what it and the peer
+/// have left to send each other of [`PeerReliable::Program`]. See the crate docs under
+/// *Programs*, where it says what a new link does not start afresh.
+pub const PROGRAM_PEERS_REMEMBERED: usize = 256;
 
 /// Which of the caller's node connections. A client may be connected to several nodes at once.
 ///
@@ -659,6 +703,12 @@ pub struct Client {
     /// is introduced again starts above it, so its counters keep rising although the per-peer
     /// record was dropped.
     signal_floor: Option<u64>,
+    /// What the client and each peer it has forgotten had left to send each other of
+    /// [`PeerReliable::Program`] when it forgot the peer, for the peers for which that was less
+    /// than everything. A peer that is introduced again goes on from here, so that being
+    /// forgotten starts no count afresh. An entry is dropped by [`Client::tick`] once its
+    /// buckets would all be full, and there are never more than [`PROGRAM_PEERS_REMEMBERED`].
+    allowances: BTreeMap<PeerKey, Allowance>,
     /// Outputs not yet taken by [`Client::poll_output`].
     outputs: VecDeque<ClientOutput>,
 }
@@ -814,6 +864,10 @@ struct Peer {
     signal_sent: Option<u64>,
     /// The last [`Signal::counter`] accepted from this peer.
     signal_accepted: Option<u64>,
+    /// What the client and this peer have left to send each other of [`PeerReliable::Program`].
+    /// It is the peer's and not a link's: it stands while no link does, and every link to the
+    /// peer goes on from it.
+    allowance: Allowance,
 }
 
 /// Where the link to one peer stands.
@@ -834,7 +888,8 @@ enum Link {
 }
 
 /// What the client keeps for a joined peer. All of it belongs to the current link and is dropped
-/// with it.
+/// with it. What the two may send each other of [`PeerReliable::Program`] does not: see
+/// [`Peer::allowance`].
 struct Joined {
     /// The identity the peer's certificate proved.
     identity: IdentityId,
@@ -850,13 +905,12 @@ struct Joined {
     interval_ms: u32,
     /// The newest pose received on this link and its sequence number.
     received: Option<(u16, Pose)>,
-    /// The [`PeerReliable::Program`] traffic of this link. Boxed so that a link that is not
-    /// joined does not carry the room for it.
-    programs: Box<Programs>,
+    /// What waits to be sent on this link in [`PeerReliable::Program`] messages.
+    programs: Programs,
 }
 
-/// The [`PeerReliable::Program`] traffic of one link, both ways. See the crate docs under
-/// *Programs*.
+/// What waits to be sent to one joined peer with [`Client::send_program`]. It belongs to the
+/// link. See the crate docs under *Programs*.
 struct Programs {
     /// What waits to be sent, oldest first. A `Scene` is here only while a `Program` is ahead
     /// of it.
@@ -865,10 +919,33 @@ struct Programs {
     waiting: usize,
     /// How many bytes of payload they carry together.
     waiting_bytes: usize,
+}
+
+/// What the client and one peer have left to send each other of [`PeerReliable::Program`]: the
+/// buckets that message defines, for both directions. They are counted for the peer's key, over
+/// every link to it and every visit, as [`PeerReliable::Program`] has both ends count.
+struct Allowance {
     /// What this client may send the peer: the sender's two buckets.
     sending: Buckets,
     /// What the peer may send this client: the receiver's two buckets.
     receiving: Buckets,
+}
+
+impl Allowance {
+    /// Everything: all four buckets full, as for a peer the client keeps no count for.
+    fn full(now_ms: u64) -> Self {
+        Self {
+            sending: Buckets::full(PROGRAM_BURST_MS, now_ms),
+            receiving: Buckets::full(PROGRAM_BURST_MS.saturating_add(PROGRAM_SLACK_MS), now_ms),
+        }
+    }
+
+    /// The first time all four buckets are full if nothing is taken from them before then:
+    /// from then on this says no more than [`Allowance::full`] does. Not in the future if they
+    /// are full already.
+    fn full_at_ms(&self) -> u64 {
+        self.sending.full_at_ms().max(self.receiving.full_at_ms())
+    }
 }
 
 /// A message that waits for its turn on a link's `ctl` channel.
@@ -881,10 +958,11 @@ enum Waiting {
     Scene(Option<BlobRef>),
 }
 
-/// The two buckets [`PeerReliable::Program`] defines, for one direction of one link: one of
-/// messages and one of payload bytes. Each fills at its rate up to what that rate gives in
-/// `holds_ms`. Levels are kept in thousandths, so that a rate per second adds a whole number
-/// for each millisecond and nothing is lost to rounding however often the buckets are filled.
+/// The two buckets [`PeerReliable::Program`] defines, for one direction between the client and
+/// one peer: one of messages and one of payload bytes. Each fills at its rate up to what that
+/// rate gives in `holds_ms`. Levels are kept in thousandths, so that a rate per second adds a
+/// whole number for each millisecond and nothing is lost to rounding however often the buckets
+/// are filled.
 struct Buckets {
     /// Thousandths of a message.
     messages: u64,
@@ -938,6 +1016,17 @@ impl Buckets {
         enough
     }
 
+    /// The first time both buckets are full if nothing is taken from them before then. Not in
+    /// the future if they are full already.
+    fn full_at_ms(&self) -> u64 {
+        let wait = |level: u64, rate: u32| {
+            let rate = u64::from(rate);
+            (rate * self.holds_ms).saturating_sub(level).div_ceil(rate)
+        };
+        let (messages, bytes) = (wait(self.messages, PROGRAM_MESSAGES_PER_S), wait(self.bytes, PROGRAM_BYTES_PER_S));
+        self.at_ms.saturating_add(messages.max(bytes))
+    }
+
     /// The first time both buckets hold what such a message costs. Not in the future if they do
     /// already.
     fn ready_at_ms(&self, len: usize) -> u64 {
@@ -950,23 +1039,18 @@ impl Buckets {
 }
 
 impl Programs {
-    /// Nothing waiting and every bucket full, as a new link starts.
-    fn new(now_ms: u64) -> Self {
-        Self {
-            queue: VecDeque::new(),
-            waiting: 0,
-            waiting_bytes: 0,
-            sending: Buckets::full(PROGRAM_BURST_MS, now_ms),
-            receiving: Buckets::full(PROGRAM_BURST_MS.saturating_add(PROGRAM_SLACK_MS), now_ms),
-        }
+    /// Nothing waiting, as a new link starts.
+    fn new() -> Self {
+        Self { queue: VecDeque::new(), waiting: 0, waiting_bytes: 0 }
     }
 
-    /// Sends from the front of the queue for as long as the sender's buckets hold enough for
-    /// the next `Program`. A `Scene` goes as soon as it is at the front.
-    fn release(&mut self, key: PeerKey, now_ms: u64, out: &mut VecDeque<ClientOutput>) {
+    /// Sends from the front of the queue for as long as `sending`, the sender's buckets for
+    /// this peer, hold enough for the next `Program`. A `Scene` goes as soon as it is at the
+    /// front.
+    fn release(&mut self, sending: &mut Buckets, key: PeerKey, now_ms: u64, out: &mut VecDeque<ClientOutput>) {
         while let Some(next) = self.queue.front() {
             if let Waiting::Program(payload) = next
-                && !self.sending.take(payload.len(), now_ms)
+                && !sending.take(payload.len(), now_ms)
             {
                 return;
             }
@@ -983,12 +1067,12 @@ impl Programs {
         }
     }
 
-    /// When [`Programs::release`] next has something to send: when the buckets hold enough for
+    /// When [`Programs::release`] next has something to send: when `sending` holds enough for
     /// the `Program` at the front of the queue. `None` if nothing waits.
-    fn due_ms(&self) -> Option<u64> {
+    fn due_ms(&self, sending: &Buckets) -> Option<u64> {
         match self.queue.front()? {
-            Waiting::Program(payload) => Some(self.sending.ready_at_ms(payload.len())),
-            Waiting::Scene(_) => Some(self.sending.at_ms),
+            Waiting::Program(payload) => Some(sending.ready_at_ms(payload.len())),
+            Waiting::Scene(_) => Some(sending.at_ms),
         }
     }
 
@@ -1034,6 +1118,7 @@ impl Client {
             at_box: BTreeSet::new(),
             ask_at_ms: BTreeMap::new(),
             signal_floor: None,
+            allowances: BTreeMap::new(),
             outputs: VecDeque::new(),
         }
     }
@@ -1245,6 +1330,8 @@ impl Client {
     /// [`MAX_PROGRAM_PAYLOAD_LEN`], closes the link as [`Client::link_protocol_error`] does. One
     /// within it is passed up unread as [`ClientEvent::PeerProgram`] if the peer is the other
     /// end of a visit now, and is dropped if it is not (see the crate docs under *Programs*).
+    /// The count is the peer's and not the link's: what the peer sent on the links before
+    /// this one counts as if it had come on this one.
     pub fn link_reliable(&mut self, peer: PeerKey, message: PeerReliable, now_ms: u64) {
         match message {
             PeerReliable::Hello { cert } => {
@@ -1272,10 +1359,13 @@ impl Client {
             PeerReliable::Program { payload } => {
                 let visit = self.shares_visit(peer);
                 let Some(entry) = self.peers.get_mut(&peer) else { return };
-                let Link::Joined(joined) = &mut entry.link else { return };
-                // Counted first, whoever the peer is to this client: see `PeerReliable::Program`.
+                if !matches!(entry.link, Link::Joined(_)) {
+                    return;
+                }
+                // Counted first, whoever the peer is to this client, and against what the peer
+                // has left whatever link it came on: see `PeerReliable::Program`.
                 let allowed =
-                    payload.len() <= MAX_PROGRAM_PAYLOAD_LEN && joined.programs.receiving.take(payload.len(), now_ms);
+                    payload.len() <= MAX_PROGRAM_PAYLOAD_LEN && entry.allowance.receiving.take(payload.len(), now_ms);
                 if !allowed {
                     entry.fail(peer, true, &self.timing, now_ms, &mut self.outputs);
                 } else if visit {
@@ -1516,9 +1606,10 @@ impl Client {
     /// keeps its order among `Program`s as [`PeerReliable::Program`] says it does. It counts
     /// as sent here either way. Like them it is lost if the link closes first.
     pub fn send_scene(&mut self, peer: PeerKey, manifest: Option<BlobRef>, now_ms: u64) -> bool {
-        let Some(Link::Joined(joined)) = self.peers.get_mut(&peer).map(|entry| &mut entry.link) else { return false };
+        let Some(entry) = self.peers.get_mut(&peer) else { return false };
+        let Link::Joined(joined) = &mut entry.link else { return false };
         joined.programs.queue.push_back(Waiting::Scene(manifest));
-        joined.programs.release(peer, now_ms, &mut self.outputs);
+        joined.programs.release(&mut entry.allowance.sending, peer, now_ms, &mut self.outputs);
         true
     }
 
@@ -1529,8 +1620,10 @@ impl Client {
     /// hosts ([`Client::is_visitor`]), or the host of a block this client is a visitor of
     /// ([`Client::is_visiting`]). The payload is then put behind those already waiting for that
     /// peer, and the queue is sent from as far as the rates of [`PeerReliable::Program`] allow
-    /// at `now_ms`: a payload that finds the link quiet goes out before this returns. The rest
-    /// goes out from [`Client::tick`], and [`Client::next_deadline_ms`] says when.
+    /// at `now_ms`: a payload for a peer that has been sent little of late goes out before
+    /// this returns. The rest goes out from [`Client::tick`], and [`Client::next_deadline_ms`]
+    /// says when. What the rates allow is counted for the peer over every link to it, so a new
+    /// link allows no more than the time since the last message does.
     ///
     /// The answer says whether the payload was taken. One that was not is not kept, and
     /// nothing else changes.
@@ -1541,20 +1634,19 @@ impl Client {
         if !self.shares_visit(peer) {
             return ProgramSend::NotLinked;
         }
-        let Some(Link::Joined(joined)) = self.peers.get_mut(&peer).map(|entry| &mut entry.link) else {
-            return ProgramSend::NotLinked;
-        };
-        let programs = &mut joined.programs;
+        let Some(entry) = self.peers.get_mut(&peer) else { return ProgramSend::NotLinked };
+        let Link::Joined(joined) = &mut entry.link else { return ProgramSend::NotLinked };
+        let (programs, sending) = (&mut joined.programs, &mut entry.allowance.sending);
         // What the time since the last tick allows goes first, so that a caller that ticks
         // late is not told the queue is full when it need not be.
-        programs.release(peer, now_ms, &mut self.outputs);
+        programs.release(sending, peer, now_ms, &mut self.outputs);
         if programs.waiting >= PROGRAM_QUEUE_MESSAGES || programs.waiting_bytes + payload.len() > PROGRAM_QUEUE_BYTES {
             return ProgramSend::Full;
         }
         programs.waiting += 1;
         programs.waiting_bytes += payload.len();
         programs.queue.push_back(Waiting::Program(payload));
-        programs.release(peer, now_ms, &mut self.outputs);
+        programs.release(sending, peer, now_ms, &mut self.outputs);
         ProgramSend::Queued
     }
 
@@ -1565,9 +1657,11 @@ impl Client {
     /// and reports [`ClientEvent::PeerLeft`] for each joined peer, [`ClientEvent::BlockGone`]
     /// for each block, [`ClientEvent::VisitOver`] for each visit the application was told of and
     /// [`ClientEvent::VisitorLeft`] for each visitor. Afterwards the client holds no node
-    /// connection, no peer, no block and no visit. It keeps its pose, what it wants to host and
-    /// when it may next ask each host it asked lately for a visit, and can be connected again.
-    pub fn leave(&mut self, _now_ms: u64) {
+    /// connection, no peer, no block and no visit. It keeps its pose, what it wants to host,
+    /// when it may next ask each host it asked lately for a visit, and what it and each peer
+    /// have left to send each other of [`PeerReliable::Program`] where that is not everything
+    /// (see the crate docs under *Programs*), and can be connected again.
+    pub fn leave(&mut self, now_ms: u64) {
         for (slot, mut node) in std::mem::take(&mut self.nodes) {
             if matches!(node.stage, Stage::Ready(_)) {
                 self.outputs.push_back(ClientOutput::SendNode { node: slot, message: ClientToNode::Bye });
@@ -1580,7 +1674,8 @@ impl Client {
         self.at_box.clear();
         for (key, peer) in std::mem::take(&mut self.peers) {
             self.signal_floor = self.signal_floor.max(peer.signal_sent);
-            peer.forget(key, &mut self.outputs);
+            let allowance = peer.forget(key, &mut self.outputs);
+            self.remember_allowance(key, allowance, now_ms);
         }
         for host in std::mem::take(&mut self.blocks).into_keys() {
             self.outputs.push_back(ClientOutput::Event(ClientEvent::BlockGone { host }));
@@ -1594,7 +1689,9 @@ impl Client {
     /// retry time has come, asks for the visits whose time to ask has come, forgets the
     /// hosts it may ask again at once, and sends what waits of [`Client::send_program`] as far
     /// as the time that has passed allows. A late call sends no more of that than a sender
-    /// may have saved up (see [`PeerReliable::Program`]).
+    /// may have saved up (see [`PeerReliable::Program`]). It also forgets what it remembered of
+    /// [`PeerReliable::Program`] for each peer that is no longer introduced and whose buckets
+    /// would all be full by now. No deadline is set for that: the next call does it.
     pub fn tick(&mut self, now_ms: u64) {
         let pose = self.pose.as_ref();
         for (slot, node) in &mut self.nodes {
@@ -1617,9 +1714,10 @@ impl Client {
         self.settle_programs();
         for (key, peer) in &mut self.peers {
             if let Link::Joined(joined) = &mut peer.link {
-                joined.programs.release(*key, now_ms, &mut self.outputs);
+                joined.programs.release(&mut peer.allowance.sending, *key, now_ms, &mut self.outputs);
             }
         }
+        self.allowances.retain(|_, allowance| allowance.full_at_ms() > now_ms);
     }
 
     /// The next time `tick` has work to do, if any.
@@ -1636,7 +1734,8 @@ impl Client {
             Link::Connecting { deadline_ms, .. } => Some(*deadline_ms),
             Link::Backoff { retry_at_ms } => Some(*retry_at_ms),
             Link::Joined(joined) => {
-                pose.map(|_| joined.pose_due_ms()).into_iter().chain(joined.programs.due_ms()).min()
+                let program = joined.programs.due_ms(&peer.allowance.sending);
+                pose.map(|_| joined.pose_due_ms()).into_iter().chain(program).min()
             }
         });
         let asks = self.ask_at_ms.values().copied();
@@ -2043,7 +2142,8 @@ impl Client {
         let Some(flags) = merged else {
             if let Some(entry) = self.peers.remove(&peer) {
                 self.signal_floor = self.signal_floor.max(entry.signal_sent);
-                entry.forget(peer, &mut self.outputs);
+                let allowance = entry.forget(peer, &mut self.outputs);
+                self.remember_allowance(peer, allowance, now_ms);
             }
             return;
         };
@@ -2061,9 +2161,31 @@ impl Client {
                     link: Link::Backoff { retry_at_ms: now_ms },
                     signal_sent: self.signal_floor,
                     signal_accepted: None,
+                    // Where the two stood when the peer was forgotten, if that is remembered.
+                    allowance: self.allowances.remove(&peer).unwrap_or_else(|| Allowance::full(now_ms)),
                 };
                 entry.open(peer, &self.key, &self.timing, now_ms, &mut self.outputs);
                 self.peers.insert(peer, entry);
+            }
+        }
+    }
+
+    /// Keeps what the client and a peer it forgets at `now_ms` have left to send each other of
+    /// [`PeerReliable::Program`], for when the peer is introduced again. See the crate docs
+    /// under *Programs*.
+    ///
+    /// An allowance that is full says nothing and is not kept. With more than
+    /// [`PROGRAM_PEERS_REMEMBERED`] kept, the one that would be full soonest is dropped: of all
+    /// of them, its peer gains the least by being counted afresh.
+    fn remember_allowance(&mut self, peer: PeerKey, allowance: Allowance, now_ms: u64) {
+        if allowance.full_at_ms() <= now_ms {
+            return;
+        }
+        self.allowances.insert(peer, allowance);
+        if self.allowances.len() > PROGRAM_PEERS_REMEMBERED {
+            let soonest = self.allowances.iter().min_by_key(|(_, allowance)| allowance.full_at_ms());
+            if let Some(key) = soonest.map(|(key, _)| *key) {
+                self.allowances.remove(&key);
             }
         }
     }
@@ -2244,7 +2366,7 @@ impl Peer {
             sent_at_ms: None,
             interval_ms: POSE_INTERVAL_SLOWEST_MS.max(1),
             received: None,
-            programs: Box::new(Programs::new(now_ms)),
+            programs: Programs::new(),
         });
         out.push_back(ClientOutput::Event(ClientEvent::PeerJoined { peer: key, identity }));
         self.refresh_interval(pose, at_box);
@@ -2270,8 +2392,9 @@ impl Peer {
     }
 
     /// The peer is no longer introduced: close the link if the transport holds one and report the
-    /// peer left if it had joined.
-    fn forget(self, key: PeerKey, out: &mut VecDeque<ClientOutput>) {
+    /// peer left if it had joined. Returns the one thing that outlives the peer: what the two
+    /// have left to send each other of [`PeerReliable::Program`].
+    fn forget(self, key: PeerKey, out: &mut VecDeque<ClientOutput>) -> Allowance {
         match self.link {
             Link::Connecting { .. } => out.push_back(ClientOutput::CloseLink { peer: key }),
             Link::Joined(_) => {
@@ -2280,6 +2403,7 @@ impl Peer {
             }
             Link::Backoff { .. } => {}
         }
+        self.allowance
     }
 
     /// Works out the interval between poses to a joined peer again, as [`PeerDatagram::Pose`]

@@ -286,10 +286,12 @@ struct PeerState {
     program_next: u64,
     /// The highest number a payload the client reported from the peer has carried.
     program_heard: Option<u64>,
-    /// What the client may still send the peer by the simulator's own count, since the peer
-    /// joined: when it was last counted, and what the bucket of messages and the bucket of
-    /// bytes held then, in thousandths. See [`TruthReport::programs_over_rate`].
-    program_allowance: (u64, u64, u64),
+    /// What the client may still send the peer by the simulator's own count, over every link
+    /// to it since the client came online: when it was last counted, and what the bucket of
+    /// messages and the bucket of bytes held then, in thousandths. `None` until the client
+    /// sends the peer a first program, which finds both full. See
+    /// [`TruthReport::programs_over_rate`].
+    program_allowance: Option<(u64, u64, u64)>,
     // Counted since the start and never reset.
     open_attempts: u64,
     joins: u64,
@@ -1505,6 +1507,10 @@ impl Sim {
                 }
                 self.pump_client(from.0, None);
             }
+            Action::BreakLink(a, b) => {
+                self.transport_reports_closed(a.0, b.0);
+                self.transport_reports_closed(b.0, a.0);
+            }
             Action::ForgeProgram { from, to, count, len } => {
                 let peer = self.clients[to.0 as usize].key;
                 for _ in 0..count {
@@ -1680,6 +1686,8 @@ impl Sim {
             state.joined_at = None;
             state.pose_sent_at = None;
             state.scenes_heard = 0;
+            // A state machine that is made anew keeps no count of what it sent before.
+            state.program_allowance = None;
         }
         for (peer, remote) in orphans {
             self.push(now + dead_after, Ev::LinkClosed { to: peer, to_link: remote, from: c });
@@ -2064,10 +2072,6 @@ impl Sim {
                 let again = state.joined_at.replace(now).is_some();
                 state.pose_sent_at = None;
                 state.scenes_heard = 0;
-                // A new link starts with both of the sender's buckets full.
-                let holds = u64::from(PROGRAM_BURST_MS);
-                state.program_allowance =
-                    (now, u64::from(PROGRAM_MESSAGES_PER_S) * holds, u64::from(PROGRAM_BYTES_PER_S) * holds);
                 state.joins += 1;
                 let waited = match state.introduced_at {
                     Some(since) if std::mem::take(&mut state.first_join_pending) => Some(now - since),
@@ -2317,15 +2321,16 @@ impl Sim {
         let state = client.links.entry(p).or_default();
         state.programs_sent += 1;
         // Two buckets that fill at the two rates up to what a sender may have saved up, counted
-        // in thousandths so that a millisecond adds a whole number.
-        let (at, messages, bytes) = state.program_allowance;
-        let fill = |level: u64, rate: u32| {
-            (level + u64::from(rate) * (now - at)).min(u64::from(rate) * u64::from(PROGRAM_BURST_MS))
-        };
+        // in thousandths so that a millisecond adds a whole number. They are the peer's and
+        // not the link's: a new link does not fill them.
+        let holds = |rate: u32| u64::from(rate) * u64::from(PROGRAM_BURST_MS);
+        let full = (now, holds(PROGRAM_MESSAGES_PER_S), holds(PROGRAM_BYTES_PER_S));
+        let (at, messages, bytes) = state.program_allowance.unwrap_or(full);
+        let fill = |level: u64, rate: u32| (level + u64::from(rate) * (now - at)).min(holds(rate));
         let (messages, bytes) = (fill(messages, PROGRAM_MESSAGES_PER_S), fill(bytes, PROGRAM_BYTES_PER_S));
         let cost = len as u64 * 1000;
         let over = messages < 1000 || bytes < cost;
-        state.program_allowance = (now, messages.saturating_sub(1000), bytes.saturating_sub(cost));
+        state.program_allowance = Some((now, messages.saturating_sub(1000), bytes.saturating_sub(cost)));
         if !known {
             self.truth.report.programs_to_strangers += 1;
             self.example(format!(

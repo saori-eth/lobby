@@ -563,6 +563,12 @@ pub enum Action {
         /// The payload's length in bytes.
         len: u32,
     },
+    /// The link between two clients breaks, as when the path between them is lost: the
+    /// transport of each end reports the link closed, both in the same instant, and what was on
+    /// its way between them is lost. Neither client is told why, and each tries the link again
+    /// as it does after any link that closed. An end that holds no link to the other, open or
+    /// opening, is left as it is.
+    BreakLink(ClientId, ClientId),
     /// A fault to plant, to show that a sound receiver catches it: the transport of `from`
     /// sends `to` this many `Program` messages in one instant, past its own client and the
     /// rates that client keeps, as a peer that meant harm would. The payloads are numbered on

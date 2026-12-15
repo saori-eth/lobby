@@ -4370,15 +4370,25 @@ const ALLOWED_BYTES: usize = 192 * 1024;
 /// visitor of the block, and no outputs pending. The link joined at `T`. With no pose and nothing
 /// waiting it has no deadline.
 fn host_with_a_visitor() -> (Client, DeviceIdentity) {
-    let mut host = hosting_client();
     let visitor = device(2);
-    tell_of_visitor(&mut host, N0, &visitor, T);
-    introduce(&mut host, N0, &visitor, false, false, T);
-    join(&mut host, &visitor, T);
+    (host_with(&visitor), visitor)
+}
+
+/// The same host with `visitor` as its joined visitor.
+fn host_with(visitor: &DeviceIdentity) -> Client {
+    let mut host = hosting_client();
+    tell_of_visitor(&mut host, N0, visitor, T);
+    introduce(&mut host, N0, visitor, false, false, T);
+    join(&mut host, visitor, T);
     drain(&mut host);
     assert!(host.is_joined(visitor.key.public()) && host.is_visitor(visitor.key.public()));
     assert_eq!(host.next_deadline_ms(), None);
-    (host, visitor)
+    host
+}
+
+/// How many programs were passed up among `outputs`.
+fn passed_up(outputs: &[ClientOutput]) -> usize {
+    outputs.iter().filter(|output| matches!(output, ClientOutput::Event(ClientEvent::PeerProgram { .. }))).count()
 }
 
 /// A client on a visit to the block of `device(2)`, as [`client_on_a_visit`], with that host
@@ -5265,15 +5275,18 @@ fn a_program_counts_against_its_sender_whether_or_not_it_is_dropped() {
     client.link_reliable(key, program(b"one too many"), T + 1_001);
     assert_eq!(drain(&mut client), [ClientOutput::CloseLink { peer: key }, peer_left(&peer)]);
 
-    // A new link starts the count afresh.
+    // A new link does not start the count afresh: 2 099 ms after the last message there is
+    // room for what that time filled, which is 62 messages, and not for 360.
     client.tick(T + 3_001);
     join(&mut client, &peer, T + 3_100);
     drain(&mut client);
-    for n in 0..ALLOWED {
+    for n in 0..62 {
         client.link_reliable(key, program(&payload(n, 8)), T + 3_100);
     }
     assert_eq!(drain(&mut client), []);
     assert!(client.is_joined(key));
+    client.link_reliable(key, program(b"one too many"), T + 3_100);
+    assert_eq!(drain(&mut client), [ClientOutput::CloseLink { peer: key }, peer_left(&peer)]);
 }
 
 #[test]
@@ -5366,6 +5379,432 @@ fn a_peer_that_cannot_read_a_program_closes_the_link_and_what_waited_goes_with_i
         assert_eq!(about_programs(&mut ends.host).last(), Some(&peer_joined(&device(2))));
         drain(&mut ends.visitor);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Programs: the count is the peer's, over every link and visit
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_peer_that_is_cut_off_and_links_again_in_a_loop_gets_through_what_the_rates_give_and_one_allowance() {
+    // The visitor sends as much as the host takes, is cut off, and is back on a new link as soon
+    // as the host opens one, for a minute: by messages with small payloads, and by bytes with
+    // the longest.
+    for (len, most, least) in [(8, ALLOWED + 60 * 30, ALLOWED + 56 * 30), (MAX_PROGRAM_PAYLOAD_LEN, 12 + 60, 12 + 56)] {
+        let (mut host, visitor) = host_with_a_visitor();
+        let key = visitor.key.public();
+        let (mut through, mut links, mut now) = (0, 1, T);
+        while now < T + 60_000 {
+            while host.is_joined(key) {
+                host.link_reliable(key, program(&payload(through, len)), now);
+                through += passed_up(&drain(&mut host));
+            }
+            // The host opens the link again when its retry time has come, and it is up at once.
+            now = host.next_deadline_ms().expect("the link is tried again");
+            host.tick(now);
+            join(&mut host, &visitor, now);
+            assert_eq!(about_programs(&mut host).last(), Some(&peer_joined(&visitor)));
+            links += 1;
+        }
+        assert_eq!(links, 31, "a new link every two seconds");
+        assert!((least..=most).contains(&through), "{through} payloads of {len} bytes got through on {links} links");
+    }
+
+    // A peer that makes the offer need not wait for the host: its offer opens the link at once.
+    // It is back twenty times a second for a minute, and gets through no more for that.
+    let (eager, _) = smaller_and_larger(&device(1).key.public());
+    let mut host = host_with(&eager);
+    let (me, key) = (host.key(), eager.key.public());
+    let (mut through, mut links) = (0, 1);
+    for now in (T..T + 60_000).step_by(50) {
+        if !host.is_joined(key) {
+            deliver_signal(&mut host, N0, &eager, signed(&eager, &me, now, b"offer"), now);
+            assert!(drain(&mut host).contains(&ClientOutput::OpenLink { peer: key, initiator: false }));
+            join(&mut host, &eager, now);
+            assert!(host.is_joined(key));
+            links += 1;
+        }
+        while host.is_joined(key) {
+            host.link_reliable(key, program(&payload(through, 8)), now);
+            through += passed_up(&drain(&mut host));
+        }
+    }
+    assert_eq!(links, 1_200);
+    assert!((ALLOWED + 58 * 30..=ALLOWED + 60 * 30).contains(&through), "{through} got through on {links} links");
+}
+
+#[test]
+fn a_visit_that_starts_again_and_a_peer_that_is_forgotten_and_introduced_again_keep_their_count() {
+    let closed =
+        |visitor: &DeviceIdentity| [ClientOutput::CloseLink { peer: visitor.key.public() }, peer_left(visitor)];
+    /// A host whose visitor has sent it all a receiver takes, at `T + 1`.
+    fn host_with_a_spent_visitor() -> (Client, DeviceIdentity) {
+        let (mut host, visitor) = host_with_a_visitor();
+        for n in 0..ALLOWED {
+            host.link_reliable(visitor.key.public(), program(&payload(n, 8)), T + 1);
+        }
+        assert_eq!(passed_up(&drain(&mut host)), ALLOWED);
+        (host, visitor)
+    }
+
+    // The visit ends and starts again on the link that stood: nothing more may come for that.
+    let (mut host, visitor) = host_with_a_spent_visitor();
+    let key = visitor.key.public();
+    tell_visitor_left(&mut host, N0, &visitor, T + 2);
+    tell_of_visitor(&mut host, N0, &visitor, T + 3);
+    assert_eq!(drain(&mut host), [visitor_left(&visitor), visitor_joined(&visitor)]);
+    host.link_reliable(key, program(b"one too many"), T + 3);
+    assert_eq!(drain(&mut host), closed(&visitor));
+
+    // The node takes the peer away and the client forgets it, all but its count. A second
+    // later the peer is introduced again and its link joined: there is room for the thirty
+    // messages that second filled, and for no more.
+    let (mut host, visitor) = host_with_a_spent_visitor();
+    gone(&mut host, N0, &visitor, T + 10);
+    assert_eq!(drain(&mut host), closed(&visitor));
+    assert_eq!(host.peers(), []);
+    assert_eq!(host.allowances.len(), 1);
+    introduce(&mut host, N0, &visitor, false, false, T + 1_010);
+    join(&mut host, &visitor, T + 1_010);
+    assert!(host.allowances.is_empty(), "the count is with the peer again");
+    drain(&mut host);
+    for n in 0..30 {
+        host.link_reliable(key, program(&payload(n, 8)), T + 1_010);
+    }
+    assert_eq!(passed_up(&drain(&mut host)), 30);
+    host.link_reliable(key, program(b"one too many"), T + 1_010);
+    assert_eq!(drain(&mut host), closed(&visitor));
+
+    // The count is remembered for the twelve seconds it takes to fill, and dropped by the first
+    // tick after them. A peer that comes back then is counted as a new one is, as it would have
+    // been with the count kept.
+    let (mut host, visitor) = host_with_a_spent_visitor();
+    gone(&mut host, N0, &visitor, T + 10);
+    host.tick(T + 12_000);
+    assert_eq!(host.allowances.len(), 1, "one millisecond short of full");
+    assert_eq!(host.next_deadline_ms(), None, "and no deadline is set for forgetting it");
+    host.tick(T + 12_001);
+    assert!(host.allowances.is_empty());
+    introduce(&mut host, N0, &visitor, false, false, T + 12_001);
+    join(&mut host, &visitor, T + 12_001);
+    drain(&mut host);
+    for n in 0..ALLOWED {
+        host.link_reliable(key, program(&payload(n, 8)), T + 12_001);
+    }
+    assert_eq!(passed_up(&drain(&mut host)), ALLOWED);
+    host.link_reliable(key, program(b"one too many"), T + 12_001);
+    assert_eq!(drain(&mut host), closed(&visitor));
+
+    // A client that leaves remembers the count as well, and goes on from it when it is back.
+    let (mut host, visitor) = host_with_a_spent_visitor();
+    host.leave(T + 10);
+    drain(&mut host);
+    assert_eq!(host.allowances.len(), 1);
+    sign_in(&mut host, N0, T + 20);
+    introduce(&mut host, N0, &visitor, false, false, T + 20);
+    join(&mut host, &visitor, T + 20);
+    drain(&mut host);
+    host.link_reliable(key, program(b"one too many"), T + 20);
+    assert_eq!(drain(&mut host), closed(&visitor));
+
+    // A peer that has sent nothing and was sent nothing leaves nothing to remember.
+    let (mut host, visitor) = host_with_a_visitor();
+    gone(&mut host, N0, &visitor, T + 10);
+    assert!(host.allowances.is_empty());
+}
+
+#[test]
+fn what_the_client_may_send_a_peer_is_kept_over_links_and_over_being_forgotten_like_what_it_takes() {
+    // The host sends its visitor all it has saved up, at `T + 500`.
+    let spent = || {
+        let (mut host, visitor) = host_with_a_visitor();
+        for n in 0..BURST {
+            assert_eq!(host.send_program(visitor.key.public(), payload(n, 8), T + 500), ProgramSend::Queued);
+        }
+        assert_eq!(programs_sent(&drain(&mut host)).len(), BURST);
+        (host, visitor)
+    };
+    // What goes out at once of `BURST` more payloads handed over at `now`.
+    let at_once = |host: &mut Client, visitor: &DeviceIdentity, now: u64| {
+        for n in 0..BURST {
+            assert_eq!(host.send_program(visitor.key.public(), payload(n, 8), now), ProgramSend::Queued);
+        }
+        programs_sent(&drain(host)).len()
+    };
+
+    // The peer makes the offer and the link is up again 100 ms after the burst: the client has
+    // saved up three messages since, and sends three.
+    let (eager, _) = smaller_and_larger(&device(1).key.public());
+    let mut host = host_with(&eager);
+    assert_eq!(at_once(&mut host, &eager, T + 500), BURST);
+    host.link_closed(eager.key.public(), T + 510);
+    let offer = signed(&eager, &host.key(), 1, b"offer");
+    deliver_signal(&mut host, N0, &eager, offer, T + 600);
+    join(&mut host, &eager, T + 600);
+    drain(&mut host);
+    assert_eq!(at_once(&mut host, &eager, T + 600), 3);
+
+    // The peer is forgotten and introduced again within the same 100 ms: the same three.
+    let (mut host, visitor) = spent();
+    gone(&mut host, N0, &visitor, T + 510);
+    assert_eq!(host.allowances.len(), 1);
+    introduce(&mut host, N0, &visitor, false, false, T + 600);
+    join(&mut host, &visitor, T + 600);
+    drain(&mut host);
+    assert_eq!(at_once(&mut host, &visitor, T + 600), 3);
+
+    // What the client may send is full again two seconds after the burst, and its count is
+    // forgotten with the first tick from then on.
+    let (mut host, visitor) = spent();
+    gone(&mut host, N0, &visitor, T + 510);
+    host.tick(T + 2_499);
+    assert_eq!(host.allowances.len(), 1);
+    host.tick(T + 2_500);
+    assert!(host.allowances.is_empty());
+    introduce(&mut host, N0, &visitor, false, false, T + 2_500);
+    join(&mut host, &visitor, T + 2_500);
+    drain(&mut host);
+    assert_eq!(at_once(&mut host, &visitor, T + 2_500), BURST);
+}
+
+/// Identity `n` of more than a `u8` counts.
+fn numbered(n: u16) -> DeviceIdentity {
+    let mut seed = [0x33; 32];
+    seed[..2].copy_from_slice(&n.to_le_bytes());
+    RootKey::from_seed(&seed).device(&seed, NEVER)
+}
+
+#[test]
+fn the_counts_of_forgotten_peers_are_remembered_for_so_many_and_the_fullest_is_given_up_first() {
+    // Three peers more than the client remembers, all joined. Peer `n` sends `n + 1` programs,
+    // so each has a count of its own, and the lower its number the sooner it is full again.
+    let more = PROGRAM_PEERS_REMEMBERED + 3;
+    let peers: Vec<DeviceIdentity> = (0..more as u16).map(numbered).collect();
+    let (mut client, _) = client_with_joined_peer(true);
+    for (n, peer) in peers.iter().enumerate() {
+        introduce(&mut client, N0, peer, true, true, T);
+        join(&mut client, peer, T);
+        for _ in 0..=n {
+            client.link_reliable(peer.key.public(), program(b"counted"), T + 1);
+        }
+        assert!(client.is_joined(peer.key.public()));
+    }
+    drain(&mut client);
+    assert!(client.allowances.is_empty(), "nothing is remembered of a peer that is introduced");
+
+    // The node takes them all away, in an order that is not that of their counts.
+    let mut order: Vec<usize> = (0..more).collect();
+    let mut dice = Dice(0xb0b);
+    for n in (1..more).rev() {
+        order.swap(n, dice.roll(n as u64 + 1));
+    }
+    for n in order {
+        gone(&mut client, N0, &peers[n], T + 2);
+        assert!(client.allowances.len() <= PROGRAM_PEERS_REMEMBERED);
+    }
+    assert_eq!(client.peers().len(), 1, "only the peer it began with is left");
+    // The three whose counts were nearest to full are the ones not remembered.
+    let remembered: Vec<usize> =
+        (0..more).filter(|n| client.allowances.contains_key(&peers[*n].key.public())).collect();
+    assert_eq!(remembered, (3..more).collect::<Vec<usize>>());
+
+    // Each of those three is counted afresh, which gives it back the one, two or three messages
+    // it had sent. One that is remembered goes on from its count.
+    let kept = &peers[more - 1];
+    for peer in [&peers[0], kept] {
+        introduce(&mut client, N0, peer, true, true, T + 3);
+        join(&mut client, peer, T + 3);
+    }
+    drain(&mut client);
+    for _ in 0..ALLOWED - more {
+        client.link_reliable(kept.key.public(), program(b"counted"), T + 3);
+    }
+    assert!(client.is_joined(kept.key.public()));
+    client.link_reliable(kept.key.public(), program(b"one too many"), T + 3);
+    assert!(!client.is_joined(kept.key.public()));
+    for _ in 0..ALLOWED {
+        client.link_reliable(peers[0].key.public(), program(b"counted"), T + 3);
+    }
+    assert!(client.is_joined(peers[0].key.public()));
+
+    // Time empties the list: twelve seconds after the last message every count would be full.
+    client.tick(T + 12_003);
+    assert!(client.allowances.is_empty());
+}
+
+impl Ends {
+    /// A host and a visitor of its block, both made with `config`, linked and both told of the
+    /// visit by the node, with no outputs pending.
+    fn on_a_visit(config: ClientConfig) -> Self {
+        let mut host = Client::new(config, device(1));
+        host.set_world(world());
+        sign_in(&mut host, N0, T);
+        let mine = bounds_owned_by(N0, 0);
+        host.claim(mine, 16, T);
+        grant(&mut host, N0, mine);
+        let mut visitor = Client::new(config, device(2));
+        sign_in(&mut visitor, N0, T);
+        visitor.set_pose(standing_on(mine.min[0] as f32 - 2.0, 6.0), T);
+        list_blocks(&mut visitor, N0, vec![block(&device(1), mine)], vec![]);
+        admit(&mut visitor, N0, &device(1), T);
+        tell_of_visitor(&mut host, N0, &device(2), T);
+        introduce(&mut host, N0, &device(2), true, true, T);
+        introduce(&mut visitor, N0, &device(1), true, true, T);
+        join(&mut host, &device(2), T);
+        join(&mut visitor, &device(1), T);
+        drain(&mut host);
+        drain(&mut visitor);
+        assert!(host.is_joined(device(2).key.public()) && host.is_visitor(device(2).key.public()));
+        assert!(visitor.is_joined(device(1).key.public()) && visitor.is_visiting(device(1).key.public()));
+        Self { host, visitor }
+    }
+}
+
+#[test]
+fn a_sender_that_keeps_its_rates_is_never_cut_off_however_often_its_link_closes_and_opens_again() {
+    // Two real clients that open a closed link again within a millisecond. The host hands over
+    // as much as its client takes for a minute, and the link holds everything back for up to
+    // ten seconds at a time, as in the test of a stalled link above. On top of that the link
+    // breaks every 150 ms for a while and is open again a millisecond later, and what was held
+    // back is lost with it; and the node takes each from the other and gives it back in the
+    // same millisecond, again and again, so that each client forgets the other and is
+    // introduced to it anew.
+    let config = ClientConfig { link_retry_ms: 1, ..ClientConfig::default() };
+    let mut ends = Ends::on_a_visit(config);
+    let (host_key, visitor_key) = (device(1).key.public(), device(2).key.public());
+    let mut dice = Dice(0xf1a9);
+    let mut held: Vec<PeerReliable> = Vec::new();
+    let (mut taken, mut sent, mut arrived, mut last) = (0usize, 0usize, 0usize, None);
+    let (mut broken, mut forgotten) = (0, 0);
+    let mut deliver_at = T;
+    for now in T..T + 60_000 {
+        let since = now - T;
+        if !ends.host.is_joined(visitor_key) {
+            // The link broke a millisecond ago: the retry time has come, and it is open again.
+            ends.host.tick(now);
+            ends.visitor.tick(now);
+            join(&mut ends.host, &device(2), now);
+            join(&mut ends.visitor, &device(1), now);
+            drain(&mut ends.host);
+            drain(&mut ends.visitor);
+        }
+        let now_and_then = since.is_multiple_of(150);
+        let breaks = now_and_then && ((5_000..6_500).contains(&since) || (30_000..31_500).contains(&since));
+        let forgets = now_and_then && ((12_000..13_500).contains(&since) || (40_000..41_500).contains(&since));
+        if breaks {
+            ends.host.link_closed(visitor_key, now);
+            ends.visitor.link_closed(host_key, now);
+            assert_eq!(drain(&mut ends.visitor), [peer_left(&device(1))]);
+            held.clear();
+            broken += 1;
+        } else if forgets {
+            gone(&mut ends.host, N0, &device(2), now);
+            gone(&mut ends.visitor, N0, &device(1), now);
+            introduce(&mut ends.host, N0, &device(2), true, true, now);
+            introduce(&mut ends.visitor, N0, &device(1), true, true, now);
+            join(&mut ends.host, &device(2), now);
+            join(&mut ends.visitor, &device(1), now);
+            drain(&mut ends.host);
+            drain(&mut ends.visitor);
+            held.clear();
+            forgotten += 1;
+        }
+        assert_eq!(ends.host.is_joined(visitor_key), ends.visitor.is_joined(host_key));
+        assert!(ends.host.is_joined(visitor_key) || breaks, "at {since}");
+        let len = 4 + if dice.one_in(9) { dice.roll(MAX_PROGRAM_PAYLOAD_LEN as u64 - 3) } else { dice.roll(60) };
+        if ends.host.send_program(visitor_key, payload(taken, len), now) == ProgramSend::Queued {
+            taken += 1;
+        }
+        ends.host.tick(now);
+        for output in drain(&mut ends.host) {
+            if let ClientOutput::SendReliable { message, .. } = output {
+                sent += 1;
+                held.push(message);
+            }
+        }
+        if now >= deliver_at {
+            for message in held.drain(..) {
+                ends.visitor.link_reliable(host_key, message, now);
+            }
+            deliver_at = now + dice.roll(10_000) as u64;
+        }
+        for output in drain(&mut ends.visitor) {
+            match output {
+                ClientOutput::Event(ClientEvent::PeerProgram { payload: bytes, .. }) => {
+                    let number = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+                    assert!(last.is_none_or(|last| number > last), "in order, each at most once");
+                    last = Some(number);
+                    arrived += 1;
+                }
+                ClientOutput::CloseLink { .. } => panic!("the visitor closed the link at {since}"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!((broken, forgotten), (20, 20));
+    // Whatever the links did, the host sent no more than the rates give for a minute and the
+    // one burst it had saved up: no new link and no new introduction gave it another. What it
+    // took beyond that waited when a link closed and was dropped with it.
+    assert!(sent <= BURST + 60 * 30, "sent {sent}");
+    assert!(taken > sent && sent > 1_000 && arrived > 500, "taken {taken}, sent {sent}, arrived {arrived}");
+}
+
+#[test]
+fn a_sender_made_anew_starts_full_and_five_such_bursts_in_a_row_are_what_a_receivers_slack_takes() {
+    // The visitor's client sends all it has saved up and is then made anew, as a page that is
+    // loaded again is: it remembers no count, so it starts with a full one. The host has kept
+    // its count for the visitor's key. Everything happens in the same millisecond, so that no
+    // time fills anything.
+    let config = ClientConfig::default();
+    let mut ends = Ends::on_a_visit(config);
+    let (host_key, visitor_key) = (device(1).key.public(), device(2).key.public());
+    let burst = |ends: &mut Ends, now: u64| {
+        for n in 0..BURST + 1 {
+            assert_eq!(ends.visitor.send_program(host_key, payload(n, 8), now), ProgramSend::Queued);
+        }
+        Ends::carry(&mut ends.visitor, &mut ends.host, now).len()
+    };
+    // The node at the host's end: the visitor's session ended and a new one began.
+    let made_anew = |ends: &mut Ends, now: u64| {
+        ends.visitor = Ends::on_a_visit(config).visitor;
+        tell_visitor_left(&mut ends.host, N0, &device(2), now);
+        gone(&mut ends.host, N0, &device(2), now);
+        introduce(&mut ends.host, N0, &device(2), true, true, now);
+        join(&mut ends.host, &device(2), now);
+        tell_of_visitor(&mut ends.host, N0, &device(2), now);
+        drain(&mut ends.host);
+    };
+
+    // The first burst and five more: 360 messages, which is all a receiver's buckets hold. The
+    // slack of 300 is five bursts of 60.
+    assert_eq!((ALLOWED - BURST) / BURST, 5);
+    assert_eq!(burst(&mut ends, T + 100), BURST);
+    for _ in 0..5 {
+        made_anew(&mut ends, T + 100);
+        assert_eq!(burst(&mut ends, T + 100), BURST);
+        assert!(ends.host.is_joined(visitor_key));
+    }
+    // A sixth is more than the slack: its first message closes the link.
+    made_anew(&mut ends, T + 100);
+    assert_eq!(burst(&mut ends, T + 100), 0);
+    assert!(!ends.host.is_joined(visitor_key));
+
+    // A client that was down for the two seconds a burst takes to fill uses nothing of the
+    // slack, however often it is made anew: after twenty times the host still takes what ten
+    // seconds of a stalled link deliver in one moment.
+    let mut ends = Ends::on_a_visit(config);
+    let mut now = T + 100;
+    assert_eq!(burst(&mut ends, now), BURST);
+    for _ in 0..20 {
+        now += 2_000;
+        made_anew(&mut ends, now);
+        assert_eq!(burst(&mut ends, now), BURST);
+    }
+    for n in 0..ALLOWED - BURST {
+        ends.host.link_reliable(visitor_key, program(&payload(n, 8)), now);
+    }
+    assert_eq!(passed_up(&drain(&mut ends.host)), ALLOWED - BURST);
+    assert!(ends.host.is_joined(visitor_key));
 }
 
 // ---------------------------------------------------------------------------------------------

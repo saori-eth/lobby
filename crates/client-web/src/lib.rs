@@ -84,6 +84,29 @@
 //!   visitors together are sent no more bytes of blobs in a second than the upload rate the
 //!   client was made with ([`ClientOptions::set_upload_bytes_per_s`]).
 //!
+//! # Programs
+//!
+//! A block's program runs at the block's host and at each of its visitors, and the two talk in
+//! payloads that only the engine beside the client reads
+//! (`mv_proto::PeerReliable::Program`). The client carries them, in a tab and at a host alike:
+//!
+//! * [`WebClient::send_program`] takes a payload for a peer and answers in one word whether it
+//!   was taken. It is taken only for a peer that is joined and the other end of a visit: a
+//!   visitor of the block this client hosts, or the host of a block this client is a visitor
+//!   of.
+//! * What is taken leaves as `send-reliable` outputs, which the page sends on the `ctl` channel
+//!   like every other, in the order it polls them. As much as the protocol's two rates allow
+//!   leaves at once and the rest waits in the client for a later [`WebClient::tick`], which
+//!   [`WebClient::next_deadline`] counts in. So the page hands over what the program says when
+//!   it says it, and keeps no queue and no clock for it.
+//! * A payload such a peer sent arrives as a `peer-program` output, whose `bytes` are the
+//!   payload as the other end handed it over.
+//!
+//! Who may send whom a payload, the order payloads keep with each other and with a change of
+//! the scene, what is lost when a link closes or a visit ends, and what becomes of a peer that
+//! sends too much are the rules of `mv-client-core`: see *Programs* in its docs. The client
+//! keeps all of them, so the page has none to keep.
+//!
 //! # The world's list of nodes
 //!
 //! The page says which nodes make up the world with [`WebClient::set_world`]. The client needs the
@@ -126,12 +149,14 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use mv_client_core::{Client, ClientConfig, ClientEvent, ClientOutput, NodeLostReason, NodeSlot, VisitStatus};
+use mv_client_core::{
+    Client, ClientConfig, ClientEvent, ClientOutput, NodeLostReason, NodeSlot, ProgramSend, VisitStatus,
+};
 use mv_content::{Content, ContentConfig, ContentEvent, ContentOutput, Progress};
 use mv_proto::mv_identity::{Bytes32, DevicePublicKey, RootKey};
 use mv_proto::{
-    BlobRef, BlockBounds, ClaimRefusal, Entity, Manifest, Message, NodeId, NodeToClient, PeerDatagram, PeerKey,
-    PeerReliable, Pose, Transform, VisitRefusal,
+    BlobRef, BlockBounds, ClaimRefusal, Entity, MAX_PROGRAM_PAYLOAD_LEN, Manifest, Message, NodeId, NodeToClient,
+    PeerDatagram, PeerKey, PeerReliable, Pose, Transform, VisitRefusal,
 };
 use wasm_bindgen::prelude::*;
 
@@ -321,6 +346,7 @@ impl ClientOptions {
 /// | `block-suspended` | none | know its block is lost with the connection to the node that held it; the client claims again by itself when it is signed in to that node again |
 /// | `visitor-joined` | `peer` | know `peer` is a visitor of its block |
 /// | `visitor-left` | `peer` | know `peer` is a visitor of its block no longer |
+/// | `peer-program` | `peer`, `bytes` | hand the bytes to the program of the block it shares with `peer`: they are a payload the other end gave [`WebClient::send_program`] |
 /// | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
 /// | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
 /// | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes, and [`WebClient::entities_ready`] may have changed; `text` is the blob's name in hex |
@@ -333,6 +359,13 @@ impl ClientOptions {
 /// `ContentEvent` there for what follows what. They come only for a block this client is a
 /// visitor of. `scene-stalled` can come before any `scene-known`, when the manifest itself does
 /// not arrive; `scene-gone` comes only after a `scene-known` or a `scene-refused`.
+///
+/// `peer-program` comes only from a peer that is joined and the other end of a visit at that
+/// moment: after its `peer-joined` and before its `peer-left`, and after a `visitor-joined` for
+/// it with no `visitor-left` since, or a `visit-started` for it with no `visit-over` since. What
+/// a peer sends at any other time is dropped here and not reported. The payloads of one peer
+/// come in the order that peer handed them over, and the bytes may be none (see *Programs* in
+/// the crate docs).
 ///
 /// The client asks to visit the blocks its avatar is near by itself (see *Visiting* in the
 /// `mv-client-core` docs), so the page is only told how each visit goes. `visit-refused` is
@@ -399,7 +432,8 @@ impl Output {
         self.peer.clone()
     }
 
-    /// The bytes to send or hand over.
+    /// The bytes to send or hand over. For `peer-program` they are the payload alone, with
+    /// nothing of the message that carried it.
     #[wasm_bindgen(getter)]
     pub fn bytes(&self) -> js_sys::Uint8Array {
         js_sys::Uint8Array::from(self.bytes.as_slice())
@@ -917,6 +951,38 @@ impl WebClient {
         self.scenes_sent as f64
     }
 
+    /// Takes `payload` to send `peer`, named by its key in hex, as bytes of the program of the
+    /// block the two share: the client reads none of them (see *Programs* in the crate docs).
+    /// Returns what became of the payload, as one of four words:
+    ///
+    /// | Word | Meaning |
+    /// |---|---|
+    /// | `queued` | it is taken, and is sent now or by a later [`WebClient::tick`], behind everything taken for that peer before it; it is lost if the link closes or the visit ends first |
+    /// | `not-linked` | the peer may not be sent one now: it is not joined, or it is not the other end of a visit, or `peer` is not a key at all |
+    /// | `too-long` | the payload is longer than `mv_proto::MAX_PROGRAM_PAYLOAD_LEN`, 16 KiB, whoever it is for |
+    /// | `full` | as much waits for that peer as may (`PROGRAM_QUEUE_MESSAGES` payloads or `PROGRAM_QUEUE_BYTES` bytes in `mv-client-core`): the program sends faster than the protocol carries, and tries again later or gives up |
+    ///
+    /// Only a payload answered `queued` is kept: with any other word the client has nothing of
+    /// it. A string that is not 64 hex digits names no peer, so it is answered `not-linked`
+    /// like a key the client is not joined to, and is no error.
+    ///
+    /// Poll the outputs afterwards: a payload for a peer that has been sent little of late
+    /// leaves at once, as a `send-reliable` output. See `Client::send_program` in
+    /// `mv-client-core`.
+    pub fn send_program(&mut self, peer: &str, payload: &[u8], now_ms: f64) -> String {
+        let answer = if payload.len() > MAX_PROGRAM_PAYLOAD_LEN {
+            // Said first, whoever the peer is, as the client says it, and before the bytes are
+            // copied.
+            ProgramSend::TooLong
+        } else if let Some(peer) = peer_key(peer) {
+            self.client.send_program(peer, payload.to_vec(), time(now_ms))
+        } else {
+            ProgramSend::NotLinked
+        };
+        self.settle(time(now_ms));
+        program_send(answer).into()
+    }
+
     /// Says goodbye to every node and closes every link. Poll the outputs afterwards.
     ///
     /// Every visitor of the client's block is reported as having left, and no `block-suspended`
@@ -928,7 +994,8 @@ impl WebClient {
         self.settle(time(now_ms));
     }
 
-    /// Runs everything that is due, in both state machines.
+    /// Runs everything that is due, in both state machines. That includes sending what waits
+    /// of [`WebClient::send_program`] as far as the time that has passed allows.
     pub fn tick(&mut self, now_ms: f64) {
         self.client.tick(time(now_ms));
         self.content.tick(time(now_ms));
@@ -1191,8 +1258,10 @@ fn output(output: ClientOutput, claimed: Option<(BlockBounds, u16)>) -> Option<O
         ClientOutput::Event(ClientEvent::BlockSuspended) => Output::new("block-suspended"),
         ClientOutput::Event(ClientEvent::VisitorJoined { peer }) => Output::for_peer("visitor-joined", &peer),
         ClientOutput::Event(ClientEvent::VisitorLeft { peer }) => Output::for_peer("visitor-left", &peer),
-        // A block's program is not carried to the page yet: its payloads are dropped here.
-        ClientOutput::Event(ClientEvent::PeerProgram { .. }) => return None,
+        // The payload is the engine's to read: it crosses as it came.
+        ClientOutput::Event(ClientEvent::PeerProgram { peer, payload }) => {
+            Output { bytes: payload, ..Output::for_peer("peer-program", &peer) }
+        }
     })
 }
 
@@ -1216,6 +1285,16 @@ fn claim_refusal(reason: ClaimRefusal) -> &'static str {
         ClaimRefusal::NotOwner => "not-owner",
         ClaimRefusal::IdentityHosting => "identity-hosting",
         ClaimRefusal::Taken => "taken",
+    }
+}
+
+/// What became of a payload, as the word [`WebClient::send_program`] returns.
+fn program_send(answer: ProgramSend) -> &'static str {
+    match answer {
+        ProgramSend::Queued => "queued",
+        ProgramSend::NotLinked => "not-linked",
+        ProgramSend::TooLong => "too-long",
+        ProgramSend::Full => "full",
     }
 }
 
@@ -1303,6 +1382,7 @@ mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
 
+    use mv_client_core::PROGRAM_QUEUE_MESSAGES;
     use mv_proto::mv_identity::DeviceIdentity;
     use mv_proto::{
         BLOB_CHUNK_LEN, Block, Blueprint, CELL_SIZE_M, ClientToNode, MAX_BLOB_LEN, PeerBlob, PeerUpdate, SessionParams,
@@ -1846,6 +1926,12 @@ mod tests {
     /// page of each would over a link that takes everything at once. Returns what `from` had
     /// for its page meanwhile.
     fn deliver(from: &mut WebClient, to: &mut WebClient, now: f64) -> Vec<(&'static str, String, String)> {
+        let page = deliver_outputs(from, to, now);
+        page.into_iter().map(|output| (output.kind, output.peer, output.text)).collect()
+    }
+
+    /// The same, with what `from` had for its page as the outputs they are.
+    fn deliver_outputs(from: &mut WebClient, to: &mut WebClient, now: f64) -> Vec<Output> {
         let (sender, receiver) = (from.key(), to.key());
         let mut page = Vec::new();
         let mut blobs_sent = false;
@@ -1857,7 +1943,7 @@ mod tests {
                     blobs_sent = true;
                     to.link_blob(&sender, &output.bytes, now);
                 }
-                kind => page.push((kind, output.peer, output.text)),
+                _ => page.push(output),
             }
         }
         if blobs_sent {
@@ -1866,33 +1952,69 @@ mod tests {
         page
     }
 
-    #[test]
-    fn a_tab_that_visits_the_block_of_a_host_is_served_the_whole_scene_by_it() {
-        // Both ends are this crate: a host's client with a live block and a scene in force, and a
-        // tab's client of another identity. The node between them is played by hand.
+    /// A host's client with a live block for five visitors, and a tab's client of another
+    /// identity that is a visitor of it: both ends are this crate, and the node between them is
+    /// played by hand. The node has listed the host's block to the tab, whose avatar stands
+    /// beside it, admitted the tab as a visitor, told the host so, and introduced the two. The
+    /// link has opened at both ends, and nothing has been carried over it yet: each end's
+    /// `Hello` is among its outputs.
+    fn host_and_tab() -> (WebClient, WebClient) {
         let mut host = live_host(5);
-        let (small, large) = two_blobs();
-        let encoded = three_entities(&small, &large).encode().expect("the manifest is valid");
-        let scene = host.put_scene(&encoded, vec![small.clone(), large.clone()], T).expect("the scene is whole");
         let mut tab = WebClient::new(&[3; 32], &[4; 32], T).expect("both seeds are 32 bytes");
         sign_in(&mut tab, 1);
         let (host_key, tab_key) = (peer_key(&host.key()).expect("a key is hex"), peer_key(&tab.key()).expect("hex"));
-        let (host_hex, tab_hex) = (host.key(), tab.key());
-
-        // The node lists the host's block to the tab, whose avatar stands beside it, and admits
-        // the tab as a visitor. It tells the host so, and introduces the two.
         let listed_as = Block { host: host_key, owner: host.client.id(), bounds: the_box(), max_visitors: 5 };
         listed(&mut tab, &[listed_as]);
         stand_at(&mut tab, 8.0, 12.0, T);
-        assert_eq!(tab.visits(), [host_hex.clone(), "asking".into()]);
+        assert_eq!(tab.visits(), [host.key(), "asking".into()]);
         frame(&mut tab, NodeToClient::Visiting { host: host_key }, T);
         frame(&mut host, NodeToClient::VisitorJoined { peer: tab_key }, T);
         let to_tab = PeerUpdate { peer: host_key, identity: host.client.id(), receive: false, send: false };
         let to_host = PeerUpdate { peer: tab_key, identity: tab.client.id(), receive: false, send: false };
         frame(&mut tab, NodeToClient::Peers { updates: vec![to_tab], gone: vec![] }, T);
         frame(&mut host, NodeToClient::Peers { updates: vec![to_host], gone: vec![] }, T);
-        tab.link_opened(&host_hex, T);
-        host.link_opened(&tab_hex, T);
+        tab.link_opened(&host.key(), T);
+        host.link_opened(&tab.key(), T);
+        (host, tab)
+    }
+
+    /// Carries everything the two have for each other over their link at `now`, back and forth
+    /// until neither has anything left. Returns what each had for its page meanwhile: the
+    /// first client's, then the second's.
+    fn exchange(one: &mut WebClient, other: &mut WebClient, now: f64) -> (Vec<Output>, Vec<Output>) {
+        let (mut of_one, mut of_other) = (Vec::new(), Vec::new());
+        while !(one.outputs.is_empty() && other.outputs.is_empty()) {
+            of_one.extend(deliver_outputs(one, other, now));
+            of_other.extend(deliver_outputs(other, one, now));
+        }
+        (of_one, of_other)
+    }
+
+    /// The `peer-program` outputs among these: who each is from, and its payload.
+    fn programs(outputs: &[Output]) -> Vec<(String, Vec<u8>)> {
+        let passed_up = outputs.iter().filter(|output| output.kind == "peer-program");
+        passed_up.map(|output| (output.peer.clone(), output.bytes.clone())).collect()
+    }
+
+    /// The payloads of the `Program` messages among these outputs, decoded, in order.
+    fn programs_sent(outputs: &[Output]) -> Vec<Vec<u8>> {
+        let sent = outputs.iter().filter(|output| output.kind == "send-reliable");
+        sent.filter_map(|output| match PeerReliable::decode(&output.bytes).expect("the client sends what decodes") {
+            PeerReliable::Program { payload } => Some(payload),
+            PeerReliable::Hello { .. } | PeerReliable::Scene { .. } => None,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_tab_that_visits_the_block_of_a_host_is_served_the_whole_scene_by_it() {
+        // Both ends are this crate: a host's client with a live block and a scene in force, and a
+        // tab's client of another identity that the node has admitted as a visitor.
+        let (mut host, mut tab) = host_and_tab();
+        let (small, large) = two_blobs();
+        let encoded = three_entities(&small, &large).encode().expect("the manifest is valid");
+        let scene = host.put_scene(&encoded, vec![small.clone(), large.clone()], T).expect("the scene is whole");
+        let (host_hex, tab_hex) = (host.key(), tab.key());
 
         let mut of_host = Vec::new();
         let mut of_tab: Vec<(&'static str, String, String)> = Vec::new();
@@ -1921,6 +2043,198 @@ mod tests {
         assert_eq!(tab.entities_ready(&host_hex), Some(vec![1, 1, 1]));
         assert_eq!(tab.held(&hex(&name(&small).hash)), Some(&small[..]));
         assert_eq!(tab.held(&hex(&name(&large).hash)), Some(&large[..]));
+    }
+
+    #[test]
+    fn a_host_and_a_tab_that_visits_its_block_send_each_other_program_payloads() {
+        let (mut host, mut tab) = host_and_tab();
+        let (host_hex, tab_hex) = (host.key(), tab.key());
+        // Until each has the other's `Hello` nobody is joined, and nothing is taken.
+        assert_eq!(host.send_program(&tab_hex, b"too early", T), "not-linked");
+        assert_eq!(tab.send_program(&host_hex, b"too early", T), "not-linked");
+        let (of_host, of_tab) = exchange(&mut host, &mut tab, T);
+        assert!(kinds_of(&of_host).contains(&"peer-joined") && kinds_of(&of_tab).contains(&"peer-joined"));
+        assert_eq!(programs(&of_host).len() + programs(&of_tab).len(), 0);
+
+        // A payload each way: it leaves as a `ctl` message and arrives as `peer-program`, with
+        // the peer it is from and the bytes it was handed over as.
+        assert_eq!(host.send_program(&tab_hex, b"from the host", T + 10.0), "queued");
+        assert_eq!(tab.send_program(&host_hex, b"from the tab", T + 10.0), "queued");
+        let (of_host, of_tab) = exchange(&mut host, &mut tab, T + 10.0);
+        assert_eq!(programs(&of_host), [(tab_hex.clone(), b"from the tab".to_vec())]);
+        assert_eq!(programs(&of_tab), [(host_hex.clone(), b"from the host".to_vec())]);
+        assert_eq!(kinds_of(&of_host), ["peer-program"]);
+
+        // The bytes are the program's own: every value a byte has, none at all, and as many as
+        // a payload may be all cross as they are.
+        let every: Vec<u8> = (0..=255).collect();
+        let longest = bytes(5, MAX_PROGRAM_PAYLOAD_LEN);
+        for payload in [&every[..], &[], &longest[..]] {
+            assert_eq!(tab.send_program(&host_hex, payload, T + 20.0), "queued");
+        }
+        let (of_host, _) = exchange(&mut host, &mut tab, T + 20.0);
+        let arrived = programs(&of_host);
+        assert_eq!(arrived.len(), 3);
+        assert_eq!((&arrived[0].1, &arrived[1].1, &arrived[2].1), (&every, &vec![], &longest));
+
+        // A hundred payloads in one moment are more than the rates carry at once: the client
+        // takes them all, sends the sixty it had saved up, and the rest as its ticks allow, at
+        // thirty a second. They arrive in the order they were handed over.
+        let start = T + 5_000.0;
+        for n in 0..100u32 {
+            assert_eq!(host.send_program(&tab_hex, &n.to_le_bytes(), start), "queued");
+        }
+        let (_, of_tab) = exchange(&mut host, &mut tab, start);
+        let mut arrived = programs(&of_tab);
+        assert_eq!(arrived.len(), 60);
+        let mut now = start;
+        while arrived.len() < 100 {
+            assert!(now < start + 3_000.0, "the rest arrives: {} so far", arrived.len());
+            now = host.next_deadline().expect("the host has payloads waiting").max(now + 1.0);
+            host.tick(now);
+            tab.tick(now);
+            arrived.extend(programs(&exchange(&mut host, &mut tab, now).1));
+        }
+        let expected: Vec<(String, Vec<u8>)> =
+            (0..100u32).map(|n| (host_hex.clone(), n.to_le_bytes().to_vec())).collect();
+        assert_eq!(arrived, expected);
+        // Forty more at thirty a second.
+        assert!((1_300.0..1_400.0).contains(&(now - start)), "{} ms", now - start);
+
+        // The visit ends at the tab, which walks away. It takes nothing more for the host, and
+        // what the host sends before the node has told it is dropped at the tab.
+        stand_at(&mut tab, 500.0, 500.0, T + 9_000.0);
+        assert_eq!(tab.visits(), Vec::<String>::new());
+        assert_eq!(tab.send_program(&host_hex, b"after the visit", T + 9_000.0), "not-linked");
+        assert_eq!(host.send_program(&tab_hex, b"to a guest that left", T + 9_000.0), "queued");
+        let (of_host, of_tab) = exchange(&mut host, &mut tab, T + 9_000.0);
+        assert_eq!(programs(&of_host).len() + programs(&of_tab).len(), 0);
+        assert!(!kinds_of(&of_tab).contains(&"close-link"), "it is no error: {:?}", kinds_of(&of_tab));
+    }
+
+    #[test]
+    fn a_payload_handed_over_is_answered_queued_not_linked_too_long_or_full() {
+        let mut client = live_host(5);
+        let visitor = device(7).key.public();
+        let peer = link_joined(&mut client, 7);
+        frame(&mut client, NodeToClient::VisitorJoined { peer: visitor }, T);
+        outputs(&mut client);
+        let longest = vec![7; MAX_PROGRAM_PAYLOAD_LEN];
+        let too_long = vec![7; MAX_PROGRAM_PAYLOAD_LEN + 1];
+
+        // `queued`: for a joined visitor. It leaves at once as a `Program` on the `ctl` channel.
+        assert_eq!(client.send_program(&peer, b"hello", T), "queued");
+        let sent = outputs(&mut client);
+        assert_eq!(kinds_of(&sent), ["send-reliable"]);
+        assert_eq!(sent[0].peer, peer);
+        assert_eq!(programs_sent(&sent), [b"hello".to_vec()]);
+        assert_eq!(client.send_program(&peer, &longest, T), "queued");
+        assert_eq!(programs_sent(&outputs(&mut client)), [longest]);
+
+        // `too-long`: one byte more than a payload may be, whoever it is for.
+        let stranger = hex(&device(8).key.public().0.0);
+        for whom in [peer.as_str(), stranger.as_str(), "nobody"] {
+            assert_eq!(client.send_program(whom, &too_long, T), "too-long", "for {whom}");
+        }
+
+        // `not-linked`: a key the client knows nothing of; a string that is no key; a visitor
+        // whose link is not joined; and a joined peer that is not a visitor.
+        assert_eq!(client.send_program(&stranger, b"hello", T), "not-linked");
+        for no_key in ["", "nobody", &peer[..63], &format!("{peer}0"), &peer.replace(|_: char| true, "g")] {
+            assert_eq!(client.send_program(no_key, b"hello", T), "not-linked", "for {no_key:?}");
+        }
+        frame(&mut client, NodeToClient::VisitorJoined { peer: device(8).key.public() }, T);
+        assert_eq!(client.send_program(&stranger, b"hello", T), "not-linked");
+        let passer_by = link_joined(&mut client, 6);
+        outputs(&mut client);
+        assert_eq!(client.send_program(&passer_by, b"hello", T), "not-linked");
+        // None of those answers left anything to send.
+        assert_eq!(kinds_of(&outputs(&mut client)), Vec::<&str>::new());
+
+        // `full`: ten seconds on the client has all it may save up again. The sixty it has
+        // saved up leave at once, as many as may wait are taken, and the next is refused.
+        let later = T + 10_000.0;
+        for n in 0..60 + PROGRAM_QUEUE_MESSAGES {
+            assert_eq!(client.send_program(&peer, &[n as u8], later), "queued", "payload {n}");
+        }
+        assert_eq!(client.send_program(&peer, b"one too many", later), "full");
+        assert_eq!(programs_sent(&outputs(&mut client)).len(), 60);
+        // It is refused until time has let one go: 34 ms at thirty a second.
+        assert_eq!(client.next_deadline(), Some(later + 34.0));
+        client.tick(later + 33.0);
+        assert_eq!(client.send_program(&peer, b"one too many", later + 33.0), "full");
+        client.tick(later + 34.0);
+        assert_eq!(programs_sent(&outputs(&mut client)), [vec![60]]);
+        assert_eq!(client.send_program(&peer, b"room for one", later + 34.0), "queued");
+        assert_eq!(client.send_program(&peer, b"one too many", later + 34.0), "full");
+        assert_eq!(kinds_of(&outputs(&mut client)), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn every_answer_to_a_payload_has_a_word_of_its_own() {
+        let all = [ProgramSend::Queued, ProgramSend::NotLinked, ProgramSend::TooLong, ProgramSend::Full];
+        let words: Vec<&str> = all.into_iter().map(program_send).collect();
+        assert_eq!(words, ["queued", "not-linked", "too-long", "full"]);
+    }
+
+    #[test]
+    fn no_program_payload_passes_between_two_clients_that_are_joined_and_not_host_and_visitor() {
+        // What a peer's transport would send if it sent past its client.
+        let forged = PeerReliable::Program { payload: b"past the client".to_vec() }.encode();
+
+        // Two tabs that are near each other: the node introduces them and their link is joined.
+        // Neither hosts a block the other visits.
+        let mut one = web_client();
+        let mut other = WebClient::new(&[3; 32], &[4; 32], T).expect("both seeds are 32 bytes");
+        sign_in(&mut one, 1);
+        sign_in(&mut other, 1);
+        let (one_key, other_key) = (peer_key(&one.key()).expect("a key is hex"), peer_key(&other.key()).expect("hex"));
+        let (one_hex, other_hex) = (one.key(), other.key());
+        let to_one = PeerUpdate { peer: other_key, identity: other.client.id(), receive: true, send: true };
+        let to_other = PeerUpdate { peer: one_key, identity: one.client.id(), receive: true, send: true };
+        frame(&mut one, NodeToClient::Peers { updates: vec![to_one], gone: vec![] }, T);
+        frame(&mut other, NodeToClient::Peers { updates: vec![to_other], gone: vec![] }, T);
+        one.link_opened(&other_hex, T);
+        other.link_opened(&one_hex, T);
+        let (of_one, of_other) = exchange(&mut one, &mut other, T);
+        assert!(kinds_of(&of_one).contains(&"peer-joined") && kinds_of(&of_other).contains(&"peer-joined"));
+        // Neither client takes a payload for the other, so none is sent.
+        assert_eq!(one.send_program(&other_hex, b"hello", T), "not-linked");
+        assert_eq!(other.send_program(&one_hex, b"hello", T), "not-linked");
+        let (of_one, of_other) = exchange(&mut one, &mut other, T);
+        assert_eq!(kinds_of(&of_one).len() + kinds_of(&of_other).len(), 0);
+        // And one that arrives all the same is dropped: the page is told nothing, and the link
+        // stands.
+        other.link_reliable(&one_hex, &forged, T);
+        one.link_reliable(&other_hex, &forged, T);
+        assert_eq!(kinds_of(&outputs(&mut one)).len() + kinds_of(&outputs(&mut other)).len(), 0);
+
+        // A host and a joined peer that is not a visitor of its block: the same at the host.
+        let mut host = live_host(5);
+        let peer = link_joined(&mut host, 7);
+        outputs(&mut host);
+        assert_eq!(host.send_program(&peer, b"hello", T), "not-linked");
+        host.link_reliable(&peer, &forged, T);
+        assert_eq!(kinds_of(&outputs(&mut host)), Vec::<&str>::new());
+        // The node says the peer is a visitor: from then on the same bytes are a payload.
+        frame(&mut host, NodeToClient::VisitorJoined { peer: device(7).key.public() }, T);
+        host.link_reliable(&peer, &forged, T);
+        assert_eq!(programs(&outputs(&mut host)), [(peer.clone(), b"past the client".to_vec())]);
+        // And no longer when the node says it left.
+        frame(&mut host, NodeToClient::VisitorLeft { peer: device(7).key.public() }, T);
+        host.link_reliable(&peer, &forged, T);
+        assert_eq!(kinds_of(&outputs(&mut host)), ["visitor-left"]);
+
+        // A tab and a joined host whose block it does not visit: the same at the tab. Here the
+        // tab is a visitor first, and walks away.
+        let (mut tab, host) = visitor();
+        tab.link_reliable(&host, &forged, T);
+        assert_eq!(programs(&outputs(&mut tab)), [(host.clone(), b"past the client".to_vec())]);
+        stand_at(&mut tab, 500.0, 500.0, T);
+        assert!(kinds_of(&outputs(&mut tab)).contains(&"visit-over"));
+        assert_eq!(tab.send_program(&host, b"hello", T), "not-linked");
+        tab.link_reliable(&host, &forged, T);
+        assert_eq!(kinds_of(&outputs(&mut tab)), Vec::<&str>::new());
     }
 
     #[test]

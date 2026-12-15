@@ -349,6 +349,109 @@ fn a_transport_that_sends_past_its_client_is_cut_off_at_what_a_stall_of_ten_seco
     assert_eq!(report.anomalies.protocol_errors + report.anomalies.decode_errors, 0, "{report}");
 }
 
+#[test]
+fn a_flood_that_links_again_in_a_loop_gets_through_what_the_rates_give_for_a_minute_and_one_allowance() {
+    // Clients that open a closed link again after 200 ms, so that a peer that is cut off is
+    // back several times a second.
+    let mut config = SimConfig { seed: 66, ..SimConfig::default() };
+    config.client.link_retry_ms = 200;
+    let mut sim = Sim::new(config);
+    sim.add_node();
+    let host = sim.add_client(ClientSpec::at(AWAY).hosting(plot()));
+    let guest = sim.add_client(ClientSpec::at(inside(0)));
+    let other = sim.add_client(ClientSpec::at(inside(1)));
+    sim.run_until(20_000);
+    assert!(sim.client(host).is_joined_to(guest) && sim.client(host).is_joined_to(other));
+
+    // For a minute the guest's transport sends the host 400 programs whenever their link is
+    // open: more each time than a receiver takes from a peer it has never heard from.
+    let (mut links, mut was_joined) = (0, false);
+    while sim.now_ms() < 80_000 {
+        let joined = sim.client(guest).is_joined_to(host) && sim.client(host).is_joined_to(guest);
+        if joined {
+            links += u32::from(!was_joined);
+            sim.schedule(sim.now_ms(), Action::ForgeProgram { from: guest, to: host, count: 400, len: 16 });
+        }
+        was_joined = joined;
+        sim.run_for(20);
+    }
+    sim.run_until(81_000);
+
+    // The host closed the link each time, and each new link gave the guest only what the time
+    // since the last had filled. In all it got through what thirty messages a second come to in
+    // a minute and the 360 a receiver's buckets hold, and no more. With a count that began
+    // afresh on every link it would have been 360 for each link.
+    let report = sim.report();
+    let floods = report.anomalies.program_floods;
+    assert!(links >= 60 && floods >= u64::from(links) - 1, "{links} links, {floods} floods:\n{report}");
+    let through = sim.client(host).pair(guest).programs + sim.client(host).counters().programs_dropped;
+    assert!((360 + 30 * 50..=360 + 30 * 60).contains(&through), "{through} got through on {links} links");
+    assert!(through < 360 * u64::from(links) / 4);
+
+    // Nobody else paid for it: the other guest was linked throughout, and is heard as before.
+    assert_eq!(sim.client(host).pair(other).lefts, 0);
+    send_steadily(&mut sim, other, host, 16, 100, 81_000, 86_000);
+    sim.run_until(87_000);
+    assert_eq!(sim.client(host).pair(other).programs, 50);
+    // The floods are the only thing held against the run, and what follows from them: a
+    // visitor whose link its host keeps closing is a visitor without a link.
+    let report = sim.report();
+    assert_eq!(report.violations(), report.truth.visits_unlinked, "{report}");
+    assert_eq!(report.anomalies.protocol_errors + report.anomalies.decode_errors, 0, "{report}");
+}
+
+#[test]
+fn a_host_and_a_guest_whose_link_breaks_ten_times_are_never_taken_for_a_flood() {
+    // Links that hold messages back for up to 300 ms, and clients that open a closed link again
+    // after 100 ms: a link that breaks is joined again well within the two seconds a burst
+    // takes to fill.
+    let mut config = SimConfig {
+        seed: 68,
+        peer_link: PeerLinkConfig { latency_ms: (20, 60), jitter_ms: 300, ..PeerLinkConfig::default() },
+        ..SimConfig::default()
+    };
+    config.client.link_retry_ms = 100;
+    let mut sim = Sim::new(config);
+    sim.add_node();
+    let host = sim.add_client(ClientSpec::at(AWAY).hosting(plot()));
+    let guest = sim.add_client(ClientSpec::at(inside(0)));
+    sim.run_until(20_000);
+    assert!(sim.client(guest).is_joined_to(host) && sim.client(host).is_joined_to(guest));
+
+    // Both are handed far more than the rates carry, from before the first break to after the
+    // last: small payloads from the host, long ones from the guest. Each client sends all it
+    // may at every moment, on whatever link there is.
+    send_steadily(&mut sim, host, guest, 24, 10, 20_000, 50_000);
+    send_steadily(&mut sim, guest, host, 8 * 1024, 100, 20_000, 50_000);
+    // The link breaks ten times in eleven seconds, each time while it is joined.
+    for nth in 0..10 {
+        sim.schedule(25_000 + nth * 1_200, Action::BreakLink(host, guest));
+    }
+    sim.run_until(60_000);
+
+    // The link was lost ten times and is up again: no end ever closed it for too many programs.
+    assert!(sim.client(guest).is_joined_to(host) && sim.client(host).is_joined_to(guest));
+    for (one, peer) in [(host, guest), (guest, host)] {
+        let pair = sim.client(one).pair(peer);
+        assert_eq!((pair.joins, pair.lefts), (11, 10), "{one:?}");
+    }
+    let report = sim.report();
+    assert_eq!(report.anomalies.program_floods, 0, "{report}");
+    // By the simulator's own count, which is kept over all eleven links, neither sent faster
+    // than a sender may: a new link gave neither a burst it had not saved up.
+    assert_eq!(report.truth.programs_over_rate + report.truth.programs_out_of_order, 0, "{report}");
+    // Thirty seconds at the rates, what each had saved up at the start and what waited at the
+    // end: 30 small payloads a second, 60 and 64, and 2 long ones a second, 4 and 8.
+    let (at_host, at_guest) = (sim.client(host).counters(), sim.client(guest).counters());
+    assert!((30 * 20..=30 * 30 + 60 + 64).contains(&at_host.programs_tx), "{}", at_host.programs_tx);
+    assert!((2 * 20..=2 * 30 + 4 + 8).contains(&at_guest.programs_tx), "{}", at_guest.programs_tx);
+    // What was sent while a link stood came through, apart from what a break caught on its way.
+    assert!(at_guest.programs_rx > at_host.programs_tx * 3 / 4, "{} of {}", at_guest.programs_rx, at_host.programs_tx);
+    assert!(at_host.programs_rx > at_guest.programs_tx * 3 / 4, "{} of {}", at_host.programs_rx, at_guest.programs_tx);
+    assert_eq!(report.violations(), 0, "{report}");
+    assert_eq!(report.anomalies.protocol_errors + report.anomalies.decode_errors, 0, "{report}");
+}
+
 /// How many poses `host` was passed from `guest` in the `ms` that follow, running the
 /// simulation that long.
 fn poses_in(sim: &mut Sim, host: ClientId, guest: ClientId, ms: u64) -> u64 {

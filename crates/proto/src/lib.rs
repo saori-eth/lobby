@@ -847,11 +847,35 @@ pub enum PeerReliable {
     /// same two buckets, each holding [`PROGRAM_BURST_MS`] plus [`PROGRAM_SLACK_MS`] of its rate,
     /// and takes a message that finds either empty for a protocol error: it closes the link.
     ///
-    /// Each end starts its buckets full when the link is open and the other's valid `Hello` has
-    /// arrived, and a bucket fills at its rate up to what it holds. A message takes one from the
-    /// bucket of messages and the length of its payload from the bucket of bytes. A sender sends
-    /// it only when both hold that much, and a receiver that finds less in either has found it
-    /// empty. A payload longer than [`MAX_PROGRAM_PAYLOAD_LEN`] is a protocol error as well.
+    /// A bucket starts full and fills at its rate up to what it holds. A message takes one from
+    /// the bucket of messages and the length of its payload from the bucket of bytes. A sender
+    /// sends it only when both hold that much, and a receiver that finds less in either has
+    /// found it empty. A payload longer than [`MAX_PROGRAM_PAYLOAD_LEN`] is a protocol error as
+    /// well.
+    ///
+    /// Both ends count for the other peer, by its key, and not for the link. A receiver may
+    /// carry its two buckets for a peer over from one link to the next and from one visit
+    /// to the next, and fill them at the two rates for the time between as for any other time,
+    /// whether or not it has a link to the peer or any word of it then. A peer whose link was
+    /// closed for sending too much then finds on its next link only what the time since has
+    /// filled, and its first message that finds a bucket empty closes that link too. A receiver
+    /// may start a peer's buckets full again at any time: that takes more from the peer and
+    /// breaks nothing. One that does so only when both would have been full anyway, which they
+    /// are [`PROGRAM_BURST_MS`] plus [`PROGRAM_SLACK_MS`] after the peer's last message at the
+    /// latest, takes from one key, over any stretch of time and however many links and visits
+    /// that time is spread over, no more than the two rates give for it and what the buckets
+    /// hold besides: 360 messages and 192 KiB.
+    ///
+    /// A new link therefore gives a sender nothing more to send, and a sender carries its own
+    /// two buckets for a peer over in the same way. It may start them full again when both
+    /// would have been full anyway, which they are [`PROGRAM_BURST_MS`] after its last message
+    /// to that peer. A sender that has lost its count before then, as a client that was
+    /// started again has, starts them full all the same. That is at most one burst more than
+    /// its count allowed: 60 messages and 32 KiB, less what the two rates give for the time in
+    /// which it sent nothing. A receiver's slack is five such bursts, 300 messages and 160 KiB,
+    /// so a receiver that carries its count over still takes five of them with no time between
+    /// them, as long as nothing was held up on the way. What they use of the slack is not there
+    /// for a stall until the sender has sent that much less than its rates allow.
     Program {
         /// The engine's bytes.
         #[serde(with = "serde_bytes_vec")]
