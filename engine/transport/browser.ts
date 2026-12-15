@@ -102,6 +102,7 @@ export function browserTransport(options: PeerOptions & { nodes?: readonly NodeA
         }
       },
     } : {}),
+    relay: { hideIp: !!options.hideIp },
     start(listener, settings) {
       events = listener;
       links.start(listener, settings);
@@ -117,9 +118,9 @@ export function browserTransport(options: PeerOptions & { nodes?: readonly NodeA
       sockets.get(slot)?.close();
     },
 
-    openLink: links.openLink,
+    openLink: options.hideIp ? () => {} : links.openLink,
     closeLink: links.closeLink,
-    signal: links.signal,
+    signal: options.hideIp ? () => {} : links.signal,
     sendReliable: links.sendReliable,
     sendDatagram: links.sendDatagram,
     sendBlob: links.sendBlob,
@@ -165,8 +166,9 @@ async function findNode(): Promise<NodeAddress> {
  * returns what takes that off again.
  */
 function onLeaving(leaving: () => void): () => void {
-  window.addEventListener('pagehide', leaving);
-  return () => window.removeEventListener('pagehide', leaving);
+  const page = window;
+  page.addEventListener('pagehide', leaving);
+  return () => page.removeEventListener('pagehide', leaving);
 }
 
 /**

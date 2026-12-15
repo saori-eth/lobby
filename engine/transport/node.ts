@@ -324,6 +324,7 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
   return {
     bound,
 
+    relay: { hideIp: !!options.hideIp },
     start(listener, settings) {
       events = listener;
       links.start(listener, settings);
@@ -341,9 +342,9 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       sockets.get(node)?.close();
     },
 
-    openLink: links.openLink,
+    openLink: options.hideIp ? () => {} : links.openLink,
     closeLink: links.closeLink,
-    signal: links.signal,
+    signal: options.hideIp ? () => {} : links.signal,
 
     sendReliable(peer, bytes) {
       lastReliableAt = Date.now();

@@ -139,6 +139,8 @@ export interface TransportEvents {
 
 /** The connections to the nodes and the links to peers, for the network system to drive. */
 export interface Transport {
+  /** Opt in to the shared WebRTC and encrypted relay driver. */
+  readonly relay?: { hideIp: boolean };
   /** Explicit node list when supplied by the transport itself. */
   readonly nodes?: readonly NodeAddress[];
   /**

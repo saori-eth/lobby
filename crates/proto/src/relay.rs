@@ -51,6 +51,12 @@ impl crate::Signal {
     }
 }
 
+/// On promotion to direct WebRTC, each side sends a single byte 0xff as
+/// the last plaintext on both reliable relay streams. It is not a valid
+/// application message. Once both arrive, acknowledge with a single 0xff
+/// over direct control. Hold new reliable sends until that ACK arrives and
+/// both inbound streams have ended. A failed switch ends the logical link.
+///
 /// The low two bits of a Noise transport nonce. 3 is reserved for key confirmation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[repr(u8)]

@@ -50,6 +50,7 @@ test('run with only what it needs gets every default', () => {
 });
 
 test('a host runs the host half of its program unless it is told not to', () => {
+  assert.equal(run('--hide-ip').hideIp, true);
   assert.equal(run().hostHalf, true);
   assert.equal(run('--no-host-half').hostHalf, false);
   refused(['run', 'my-block', '--node', NODE, '--corner', '2,2', '--no-host-half', '--no-host-half'], '--no-host-half is given twice');

@@ -16,6 +16,8 @@
 
 import { System } from '../core/System';
 import type { WorldOptions } from '../core/World';
+import { routes } from '../transport/routes';
+import type { Routes } from '../transport/routes';
 import type { NodeAddress, Transport, TransportEvents } from '../transport/types';
 import init, { ClientOptions, WebClient } from '../wasm/mv_client_web';
 
@@ -317,6 +319,7 @@ interface NodeLink {
 export class Network extends System<NetworkEvents> {
   /** The I/O the state machine's messages go through, from `init` on. */
   #transport!: Transport;
+  #routes?: Routes;
 
   /**
    * The person's root seed, or what gives it when the network begins, from `init` on. Undefined in a
@@ -606,6 +609,11 @@ export class Network extends System<NetworkEvents> {
   stats(): { node: string; links: number; opening: number } {
     const links = this.#ready ? this.#transport.links() : { open: 0, opening: 0 };
     return { node: this.#nodeState, links: links.open, opening: links.opening };
+  }
+
+  /** The path carrying messages to a peer, including while probing a direct upgrade. */
+  peerRoute(peer: string): 'direct' | 'relay' | undefined {
+    return this.#routes?.peerRoute(peer);
   }
 
   /**
@@ -906,6 +914,10 @@ export class Network extends System<NetworkEvents> {
         // The second seed is this device's own: each client that runs has another, whoever it acts for.
         client = this.#make(seed, randomBytes(32));
       }
+      if (this.#transport.relay) {
+        this.#routes = routes(this.#transport, client, () => this.#pump());
+        this.#transport = this.#routes;
+      }
       this.#transport.start(this.#events, { blobLowMark: WebClient.blob_low_mark() });
     } catch (error) {
       this.#nodeState = `failed to start: ${error}`;
@@ -980,6 +992,13 @@ export class Network extends System<NetworkEvents> {
           break;
         case 'disconnect-node':
           transport.disconnectNode(output.node);
+          break;
+        case 'relay-open':
+        case 'relay-closed':
+        case 'relay-control':
+        case 'relay-pose':
+        case 'relay-blob':
+          this.#routes?.relayEvent(peer, kind, output.bytes);
           break;
         case 'open-link':
           transport.openLink(peer, output.initiator);

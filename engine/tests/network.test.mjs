@@ -25,6 +25,7 @@ const { HostPrograms } = await import('../systems/HostPrograms.ts');
 const { Network } = await import('../systems/Network.ts');
 const { Ticker } = await import('../systems/Ticker.ts');
 const { createHostWorld } = await import('../createHostWorld.ts');
+const { createNodeTransport } = await import('../transport/node.ts');
 const { browserTransport } = await import('../transport/browser.ts');
 const { createBlockFormat } = await import('../host/block.ts');
 const clientModule = await import('../wasm/mv_client_web.js');
@@ -877,4 +878,87 @@ test('a connection that opens after the network has left is given no limit on it
   await until('the connection has opened', () => SilentSocket.made[0].opened > 0);
   assert.equal(waits.includes(signInMs), false);
   end();
+});
+
+// These cases replace the fake transport with real WebSockets, WebRTC and Noise.
+test('a hidden page visits a native host and downloads through the node without WebRTC', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  stub(t, { window: new EventTarget(), location: { search: '' } });
+  const native = createNodeTransport({ bind: '127.0.0.1' });
+  const page = browserTransport({ hideIp: true, nodes: [node.address] });
+  let opened = 0;
+  page.openLink = () => { opened++; };
+  const files = { 'block.json': blockFile('lamp.js'), 'lamp.js': '// ' + 'x'.repeat(350000) };
+  const served = await host(t, { nodes: [node], files, options: { transport: native } });
+  t.after(() => native.close());
+  const visitor = await client(t, { nodes: [node], at: INSIDE, n: 1, options: { transport: page, nodes: undefined } });
+  await until('the relayed scene arrives', () => heard(visitor.log, 'sceneComplete').length === 1);
+  assert.equal(opened, 0);
+  assert.equal(native.links().open, 0);
+  assert.equal(visitor.network.peerRoute(served.network.key), 'relay');
+  assert.equal(served.network.stats().links, 1);
+  assert.deepEqual(heard(served.log, 'visitorJoined'), [[visitor.network.key]]);
+  const programs = record(visitor.network, ['peerProgram']);
+  assert.equal(served.network.sendProgram(visitor.network.key, Uint8Array.of(7, 8)), 'queued');
+  await until('the program message arrives', () => programs.length === 1);
+  assert.deepEqual(programs, [['peerProgram', served.network.key, [7, 8]]]);
+});
+
+test('two hidden pages use a common node and rejoin after its death', { skip: NO_NODE }, async (t) => {
+  const one = await startNode(t, { id: nodeId(0), world: [nodeId(1)] });
+  const two = await startNode(t, { id: nodeId(1), world: [nodeId(0)] });
+  stub(t, { window: new EventTarget(), location: { search: '' } });
+  const pages = [];
+  const requested = [];
+  const request = Buffer.concat([Buffer.of(255), Buffer.from('mv-relay'), Buffer.of(1, 1)]);
+  for (const n of [0, 1]) {
+    const nodes = n ? [one, two] : [two, one];
+    const transport = browserTransport({ hideIp: true, nodes: nodes.map((node) => node.address) });
+    transport.openLink = () => assert.fail('direct connection with hideIp');
+    const send = transport.sendNode;
+    transport.sendNode = (bytes, slot) => {
+      if (Buffer.from(bytes).includes(request)) requested.push(nodes[slot]);
+      send(bytes, slot);
+    };
+    pages.push(await client(t, { nodes, n, options: { transport, nodes: undefined } }));
+  }
+  await until('both pages sign in to both nodes', () => pages.every(({ network }) => network.nodes().every((n) => n.ready)));
+  for (const { network } of pages) network.setPose(poseAt(INSIDE));
+  await until('both pages join', () => pages.every(({ log, network }) =>
+    heard(log, 'peerJoined').length === 1 && network.nodes().every((n) => n.ready)));
+  // Either introduction may arrive first, even after both sign-ins.
+  assert.equal(requested.length, 1);
+  await requested[0].stop();
+  await until('both pages rejoin', () => pages.every(({ log }) => heard(log, 'peerJoined').length === 2));
+  assert.notEqual(requested.at(-1), requested[0]);
+  for (const { log } of pages) assert.equal(heard(log, 'peerLeft').length, 1);
+});
+
+test('delayed direct checks promote an active encrypted link without a second join', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const peers = [];
+  const delayed = [];
+  let hold = true;
+  let direct = 0;
+  for (const n of [0, 1]) {
+    const transport = createNodeTransport({ bind: '127.0.0.1' });
+    const signal = transport.signal;
+    const send = transport.sendDatagram;
+    transport.signal = (...args) => hold ? delayed.push(() => signal(...args)) : signal(...args);
+    transport.sendDatagram = (...args) => { direct++; send(...args); };
+    peers.push(await client(t, { nodes: [node], n, at: INSIDE, options: { transport } }));
+    t.after(() => transport.close());
+  }
+  await until('both peers join over relay', () => peers.every(({ log }) => heard(log, 'peerJoined').length === 1));
+  assert.equal(direct, 0);
+  assert.equal(peers[0].network.peerRoute(peers[1].network.key), 'relay');
+  assert.ok(delayed.length);
+  hold = false;
+  delayed.forEach((pass) => pass());
+  await until('direct poses resume', () => direct >= 4);
+  for (const { log, network } of peers) {
+    assert.equal(network.peerRoute(heard(log, 'peerJoined')[0][0]), 'direct');
+    assert.equal(heard(log, 'peerJoined').length, 1);
+    assert.equal(heard(log, 'peerLeft').length, 0);
+  }
 });
