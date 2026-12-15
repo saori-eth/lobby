@@ -20,12 +20,13 @@ const range = (a, b) => a + (b - a) * Math.random();
 // ---- what stops it ----
 
 const HALF = [12, 8];
-/** The parked car as scene.js puts it: its middle, its turn, and half its width and length. */
-const CAR = { x: -4.45, z: -2.36, cos: Math.cos(0.88), sin: Math.sin(0.88), w: 1.04, l: 2.28 };
-/** The palms' trunks: the foot, the height, the lean and the radius at the foot. The pole of the sign stands as straight as one that does not lean. */
-const TRUNKS = [[-9.1, -5.7, 8.1, 0.96, 0.28], [8.05, -6, 9.7, -1.28, 0.28], [10.21, -4, 6.7, -1.3, 0.28], [5.65, -4.67, 4.7, 0, 0.08]];
-/** The guardrail, from its back to its front. It runs on past both walls, and behind it the hill falls away. */
-const RAIL = { back: -6.66, front: -6.38, top: 0.84 };
+// These are the numbers of scene.js: dev/blocks/tests/mulholland.test.mjs holds them to what it draws.
+/** The parked car: its middle, its turn, and half its width with the hubs and half its length with the bumpers. */
+const CAR = { x: -4.45, z: -2.36, cos: Math.cos(0.88), sin: Math.sin(0.88), w: 1.07, l: 2.28 };
+/** The palms' trunks: the foot, the height, the lean and the radius at the foot. The pole of the sign is one that does not lean, with the foot it stands in. */
+const TRUNKS = [[-9.1, -5.7, 8.1, 0.96, 0.28], [8.05, -6, 9.7, -1.28, 0.28], [10.21, -4, 6.7, -1.3, 0.28], [5.65, -4.67, 4.7, 0, 0.15]];
+/** The guardrail, from its back to the front of its amber markers. It runs on past both walls, and behind it the hill falls away. */
+const RAIL = { back: -6.66, front: -6.345, top: 0.84 };
 /** The animal as circles along its back: how far behind its middle, and the radius. They lie close enough that no pole comes between two. */
 const BODY = [[0.28, 0.26], [0.1, 0.27], [-0.1, 0.27], [-0.3, 0.25], [-0.46, 0.23], [-0.62, 0.21], [-0.78, 0.2]];
 
@@ -71,13 +72,16 @@ function shut({ x, y, z }) {
   if (z < (y > RAIL.top + 0.22 ? lerp(-7.7, -6.1, smoothstep(Math.abs(x), 4.2, 6)) : -6.1)) return true;
   for (const [px, pz, h, lean, r] of TRUNKS) {
     const t = y / h;
-    if (Math.hypot(x - px - lean * t ** 1.5, z - pz - t * 0.4) < r + 0.16) return true;
+    if (Math.hypot(x - px - lean * t ** 1.5, z - pz - (lean ? t * 0.4 : 0)) < r + 0.16) return true;
   }
   if (Math.abs(x - 5.65) < 1.5 && y > 2.8 && y < 3.62 && Math.abs(z + 4.59) < 0.24) return true;
   const u = (x - CAR.x) * CAR.cos - (z - CAR.z) * CAR.sin, v = (x - CAR.x) * CAR.sin + (z - CAR.z) * CAR.cos;
   if (Math.abs(u) > CAR.w + 0.16 || Math.abs(v) > CAR.l + 0.16) return false;
   return y < 1.05 || (y < 1.54 && Math.abs(v - 0.19) < 1.7);
 }
+
+// For the test alone.
+export { BODY, pushOut, shut };
 
 // ---- its shape ----
 

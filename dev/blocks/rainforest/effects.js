@@ -9,8 +9,11 @@ export function effects(s, audio) {
   const transform = new T.Object3D(), color = new T.Color();
   chips.frustumCulled = false;
   chips.visible = false;
+  // With its colours from the start: the page leaves a mesh white that it first drew without them.
+  chips.setColorAt(0, color);
   scene.add(chips);
-  let next = 0;
+  let next = 0, shown = pool.length;
+  const gone = new T.Matrix4().makeScale(0, 0, 0);
   function chip(x, y, z, tint, scale = range(0.032, 0.101), speed = 1) {
     const c = pool[next++ % pool.length];
     c.p.set(x, y, z);
@@ -99,7 +102,10 @@ export function effects(s, audio) {
       }
       chips.visible = count > 0;
       if (count) {
-        chips.count = count;
+        // Shrink the rest to nothing and leave chips.count alone: the page makes a mesh whose
+        // count changes anew, shaders and all, and this one would change in every frame.
+        for (let i = count; i < shown; i++) chips.setMatrixAt(i, gone);
+        shown = count;
         chips.instanceMatrix.needsUpdate = chips.instanceColor.needsUpdate = true;
       }
     },
@@ -151,7 +157,8 @@ export function hud(scene) {
     draw(camera, age, kick) {
       const size = 0.068 + kick * 0.047;
       place(reticle, camera, 0, size, size);
-      if (age < 9) place(guide, camera, -0.519, 1.18, 0.0885);
+      // Over the page's own line of keys, which lies at the bottom until the mouse is captured.
+      if (age < 9) place(guide, camera, -0.43, 1.18, 0.0885);
       else guide.visible = false;
     },
     hide() { guide.visible = reticle.visible = false; },

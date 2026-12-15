@@ -39,7 +39,7 @@ scripts/build-wasm.sh                              # the client and the mesh rul
 node --test engine/core/World.test.mjs 'engine/tests/*.test.mjs' 'engine/transport/*.test.mjs' 'engine/systems/programs/*.test.mjs' 'engine/sandbox/hostside/*.test.mjs'
 (cd apps/host && node --test 'tests/*.test.mjs')
 node apps/host/tests/load.mjs                      # a host half under sixteen visitors at full rate, then one that floods (a minute)
-node --test dev/blocks/tests/dev-blocks.test.mjs   # the seven block folders
+node --test 'dev/blocks/tests/*.test.mjs'          # the seven block folders, and the rules of two of them
 node --test apps/web/tests/web-url.test.mjs        # the browser suites take their page from MV_WEB_URL alone
 cargo test -p mv-bot --test node_host -- --ignored # the host judged by the bot's tests
 node apps/web/tests/page.mjs                       # the page in a browser, against a node and a host of its own

@@ -50,3 +50,6 @@ The perimeter and forest are scenery. The 21 walls, drums and crates can all be 
 
 Run `node --test dev/blocks/tests/rainforest.test.mjs` after installing the workspace dependencies
 to check sight lines, movement through damaged cover, collapse and reset.
+
+`node --test dev/blocks/tests/mulholland.test.mjs` holds the shapes that stop the capybara and its camera to
+what Mulholland's scene draws. Run it after moving anything solid there.

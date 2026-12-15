@@ -1421,8 +1421,8 @@ async function endings(browser, node) {
   const other = await openPage(browser, node);
   for (const one of [page, other.page]) await one.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
   await standAt(other.page, 7, 5);
-  // The two must be linked before anything is judged by what one sees of the other.
-  await other.page.waitForFunction(() => window.mv.world.scene.children.some((part) => part.name.startsWith('avatar ') && part.visible), null, { timeout: WAIT_MS }).catch(() => {
+  // The two must be linked before anything is judged by what one sees of the other, who sees the block's host as well.
+  await other.page.waitForFunction(() => window.mv.world.scene.children.filter((part) => part.name.startsWith('avatar ') && part.visible).length > 1, null, { timeout: WAIT_MS }).catch(() => {
     throw new Error('the two pages never saw each other');
   });
   const until = (what, is, arg) => page.waitForFunction(is, arg, { timeout: 15_000 }).catch(() => {
@@ -1436,8 +1436,8 @@ async function endings(browser, node) {
     const seen = (window.seen = { frames: 0, odd: 0, past: -Infinity, top: -Infinity });
     const note = () => {
       requestAnimationFrame(note);
-      const root = world.scene.children.find((part) => part.name.startsWith('avatar '));
-      if (!root?.visible || root.position.y < 0.5) return;
+      const root = world.scene.children.find((part) => part.name.startsWith('avatar ') && part.visible && part.position.y >= 0.5);
+      if (!root) return;
       const head = root.getObjectByName('head');
       const at = head.getWorldPosition(root.position.clone());
       const { x, z } = root.position;
