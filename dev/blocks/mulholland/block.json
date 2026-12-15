@@ -1,5 +1,5 @@
 {
   "size": [24, 14, 16],
   "main": "main.js",
-  "files": ["main.js", "outside.js", "sandbox.js", "scene.js", "sound.js", "studio.js"]
+  "files": ["capybara.js", "main.js", "outside.js", "sandbox.js", "scene.js", "sound.js", "studio.js"]
 }

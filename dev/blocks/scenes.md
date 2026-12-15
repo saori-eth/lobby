@@ -24,6 +24,8 @@ Each folder is one program. Its `block.json` says how large its box is and names
   page mirroring its scene. To look at one inside without the world, open
   `runtime-check.html?program=rave` on the web dev server, or let `apps/web/scripts/look.mjs rave`
   take a picture of it. The box comes from `block.json`.
+  In mulholland `main.js` puts `capybara.js` beside that: whoever steps in is a capybara, which the
+  program walks for them until they take themselves back. The preview shows the scene without it.
 
 The contract both halves are written against is `engine/program.d.ts`.
 
