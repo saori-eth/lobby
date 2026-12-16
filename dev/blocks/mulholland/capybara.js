@@ -1,14 +1,19 @@
-// Whoever steps into the turnout is a capybara, seen from behind by a camera that follows.
+// Whoever steps into the turnout is a capybara on everybody's screen, their own with a camera that follows.
 //
 // capybara() gives init, enter, frame and leave of its own, which main.js calls after the scene's. While
-// the program holds its visitor (HOLDING THE VISITOR in engine/program.d.ts) the visitor walks the
-// capybara. Once they have taken themselves back it stays in the block and lives on by itself.
+// the program holds its visitor (HOLDING THE VISITOR in engine/program.d.ts) the visitor walks their
+// capybara. Once they have taken themselves back it lives on by itself, on their own screen alone: to the
+// others they are still the capybara that stands where they do.
+//
+// The others: where somebody stands and looks comes to every copy without a word of this program's. Whether
+// their animal sits or lies goes through the host half, which keeps it in `app.state.pose`. The rest, every step
+// of it, follows from how they move, by the same code that moves one's own.
 //
 // The animal stands around an origin between its feet and faces -Z, as everything does. One mesh each:
 // the trunk, the head, the eyes, two ears, four legs and four paws, all with one fur but the eyes.
 import * as T from 'three';
 import { uniform } from 'three/tsl';
-import { scene, world, audio, control } from 'mv';
+import { scene, world, audio, control, app } from 'mv';
 
 const { clamp, lerp, damp, smoothstep } = T.MathUtils;
 const tau = Math.PI * 2;
@@ -16,6 +21,34 @@ const tau = Math.PI * 2;
 const turn = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
 const part = (x) => x - Math.floor(x);
 const range = (a, b) => a + (b - a) * Math.random();
+
+/** Whether somebody's animal is up (0), sits (1) or lies (2), as the host half has it. */
+const poseOf = (id) => app.state.pose?.[id] ?? 0;
+let said = 0, sayAgain = 0;
+/** Tells the host half what mine does now, and again for as long as it has it otherwise: it may have been started anew, or not have seen me inside yet. */
+function say(pose, time) {
+  if (world.me === 0 || (pose === said && (poseOf(world.me) === pose || time < sayAgain))) return;
+  app.send('pose', said = pose);
+  sayAgain = time + 0.5;
+}
+
+/** How long a purr is, in seconds. */
+const PURR = 0.75;
+
+/** The host half: it keeps who sits and who lies, and passes a purr on to everybody, whose copy plays it as loud as it is near. */
+function hostHalf() {
+  const poses = app.state.pose = {};
+  const purring = new Set(), inside = (id) => world.players().some((one) => one.id === id);
+  app.on('pose', (pose, from) => { if (inside(from) && (pose === 1 || pose === 2)) poses[from] = pose; else delete poses[from]; });
+  app.on('leave', (id) => { delete poses[id]; });
+  // Nobody purrs again before they have done: a changed copy that asks without end is heard once at a time.
+  app.on('purr', (_, from) => {
+    if (!inside(from) || purring.has(from)) return;
+    purring.add(from);
+    setTimeout(() => purring.delete(from), PURR * 1000);
+    app.send('purr', from);
+  });
+}
 
 // ---- what stops it ----
 
@@ -212,7 +245,7 @@ function coat(c, p, n) {
 const MIDDLE = 0.42, STANDS = 0.385, NECK = [0, 0.565, -0.47];
 const EYE = { s: 0.53, a: 0.83, r: 0.029 };
 
-/** Makes the meshes. Gives the group and the parts that move. */
+/** Makes the meshes. Gives the group and the parts that move, and nothing is seen of it yet. */
 function build() {
   const map = fur();
   const hair = new T.MeshStandardMaterial({ map, bumpMap: map, bumpScale: 1.2, roughness: 0.86, vertexColors: true });
@@ -341,7 +374,24 @@ function build() {
   const shadow = new T.Mesh(new T.PlaneGeometry(0.95, 1.85).rotateX(-Math.PI / 2), new T.MeshBasicMaterial({ map: new T.CanvasTexture(dark), transparent: true, depthWrite: false, fog: false }));
   shadow.position.set(0, 0.022, -0.1);
   root.add(shadow);
+  root.visible = false;
+  trunkMesh.name = 'capybara';
   return { root, trunk, trunkMesh, head, eyes, ears, legs, shadow };
+}
+
+/** One more animal, of the same shapes and the same fur. */
+function twin(first) {
+  const root = first.root.clone(), from = [], to = [];
+  first.root.traverse((part) => from.push(part));
+  root.traverse((part) => to.push(part));
+  const its = (part) => to[from.indexOf(part)];
+  root.visible = false;
+  its(first.trunkMesh).name = 'another capybara';
+  scene.add(root);
+  return {
+    root, trunk: its(first.trunk), trunkMesh: its(first.trunkMesh), head: its(first.head), eyes: its(first.eyes), ears: first.ears.map(its), shadow: its(first.shadow),
+    legs: first.legs.map((one) => ({ ...one, leg: its(one.leg), foot: its(one.foot) })),
+  };
 }
 
 /** The keys, as caps on a dark plate, with how clearly it is seen as `seen`. In two rows, so that it fits a screen held upright. */
@@ -389,16 +439,31 @@ const STEERING = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'Arrow
 const byStick = (input) => !STEERING.some((key) => input.down(key));
 
 const WALK = 1.6, RUN = 4.5, HOP = 2.6, FALL = 9.5;
+/** The fastest fall that its legs and its ears still tell apart, in metres a second. */
+const DROP = 1.5 * HOP;
 /** Where else the camera feels for room: turns to the side, and up and down. */
 const FEELERS = [0.06, 0.12, 0.24, 0.36, 0.48].flatMap((a) => [[a, 0], [-a, 0], ...(a < 0.3 ? [[0, a], [0, -a]] : [])]);
 /** Places to amble to when it is by itself: open ground, most of it with a view. */
 const HAUNTS = [[0, -5.1], [2.6, -5], [-0.6, -1.4], [3.2, 0.8], [-5.2, 2.6], [7.3, -1.6], [1.2, 4.2], [-7.2, -5.1]];
 
-export function capybara() {
-  let body, sign, hold, sounds;
-  // The animal: where its middle is, which way it faces, how fast it would go and how fast it does, and how high it is in a hop.
+/** The animals of the others, by their numbers, and bodies that are nobody's now. */
+const herd = new Map(), spares = [];
+
+let sounds;
+/** What is heard of all the animals now. A few at once are enough, and one that has ended is still held until it is stopped. */
+const voices = [];
+function play(which, gain, rate) {
+  if (gain < 0.01) return;
+  if (voices.length > 5) voices.shift().stop();
+  voices.push(audio.play(sounds[which], { gain, rate }));
+}
+
+/** An animal: the visitor's own, which makes its body in init(), or with a body given that of somebody else, who is followed. */
+export function capybara(body) {
+  let sign, hold;
+  // The animal: where its middle is, which way it faces, how fast it would go and how fast it does, how fast it rises and for how long it has been in the air.
   const at = new T.Vector3(0, 0, 0), was = new T.Vector3();
-  let yaw = 0, speed = 0, pace = 0, rise = 0, air = false, ready = 0, side = 1, leap = 0;
+  let yaw = 0, speed = 0, pace = 0, rise = 0, air = false, aloft = 0, ready = 0, side = 1, leap = 0;
   let spring = 0, springing = 0, phase = 0, gallop = 0, sit = 0, lie = 0, rest = 0, pose = 0, still = 0, twist = 0;
   // The head and the small things of life, each with the time it next happens.
   let headYaw = 0, headPitch = 0, glance = 0, glanceUntil = 0, nextGlance = 4, nextBlink = 2, blink = 1, nextFlick = 3, flicker = 0, flickSide = 0;
@@ -416,7 +481,7 @@ export function capybara() {
     side = z < (RAIL.back + RAIL.front) / 2 ? -1 : 1;
     pushOut(at, yaw, side);
     body.root.visible = true;
-    speed = pace = rise = leap = spring = springing = gallop = sit = lie = rest = pose = still = ready = twist = 0;
+    speed = pace = rise = aloft = leap = spring = springing = gallop = sit = lie = rest = pose = still = ready = twist = 0;
     air = false;
     const sin = Math.sin(yaw), cos = Math.cos(yaw);
     for (const one of body.legs) {
@@ -425,12 +490,10 @@ export function capybara() {
     }
   }
 
-  /** Plays a sound over the block's own. A few at once are enough, and one that has ended is still held until it is stopped. */
-  const voices = [];
-  const play = (which, gain, rate = 1) => {
-    if (voices.length > 3) voices.shift().stop();
-    voices.push(audio.play(sounds[which], { gain, rate }));
-  };
+  /** How loud this one is: somebody else's as loud as it is near. */
+  let loud = 1;
+  const pat = (gain, rate) => play('pat', gain * loud, rate);
+  const purr = () => play('purr', 0.16 * loud, range(0.9, 1.1));
 
   /** One step of its life: it wants to go towards `wish` (as long as how eagerly, up to 1), fast or not. */
   function live(dt, time, fast, hop) {
@@ -440,8 +503,7 @@ export function capybara() {
     if (still > 24 && pose === 0) pose = 1;
     if (pose > 0) rest += dt; else rest = 0;
     if (pose === 1 && rest > 22) pose = 2;
-    sit = damp(sit, pose === 1 ? 1 : 0, pose === 1 ? 4.5 : 8, dt);
-    lie = damp(lie, pose === 2 ? 1 : 0, pose === 2 ? 3 : 8, dt);
+    fold(dt);
     const up = 1 - clamp((sit + lie - 0.12) * 1.6, 0, 1);
 
     // It turns towards where it goes, and gets up its speed as it comes round.
@@ -485,23 +547,69 @@ export function capybara() {
     if (ready > 0) {
       ready = Math.max(0, ready - dt);
       springing -= 9 * dt;
-      if (ready === 0) { air = true; rise = HOP; springing = 0.5; play('pat', 0.2, 1.3); }
+      if (ready === 0) { air = true; rise = HOP; springing = 0.5; pat(0.2, 1.3); }
     }
     if (air) {
       rise -= FALL * dt;
       at.y += rise * dt;
       if (at.y <= 0 && rise < 0 && leap === 0) {
-        at.y = 0; air = false; springing = rise * 0.42; rise = 0;
-        play('pat', 0.42, 0.7);
+        at.y = 0; air = false; springing = Math.max(rise, -DROP) * 0.42; rise = 0;
+        pat(0.42, 0.7);
       }
       at.y = Math.max(0, at.y);
     }
+    settle(dt, time, before);
+  }
+
+  /** It goes down and gets up, as `pose` says. */
+  function fold(dt) {
+    sit = damp(sit, pose === 1 ? 1 : 0, pose === 1 ? 4.5 : 8, dt);
+    lie = damp(lie, pose === 2 ? 1 : 0, pose === 2 ? 3 : 8, dt);
+  }
+
+  /** What follows from how it has just moved, in `took` seconds: the give of its legs, its gait, its feet and the small things. */
+  function settle(dt, time, before, took = dt) {
     // In steps of its own: the spring is stiff and a frame may be long.
     for (let n = Math.ceil(dt / 0.012), h = dt / n; n > 0; n--) { springing += (-230 * spring - 21 * springing) * h; spring += springing * h; }
-    pace = damp(pace, Math.hypot(at.x - was.x, at.z - was.z) / Math.max(dt, 1e-3), 18, dt);
+    pace = damp(pace, Math.hypot(at.x - was.x, at.z - was.z) / Math.max(took, 1e-3), 18, dt);
     gallop = damp(gallop, smoothstep(pace, 2, 3.6), 6, dt);
     walk(dt, before);
     looks(dt, time);
+  }
+
+  /** One step of somebody else's: it is where they are, and is heard from `ear`. */
+  const head = new T.Quaternion(), looking = new T.Euler();
+  let last = 0;
+  function follow({ id, position: [x, y, z], head: { rotation } }, dt, time, ear) {
+    const { x: up, y: facing } = looking.setFromQuaternion(head.fromArray(rotation), 'YXZ');
+    const high = y > 0.02;
+    if (!body.root.visible || Math.hypot(x - at.x, z - at.z) > 3) {
+      // It has just come, as whatever it is by now.
+      stand(x, z, facing);
+      at.set(x, y, z); air = high; last = time - dt;
+      sit = poseOf(id) === 1 ? 1 : 0; lie = poseOf(id) === 2 ? 1 : 0;
+    }
+    // When a picture comes late they have gone on all the while, and `dt` is never more than a tenth of a second.
+    const before = yaw, took = Math.max(dt, time - last, 1e-3);
+    last = time;
+    was.copy(at);
+    at.set(x, y, z);
+    // Whoever took themselves back turns as fast as a mouse does, and no animal can.
+    yaw = turn(0, yaw + clamp(turn(yaw, facing), -6 * took, 6 * took));
+    twist = damp(twist, turn(before, yaw) / took, 14, dt);
+    loud = 1 - smoothstep(Math.hypot(x - ear[0], z - ear[2]), 1, 9);
+    if (high) rise = damp(rise, clamp((y - was.y) / took, -DROP, DROP), 20, dt);
+    if (high && !air) { springing = 0.5; pat(0.2, 1.3); }
+    if (!high && air) { springing = Math.min(0, rise) * 0.42; rise = 0; pat(0.42, 0.7); }
+    air = high;
+    // A hop is over in half a second and a jump in less than one. Whoever is up for longer flies, and paddles.
+    aloft = high ? aloft + took : 0;
+    // Where they are comes straight from them and this by way of the host: whoever walks is up already.
+    pose = pace > 0.3 ? 0 : poseOf(id);
+    still = pace > 0.1 ? 0 : still + dt;
+    fold(dt);
+    settle(dt, time, before, took);
+    draw(dt, time, 0, up * 0.5);
   }
 
   /** The feet: each stands where it came down until its turn comes, so none slides. */
@@ -516,23 +624,25 @@ export function capybara() {
     }
     // Standing, it still brings under itself what was left behind.
     const idle = pace < 0.12 && astray > 0.035 ? dt * 1.7 : 0;
-    if (!air) phase += Math.max(gone / stride + spun * 0.34, idle);
+    const paddle = smoothstep(aloft, 0.8, 1.6);
+    phase += air ? paddle * (0.8 + 0.15 * pace) * dt : Math.max(gone / stride + spun * 0.34, idle);
     const reach = pace > 0.05 ? duty * stride / 2 * Math.min(1, gone / Math.max(pace * dt, 1e-5)) : 0;
     const turns = [0, lerp(-0.25, -0.5, gallop), lerp(-0.5, -0.12, gallop), lerp(-0.75, -0.62, gallop)];
     for (let i = 0; i < 4; i++) {
       const one = body.legs[i], [hx, hz] = place(one);
       const x = at.x + hx * cos + hz * sin, z = at.z - hx * sin + hz * cos;
       if (air) {
-        // In the air the legs trail, and reach for the ground when it comes near.
-        const tuck = clamp(rise / HOP, -1, 1), swing = (one.fore ? -0.1 : 0.15) * (one.fore ? 1 : tuck) + 0.04;
+        // In the air the legs trail, and reach for the ground when it comes near. Paddling, they go round as in water.
+        const round = (phase + turns[i]) * tau;
+        const tuck = clamp(rise / HOP, -1, 1), swing = (one.fore ? -0.1 : 0.15) * (one.fore ? 1 : tuck) + 0.04 + paddle * 0.13 * Math.cos(round);
         one.x = damp(one.x, x + sin * swing, 26, dt) + at.x - was.x; one.z = damp(one.z, z + cos * swing, 26, dt) + at.z - was.z;
-        one.y = Math.max(0, at.y + (leap > 0 ? 0.16 : 0.07) * smoothstep(at.y, 0.02, 0.2));
+        one.y = Math.max(0, at.y + (leap > 0 ? 0.16 : 0.07) * smoothstep(at.y, 0.02, 0.2) + paddle * 0.06 * Math.sin(round));
         one.down = false; one.fromX = one.x; one.fromZ = one.z; one.fromY = one.y;
         continue;
       }
       const t = part(phase + turns[i]);
       if (t < duty || (one.down && idle === 0 && gone === 0 && spun === 0)) {
-        if (!one.down) { one.down = true; one.y = 0; if (pace > 0.3 && (i === 0 || i === 2)) play('pat', 0.05 + 0.13 * gallop, range(0.9, 1.25)); }
+        if (!one.down) { one.down = true; one.y = 0; if (pace > 0.3 && (i === 0 || i === 2)) pat(0.05 + 0.13 * gallop, range(0.9, 1.25)); }
         // Nothing stretches for ever: a foot that is left too far behind comes along.
         const far = Math.hypot(x - one.x, z - one.z), most = 0.46;
         if (far > most) { one.x = x + (one.x - x) * most / far; one.z = z + (one.z - z) * most / far; }
@@ -604,7 +714,8 @@ export function capybara() {
       const thick = 1 + 0.5 * sit * (one.fore ? 0 : 1);
       one.leg.scale.set(thick, length, thick);
     }
-    const high = 1 - 0.45 * clamp(at.y / 0.8, 0, 1);
+    const high = (1 - 0.45 * clamp(at.y / 0.8, 0, 1)) * (1 - smoothstep(at.y, 0.8, 4));
+    shadow.visible = high > 0;
     shadow.scale.set(high, 1, high * (1 - 0.16 * sit));
   }
 
@@ -694,18 +805,24 @@ export function capybara() {
   }
 
   return {
+    follow, purr,
+    /** It is gone, and somebody else may have its body. */
+    away() { body.root.visible = false; spares.push(body); },
+
     init() {
-      if (world.isHost) return;
+      if (world.isHost) return hostHalf();
+      app.on('purr', (from) => herd.get(from)?.purr());
+      world.set({ people: false });
       body = build();
+      spares.push(twin(body));
       sign = signpost();
-      body.root.visible = false;
     },
 
     enter() {
       sounds ??= {
         // A soft paw on asphalt, and the low, pleased rattle a capybara makes.
         pat: sound(0.11, (t, noise) => Math.exp(-t * 46) * (noise * 1.5 + 0.5 * Math.sin(tau * (92 * t - 160 * t * t)))),
-        purr: sound(0.75, (t, noise) => Math.sin(Math.PI * t / 0.75) ** 0.7 * (0.5 + 0.5 * Math.sin(tau * 21 * t)) ** 3 * (0.5 * Math.sin(tau * 168 * t) + 0.24 * Math.sin(tau * 337 * t) + noise * 0.4)),
+        purr: sound(PURR, (t, noise) => Math.sin(Math.PI * t / PURR) ** 0.7 * (0.5 + 0.5 * Math.sin(tau * 21 * t)) ** 3 * (0.5 * Math.sin(tau * 168 * t) + 0.24 * Math.sin(tau * 337 * t) + noise * 0.4)),
       };
       hold = control.take();
       alone = false;
@@ -716,17 +833,28 @@ export function capybara() {
 
     frame(f) {
       if (world.isHost) return;
+      for (const other of f.others) {
+        if (!herd.has(other.id)) herd.set(other.id, capybara(spares.pop() ?? twin(body)));
+        herd.get(other.id).follow(other, f.delta, f.time, f.me.position);
+      }
+      for (const [id, one] of herd) if (!f.others.some((other) => other.id === id)) { one.away(); herd.delete(id); }
+      // One waits for whoever comes next: a page that is short of time may draw a new thing once before it has heard where it is.
+      if (spares.length === 0) spares.push(twin(body));
+
       const dt = f.delta, [dx, dy, dz] = f.me.ray.direction, look = Math.atan2(-dx, -dz), pitch = Math.asin(clamp(dy, -1, 1));
       if (!hold?.held) {
         if (!alone) { if (Number.isNaN(was.x)) stand(0, -4.6, 0.3); partWays(f.time, look); }
         wander(dt, f.time, f);
+        say(0, f.time); // the others see an animal that stands where the visitor does, and not this one
         return;
       }
       if (Number.isNaN(was.x)) {
         // Whoever walks in walks on, the way they came.
-        const [vx, , vz] = f.me.velocity, pacing = Math.hypot(vx, vz), walks = pacing > 0.5 && f.input.move.some(Boolean);
+        const [vx, vy, vz] = f.me.velocity, pacing = Math.hypot(vx, vz), walks = pacing > 0.5 && f.input.move.some(Boolean);
         stand(f.me.position[0], f.me.position[2], walks ? Math.atan2(-vx, -vz) : look);
         if (walks) speed = Math.min(pacing, RUN);
+        // Whoever comes in through the top falls on.
+        at.y = f.me.position[1]; air = at.y > 0.02; rise = air ? vy : 0;
         over.copy(at);
       }
       const [right, ahead] = f.input.move, sin = Math.sin(look), cos = Math.cos(look);
@@ -737,13 +865,14 @@ export function capybara() {
       if (f.input.pressed('KeyE') && !air && eager < 0.02) {
         pose = pose === 0 ? 1 : 0;
         still = 0;
-        if (pose === 1) play('purr', 0.16, range(0.9, 1.1));
+        if (pose === 1) { purr(); if (world.me !== 0) app.send('purr'); }
       }
       live(dt, f.time, fast, f.input.pressed('Space'));
       // Its head goes with the visitor's look, as far as a neck goes; looked at from the front it looks back.
       // On its way it looks where it goes: from the side its long muzzle is what tells what it is.
       const off = turn(yaw, look), follows = (1 - smoothstep(Math.abs(off), 1.3, 2.4)) * lerp(0.55, 0.2, clamp(pace / WALK, 0, 1));
       draw(dt, f.time, off * follows, pitch * 0.5 * follows);
+      say(pose, f.time);
       hold.player.position.copy(at);
       hold.player.yaw = yaw;
       film(dt, f, look, pitch);
@@ -754,6 +883,8 @@ export function capybara() {
       // The first picture of the next visit is drawn before its first frame().
       sign.sprite.visible = body.root.visible = false;
       for (const voice of voices.splice(0)) voice.stop();
+      for (const one of herd.values()) one.away();
+      herd.clear();
     },
   };
 }

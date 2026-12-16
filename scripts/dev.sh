@@ -47,8 +47,9 @@
 #                 blanks, so a folder whose path has a blank in it cannot be named. Set it to
 #                 nothing for no home blocks.
 #                 The default is six, around where the page starts (0,0). The first five have their
-#                 doors in their south walls, and their host halves do nothing: their visitors share
-#                 nothing.
+#                 doors in their south walls, and four of their host halves do nothing: their
+#                 visitors share nothing. Mulholland's keeps who sits or lies there and passes
+#                 purrs on, as everybody inside is a capybara to the others.
 #                     the street       19 x 24 m, beside the start, so the page visits it at once
 #                     the rave         18 x 24 m, west of the street
 #                     Mulholland       24 x 16 m, west of the rave
@@ -56,10 +57,9 @@
 #                     the rainforest   20 x 20 m, behind the penthouse; the way to its door is
 #                                      the lane between the street and the penthouse
 #                     the plate        8 x 8 m, six metres south of the start and open towards
-#                                      it, so the page visits it at once too. It is the one home
-#                                      whose host half does something: whoever steps onto the
-#                                      plate in its floor switches its lamp for everybody
-#                                      (dev/blocks/plate)
+#                                      it, so the page visits it at once too. Whoever steps
+#                                      onto the plate in its floor switches its lamp for
+#                                      everybody, through its host half (dev/blocks/plate)
 #                 A host is started again, by itself and without the node or the bots, when a file
 #                 it is made of changes (apps/host and engine) and when it has exited,
 #                 MV_DEV_HOME_RETRY seconds later; but not when it was retired because another host

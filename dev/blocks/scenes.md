@@ -25,7 +25,10 @@ Each folder is one program. Its `block.json` says how large its box is and names
   `runtime-check.html?program=rave` on the web dev server, or let `apps/web/scripts/look.mjs rave`
   take a picture of it. The box comes from `block.json`.
   In mulholland `main.js` puts `capybara.js` beside that: whoever steps in is a capybara, which the
-  program walks for them until they take themselves back. The preview shows the scene without it.
+  program walks for them until they take themselves back. The others inside see a capybara where they are
+  in either case, in the air too if they fly. That takes the block's host half, which keeps who sits: at a host
+  that runs none (`--no-host-half`) the others are the page's ghosts. The preview shows the scene without
+  the animals.
 
 The contract both halves are written against is `engine/program.d.ts`.
 
@@ -52,4 +55,5 @@ Run `node --test dev/blocks/tests/rainforest.test.mjs` after installing the work
 to check sight lines, movement through damaged cover, collapse and reset.
 
 `node --test dev/blocks/tests/mulholland.test.mjs` holds the shapes that stop the capybara and its camera to
-what Mulholland's scene draws. Run it after moving anything solid there.
+what Mulholland's scene draws, and the animals of the others to what they do. Run it after moving anything
+solid there. `node apps/web/tests/page.mjs capybaras` has two browsers see each other there.

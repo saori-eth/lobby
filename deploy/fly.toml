@@ -24,13 +24,15 @@ kill_timeout = "10s"
   # 500 connections are what 256 MB hold if every one of them means harm (docs/node.md), beside Caddy.
   # With the three homes and nobody there it is 250 MB in all (on a desktop, 2026-12-15).
   MV_NODE_ARGS = "--max-relay 500 --max-connections 500 --stats 300"
-  # The home blocks this machine serves (./start.sh): name, folder, corner, where the host stands. Without
-  # their host halves, which do nothing, everything idles at 2.4 % of a desktop's core and not at 5.4: the
-  # shared core is this machine's for 6.25 % of the time, and for more only as long as what it saved up lasts.
+  # The home blocks this machine serves (./start.sh): name, folder, corner, where the host stands. Mulholland's
+  # host half keeps which of its visitors sit, so that all are capybaras to each other, and costs 1.5 to 2 %
+  # of a desktop's core and up to 80 MB. Those of the two others do nothing and are left out: with all three
+  # everything idled at 5.4 % and with none at 2.4. The shared core is this machine's for 6.25 % of the time,
+  # and for more only as long as what it saved up lasts.
   # The key of each is a secret of the app, HOME_KEY_<NAME>: base64 -w0 <key file>, given to fly secrets import.
   MV_HOMES = """
 tokyo street 2,-28 16.5,-8 no-host-half
-mulholland mulholland -32,-20 -31,-19 no-host-half
+mulholland mulholland -32,-20 -31,-19
 rainforest rainforest 25,-24 44,-23 no-host-half
 """
 
