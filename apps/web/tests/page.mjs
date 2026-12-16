@@ -4,7 +4,7 @@
 // and opens the page as that server serves it: the checks reach into the page through `window.mv`, which
 // only a dev build has (see src/main.ts). The cases that need what a block holds start a host of their
 // own, `mv-host` (apps/host), run with the Node that runs this test, and have it serve a copy of
-// dev/blocks/sample, or of dev/blocks/plate for the case `plate`, so that a case can edit the folder.
+// dev/blocks/sample, or of the folder the case names, so that a case can edit the folder.
 //
 // Cases:
 //   text      A second page sends the first one text message on each channel of their link. Every message is
@@ -93,6 +93,10 @@
 //             in is killed: bob is drawn until the next one has welcomed them both, and then is not. The
 //             program draws whom it is told of while people are off, and from the kill on each of the two is
 //             drawn once in every frame, by the page or by the program.
+//   capybaras Two visitors of dev/blocks/mulholland are capybaras to each other. Bob sits before ann comes
+//             in, and she finds him sitting. He walks, and is up on her screen. She sits down, and he sees it.
+//             From the first picture she has of his animal to the last, he is drawn once in each, by the program.
+//             He walks out: no animal stays, and the page draws him on the street.
 //   wall      Nobody is in a block before its inside is ready (runtime/programs/door, served by real
 //             hosts). Somebody runs at a block whose inside takes three seconds: the wall stops them, the page
 //             says that the block is loading, they slide along it, and with the key still down they are inside
@@ -134,6 +138,7 @@
 //                 The case `plate` saves what one of its people sees of the room with the lamp on, and
 //                 after the reload with the lamp off.
 //                 The cases `others` and `unknown` save what ann sees of the other people, on and off.
+//                 The case `capybaras` saves what ann sees of bob, sitting.
 //                 The case `through` saves what somebody sees who flies in the block, and who stands in it.
 //                 The case `fly` saves what the person who flies sees, and what the other sees of them.
 //                 The case `wall` saves what the page says at each closed wall.
@@ -2171,6 +2176,75 @@ async function unknown(browser, node) {
 }
 
 /**
+ * Runs in a page: from now on notes at the end of every tick what is drawn of people in mulholland
+ * (`window.herd`): the visitor's own animal and the others', each with where it stands and whether it sits (its
+ * nose is up), and how many ghosts. `wrong` counts the pictures in which somebody was not one animal, from the
+ * first that had an animal of somebody else's.
+ */
+function watchHerd() {
+  const { interiors, world } = window.mv;
+  const herd = (window.herd = { own: null, others: [], ghosts: 0, frames: 0, wrong: 0 });
+  const commit = world.commit;
+  world.commit = function () {
+    commit.call(this);
+    Object.assign(herd, { own: null, others: [], ghosts: 0 });
+    const entered = interiors.list().find(({ state }) => state === 'entered');
+    if (!entered) return;
+    interiors.of(entered.host).scene.traverseVisible(({ name, matrixWorld: { elements: m } }) => {
+      const animal = { x: m[12], z: m[14], sits: -m[9] / Math.hypot(m[8], m[9], m[10]) > 0.4 };
+      if (name === 'capybara') herd.own = animal;
+      if (name === 'another capybara') herd.others.push(animal);
+      if (name.startsWith('avatar ')) herd.ghosts += 1;
+    });
+    if (herd.frames === 0 && herd.others.length === 0) return;
+    herd.frames += 1;
+    if (herd.others.length !== 1 || herd.ghosts !== 0) herd.wrong += 1;
+  };
+}
+
+async function capybaras(browser, node) {
+  startHostOf(node, 'mulholland');
+  const bob = { name: 'bob', ...(await openPage(browser, node)) };
+  if ((await bob.page.evaluate(() => window.mv.world.backend)) !== 'webgpu') return 'not shown: without WebGPU no inside is drawn';
+  const ann = { name: 'ann', ...(await openPage(browser, node)) };
+  const until = (one, what, is, arg) => one.page.waitForFunction(`((is, arg) => is(window.herd, arg))(${is}, ${JSON.stringify(arg ?? null)})`, null, { timeout: WAIT_MS }).catch(async () => {
+    throw new Error(`${one.name}: ${what}; the page has ${JSON.stringify(await one.page.evaluate(() => window.herd))}`);
+  });
+  for (const one of [bob, ann]) {
+    await one.page.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
+    await one.page.evaluate(watchHerd);
+  }
+  await standAt(bob.page, 0, 3);
+  await until(bob, 'he is no capybara', ({ own }) => own);
+  await bob.page.keyboard.press('KeyE', { delay: 50 });
+  await until(bob, 'he does not sit', ({ own }) => own.sits);
+
+  await standAt(ann.page, 0, 6);
+  await until(ann, 'she does not find bob sitting where he is', ({ others: [he] }) => he?.sits && Math.hypot(he.x, he.z - 3) < 0.5);
+  await ann.page.waitForTimeout(500);
+  if (shots) {
+    mkdirSync(shots, { recursive: true });
+    await ann.page.screenshot({ path: join(shots, 'capybaras-sits.png') });
+  }
+  await bob.page.keyboard.down('KeyW');
+  await until(ann, 'bob does not get up and walk', ({ others: [he] }) => he && !he.sits && he.z < 1);
+  await bob.page.keyboard.up('KeyW');
+  await ann.page.keyboard.press('KeyE', { delay: 50 });
+  await until(bob, 'ann does not sit down', ({ others: [she] }) => she?.sits);
+  const { frames, wrong } = await ann.page.evaluate(() => window.herd);
+  check(wrong === 0, `in ${wrong} of ${frames} pictures bob was not one capybara and no ghost`);
+
+  await bob.page.evaluate(() => window.mv.player.face(Math.PI, 0));
+  await bob.page.keyboard.down('KeyW');
+  await until(ann, 'bob walked out and his animal is still there', ({ own, others, ghosts }) => own && others.length + ghosts === 0);
+  await bob.page.keyboard.up('KeyW');
+  await ann.page.waitForFunction(() => window.mv.world.scene.children.filter(({ name }) => name.startsWith('avatar ')).length === 2, null, { timeout: WAIT_MS })
+    .catch(() => { throw new Error('bob is not drawn on the street, beside the host'); });
+  for (const one of [ann, bob]) check(one.errors.length + one.complaints.length === 0, `${one.name}'s page: ${[...one.errors, ...one.complaints].join('; ')}`);
+  return `bob sat before ann came and she found him sitting; he walked, she sat, he left and no animal stayed; one capybara and no ghost in all of her ${frames} pictures of him`;
+}
+
+/**
  * Runs in the page. Notes of every frame where the person stands, how the inside of the block nearest to
  * them stands and what the page says above the world, and how many frames they were in that block's box
  * without its inside being ready: `window.walked`.
@@ -2425,7 +2499,7 @@ async function world(browser, node) {
   return 'signed in to the one node of the file, to the one of two that is up, and to the one of the address';
 }
 
-const cases = { text, player, fly, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings, through, others, unknown, wall, closed, start, world };
+const cases = { text, player, fly, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings, through, others, unknown, capybaras, wall, closed, start, world };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {
