@@ -47,7 +47,7 @@ COPY --from=homes /usr/local/bin/node /usr/local/bin/node
 COPY --from=homes /usr/lib/x86_64-linux-gnu/libatomic.so.1 /usr/lib/x86_64-linux-gnu/libatomic.so.1
 COPY --from=homes /srv/homes /srv/homes
 COPY --from=page /src/apps/web/dist /srv/page
-COPY world.json deploy/Caddyfile deploy/start.sh /srv/
+COPY world.json deploy/Caddyfile deploy/start.sh deploy/home-world.mjs /srv/
 # Caddy keeps its state here. It holds nothing worth keeping: certificates are the business of whoever is in front.
 ENV XDG_DATA_HOME=/tmp XDG_CONFIG_HOME=/tmp
 # Who the hosts run as: nobody's account, which can write nothing but what start.sh gives it.

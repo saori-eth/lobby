@@ -2,8 +2,8 @@
 # Runs the node and Caddy beside each other. When one ends, for whatever reason, the other is stopped
 # and this ends as well with status 1, so that the machine is started anew with both.
 #
-# Beside them it runs a host for each home block of MV_HOMES. What a host says to the node stays inside the
-# machine and costs no traffic, also what one home says to another. A host that ends is started again by
+# Beside them it runs a host for each home block of MV_HOMES. Hosts reach the local node inside
+# the machine and other nodes at their public addresses. A host that ends is started again by
 # itself, and when memory or the processor runs short, the hosts go first and the node last.
 #
 # It also keeps the bill bounded. Whoever rents out the machine charges for traffic and has no limit of
@@ -56,8 +56,7 @@ close() {
 }
 within || close
 
-# The world file lists this node alone, so the hosts are given it as their whole world, at its address in here.
-# Their keys and sockets, in memory alone, for the user they run as. The keys leave the environment before
+# The homes’ keys and sockets, in memory alone, for the user they run as. The keys leave the environment before
 # anything else is started.
 HOMES=/dev/shm/homes
 readied=()
@@ -89,7 +88,7 @@ home() {
         # port of the machine's own for each host.
         env -i PATH="$PATH" HOME="$HOMES/$name" TMPDIR=/tmp nice -n 5 \
             setpriv --reuid=home --regid=home --clear-groups --no-new-privs \
-            node apps/host/bin/mv-host.mjs run "dev/blocks/$folder" --node "$MV_NODE_ID@ws://$MV_NODE_BIND" \
+            node apps/host/bin/mv-host.mjs run "dev/blocks/$folder" --world "$HOMES/world.json" \
             --corner "$corner" --at "$at" --max-visitors 32 --hide-ip $half \
             --key "$HOMES/$name/key" --control "$HOMES/$name/control" &
         pid=$!
@@ -103,6 +102,10 @@ home() {
     done
 }
 ready_homes
+if (( ${#readied[@]} )); then
+    node /srv/home-world.mjs /srv/world.json "$MV_NODE_ID" "$MV_NODE_BIND" >"$HOMES/world.json" || exit 1
+    chmod 644 "$HOMES/world.json" || exit 1
+fi
 
 (while within; do sleep 2; done; exit "$USED_UP") &
 needed=($!)

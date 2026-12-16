@@ -4,9 +4,9 @@ You are a coding agent, and the person you work for wants to help carry this wor
 
 A **node** introduces people to each other: it knows who is near whom and whose block stands where, and it passes traffic on for those who cannot connect directly. It stores nothing, and it cannot read what it passes on. It does see the internet address of everybody who signs in.
 
-**Tell the person first:** one node is on the public internet, `node.lobby.ws`, and it was set up another way (`deploy/fly.toml`). Nobody has joined it with a second one yet. Of the steps below, 1 to 3 were tried on one computer, with no other machine involved. The rest is how it is meant to work, and they would be the first to find out.
+**Tell the person first:** check the current list in [world.json](../world.json) and agree on a switch with the other operators before changing it. Starting a node does not add it to the public world. A new list moves some existing blocks to a different node, so the page, hosts and nodes need to switch together (step 5).
 
-**To visit or to host a block nobody needs a node of their own.** A second node takes a part of the ground and of the work. When one is down, people still meet through the other, and the blocks on the ground of the first are away until it is back. To join the world at https://lobby.ws it also needs a domain name and a certificate, because of the page's `https` (step 5).
+**To visit or to host a block nobody needs a node of their own.** Another node takes a part of the ground and of the work. When one is down, people can still meet through another node, and the blocks on the ground of the first are away until it is back. To join the world at https://lobby.ws it also needs a domain name and a certificate, because of the page's `https` (step 5).
 
 ## 1. Where it runs, and what it costs
 
@@ -78,7 +78,7 @@ Add it to `nodes` in `world.json`:
 
 Many routers do not lead their own public address back inside. A host or a page in the same home can then use the home address with the same name: `--node <the name>@ws://192.168.1.20:7700` for the host, `?node=<the name>@ws://192.168.1.20:7700` in the page's address. With more nodes in the list, give all of them that way.
 
-**A page that is served over https can only use a node with `wss://`.** A plain `ws://` node serves pages that are opened from `http://localhost`, and everybody at https://lobby.ws would be without it. `wss://` takes a domain name and a proxy with a certificate in front of the node, which also forwards UDP on the same port number ([relay.md](relay.md)). `deploy/` does that on Fly.io; on a server of one's own nobody has done it yet.
+**A page that is served over https can only use a node with `wss://`.** A plain `ws://` node serves pages that are opened from `http://localhost`, and everybody at https://lobby.ws would be without it. `wss://` takes a domain name and a proxy with a certificate in front of the node. UDP must also reach the node on the same public port number ([relay.md](relay.md)). On Fly.io see [deploy/fly.toml](../deploy/fly.toml). At `node.drama.haus`, Traefik handles TCP 443 and forwards WebSockets to the node on its private port 7700. Docker forwards UDP 443 directly to UDP 7700 on that same container. Leave UDP 443 free of HTTP/3 on that address. Allow UDP through the provider firewall too, then repeat the test in step 4 from another network using the **public** port. A working HTTPS page alone tells you nothing about UDP.
 
 ## 6. Keep it up
 

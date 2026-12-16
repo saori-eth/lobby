@@ -1,6 +1,7 @@
 {
   "page": "https://lobby.ws/",
   "nodes": [
-    { "id": "a0e6c0b9847a6254a8bcc16aff237d15b9ff38f7b8cdac6d07eacd6cc703ad0f", "url": "wss://node.lobby.ws" }
+    { "id": "a0e6c0b9847a6254a8bcc16aff237d15b9ff38f7b8cdac6d07eacd6cc703ad0f", "url": "wss://node.lobby.ws" },
+    { "id": "5dcc25f699b8bedea9f2a114b43aa90011fb29e3fa52448cfaa7849c984df6af", "url": "wss://node.drama.haus" }
   ]
 }
