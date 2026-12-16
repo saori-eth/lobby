@@ -6,12 +6,12 @@ import { Avatars } from './systems/Avatars';
 import { Blocks } from './systems/Blocks';
 import { Content } from './systems/Content';
 import { Controls } from './systems/Controls';
-import { Follow } from './systems/Follow';
 import { Graphics } from './systems/Graphics';
 import { Hud } from './systems/Hud';
 import { Interiors } from './systems/Interiors';
 import { Network } from './systems/Network';
 import { Outsides } from './systems/Outsides';
+import { Physics } from './systems/Physics';
 import { Player } from './systems/Player';
 import { Programs } from './systems/Programs';
 
@@ -26,8 +26,12 @@ import { Programs } from './systems/Programs';
  *   * `graphics` is before whatever puts things in its scene or hands it spares, and its spares are
  *     compiled in the order the systems after it hand them over: an avatar, a block's box, a block's
  *     outside;
- *   * within `lateUpdate`, `player` reads the pose and has the network report what has come in, then
- *     `avatars` and `blocks` move what is drawn, then `follow` picks the camera that sees it all;
+ *   * within `update`, `controls` says what the person asks for, `player` does it, and `interiors` stands
+ *     them where a program that holds them has them instead;
+ *   * within `lateUpdate`, `controls` settles the camera that sees it all, `player` reads the pose and has
+ *     the network report what has come in, then `avatars` and `blocks` move what is drawn;
+ *   * within `postLateUpdate`, `player` moves the person's own avatar, and `interiors`, after it, has
+ *     everybody stand in the scene that is drawn;
  *   * `content` is before `programs`, which hears from it when a program is whole, and `outsides`
  *     is before `programs` too, which hands it what to draw; `blocks` is before all three, so that a
  *     block's box and its visit are up to date when they are asked for;
@@ -38,11 +42,11 @@ export function createBrowserWorld(): World {
   world.register('hud', Hud);
   world.register('graphics', Graphics);
   world.register('network', Network);
+  world.register('physics', Physics);
   world.register('controls', Controls);
   world.register('player', Player);
   world.register('avatars', Avatars);
   world.register('blocks', Blocks);
-  world.register('follow', Follow);
   world.register('content', Content);
   world.register('outsides', Outsides);
   world.register('programs', Programs);

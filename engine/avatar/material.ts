@@ -3,7 +3,7 @@
 import {
   Fn, abs, attribute, cameraPosition, cameraProjectionMatrix, dot, exp, float, fract, fwidth, mix, modelViewMatrix,
   normalWorld, oneMinus, positionGeometry, positionLocal, positionWorld, pow,
-  select, sin, smoothstep, step, time, userData, vec2, vec3, vec4,
+  select, sin, smoothstep, step, time, userData, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { surface } from '../lib/surface';
@@ -84,6 +84,9 @@ export const haze = (p: THREE.Node<'vec2'>): Scalar => {
 };
 /** The veil's colour on somebody of this tint. */
 export const veil = (tint: Color): Color => mix(tint, vec3(0.69, 0.83, 1), 0.2) as Color;
+/** How much is left of what is `away` metres in front of the eye: what comes close fades, and fills no screen. */
+export const nearness = (away: Scalar): Scalar => smoothstep(0.1, 0.55, away) as Scalar;
+const auraAway = varyingProperty('float', 'auraAway');
 function auraMaterial(inside: boolean): THREE.NodeMaterial {
   const material = new THREE.NodeMaterial();
   material.transparent = true;
@@ -99,6 +102,7 @@ function auraMaterial(inside: boolean): THREE.NodeMaterial {
     // Keep the halo at the tracked head as the visible body shrinks.
     const scale = userData('scale', 'float') as unknown as Scalar;
     const y = positionGeometry.y.sub(AURA_HEAD).mul(scale).add(AURA_HEAD);
+    auraAway.assign(center.z.add(axis.z.mul(y)).negate());
     return cameraProjectionMatrix.mul(center.add(vec4(axis.mul(y), 0))
       .add(vec4(right.mul(positionGeometry.x.mul(scale)), 0, 0)));
   })();
@@ -109,7 +113,7 @@ function auraMaterial(inside: boolean): THREE.NodeMaterial {
     const sparks = dust(vec3(p.mul(7), 0.5).sub(vec3(sin(t.add(p.y.mul(4))).mul(0.35), t.mul(0.68), 0)), t, 0.25);
     const fade = oneMinus(smoothstep(0.68, 1.1, abs(p.y))).mul(oneMinus(smoothstep(0.38, 0.64, abs(p.x))));
     const distance = cameraPosition.sub(positionWorld).length();
-    const alpha = haze(p).add(sparks.mul(0.83)).mul(fade).mul(oneMinus(smoothstep(12, 36, distance)));
+    const alpha = haze(p).add(sparks.mul(0.83)).mul(fade).mul(oneMinus(smoothstep(12, 36, distance))).mul(nearness(auraAway));
     const color = veil(tint);
     return inside ? over(ground(), color.mul(alpha), float(0), distance) : vec4(color, alpha);
   })();
@@ -127,8 +131,9 @@ function contactMaterial(inside: boolean): THREE.NodeMaterial {
     const color = userData('tint', 'color') as unknown as Color;
     const p = positionLocal.xz;
     const d2 = p.dot(p);
-    const shadow = exp(d2.mul(-14)).mul(0.95);
-    const pool = oneMinus(smoothstep(0.015, 0.45, d2)).mul(0.21);
+    const strength = userData('strength', 'float') as unknown as Scalar;
+    const shadow = exp(d2.mul(-14)).mul(0.95).mul(strength);
+    const pool = oneMinus(smoothstep(0.015, 0.45, d2)).mul(0.21).mul(strength);
     const seen = mix(color, vec3(0.002, 0.003, 0.014), shadow), cover = shadow.add(pool.mul(oneMinus(shadow)));
     return inside ? over(ground(), seen.mul(cover), cover) : vec4(seen, cover);
   })();

@@ -28,14 +28,19 @@ Whoever changes the page, or is in a world without a public one, can serve it to
 |---|---|
 | click, then the mouse | look around |
 | `W` `A` `S` `D` or the arrows | walk; with `Shift` faster |
+| `Space` | jump |
+| `F` | start and stop flying, also in the middle of a jump: then `W` goes where they look, `Space` up and `C` down |
 | `E` / `C` | wave / crouch |
 | `V` / `Q` | through their own eyes or from behind / look back |
+| the wheel | the camera nearer or farther |
 | `I` | what the page knows: the node, the people, the blocks |
 | `Esc` | gives the mouse back, and takes the controls back from a block that steers them |
 
-With a finger: the stick at the lower left walks, a drag anywhere else looks.
+With a finger: the stick at the lower left walks, a drag anywhere else looks, and two fingers pinch the camera nearer or farther. The button at the lower right jumps; tapped twice it starts and stops flying, and held it then rises.
 
-Blocks are the boxes with lit edges. One is empty until the person is 8 m from it, and then shows what its owner built. They walk in through any side: nothing is solid. Inside, the block is the whole world. A block's program is somebody else's code and runs shut in, without the person's files or network.
+All of this goes on inside a block, at a walker's pace, unless the block forbids flying or steers them itself.
+
+Blocks are the boxes with lit edges. One is empty until the person comes near, and then shows what its owner built. They walk in through any side, or fly in through the top, once the inside has loaded: until then the wall stops them and a line at the top says so, and it opens by itself. A block that is full or broken stays closed, and the line says which. Inside, the block is the whole world, and nothing in it is solid unless it steers them. A block's program is somebody else's code and runs shut in, without the person's files or network.
 
 ## In the page's address
 
@@ -52,5 +57,6 @@ Put `?` before the first and `&` between them, as in `https://lobby.ws/?at=40,-3
 
 - **The top right stays at "Connecting" or "Offline":** the node is off, cannot be reached, or is not the one `world.json` names. `I` shows more at `node`. After the world was brought up to date an open page may have to be loaded again.
 - **The world is empty, or a block is missing that others see:** a node has joined, and this page is older than the others'. Load it again. A page from this computer needs a `git pull`, the install of its step 1 and a new start.
+- **A block stays closed although it is not full:** the line at its wall says why, and `I` says more at `interior` and `content`. Walk away for half a minute and come back, and it is tried again. Until its owner has repaired a broken one, nobody gets in.
 - **Blocks look right from the street, and stepping in changes nothing:** the inside needs WebGPU. `I` then says `webgl2` at `gpu`. Try a recent Chrome. On Linux, switch on "Unsafe WebGPU Support" and "Vulkan" in `chrome://flags`.
 - **`Port 7701 is already in use`:** the page already runs, or name another port: `(cd apps/web && MV_DEV_WEB_PORT=7702 pnpm exec vite)`.

@@ -1,7 +1,8 @@
 // The same pose drives the humanoid skin or the ghost's particle emitters.
 //
-// The shared rig walks inside blocks. Outdoors its head leads, with the
-// other joints swinging below it. Both poses support tracked hands and layers.
+// The shared rig walks inside blocks. Outdoors and in the air its head leads, with the
+// other joints swinging below it. Both poses support tracked hands and layers, and the
+// avatar eases from one into the other (./locomotion).
 
 import * as THREE from 'three';
 import { animations, type Animation, type Motion } from './animations';
@@ -9,6 +10,7 @@ import { buildBase } from './base';
 import { Ghost, GHOST_SCALE } from './ghost';
 import { FloatMotion } from './float';
 import { reach, setWorldQuaternion } from './ik';
+import { Locomotion } from './locomotion';
 import { AURA_HEAD, materials } from './material';
 import { Pose } from './pose';
 import { JOINT, SIDES, createRig, measure, foot, hand, lowerArm, lowerLeg, upperArm, upperLeg, type Rig, type Side } from './skeleton';
@@ -21,7 +23,7 @@ export interface Tracked {
 
 /** What is known of the person this frame. */
 export interface Drive {
-  /** Where they stand, on the ground. */
+  /** Where their feet are: on the ground, which is at 0, or above it. */
   position: THREE.Vector3;
   head: Tracked;
   /** Each hand, if it is tracked. */
@@ -31,6 +33,8 @@ export interface Drive {
 
 // A local preview choice shared by the player and peers in this tab.
 export const useGhost = new URLSearchParams(location.search).get('avatar') !== 'humanoid';
+/** How far above the ground a person's shadow is gone, in metres. */
+const SHADOW_HEIGHT = 8;
 const DOWN = new THREE.Vector3(0, -1, 0);
 const ARM = { 1: new THREE.Vector3(1, 0, 0), [-1]: new THREE.Vector3(-1, 0, 0) } as Record<Side, THREE.Vector3>;
 /** Turns a hand from the T-pose, where its fingers point sideways, to pointing where a tracked hand points (−Z). */
@@ -45,6 +49,7 @@ const moving = new Pose();
 const faster = new Pose();
 const euler = new THREE.Euler();
 const step = new THREE.Vector3();
+const headStep = new THREE.Vector3();
 const forwards = new THREE.Vector3();
 const rightwards = new THREE.Vector3();
 const pole = new THREE.Vector3();
@@ -64,8 +69,10 @@ export class Avatar {
   private readonly mesh: THREE.Mesh;
   private readonly seed: number;
   private readonly ghost: Ghost | null;
-  private readonly floating: FloatMotion;
+  private readonly float: FloatMotion;
+  private readonly locomotion = new Locomotion();
   private readonly last = new THREE.Vector3();
+  private readonly lastHead = new THREE.Vector3();
   private readonly velocity = new THREE.Vector3();
   private yaw = 0;
   private time = 0;
@@ -89,15 +96,15 @@ export class Avatar {
       mesh.boundingBox = new THREE.Box3(new THREE.Vector3(-1.7, -0.8, -1.7), new THREE.Vector3(1.7, 2.6, 1.7));
       this.mesh = mesh;
     }
-    this.floating = new FloatMotion(this.rig.measure);
+    this.float = new FloatMotion(this.rig.measure);
     this.object = this.rig.root;
     this.seed = seed;
 
     this.contact = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.4).rotateX(-Math.PI / 2), materials.street.contact);
     const scale = this.ghost ? GHOST_SCALE : 1;
     this.contact.scale.setScalar(scale);
-    this.contact.position.y = 0.009;
     this.contact.userData.tint = new THREE.Color(tint);
+    this.contact.userData.strength = 1;
     this.aura = new THREE.Mesh(new THREE.PlaneGeometry(1.28, 2.2), materials.street.aura);
     this.aura.userData.scale = scale;
     this.aura.userData.tint = this.contact.userData.tint;
@@ -120,6 +127,13 @@ export class Avatar {
     this.aura.material = materials[where].aura;
   }
 
+  /** Hangs the avatar under `parent`, and has it drawn as that asks (`stand`). */
+  hang(parent: THREE.Object3D, where: 'street' | 'inside'): void {
+    if (this.object.parent === parent) return;
+    this.stand(where);
+    parent.add(this.object);
+  }
+
   /**
    * Plays an animation over whatever the body is doing, for `seconds` (or until the next call).
    * It moves only the joints it sets. `null` stops the one playing.
@@ -132,17 +146,22 @@ export class Avatar {
     this.layer = { animation, since: this.time, weight: 0, until: this.time + seconds };
   }
 
-  /** Moves the avatar for this frame. `delta` is the frame's length in seconds. */
-  drive(input: Drive, delta: number, outside: boolean): void {
-    const { rig } = this;
+  /**
+   * Moves the avatar for this frame, `delta` seconds after the last. `street` is whether people glide where
+   * this one is, and do not walk. What the avatar hangs under must stand at the world's origin meanwhile.
+   */
+  drive(input: Drive, delta: number, street: boolean): void {
+    const { rig, locomotion } = this;
     const { bones, measure } = rig;
     const headYaw = euler.setFromQuaternion(input.head.rotation, 'YXZ').y;
-    const anchor = outside ? input.head.position : input.position;
+    const above = Math.max(0, input.position.y);
     if (!this.started) {
       this.started = true;
       this.object.visible = true;
       this.yaw = headYaw;
-      this.last.copy(anchor);
+      this.last.copy(input.position);
+      this.lastHead.copy(input.head.position);
+      locomotion.advance(Infinity, street, above);
     }
     this.time += delta;
 
@@ -154,26 +173,32 @@ export class Avatar {
     forwards.set(-sin, 0, -cos);
     rightwards.set(cos, 0, -sin);
 
-    // Derive drag from the rendered head path, including for interpolated
-    // peers. Descending into a crouch never adds horizontal momentum.
-    step.subVectors(anchor, this.last).setY(0);
+    // Derive drag from the rendered path, including for interpolated peers: the
+    // head's over the ground while the body hangs from it, else the feet's. Up and
+    // down it is always the feet's, so a crouch is no fall.
+    step.subVectors(input.position, this.last);
+    headStep.subVectors(input.head.position, this.lastHead).setY(step.y);
+    step.lerp(headStep, locomotion.floating);
     // Repositioning a visitor should not send the limbs through a sprint.
     if (step.lengthSq() > Math.max(2, 30 * delta) ** 2) {
       this.velocity.setScalar(0);
       this.ghost?.reset();
-      this.floating.reset();
+      this.float.reset();
+      locomotion.advance(Infinity, street, above);
     } else if (delta > 0) this.velocity.lerp(step.divideScalar(delta), 1 - Math.exp(-16 * delta));
-    this.last.copy(anchor);
+    this.last.copy(input.position);
+    this.lastHead.copy(input.head.position);
+    locomotion.advance(delta, street, above);
+    const { floating, airborne } = locomotion;
     const speed = Math.hypot(this.velocity.x, this.velocity.z);
     const forward = this.velocity.dot(forwards);
     const strafe = this.velocity.dot(rightwards);
     const height = input.head.position.y - input.position.y;
     const running = smoothstep(speed, 2.6, 4.6);
+    this.object.position.copy(input.position);
+    this.object.rotation.y = this.yaw;
     const motion: Motion = { time: this.time, phase: this.phase, speed, forward, strafe, seed: this.seed };
-    if (outside) {
-      this.floating.pose(whole.reset(), motion, this.velocity, forwards, rightwards, height, delta);
-    } else {
-      this.floating.reset();
+    if (floating < 1) {
       const walking = smoothstep(speed, 0.15, 0.9);
       this.phase += ((forward < -0.35 * speed ? -1 : 1) * speed * delta) / THREE.MathUtils.lerp(1.5, 3.3, running);
       motion.phase = this.phase;
@@ -190,7 +215,16 @@ export class Avatar {
       step.subVectors(input.head.position, input.position);
       const lean = (offset: number) => THREE.MathUtils.clamp(offset / 0.6, -0.5, 0.5);
       whole.add('spine', -lean(step.dot(forwards)), 0, -lean(step.dot(rightwards)));
+      whole.apply(rig);
+      this.plantFeet(height, running);
+      whole.read(rig);
     }
+    if (floating > 0) {
+      const hanging = floating < 1 ? moving : whole;
+      this.float.pose(hanging.reset(), motion, this.velocity, forwards, rightwards, height + above, delta, airborne);
+      hanging.moveHips(0, height - measure.eye, 0);
+      if (floating < 1) whole.blend(moving, floating);
+    } else this.float.reset();
     if (this.layer) {
       const layer = this.layer;
       const ending = this.time >= layer.until;
@@ -202,10 +236,7 @@ export class Avatar {
       }
     }
 
-    this.object.position.copy(input.position);
-    this.object.rotation.y = this.yaw;
     whole.apply(rig);
-    if (!outside) this.plantFeet(height, running);
 
     // The head looks where the person looks; the neck takes some of the turn.
     bones.chest.getWorldQuaternion(quaternion);
@@ -215,10 +246,11 @@ export class Avatar {
 
     // Solve from the head down. Moving the hips by the remaining error
     // anchors the neck even when the spine pitches far behind the eye.
-    if (outside) {
+    if (floating > 0) {
       bones.head.getWorldPosition(step);
       step.subVectors(input.head.position, step);
       step.y -= measure.eye - measure.joints[JOINT.head].y;
+      step.multiplyScalar(floating);
       bones.hips.position.x += step.dot(rightwards);
       bones.hips.position.y += step.y;
       bones.hips.position.z -= step.dot(forwards);
@@ -229,8 +261,9 @@ export class Avatar {
     bones.spine.worldToLocal(bones.head.localToWorld(step));
     this.aura.scale.y = step.length() / AURA_HEAD;
     this.aura.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, step.normalize());
-    this.contact.position.x = bones.hips.position.x;
-    this.contact.position.z = bones.hips.position.z;
+    // The shadow stays on the ground.
+    this.contact.position.set(bones.hips.position.x, 0.009 - above, bones.hips.position.z);
+    this.contact.userData.strength = (1 - Math.min(1, above / SHADOW_HEIGHT)) ** 2;
 
     // A tracked hand is reached for, with the elbow kept low, behind and out to the side.
     for (const side of SIDES) {

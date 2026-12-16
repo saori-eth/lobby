@@ -1,36 +1,38 @@
-// Desktop and touch controls: the keyboard and mouse, or two thumbs, stand in for a headset. The rig
-// stays on the grid. Only the hovering humanoid needs extra clearance outdoors.
+// What the person asks for, read from the keyboard and the mouse, or from two thumbs, which stand in for a
+// headset. This moves nothing. It says what is asked, and ./Player has the person do it.
 //
 // Touch: a stick stays in the lower left corner, where index.html puts it, and does not appear
 // wherever the thumb lands. A finger that lands on it steers, and any other finger turns the view.
-// Pushing the stick to its edge runs.
+// Pushing the stick to its edge runs. Two fingers beside it pinch, which moves the camera in and out, and
+// the button in the lower right corner is the space bar, and the F key when it is tapped twice.
 //
-// The program of the block the person is in may hold them (./Interiors): the rig is then placed by it,
-// and nothing the person presses moves them here or means anything else to the page (`carried`), but for
-// the mouse, which goes on turning their look. The program is given what they press (`input`), and that
-// is game input alone: never a key that is typed into the page's own fields, nor one that goes with ctrl,
-// alt or meta, and never Escape, which is how the person asks for themselves back (`back`).
+// WHO HAS THEM. Whoever wants the keys or the view binds (`bind`), with a priority. A key goes to the
+// highest first, who may keep it from everybody below, and the highest that writes a camera has the picture
+// drawn from it. The person is the lowest. The program of the block they are in may hold them (./Interiors)
+// and is above: then nothing they press moves them here or means anything else to the page, but for the
+// mouse, which goes on turning their look. When the view changes hands the picture is not cut: it goes from
+// where it was to where the new one has it.
+//
+// The program is given what they press (`given`), and that is game input alone: never a key that is typed
+// into the page's own fields, nor one that goes with ctrl, alt or meta, and never Escape, which is how the
+// person asks for themselves back (`back`).
 
 import * as THREE from 'three';
-import { useGhost } from '../avatar/avatar';
-import { EYE_HEIGHT } from '../avatar/skeleton';
 import { System } from '../core/System';
-import type { WorldOptions } from '../core/World';
-import type { Start } from '../lib/start';
+import type { MovementInput } from '../player/PlayerBody';
 import { KEY_CODES } from '../sandbox/wire';
 
-/** The camera is at the avatar's eyes, so the avatar others see stands as tall as this view. */
-export const HEAD_HEIGHT = EYE_HEIGHT;
-const WALK_SPEED = 2.2;
-const GLIDE_SPEED = 8.7;
-const BOOST_SPEED = 21.6;
-const HOVER_HEIGHT = useGhost ? 0 : 0.26;
-const CROUCH_SPEED = 1.15;
-const RUN_SPEED = 6;
+/** Radians per CSS pixel of the mouse's travel. */
 const LOOK_SPEED = 0.0022;
-/** Radians per CSS pixel of a finger's travel: a thumb sweeps far fewer pixels than a mouse. */
+/** The same for a finger: a thumb sweeps far fewer pixels than a mouse. */
 const TOUCH_LOOK_SPEED = 0.005;
-const MAX_PITCH = 1.5;
+/** Metres the camera goes out per CSS pixel that the wheel scrolls, and that two fingers come closer. */
+const WHEEL_ZOOM = 0.01;
+const PINCH_ZOOM = 0.04;
+/** How soon the jump button has to go down again to be F, in milliseconds. */
+const DOUBLE_JUMP = 400;
+/** Per second: how quickly the picture gets to a view that has just been given it. */
+const CAMERA_RETURN = 10;
 /** The stick's base and knob in CSS pixels, which index.html draws at twice these radii. */
 const STICK_OUTER_RADIUS = 60;
 const STICK_INNER_RADIUS = 28;
@@ -53,7 +55,9 @@ const GAME_CODES: ReadonlySet<string> = new Set(KEY_CODES);
  */
 const UNLOCK_SETTLE_MS = 150;
 
-const HINT_TOUCH = 'stick to move · push it far to speed up · drag anywhere else to look';
+const STRAIGHT = new THREE.Quaternion();
+
+const HINT_TOUCH = 'stick to move · push it far to speed up · drag anywhere else to look · pinch to move the camera · button to jump · tap it twice to fly';
 
 /** The finger that steers, and where the knob is from the stick's centre, in CSS pixels. */
 interface Stick {
@@ -64,7 +68,7 @@ interface Stick {
   y: number;
 }
 
-/** The finger that turns the view, and where it was when it last did. */
+/** A finger that turns the view, and where it was when it last did. */
 interface Pan {
   pointer: number;
   x: number;
@@ -99,6 +103,32 @@ function isFinger(event: PointerEvent): boolean {
   return event.pointerType === 'touch' || event.pointerType === 'pen';
 }
 
+/** A view the picture can be drawn from, in the world. Whoever has one to show writes it here, and sets `write` for as long as it is to be shown. */
+export interface ControlCamera {
+  write: boolean;
+  readonly position: THREE.Vector3;
+  readonly quaternion: THREE.Quaternion;
+  /** The vertical field of view in degrees. */
+  fov: number;
+}
+
+/** What somebody who binds wants of what is pressed. Whatever it returns true for is kept from everybody below. */
+export interface Binding {
+  /** One of `ControlPriorities` (../lib/control-priorities). Of two that are equal the one that bound first is asked first. */
+  priority: number;
+  /** A key of `KEY_CODES` went down, by its code, or is `held` and repeats. */
+  onKeyDown?(code: string, held: boolean): boolean;
+  /** The wheel or two fingers move the camera in or out. */
+  onZoom?(): boolean;
+}
+
+/** What `bind` gives. */
+export interface ControlBinding {
+  readonly camera: ControlCamera;
+  /** Whether the picture is drawn from `camera`: it is written, and nobody above writes theirs. */
+  readonly active: boolean;
+}
+
 /** What `Controls` emits. */
 export interface ControlsEvents {
   /** The person asks for themselves back: they pressed Escape, or the page's own button for it. It is emitted whether or not anything holds them. */
@@ -106,12 +136,26 @@ export interface ControlsEvents {
 }
 
 /**
- * The controls as a system. `init` puts the eye at head height on the rig and begins to listen to the
- * keyboard, the mouse and fingers; every tick's `update` moves the rig and turns the view by what they ask.
+ * The controls as a system. `init` begins to listen to the keyboard, the mouse and fingers; every tick's
+ * `update` says what they ask for, and its `lateUpdate` puts the camera that is drawn with where the
+ * highest binding has it.
  */
 export class Controls extends System<ControlsEvents> {
-  /** Metres per second the person is moving, in the world. The same vector at all times: read it, do not set it. */
-  readonly velocity = new THREE.Vector3();
+  /** How the person asks to be moved, as of this tick's `update`. */
+  readonly input: MovementInput = { x: 0, z: 0, lift: 0, boost: 0, crouch: false };
+
+  /** Whether they ask to see themselves from the front. */
+  lookBack = false;
+
+  // What was asked since somebody last did it and set it to nothing again.
+  /** How far the view is to turn, in radians to the right and down. */
+  lookX = 0;
+  lookY = 0;
+  /** How far the camera is to go out, in metres. */
+  zoom = 0;
+  /** Whether to change between the first and the third person, and between walking and flying. */
+  viewPressed = false;
+  flightPressed = false;
 
   /**
    * What the person presses, for the program of the block they are in, as of this tick's `update`. `move` is
@@ -119,14 +163,16 @@ export class Controls extends System<ControlsEvents> {
    * `keys` is the codes that are down (`KEY_CODES` in ../sandbox/wire), with every one that went down since
    * the tick before, so that a press shorter than a tick is there for one.
    */
-  readonly input: { readonly move: [number, number]; readonly keys: Set<string> } = { move: [0, 0], keys: new Set() };
+  readonly given: { readonly move: [number, number]; readonly keys: Set<string> } = { move: [0, 0], keys: new Set() };
 
-  /** Where the person looks, as the mouse or a finger has turned it, also while something else turns the rig. */
-  readonly look = new THREE.Quaternion();
+  /** Everybody who is bound, the highest first. */
+  readonly #bindings: (Binding & { readonly camera: ControlCamera })[] = [];
 
-  /** Whether something else moves the rig, and where the rig was when `velocity` was last measured by it. */
-  #carried = false;
-  readonly #was = new THREE.Vector3();
+  /** Whose view the picture was last drawn from. */
+  #shown: ControlCamera | undefined;
+
+  /** How far the picture is from that view, having been drawn from another: a way, a turn after the view's own, and degrees. All of it fades. */
+  readonly #gap = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), fov: 0 };
 
   /** The game input that is down, and what of it went down since the last tick. */
   readonly #game = new Set<string>();
@@ -135,39 +181,26 @@ export class Controls extends System<ControlsEvents> {
   /** When the pointer lock ended with the page in focus, until that is taken for Escape or for nothing, in the milliseconds of `performance.now`. */
   #unlockedAt: number | null = null;
 
-  /** The velocity the keys or the stick ask for, which `velocity` goes towards. */
-  readonly #desired = new THREE.Vector3();
-
   /** The codes of the keys that are down. */
   readonly #keys = new Set<string>();
-
-  /** Where the view faces, in radians: `#yaw` to the left of -Z, `#pitch` up. */
-  #yaw = 0;
-  #pitch = 0;
-
-  /** Scratch of `update`. */
-  readonly #angles = new THREE.Euler();
 
   /** Whether the pointer that last went down on the canvas was a finger. */
   #touching = false;
 
-  /** The finger on the stick and the finger that turns the view, while there is one. */
+  /** The finger on the stick, while there is one, and the fingers beside it: one turns the view, and the first two pinch. */
   #stick: Stick | null = null;
-  #pan: Pan | null = null;
+  #pans: Pan[] = [];
+
+  /** When the jump button last went down, in the milliseconds of `performance.now`. */
+  #jumpAt = -Infinity;
 
   readonly #hint = document.getElementById('hint');
   readonly #stickBase = document.getElementById('stick');
   readonly #stickKnob = document.getElementById('stick-knob');
 
-  /** Puts the eye at head height on the rig and the rig where the person starts, and begins to listen to the keyboard, the mouse and fingers. */
-  init({ start }: WorldOptions): void {
-    const { camera, renderer, rig } = this.world.graphics;
-    const element = renderer.domElement;
-    camera.position.set(0, HEAD_HEIGHT, 0);
-    if (start) {
-      rig.position.set(start.x, 0, start.z);
-      this.#yaw = start.yaw;
-    }
+  /** Begins to listen to the keyboard, the mouse and fingers. */
+  init(): void {
+    const element = this.world.graphics.renderer.domElement;
 
     // Mouse and keyboard. A tap is no reason to lock the pointer: a touch screen has none to lock,
     // and the browsers that pretend otherwise put up a banner over the view.
@@ -184,21 +217,27 @@ export class Controls extends System<ControlsEvents> {
       const escape = event.code === 'Escape' || event.key === 'Escape';
       if (escape && !event.repeat) this.emit('back');
       // A field that gives up the focus on Enter has done so by now, and the key was its own all the same.
-      if (isTyping() || isField(event.composedPath()[0])) return;
-      // The key of a shortcut walks nobody: where the person stands would tell the block's program of it.
-      if (!isShortcut(event)) this.#keys.add(event.code);
-      // Held by a program, the person has the keys for it alone: Tab goes to no button of the page and Space presses none.
-      if (this.#carried && GAME_CODES.has(event.code) && !isShortcut(event)) event.preventDefault();
-      if (!event.repeat && !escape) this.#press(event.code, event);
+      if (escape || isTyping() || isField(event.composedPath()[0])) return;
+      // A shortcut lets go of all game input: some systems never tell of a key lifted while meta is down.
+      if (isShortcut(event)) return this.#letGo();
+      // Whoever keeps a key has it for themselves: Tab then goes to no button of the page. And Space is
+      // the jump of somebody who has just clicked a button, not another click.
+      if (this.#press(event.code, event.repeat) || event.code === 'Space') event.preventDefault();
     });
     window.addEventListener('keyup', (event) => {
-      this.#keys.delete(event.code);
-      this.#game.delete(event.code);
+      if (event.code === 'Space' && !isField(event.composedPath()[0])) event.preventDefault();
+      this.#lift(event.code);
     });
     document.addEventListener('mousedown', (event) => {
-      if (document.pointerLockElement === element) this.#press(`Mouse${event.button}`, event);
+      if (document.pointerLockElement !== element) return;
+      if (isShortcut(event)) return this.#letGo();
+      this.#press(`Mouse${event.button}`);
     });
-    document.addEventListener('mouseup', (event) => this.#game.delete(`Mouse${event.button}`));
+    document.addEventListener('mouseup', (event) => this.#lift(`Mouse${event.button}`));
+    element.addEventListener('wheel', (event) => {
+      event.preventDefault();
+      this.#zoom(event.deltaY * WHEEL_ZOOM);
+    }, { passive: false });
     const back = document.getElementById('control');
     const askBack = () => {
       back?.blur();
@@ -242,45 +281,56 @@ export class Controls extends System<ControlsEvents> {
         steer(this.#stick, event.clientX, event.clientY);
         this.#drawStick();
         this.#showHint(false);
-      } else if (!this.#pan) {
-        this.#pan = { pointer: event.pointerId, x: event.clientX, y: event.clientY };
+      } else {
+        this.#pans.push({ pointer: event.pointerId, x: event.clientX, y: event.clientY });
       }
     });
     element.addEventListener('pointermove', (event) => {
       const stick = this.#stick;
-      const pan = this.#pan;
       if (stick?.pointer === event.pointerId) {
         steer(stick, event.clientX, event.clientY);
         this.#drawStick();
-      } else if (pan?.pointer === event.pointerId) {
-        this.#look(event.clientX - pan.x, event.clientY - pan.y, TOUCH_LOOK_SPEED);
-        pan.x = event.clientX;
-        pan.y = event.clientY;
+        return;
       }
+      const pans = this.#pans;
+      const pan = pans.find(({ pointer }) => pointer === event.pointerId);
+      if (!pan) return;
+      const { x, y } = pan;
+      const spread = this.#spread();
+      [pan.x, pan.y] = [event.clientX, event.clientY];
+      if (pans.length === 1) this.#look(pan.x - x, pan.y - y, TOUCH_LOOK_SPEED);
+      else this.#zoom((spread - this.#spread()) * PINCH_ZOOM);
     });
     const lift = (event: PointerEvent) => {
       if (this.#stick?.pointer === event.pointerId) {
         this.#stick = null;
         this.#drawStick();
       }
-      if (this.#pan?.pointer === event.pointerId) this.#pan = null;
+      this.#pans = this.#pans.filter(({ pointer }) => pointer !== event.pointerId);
     };
     element.addEventListener('pointerup', lift);
     element.addEventListener('pointercancel', lift);
     element.addEventListener('lostpointercapture', lift);
+    const jump = document.getElementById('jump');
+    jump?.addEventListener('pointerdown', (event) => {
+      jump.setPointerCapture(event.pointerId);
+      this.setJump(true);
+    });
+    for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) jump?.addEventListener(end, () => this.setJump(false));
     // A page that scrolls, zooms or opens a menu under a thumb is no use as a controller. CSS says
     // the same (`touch-action`), but not every browser heeds it for every gesture.
-    element.addEventListener('touchstart', (event) => event.preventDefault(), { passive: false });
-    element.addEventListener('contextmenu', (event) => event.preventDefault());
+    for (const part of [element, jump]) {
+      part?.addEventListener('touchstart', (event) => event.preventDefault(), { passive: false });
+      part?.addEventListener('contextmenu', (event) => event.preventDefault());
+    }
 
     // Nothing tells the page of a key or a finger lifted while it was not looking.
     const letGo = () => {
       this.#keys.clear();
       this.#letGo();
       this.#unlockedAt = null;
-      this.velocity.set(0, 0, 0);
       this.#stick = null;
-      this.#pan = null;
+      this.#pans = [];
       this.#drawStick();
     };
     window.addEventListener('blur', letGo);
@@ -289,94 +339,100 @@ export class Controls extends System<ControlsEvents> {
     });
   }
 
-  /** Turns the view to face this way: `yaw` in radians to the left of -Z, `pitch` in radians up. For a test or the console. */
-  face(yaw: number, pitch: number): void {
-    this.#yaw = yaw;
-    this.#pitch = THREE.MathUtils.clamp(pitch, -MAX_PITCH, MAX_PITCH);
+  /** Has somebody take part in what is pressed and in what is drawn (see `Binding`), until the world ends. */
+  bind(binding: Binding): ControlBinding {
+    const camera: ControlCamera = { write: false, position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), fov: 0 };
+    this.#bindings.push({ ...binding, camera });
+    this.#bindings.sort((a, b) => b.priority - a.priority);
+    const writer = () => this.#writer();
+    return { camera, get active() { return writer() === camera; } };
   }
 
-  /**
-   * Whether something else moves the rig: the program of the block the person is in, for which ./Interiors
-   * sets this once the rig stands where the program wants it. `velocity` is then what the rig is measured to
-   * move at, and the page's own keys are to do nothing. When it ends the person walks on from standing still.
-   */
-  get carried(): boolean {
-    return this.#carried;
+  /** The jump button goes down or up: it is the space bar, also to a program, and twice quickly it starts or stops flying as F does. */
+  setJump(down: boolean): void {
+    if (!down) return this.#lift('Space');
+    const now = performance.now();
+    const twice = now - this.#jumpAt < DOUBLE_JUMP;
+    this.#jumpAt = twice ? -Infinity : now;
+    if (!this.#press('Space') && twice) this.flightPressed = true;
   }
 
-  set carried(carried: boolean) {
-    if (this.#carried === carried) return;
-    this.#carried = carried;
-    this.velocity.set(0, 0, 0);
-    const { rig } = this.world.graphics;
-    this.#was.copy(rig.position);
-    // Their own way round at once, and not from the next tick on: this one may still be drawn through their eyes.
-    if (!carried) rig.rotation.y = this.#yaw;
-  }
-
-  /**
-   * Moves the rig and turns the view by this tick. The person glides while the rig is in no block and
-   * walks inside one, so this asks the blocks where the rig is before it moves it. While something else
-   * carries the rig this turns the view alone.
-   */
-  update(delta: number): void {
+  /** Says what the person asks for in this tick, by what is down. */
+  update(): void {
     if (this.#unlockedAt !== null && performance.now() - this.#unlockedAt >= UNLOCK_SETTLE_MS) {
       this.#unlockedAt = null;
       if (document.hasFocus()) this.emit('back');
     }
-    this.#readInput();
-    this.look.setFromEuler(this.#angles.set(this.#pitch, this.#yaw, 0, 'YXZ'));
-    const { rig, camera } = this.world.graphics;
-    const outside = !this.world.blocks.at(rig.position);
-    const keys = this.#keys;
-    const stick = this.#stick;
-    const desired = this.#desired;
-    const velocity = this.velocity;
-    const cruise = outside ? GLIDE_SPEED : WALK_SPEED;
-    const fast = outside ? BOOST_SPEED : RUN_SPEED;
-    let speed = 0;
-    if (stick && Math.hypot(stick.x, stick.y) > STICK_DEAD_ZONE) {
-      // Screen down is backwards, which is +Z for a rig that faces -Z.
-      desired.set(stick.x, 0, stick.y);
-      const travel = (desired.length() - STICK_DEAD_ZONE) / (STICK_TRAVEL - STICK_DEAD_ZONE);
-      speed = cruise * travel + (fast - cruise) * THREE.MathUtils.smoothstep(travel, 0.7, STICK_RUN);
-    } else {
-      const forward =
-        Number(keys.has('KeyW') || keys.has('ArrowUp')) - Number(keys.has('KeyS') || keys.has('ArrowDown'));
-      const right =
-        Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft'));
-      desired.set(right, 0, -forward);
-      speed = keys.has('ShiftLeft') || keys.has('ShiftRight') ? fast : cruise;
-    }
-    // The eye is part of the transmitted pose. Lowering it also bends the
-    // knees of the avatar drawn by other clients, with no extra message.
-    const crouching = keys.has('KeyC') && !this.#carried;
-    const height = HEAD_HEIGHT + (crouching ? -0.48 : outside ? HOVER_HEIGHT : 0);
-    camera.position.y = THREE.MathUtils.damp(camera.position.y, height, 12, delta);
-    rig.rotation.y = this.#yaw;
-    camera.rotation.set(this.#pitch, 0, 0);
-    if (this.#carried) {
-      if (delta > 0) velocity.subVectors(rig.position, this.#was).divideScalar(delta).clampLength(0, BOOST_SPEED);
-      this.#was.copy(rig.position);
-      return;
-    }
-    if (crouching) speed = Math.min(speed, CROUCH_SPEED);
-    desired.normalize().multiplyScalar(speed).applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.#yaw);
-    if (!outside) velocity.clampLength(0, fast);
-    const response = desired.lengthSq() ? (outside ? 10 : 14) : (outside ? 14 : 24);
-    velocity.lerp(desired, 1 - Math.exp(-response * delta));
-    if (velocity.lengthSq() < 1e-5) velocity.set(0, 0, 0);
-    rig.position.addScaledVector(velocity, delta);
-    // Nothing here lifts the rig off the ground, but whatever carried it may have left it above.
-    if (rig.position.y !== 0) rig.position.y = Math.abs(rig.position.y) < 1e-3 ? 0 : THREE.MathUtils.damp(rig.position.y, 0, 12, delta);
+    this.#readGiven();
+    const { input } = this;
+    const down = (...codes: string[]) => Number(codes.some((code) => this.#keys.has(code)));
+    const stick = this.#pushed();
+    input.x = stick ? stick.x : down('KeyD', 'ArrowRight') - down('KeyA', 'ArrowLeft');
+    input.z = stick ? stick.y : down('KeyS', 'ArrowDown') - down('KeyW', 'ArrowUp');
+    // A tap on Space that was over before this tick is a jump all the same.
+    input.lift = Math.max(down('Space'), Number(this.given.keys.has('Space'))) - down('KeyC');
+    input.boost = stick ? THREE.MathUtils.smoothstep(Math.hypot(stick.x, stick.y), 0.7, STICK_RUN) : down('ShiftLeft', 'ShiftRight');
+    input.crouch = down('KeyC') > 0;
+    this.lookBack = down('KeyQ') > 0;
   }
 
-  /** Takes a key or a mouse button that went down as game input, if it is that. A shortcut lets go of all of it: some systems never tell of a key lifted while meta is down. */
-  #press(code: string, event: KeyboardEvent | MouseEvent): void {
-    if (isShortcut(event)) return this.#letGo();
-    if (!GAME_CODES.has(code)) return;
-    this.#game.add(code);
-    this.#fresh.add(code);
+  /**
+   * Puts the camera that is drawn with where the highest binding that writes one has it. When that is
+   * another one than before, the picture goes there from where it was, and keeps up with a view that moves
+   * meanwhile. A view is written before this phase of the tick.
+   */
+  lateUpdate(delta: number): void {
+    const claim = this.#writer();
+    if (!claim) return;
+    const { view } = this.world.graphics;
+    const gap = this.#gap;
+    if (this.#shown && this.#shown !== claim) {
+      gap.position.subVectors(view.position, claim.position);
+      gap.quaternion.copy(claim.quaternion).invert().multiply(view.quaternion);
+      gap.fov = view.fov - claim.fov;
+    }
+    this.#shown = claim;
+    const fade = Math.exp(-CAMERA_RETURN * delta);
+    gap.position.multiplyScalar(fade);
+    gap.quaternion.slerp(STRAIGHT, 1 - fade);
+    gap.fov *= fade;
+    if (gap.position.lengthSq() < 1e-6 && gap.quaternion.angleTo(STRAIGHT) < 1e-3 && Math.abs(gap.fov) < 1e-2) {
+      gap.position.set(0, 0, 0);
+      gap.quaternion.identity();
+      gap.fov = 0;
+    }
+    view.position.copy(claim.position).add(gap.position);
+    view.quaternion.copy(claim.quaternion).multiply(gap.quaternion);
+    if (view.fov !== claim.fov + gap.fov) {
+      view.fov = claim.fov + gap.fov;
+      view.updateProjectionMatrix();
+    }
+    view.updateMatrixWorld();
+  }
+
+  /** The view of the highest binding that writes one. */
+  #writer(): ControlCamera | undefined {
+    return this.#bindings.find(({ camera }) => camera.write)?.camera;
+  }
+
+  /** Takes a key or a mouse button that went down, or is `held` and repeats, and says whether somebody who is bound keeps it. */
+  #press(code: string, held = false): boolean {
+    // Also when somebody keeps it: if they let go of the person while it is down, it goes on as theirs.
+    this.#keys.add(code);
+    if (!GAME_CODES.has(code)) return false;
+    if (!held) {
+      this.#game.add(code);
+      this.#fresh.add(code);
+    }
+    if (this.#bindings.some((binding) => binding.onKeyDown?.(code, held))) return true;
+    if (!held && code === 'KeyF') this.flightPressed = true;
+    if (!held && code === 'KeyV') this.viewPressed = true;
+    return false;
+  }
+
+  #lift(code: string): void {
+    this.#keys.delete(code);
+    this.#game.delete(code);
   }
 
   /** Lets go of all game input. */
@@ -385,9 +441,18 @@ export class Controls extends System<ControlsEvents> {
     this.#fresh.clear();
   }
 
-  /** Sets `input` by what is down now and what went down since the tick before. */
-  #readInput(): void {
-    const { move, keys } = this.input;
+  /** How far the stick is pushed, 1 at its edge, x to the right and y backwards, or null while no finger has pushed it anywhere. */
+  #pushed(): { x: number; y: number } | null {
+    const stick = this.#stick;
+    const pushed = stick ? Math.hypot(stick.x, stick.y) : 0;
+    if (!stick || pushed <= STICK_DEAD_ZONE) return null;
+    const length = Math.min(1, (pushed - STICK_DEAD_ZONE) / (STICK_TRAVEL - STICK_DEAD_ZONE));
+    return { x: (stick.x / pushed) * length, y: (stick.y / pushed) * length };
+  }
+
+  /** Sets `given` by what is down now and what went down since the tick before. */
+  #readGiven(): void {
+    const { move, keys } = this.given;
     // A key that was down when a field of the page took the focus is game input no longer.
     if (isTyping()) this.#letGo();
     keys.clear();
@@ -395,23 +460,28 @@ export class Controls extends System<ControlsEvents> {
     for (const code of this.#fresh) keys.add(code);
     this.#fresh.clear();
     const down = (...codes: string[]) => Number(codes.some((code) => keys.has(code)));
-    let x = down('KeyD', 'ArrowRight') - down('KeyA', 'ArrowLeft');
-    let y = down('KeyW', 'ArrowUp') - down('KeyS', 'ArrowDown');
-    let length = Math.min(1, Math.hypot(x, y));
-    const stick = this.#stick;
-    const pushed = stick ? Math.hypot(stick.x, stick.y) : 0;
-    if (stick && pushed > STICK_DEAD_ZONE) {
-      [x, y] = [stick.x, -stick.y];
-      length = Math.min(1, (pushed - STICK_DEAD_ZONE) / (STICK_TRAVEL - STICK_DEAD_ZONE));
-    }
-    const scale = length ? length / Math.hypot(x, y) : 0;
-    [move[0], move[1]] = [x * scale, y * scale];
+    const stick = this.#pushed();
+    const x = stick ? stick.x : down('KeyD', 'ArrowRight') - down('KeyA', 'ArrowLeft');
+    const y = stick ? -stick.y : down('KeyW', 'ArrowUp') - down('KeyS', 'ArrowDown');
+    const longest = Math.max(1, Math.hypot(x, y));
+    [move[0], move[1]] = [x / longest, y / longest];
   }
 
-  /** Turns the view by a pointer's travel of `dx` by `dy` CSS pixels, at `speed` radians a pixel. */
+  /** Has the view turn by a pointer's travel of `dx` by `dy` CSS pixels, at `speed` radians a pixel. */
   #look(dx: number, dy: number, speed: number): void {
-    this.#yaw -= dx * speed;
-    this.#pitch = THREE.MathUtils.clamp(this.#pitch - dy * speed, -MAX_PITCH, MAX_PITCH);
+    this.lookX += dx * speed;
+    this.lookY += dy * speed;
+  }
+
+  /** Has the camera go out by `metres`, unless somebody who is bound keeps that. */
+  #zoom(metres: number): void {
+    if (!this.#bindings.some((binding) => binding.onZoom?.())) this.zoom += metres;
+  }
+
+  /** How far the two fingers that pinch are apart, in CSS pixels. */
+  #spread(): number {
+    const [one, two] = this.#pans;
+    return one && two ? Math.hypot(one.x - two.x, one.y - two.y) : 0;
   }
 
   #showHint(shown: boolean): void {
@@ -429,9 +499,5 @@ export class Controls extends System<ControlsEvents> {
 declare module '../core/World' {
   interface Systems {
     controls: Controls;
-  }
-  interface WorldOptions {
-    /** Where the person starts and which way they look. Left out, they start at 0,0 and look along -Z. */
-    start?: Start;
   }
 }

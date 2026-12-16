@@ -450,6 +450,9 @@ export function frame() {}
   await page.evaluate(() => window.t.leave());
   check('state: shadows 0 is kept inside, and leave() puts the renderer back again', noShadows === false && noShadows2 === false && JSON.stringify(await page.evaluate(() => window.t.state())) === JSON.stringify(before));
 
+  const flies = await page.evaluate(() => [{}, { fly: 0 }, { fly: 1 }, { fly: 0 }, {}].map((num) => { window.t.world({ num }); return window.t.flies(); }));
+  check('world: a visitor may fly unless the program forbids it', flies.join() === 'true,false,true,false,true', flies.join());
+
   // ---------- sound ----------
   const sound = await page.evaluate(async () => {
     const t = window.t, log = [];

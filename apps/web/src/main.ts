@@ -60,7 +60,7 @@ await world.init({
 // renderer is still building what the spares are drawn with then (`Graphics.start`), and the first tick
 // comes when it has. Whoever waits for the page to run waits for the panel's `fps` line as well.
 if (import.meta.env.DEV) {
-  const { graphics, avatars, blocks, content, programs, outsides, interiors, controls, network } = world;
+  const { graphics, avatars, blocks, content, programs, outsides, interiors, controls, player, network } = world;
   const mv = {
     world: graphics,
     engine: world,
@@ -71,6 +71,7 @@ if (import.meta.env.DEV) {
     outsides,
     interiors,
     controls,
+    player,
     blob: (hash: string) => network.blob(hash),
     get visits() {
       if (network.identity !== undefined) blocks.visits(network.visits());

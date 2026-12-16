@@ -44,6 +44,11 @@
 //             place, and one sandbox is left; a visit that comes back within the time an interior is
 //             kept starts nothing; with another box no sandbox is left. The sample, which has no
 //             inside, leaves no sandbox, and that it has none is remembered.
+//   closed    Where the browser has WebGPU: what the page says of a block that lets nobody in, from the
+//             moment it is listed: loading, and how far; full; refused by the node; of content that is
+//             refused; of a program that fails, is for another box, or takes too long here. It is open
+//             once the inside is ready, if the program has none, and if the host says that nothing is in
+//             it. With WebGL 2 and with `?safemode` it is open from the start.
 //
 //   NODE_PATH=/path/to/node_modules node apps/web/tests/programs.mjs [case ...]
 //
@@ -876,7 +881,88 @@ async function inside() {
   return `one sandbox for outside and inside (${vertices} vertices, interior ready); back at a version without an inside that the cache knows: the interior ended, nothing started; a new version: a mesh in each of the ${pictures.length} pictures until the new one was placed, one sandbox left; back within the linger: nothing started; another box: no sandbox; the sample: its sandbox gone, no inside remembered`;
 }
 
-const CASES = { first, again, version, refused, failed, clock, hidden, box, safemode, full, bounds, share, age, forget, cut, inside, same };
+async function closed() {
+  const size = [10, 4, 10];
+  const corner = [-5, -16];
+  const said = [];
+  /** A page on which `host`'s block is listed, and what waits until the page says `words` of it, or that it is open (null). */
+  const at = async (query = '') => {
+    const stage = await open(query);
+    await stage.page.evaluate(([host, owner, corner, size]) => window.stage.list(host, owner, corner, size), [HOST, OWNER, corner, size]);
+    const tell = (name, ...given) => stage.page.evaluate(([name, host, given]) => void window.stage[name](host, ...given), [name, HOST, given]);
+    const says = async (when, words) => {
+      const now = await until(stage, `${when}, "${words}"`, (s) => s.closed === words).catch(async (error) => {
+        throw new Error(`${error.message.split(':')[0]}; it says "${(await seen(stage)).closed}"`);
+      });
+      if (words) said.push(words);
+      return now;
+    };
+    return { stage, tell, says };
+  };
+  const { stage, tell, says } = await at();
+  const { backend } = await seen(stage);
+  check(backend === 'webgpu', `the browser gave the page ${backend}: this case needs WebGPU (CHROMIUM_ARGS)`);
+  await says('listed', 'This block is loading');
+  await tell('visit', 'asking');
+  await says('asked for', 'This block is loading');
+  await tell('visit', 'full');
+  await says('with no place left', 'This block is full');
+  await tell('visit', 'no-block');
+  await says('refused by the node', 'This block is closed: its node did not let you in');
+  await tell('visit');
+  await says('before the host has said a word', 'This block is loading: waiting for its host');
+  // Half of its bytes arrive, and then nothing for a while.
+  const files = { ...PROGRAMS.both(0.5), 'more.js': '//' };
+  files['more.js'] = files['more.js'].padEnd(files['main.js'].length, '/');
+  await stage.page.evaluate(([host, files, size]) => void window.stage.serve(host, files, size, 'main.js', true), [HOST, files, size]);
+  await says('with half of it here', 'This block is loading: 50%');
+  await tell('stall');
+  await says('with the host gone quiet', 'This block is loading: stuck at 50%');
+  await stage.page.evaluate(() => window.stage.deliver());
+  await says('with all of it here', 'This block is loading: building its inside');
+  const ready = await says('with its inside ready', null);
+  check(ready.interior?.state === 'ready', `the wall opened while the inside was ${JSON.stringify(ready.interior)}`);
+  // The place is gone although the inside is still here: it is closed again, and open once there is room.
+  await tell('visit', 'full');
+  await says('full, with its inside still here', 'This block is full');
+  await tell('visit');
+  await says('with room again', null);
+  // Other versions: one that fails, one with no inside, and one for another box.
+  await serve(stage, { 'main.js': "export function init() {\n  throw new Error('boom');\n}\n" }, HOST, size);
+  await says('with a program that fails', 'This block is closed: its program failed');
+  await serve(stage, PROGRAMS.slab, HOST, size);
+  await says('with a program that has no inside', null);
+  await serve(stage, PROGRAMS.both(1), HOST, SIZE);
+  await says('with a program for another box', 'This block is closed: its program is for another box');
+  await tell('refuse', 'the manifest does not decode');
+  await says('with content that is refused', 'This block is closed: its content was refused');
+  await tell('empties');
+  const empty = await says('with nothing in it', null);
+  check(!empty.content && !empty.interior, 'the empty block holds something');
+  check(stage.errors.length === 0, `the page threw: ${stage.errors.join('; ')}`);
+
+  // One that never gets its outside done fails, and is not started again at the next visit.
+  const slow = await at('backoff=600000');
+  await slow.tell('visit');
+  await serve(slow.stage, PROGRAMS.forever, HOST, size);
+  await slow.says('with a program that takes too long', 'This block is closed: its program failed');
+  await slow.stage.page.evaluate((host) => window.stage.world.interiors.drop(host), HOST);
+  await leave(slow.stage);
+  await slow.tell('visit');
+  await serve(slow.stage, PROGRAMS.forever, HOST, size);
+  await slow.says('at the next visit', 'This block is closed for now: it is too slow on this device');
+
+  // Where no inside is run nobody waits for one.
+  for (const query of ['webgl', 'safemode']) {
+    const open = await at(query);
+    await open.says(`listed, with ?${query}`, null);
+    await open.tell('visit', 'full');
+    await open.says(`full, with ?${query}`, null);
+  }
+  return [...new Set(said)].join(' | ');
+}
+
+const CASES = { first, again, version, refused, failed, clock, hidden, box, safemode, full, bounds, share, age, forget, cut, inside, same, closed };
 const names = wanted.length ? wanted : Object.keys(CASES);
 let failures = 0;
 try {

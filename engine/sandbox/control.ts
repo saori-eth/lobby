@@ -1,5 +1,5 @@
 // The two layouts of control (rule 10 of ./wire) in one place: what the page writes into a tick of
-// the visitor's holder and keys, and what it reads out of a program's `ctl`. The page and the tests
+// the visitor's holder, their keys and whether they stand, and what it reads out of a program's `ctl`. The page and the tests
 // write and read them with this one text. It imports the wire and nothing else.
 
 import { CONTROL, CTL, KEY_BITS, KEY_CODES, TICK } from './wire';
@@ -12,10 +12,12 @@ export interface Given {
   move: readonly [number, number];
   /** The names of `KEY_CODES` that are down. A name that is none of them is not told. */
   keys: ReadonlySet<string>;
+  /** Whether the visitor stands on something: not in a jump, a fall or in flight. */
+  grounded: boolean;
 }
 
-/** Nothing is given and nothing is pressed. */
-export const NOTHING: Given = Object.freeze({ held: 0, move: Object.freeze([0, 0] as const), keys: new Set<string>() });
+/** Nothing is given and nothing is pressed, by somebody who stands there. */
+export const NOTHING: Given = Object.freeze({ held: 0, move: Object.freeze([0, 0] as const), keys: new Set<string>(), grounded: true });
 
 /** What a program asks of its visitor, as it passed the gate, in the interior's frame. It is written over at the next answer: read it, do not keep it. */
 export interface Asked {
@@ -32,10 +34,11 @@ export const QUIET_FRAME_MS = 50;
 /** The stick's steps: a move goes down in parts of 1/32. */
 const MOVE_STEPS = 32;
 
-/** Writes the floats of `TICK.CONTROL`. A move that is no number is 0, and one longer than 1 is made 1 long. */
+/** Writes the floats of `TICK.CONTROL` and `TICK.GROUNDED`. A move that is no number is 0, and one longer than 1 is made 1 long. */
 export function writeGiven(f: Float32Array, given: Given): void {
   const at = TICK.CONTROL;
   f[at + CONTROL.HELD] = given.held;
+  f[TICK.GROUNDED] = Number(given.grounded);
   const x = Number.isFinite(given.move[0]) ? given.move[0] : 0;
   const y = Number.isFinite(given.move[1]) ? given.move[1] : 0;
   const longest = Math.max(1, Math.hypot(x, y));

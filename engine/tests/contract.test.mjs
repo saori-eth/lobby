@@ -34,6 +34,7 @@ const block = await import('../host/block.ts');
 const check = await import('../sandbox/hostside/OutsideCheck.ts');
 const half = await import('../sandbox/hostside/HostProgram.ts');
 const hosting = await import('../systems/programs/host.ts');
+const { INSIDE, JUMP_HEIGHT, PLAYER } = await import('../player/PlayerBody.ts');
 const mesh = await import('../wasm/mv_mesh_web.js');
 mesh.initSync({ module: readFileSync(new URL('../wasm/mv_mesh_web_bg.wasm', import.meta.url)) });
 const RULE = mesh.limits();
@@ -186,8 +187,11 @@ test('the numbers the contract repeats in its sentences are the code\'s', () => 
   said(/At most (\d+) play at once\./, wire.LIMITS.voices);
   said(/At most two cast shadows\./);
   assert.equal(wire.LIMITS.shadowLights, 2);
-  said(/Whether the page draws the other people who are inside the box \[true\]/);
+  said(/Whether the page draws the people who are inside the box \[true\]/);
   assert.deepEqual(wire.WORLD_NUMBERS.people, [0, 1, 1]);
+  said(/Whether the visitor may fly inside the box \[true\]/);
+  assert.deepEqual(wire.WORLD_NUMBERS.fly, [0, 1, 1]);
+  said(/goes at (\d+) m\/s, or at (\d+) with Shift/, INSIDE.usual, INSIDE.fast);
   // What the part about the other end of the block says of sends, of the state and of actions.
   const A = wire.APP_TABLES;
   said(/at most ([\d,]+) bytes as JSON, or nothing\. Gives true if the message was sent or is held to be sent, and false if it was not: more than (\d+) sends or (\d+) KiB in about a second/, A.MAX_SEND_BYTES, A.MAX_SENDS_A_SECOND, A.MAX_SEND_BYTES_A_SECOND / 1024);
@@ -226,7 +230,8 @@ test('the numbers the contract repeats in its sentences are the code\'s', () => 
   said(/its `fov` \[(\d+) to (\d+), (\d+)\]/, ...wire.CTL_FOV);
   said(/without an answer for (\d+) ms loses its visitor until it answers again, and the third time/, silence);
   assert.equal(constant(interiors, 'MAX_SILENCES'), 3);
-  said(/They are outside once their feet are ([\d.]+) m past a wall/, step);
+  said(/While held they are outside once their feet are ([\d.]+) m past a wall/, step);
+  said(/In a box less than ([\d.]+) m high they are in up to that height/, PLAYER.height + JUMP_HEIGHT);
   assert.ok(wire.EXIT_MARGIN - step >= 0.1, 'a program can no longer walk its visitor out: the page steps out where the gate holds the feet');
   said(/may begin to hold them (\d+) times a second, must answer within (\d+) ms, and may stand them at most ([\d.]+) m past a wall/, wire.MAX_TAKES_A_SECOND, silence, wire.EXIT_MARGIN);
   said(/`name` is a letter and then up to (\d+) letters, digits and `_ \. : -`\./, 31);

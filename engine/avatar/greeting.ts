@@ -2,10 +2,13 @@
 // greeting goes through the normal pose stream and reaches the other participants.
 import * as THREE from 'three';
 import type { Tracked } from './avatar';
+import { ControlPriorities } from '../lib/control-priorities';
+import type { Controls } from '../systems/Controls';
 
 const DURATION = 1.85;
 
-export function createGreeting() {
+/** The wave button and the E key begin a greeting. What this gives says where the right wrist is at a time in seconds meanwhile. */
+export function createGreeting(controls: Controls) {
   const button = document.getElementById('wave')!;
   const hand: Tracked = { position: new THREE.Vector3(), rotation: new THREE.Quaternion() };
   const angles = new THREE.Euler();
@@ -16,8 +19,12 @@ export function createGreeting() {
     button.classList.add('active');
   }
   button.addEventListener('click', wave);
-  window.addEventListener('keydown', (e) => {
-    if (e.code === 'KeyE' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) wave();
+  controls.bind({
+    priority: ControlPriorities.PLAYER,
+    onKeyDown(code, held) {
+      if (code === 'KeyE' && !held) wave();
+      return false;
+    },
   });
   return (now: number, rig: THREE.Group, height: number): Tracked | null => {
     const t = now - start;

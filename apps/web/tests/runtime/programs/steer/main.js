@@ -1,6 +1,6 @@
 // A program that holds its visitor on demand, for measuring how long a key and a turn of the mouse
-// take to the picture (tests/runtime/control-lag.mjs) and for the cases `steer` and `endings` of
-// tests/page.mjs.
+// take to the picture (tests/runtime/control-lag.mjs) and for the cases `steer`, `endings` and `through`
+// of tests/page.mjs.
 //
 // It draws one wall across the middle of its box, black to the left and white to the right, so that
 // whoever stands just left of the line and faces it sees white in the middle of the picture as soon
@@ -11,6 +11,7 @@
 //   B  keeps the program busy for 400 ms, which is a silence
 //   G  stands a visitor it holds in a corner, past the walls by less than lets them out, and asks for a
 //      kilometre of height, until it takes them anew
+//   L  forbids flight, or allows it again
 //   X  throws in every frame from then on
 //   H  never comes back
 //
@@ -25,6 +26,7 @@ const start = new THREE.Vector3();
 let c = null;
 let far = false;
 let broken = false;
+let flies = true;
 let half;
 
 export function init(block) {
@@ -47,6 +49,7 @@ export function frame(f) {
       c.player.position.copy(start);
     }
   }
+  if (f.input.pressed('KeyL')) world.set({ fly: (flies = !flies) });
   if (f.input.pressed('KeyB')) for (const until = performance.now() + 400; performance.now() < until; );
   if (f.input.pressed('KeyH')) for (;;);
   if (f.input.pressed('KeyX')) broken = true;

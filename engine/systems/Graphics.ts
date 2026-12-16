@@ -147,16 +147,17 @@ export class Graphics extends System<GraphicsEvents> {
   backend!: 'webgpu' | 'webgl2';
   /** The scene of the outside world: what `commit` draws. The systems put what they show into it. */
   scene!: THREE.Scene;
-  /** The person's eye. It rides on the rig, and its projection follows the window. */
+  /** The person's eye: where their head is for everybody else. It rides on the rig, and its projection follows the window. */
   camera!: THREE.PerspectiveCamera;
   /** The rig the camera rides on: moving it moves the person. */
   rig!: THREE.Group;
 
   /**
-   * The camera the scene is drawn with in `commit`: the eye, unless another system has set a camera of
-   * its own for the tick. Whoever sets it does so in every tick, before `commit`.
+   * The camera everything is drawn with: the scene in `commit`, and the inside of a block. It stands in the
+   * world by itself and is never what a person's eye is read from. ./Controls moves it, to where the highest
+   * of its bindings has it.
    */
-  view!: THREE.Camera;
+  view!: THREE.PerspectiveCamera;
 
   /**
    * Whether something else has drawn the canvas in this tick, so that the scene is not drawn over it in
@@ -226,14 +227,18 @@ export class Graphics extends System<GraphicsEvents> {
     rig.add(camera);
     scene.add(rig);
 
+    const view = camera.clone();
+
     const ground = createGround(sky);
     scene.add(ground);
 
     // The renderer and the camera get their new size first, and whoever listens is told afterwards.
     window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.fov = fieldOfView();
-      camera.updateProjectionMatrix();
+      for (const one of [camera, view]) {
+        one.aspect = window.innerWidth / window.innerHeight;
+        one.fov = fieldOfView();
+        one.updateProjectionMatrix();
+      }
       renderer.setSize(window.innerWidth, window.innerHeight);
       this.emit('resize', window.innerWidth, window.innerHeight);
     });
@@ -245,7 +250,7 @@ export class Graphics extends System<GraphicsEvents> {
     this.scene = scene;
     this.camera = camera;
     this.rig = rig;
-    this.view = camera;
+    this.view = view;
     this.#ground = ground;
   }
 

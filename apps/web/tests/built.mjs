@@ -271,7 +271,7 @@ async function ready(page, who) {
   await reads(page, who, /^interior .* ready$/m);
 }
 
-/** Walks straight on until the page is inside the block, and then for `further` milliseconds, at 2.2 m/s. */
+/** Walks straight on until the page is inside the block, and then for `further` milliseconds, at 3 m/s. */
 async function walkIn(page, who, further = 0) {
   await page.keyboard.down('w');
   await page.waitForFunction(() => document.body.classList.contains('inside'), undefined, { timeout: WAIT_MS })
@@ -323,13 +323,17 @@ function quiet(...pages) {
 // ---- the cases ----
 
 async function visit() {
+  // Everybody looks through their own eyes: their avatar, which is drawn anew in every picture, is in none.
+  const eyes = ({ page }) => page.keyboard.press('v');
   startHost();
   const at = `node=${web.node}&at=32,22,180`;
   const ann = await open(at);
   await ready(ann.page, 'ann');
+  await eyes(ann);
   const plain = await open(`${at}&safemode`);
   await reads(plain.page, 'the page in safe mode', /safe mode/);
-  // The left half of the box, beside the avatar, which is drawn anew in every picture.
+  await eyes(plain);
+  // The left half of the box.
   const box = { x: 430, y: 295, width: 130, height: 110 };
   const outside = await picture(ann.page, 'outside', box);
   const same = await compare(outside, await picture(ann.page, 'outside-again', box));
@@ -345,8 +349,9 @@ async function visit() {
   const still = await compare(alone, await picture(ann.page, 'ann-alone-again', spot));
   const bob = await open(`node=${web.node}&at=34,42,0`);
   await ready(bob.page, 'bob');
+  await eyes(bob);
   // Past the wall he comes in through, which would hide him.
-  await walkIn(bob.page, 'bob', 700);
+  await walkIn(bob.page, 'bob', 500);
   await reads(ann.page, 'ann', /^peers +2 joined$/m);
   await sleep(1000);
   const seen = await compare(alone, await picture(ann.page, 'ann-sees-bob', spot));

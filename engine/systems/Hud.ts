@@ -7,6 +7,7 @@
 // world is a summary of some of those lines, which stays in view while the panel is folded away.
 
 import { System } from '../core/System';
+import { ControlPriorities } from '../lib/control-priorities';
 import { CELL_SIZE } from '../lib/grid';
 import type { BlockInfo } from './Blocks';
 import type { VisitStatus } from './Network';
@@ -37,8 +38,9 @@ const REFUSED: Partial<Record<VisitStatus, string>> = {
 /**
  * The panel and the strip as a system. `say` sets a line of the panel at any time, and in every tick's
  * `postTick`, when the tick has been drawn, this counts it and twice a second sets the lines about the
- * world. It also says when the program of a block holds the person, beside how they get themselves back,
- * which the page says in its own words alone: nothing of a program's is ever written there. It emits nothing.
+ * world. It also says why the block at whose wall the person is lets nobody in (`closed` of ./Interiors),
+ * and when the program of a block holds the person, beside how they get themselves back. The page says both
+ * in its own words alone: nothing of a program's is ever written there. It emits nothing.
  */
 export class Hud extends System {
   readonly #element = document.getElementById('hud')!;
@@ -71,8 +73,12 @@ export class Hud extends System {
       this.#diagnostics.setAttribute('aria-expanded', String(!this.#element.hidden));
     };
     this.#diagnostics.addEventListener('click', toggle);
-    window.addEventListener('keydown', (event) => {
-      if (event.code === 'KeyI' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && !this.world.controls.carried) toggle();
+    this.world.controls.bind({
+      priority: ControlPriorities.PLAYER,
+      onKeyDown(code, held) {
+        if (code === 'KeyI' && !held) toggle();
+        return false;
+      },
     });
 
     this.say('node', 'starting');
@@ -83,6 +89,7 @@ export class Hud extends System {
     network.on('ready', (identity, key) => this.say('me', `${identity.slice(0, 8)} / ${key.slice(0, 8)}`));
     network.on('failed', (error) => this.say('node', `failed to start: ${error}`));
     interiors.on('said', (text) => this.say('interior', text));
+    interiors.on('closed', (why) => (this.#notice.textContent = why));
     interiors.on('steered', (on) => this.#steered(on));
   }
 
@@ -91,7 +98,8 @@ export class Hud extends System {
     const control = this.#control;
     clearTimeout(this.#backTimer);
     control.hidden = false;
-    // `index.html` has the words for both.
+    // `index.html` has the words for both, and hides the keys that are not theirs meanwhile.
+    document.body.classList.toggle('steered', on);
     control.disabled = !on;
     if (!on) this.#backTimer = setTimeout(() => (control.hidden = true), BACK_MS);
   }
@@ -208,7 +216,7 @@ export class Hud extends System {
     return (inside && programs.channelNote(inside.host)) || 'none';
   }
 
-  /** Keep connection failures and interior loading visible with diagnostics folded away. */
+  /** Keeps connection failures visible with the panel folded away. */
   #summarize(name: string, text: string): void {
     if (name === 'cell') this.#cell.textContent = 'Cell ' + text;
     if (name === 'position') this.#coords.textContent = 'X ' + text.replace(', ', ' · Z ');
@@ -219,12 +227,6 @@ export class Hud extends System {
       this.#status.classList.toggle('online', online);
       this.#population.textContent = online ? count + ' nearby' : /lost|failed|not found|disconnected/.test(node) ? 'Offline' : 'Connecting';
       this.#population.title = node;
-    }
-    if (name === 'interior') {
-      // Progress details, owner keys and rendering backend belong in diagnostics.
-      if (text.includes('getting ready')) this.#notice.textContent = 'Loading interior…';
-      else if (text.includes('failed')) this.#notice.textContent = 'Interior unavailable · Open diagnostics for details';
-      else this.#notice.textContent = '';
     }
     if (name === 'gpu' && text.startsWith('failed')) this.#notice.textContent = text;
   }

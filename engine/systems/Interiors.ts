@@ -3,16 +3,23 @@
 //
 // A program makes a whole scene of its own and says how it is drawn: its sky, its lights and shadows,
 // its fog, its tone mapping and bloom. Inside the block the page draws that in place of the world (no
-// grid, no sky, no other blocks), and outside none of it. The eye is the visitor's own head, placed in
-// the block's frame every frame, so walking and looking never wait on a program.
+// grid, no sky, no other blocks), and outside none of it. The picture is drawn from where the visitor's camera
+// is (./Player), placed in the block's frame every frame, so walking and looking never wait on a program.
+// What the program is told of them is their own head, wherever the camera is.
 //
-// A visitor inside is the street player, who walks and looks as outside, or the program's player. A
-// program asks to hold its visitor and says where they stand, which way they face and what the picture
-// is drawn from (`Interior.asked`), and the page does that for as long as the program asks and answers,
-// the visitor is inside and they have not asked for themselves back. Then they are the street player
-// again at once, where the program left them. What is asked is held to the block's box here once more,
-// whatever the gate did with it: only half a metre past a wall is allowed, which lets a program walk its
-// visitor out.
+// THE PICTURE changes where the person goes through a side of the block's box, by the one point of them that
+// the camera turns about (`Player.pivot`). So the side of a wall they are on, the side the camera is kept on
+// and what is drawn are always the same.
+//
+// A visitor inside is the street player, who walks, jumps, flies and looks as outside, unless the program has
+// it that nobody flies (`Interior.flies`), or the program's player. A program asks to hold its visitor and
+// says where they stand, which way they face and what the picture is drawn from (`Interior.asked`), and the
+// page does that for as long as the program asks and answers, the visitor is inside and they have not asked
+// for themselves back. Then they are the street player again at once, where the program left them. What is
+// asked is held to the block's box here once more, whatever the gate did with it: only half a metre past a
+// wall is allowed, which lets a program walk its visitor out. Holding is a claim on the visitor's keys and on
+// the view (`Controls.bind`) that is above their own: the picture goes from where it was to what the program
+// asks for, and back, and is never cut.
 //
 // A block's program never runs as page code and never holds the renderer. It runs behind the wall, and
 // what the page draws is its own mirror of the program's scene: three objects the page made itself
@@ -24,19 +31,32 @@
 // hosts serve, and hands each one here (`hold`) as something that makes an `Interior`. What stands
 // behind `Interior` is always that mirror.
 //
-// THE OTHER PEOPLE who are in the block's box are drawn inside with their ordinary avatars. They are the
-// page's (`Avatars.gather`) and stand in the scene beside the mirror of the program's scene, not in it:
-// no program reaches them, and they cost it nothing. A program that draws people itself turns that off,
-// and then those it knows are not shown; whom its host has not named to it, it cannot draw, so the page
-// goes on doing that. The visitor's own avatar is not among them, also not in a mirror.
+// THE WALL of a block is open, and one walks through it, once the block's inside is ready or if it has none,
+// and its top with it. Until then it stops the visitor, and the page says why beside it: `Programs.closed`
+// decides whether a block is closed and has the words, ./Physics has it in the way of the visitor's body, and
+// here is only the saying. It holds the rig, which the visitor steers. It does not hold a head that leans
+// over from there, nor a rig that a program places. Nobody is ever moved by it: whoever stands in a box when
+// it closes goes about in it and out. The other people's avatars are where their own pages have them.
+//
+// THE PEOPLE who are in the block's box are drawn inside with their ordinary avatars, the visitor themselves
+// among them while they see themselves from behind. They are the page's (`Avatars.gather`) and stand in the
+// scene beside the mirror of the program's scene, not in it: no program reaches them, and they cost it
+// nothing. A program that draws people itself turns that off, and then the others it knows are not shown;
+// whom its host has not named to it, it cannot draw, so the page goes on doing that. The visitor is always
+// the page's to draw, but for while the program holds them.
 
 import * as THREE from 'three/webgpu';
 import type { Avatar } from '../avatar/avatar';
 import { System } from '../core/System';
+import { outside } from '../lib/boxes';
+import type { Box } from '../lib/boxes';
+import { ControlPriorities } from '../lib/control-priorities';
+import { JUMP_HEIGHT, PLAYER, STREET } from '../player/PlayerBody';
 import type { Asked, Given } from '../sandbox/control';
 import { CTL_FOV, EXIT_MARGIN, PLAYER_HEADROOM } from '../sandbox/wire';
 import { spareAvatar } from './Avatars';
 import type { BlockInfo } from './Blocks';
+import type { ControlBinding } from './Controls';
 
 /**
  * What the page gives an interior to draw with. None of it reaches the block's program: the program is
@@ -50,7 +70,7 @@ export interface InteriorHost {
    */
   renderer: THREE.WebGPURenderer;
   /**
-   * What the picture is drawn from, in the interior's frame: the visitor's eye, or the program's own view
+   * What the picture is drawn from, in the interior's frame: the visitor's camera, or the program's own view
    * while the program holds its visitor. The page moves it every frame and its projection follows the
    * window. It has no parent. The interior draws with it and never moves it.
    */
@@ -80,10 +100,12 @@ export interface InteriorHost {
 export interface Interior {
   /** Everything that is drawn inside: three objects the page made itself from what the program sent. */
   scene: THREE.Scene;
-  /** Where the page hangs the other people inside, in the interior's frame. */
+  /** Where the page hangs the people inside, in the interior's frame. */
   people: THREE.Object3D;
-  /** The part of `people` for those the program knows. Whether these are shown is the program's to say, since it may draw them itself. */
+  /** The part of `people` for the others the program knows. Whether these are shown is the program's to say, since it may draw them itself. */
   known: THREE.Object3D;
+  /** Whether the visitor may fly inside, which is the program's to say. */
+  readonly flies: boolean;
   /** Once a frame while the visitor is inside, before `render`. Both in seconds. */
   update(time: number, delta: number): void;
   /** Draws one picture to the canvas with the host's camera. */
@@ -95,8 +117,8 @@ export interface Interior {
   /** The visitor stepped out: put the renderer back exactly, stop sound. */
   leave(): void;
   /**
-   * What the program is told of its visitor's keys, and of whether it holds them, from the next `update`
-   * on. The values are copied. Until it is called, and again after every `enter` and `leave`, the program
+   * What the program is told of its visitor's keys, of whether they stand on something and whether it holds
+   * them, from the next `update` on. The values are copied. Until it is called, and again after every `enter` and `leave`, the program
    * is told of nothing.
    */
   give(given: Given): void;
@@ -152,11 +174,21 @@ export interface InteriorInfo {
 }
 
 /**
- * How far past the wall the rig must be before the picture changes, in metres, so standing on the line
- * does not flicker. It is less than `EXIT_MARGIN` (../sandbox/wire), so that a program can walk its
- * visitor out.
+ * How far past a wall a program has to take the visitor it holds for them to be outside, in metres: one that
+ * has them walk along its wall must not lose them there by a hair. It is less than `EXIT_MARGIN`
+ * (../sandbox/wire), so that a program can walk its visitor out.
  */
-export const STEP = 0.3;
+const STEP = 0.3;
+
+/** How high the inside of a low block reaches all the same, in metres: whoever jumps in it does not leave it. */
+const LOWEST = PLAYER.height + JUMP_HEIGHT;
+
+/**
+ * How far from a closed block's wall, or above its roof, the page still says why it is closed, in metres: a
+ * little farther than where the wall stops the visitor, so that the line does not come and go as they press
+ * and let go.
+ */
+const SAID_M = PLAYER.radius + 1.2;
 
 /**
  * How long an interior is kept after the visit to its block ended, in seconds. A visit ends when the
@@ -243,8 +275,6 @@ interface Held {
   eye: THREE.Object3D;
   feet: THREE.Vector3;
   spare: Avatar;
-  /** Whether the rig is inside the block's box, with the step at the wall. Kept also while the interior is not ready. */
-  inside: boolean;
   /** Seconds since the block was last visited. */
   unvisited: number;
   /** False once the page has given the interior up while `create` still runs: it is disposed of when it arrives. */
@@ -276,6 +306,9 @@ interface Visit {
   refused: boolean;
 }
 
+/** The box of a block's inside. */
+const raised = (box: Box): Box => (box.size.y < LOWEST ? { min: box.min, size: { ...box.size, y: LOWEST } } : box);
+
 /** How the panel names the block of this owner, whose identity is in hex. */
 const whose = (owner: string) => `${owner.slice(0, 8)}'s`;
 
@@ -286,6 +319,11 @@ export interface InteriorsEvents {
    * the interior the visitor is in or the one being got ready, before any other.
    */
   said: [text: string];
+  /**
+   * Why the closed block whose wall the visitor is at, or in whose box they stand, lets nobody in, in the
+   * page's own words, and empty once there is no such block: whenever that changes.
+   */
+  closed: [why: string];
   /**
    * The interior of the block `host` hosts is held no longer, for whatever cause: it was asked to be
    * dropped, its block went or changed hands, it was not visited for too long, or its program has no
@@ -318,11 +356,14 @@ export class Interiors extends System<InteriorsEvents> {
   /** The visit to the ground the visitor is on, once they were drawn inside an interior there. */
   #visit: Visit | null = null;
 
-  /** Whether the program of the entered interior holds the visitor in this tick. */
-  #steering = false;
+  /** What `closed` last said. */
+  #closed = '';
 
-  /** What the picture is drawn from while a program holds the visitor, in the interior's frame. */
-  readonly #view = { position: new THREE.Vector3(), rotation: new THREE.Quaternion(), fov: 0 };
+  /** The claim of whichever program holds the visitor: while it writes a view, all they press is the program's. */
+  #control!: ControlBinding;
+
+  /** Scratch of `#stand`: where the visitor stood before. */
+  readonly #was = new THREE.Vector3();
 
   /** Scratch of `#place`: what takes the world's frame to an interior's, and the scale `decompose` hands back, which nothing reads. */
   readonly #toInterior = new THREE.Matrix4();
@@ -330,6 +371,8 @@ export class Interiors extends System<InteriorsEvents> {
 
   /** Begins to listen for the window changing its size, which every held interior is then given, and for the visitor asking for themselves back. */
   start(): void {
+    const steering = () => this.steering;
+    this.#control = this.world.controls.bind({ priority: ControlPriorities.PROGRAM, onKeyDown: steering, onZoom: steering });
     this.world.controls.on('back', () => {
       // Also when the program holds them no longer: one that lets go and takes by turns must not be missed by an Esc in between.
       if (!this.#visit?.steered) return;
@@ -340,6 +383,21 @@ export class Interiors extends System<InteriorsEvents> {
     this.world.graphics.on('resize', (width, height) => this.#resized(width, height));
   }
 
+  /** Whether the program of the entered interior holds the visitor in this tick. */
+  get steering(): boolean {
+    return this.#control.camera.write;
+  }
+
+  /** The host of the block whose inside is the picture, if one is. */
+  get drawn(): string | undefined {
+    return this.#entered()?.host;
+  }
+
+  /** Whether the visitor may fly where they are: everywhere but inside a block that has it otherwise. */
+  get flies(): boolean {
+    return this.#entered()?.interior?.flies ?? true;
+  }
+
   /** What is known of each interior. For a test or the console. */
   list(): InteriorInfo[] {
     return [...this.#held.values()].map(({ host, owner, state, report }) => ({ host, owner, state, report }));
@@ -348,6 +406,17 @@ export class Interiors extends System<InteriorsEvents> {
   /** The interior of this host's block once it is ready. For a test or the console. */
   of(host: string): Interior | undefined {
     return this.#held.get(host)?.interior;
+  }
+
+  /** The box whose sides the camera stays on one side of, and at which the picture changes if the block has an inside that is ready: its own, or a higher one for the inside of a low block. */
+  box(block: BlockInfo): Box {
+    const state = this.state(block.host);
+    return state === 'ready' || state === 'entered' ? raised(block) : block;
+  }
+
+  /** Where the interior of this host's block stands, if one is held. */
+  state(host: string): InteriorState | undefined {
+    return this.#held.get(host)?.state;
   }
 
   /** Whether an interior is held for the block `host` hosts, in whatever state. */
@@ -386,23 +455,25 @@ export class Interiors extends System<InteriorsEvents> {
 
   /**
    * Has the program of the entered interior hold the visitor, or gives them themselves back, by what it
-   * asks and whether it answers.
+   * asks and whether it answers. And says why the block at the visitor is closed, if one is.
    */
-  update(): void {
+  update(delta: number): void {
+    this.#tellClosed();
     const visit = this.#visit;
-    const one = [...this.#held.values()].find(({ state }) => state === 'entered');
+    const one = this.#entered();
     if (!one || !visit) return;
     const interior = one.interior!;
     const silent = interior.silent();
-    if (silent && this.#steering) {
+    if (silent && this.steering) {
       visit.silences += 1;
       if (visit.silences >= MAX_SILENCES) visit.refused = true;
     }
     const asked = silent || visit.refused ? null : interior.asked();
-    // One that walks its visitor out has let them go in this same tick, so that the first picture of the world is drawn as they look.
-    const steering = asked !== null && this.#stand(asked, visit.box) && this.#isInside(visit.box, true);
-    if (steering) visit.steered = true;
-    this.#steer(steering);
+    this.#steer(asked !== null && this.#stand(asked, visit.box, delta));
+    if (!this.steering) return;
+    visit.steered = true;
+    // One that walks its visitor out has let them go in this same tick, before anybody is told where they are.
+    if (!this.#isInside(visit.box)) this.#steer(false);
   }
 
   /**
@@ -420,35 +491,67 @@ export class Interiors extends System<InteriorsEvents> {
     this.world.graphics.covered = inside;
   }
 
+  #entered(): Held | undefined {
+    return [...this.#held.values()].find(({ state }) => state === 'entered');
+  }
+
   /**
    * Stands the rig where a program asks and takes over its view, each number held to its range in `box`.
-   * If one of them is no number nothing is touched, and the answer is false: such a place must never
-   * reach the pose.
+   * The visitor moves as fast as that takes them there. If one of the numbers is none nothing is touched,
+   * and the answer is false: such a place must never reach the pose.
    */
-  #stand({ player, view }: Asked, { min, size }: Visit['box']): boolean {
+  #stand({ player, view }: Asked, { min, size }: Visit['box'], delta: number): boolean {
     const length = Math.hypot(...view.rotation);
     const numbers = [...player.position, player.yaw, ...view.position, length, view.fov];
     if (!numbers.every(Number.isFinite) || length < 1e-6) return false;
     const { rig } = this.world.graphics;
+    const { velocity } = this.world.player.body;
+    const { camera } = this.#control;
     const [halfX, halfZ] = [size.x / 2, size.z / 2];
+    this.#was.copy(rig.position);
     rig.position.set(
       min.x + halfX + clamp(player.position[0], -halfX - EXIT_MARGIN, halfX + EXIT_MARGIN),
       clamp(player.position[1], 0, Math.max(0, size.y - PLAYER_HEADROOM)),
       min.z + halfZ + clamp(player.position[2], -halfZ - EXIT_MARGIN, halfZ + EXIT_MARGIN),
     );
     rig.rotation.y = clamp(player.yaw, -Math.PI, Math.PI);
-    this.#view.position.set(clamp(view.position[0], -halfX, halfX), clamp(view.position[1], 0, size.y), clamp(view.position[2], -halfZ, halfZ));
-    this.#view.rotation.set(...view.rotation).normalize();
-    this.#view.fov = clamp(view.fov, CTL_FOV[0], CTL_FOV[1]);
+    if (delta > 0) velocity.subVectors(rig.position, this.#was).divideScalar(delta).clampLength(0, STREET.fast);
+    camera.position.set(min.x + halfX + clamp(view.position[0], -halfX, halfX), clamp(view.position[1], 0, size.y), min.z + halfZ + clamp(view.position[2], -halfZ, halfZ));
+    camera.quaternion.set(...view.rotation).normalize();
+    camera.fov = clamp(view.fov, CTL_FOV[0], CTL_FOV[1]);
     return true;
   }
 
-  /** Has the rig be the program's, which has just placed it, or the visitor's own again, and says so if that is new. */
+  /**
+   * Has the rig be the program's, which has just placed it, or the visitor's own again, and says so if that is
+   * new. Either way they begin by standing still, and nobody who is taken or given back flies.
+   */
   #steer(on: boolean): void {
-    if (this.#steering === on) return;
-    this.#steering = on;
-    this.world.controls.carried = on;
+    if (this.steering === on) return;
+    this.#control.camera.write = on;
+    const { rig } = this.world.graphics;
+    const { body } = this.world.player;
+    body.toggleFlying(false);
+    body.reset(rig.position);
+    // Their own way round at once, and not from the next tick on: others are told of this one.
+    if (!on) rig.rotation.y = body.yaw;
     this.emit('steered', on);
+  }
+
+  /**
+   * Emits `closed`, if what is to be said has changed: of the closed blocks near enough, the nearest is
+   * spoken of. Nothing is said to a visitor inside an interior, whose block is the world.
+   */
+  #tellClosed(): void {
+    const { position } = this.world.graphics.rig;
+    const far = (block: BlockInfo): number => outside(position, PLAYER.height, block);
+    const near = this.#entered() ? [] : this.world.blocks.list().filter((block) => far(block) <= SAID_M);
+    near.sort((a, b) => far(a) - far(b));
+    let why = '';
+    for (const block of near) if ((why = this.world.programs.closed(block) ?? '')) break;
+    if (why === this.#closed) return;
+    this.#closed = why;
+    this.emit('closed', why);
   }
 
   /** Emits the panel's line: the interior the visitor is in or the one being got ready, before any other. */
@@ -487,7 +590,6 @@ export class Interiors extends System<InteriorsEvents> {
       eye: new THREE.Object3D(),
       feet: new THREE.Vector3(),
       spare: spareAvatar('inside'),
-      inside: false,
       unvisited: 0,
       wanted: true,
       before: undefined,
@@ -591,12 +693,11 @@ export class Interiors extends System<InteriorsEvents> {
     this.#tell();
   }
 
-  /** The interior's camera sees as the world's does, for the same window, with the same field of view or the one a program asks for. */
-  #project(one: Held, fov = this.world.graphics.camera.fov): void {
-    const { camera } = one;
-    const from = this.world.graphics.camera;
-    if (camera.fov === fov && camera.aspect === from.aspect && camera.near === from.near && camera.far === from.far) return;
-    camera.fov = fov;
+  /** The interior's camera sees as the one the world is drawn with, for the same window. */
+  #project({ camera }: Held): void {
+    const from = this.world.graphics.view;
+    if (camera.fov === from.fov && camera.aspect === from.aspect && camera.near === from.near && camera.far === from.far) return;
+    camera.fov = from.fov;
     camera.aspect = from.aspect;
     camera.near = from.near;
     camera.far = from.far;
@@ -606,33 +707,25 @@ export class Interiors extends System<InteriorsEvents> {
   /**
    * Puts the visitor's head and feet where they are in the interior's frame: the block's box, whose
    * origin is the middle of the block's floor and whose axes are the world's. The interior's camera goes
-   * where the world's is, or where the program asks while it holds the visitor.
+   * where the one is that the world is drawn with, which is the program's while it holds the visitor.
    */
   #place(one: Held, block: BlockInfo): void {
     this.#toInterior.makeTranslation(-(block.min.x + block.size.x / 2), 0, -(block.min.z + block.size.z / 2));
     const { camera, eye, feet } = one;
-    camera.matrix.multiplyMatrices(this.#toInterior, this.world.graphics.camera.matrixWorld).decompose(camera.position, camera.quaternion, this.#scale);
-    feet.copy(this.world.graphics.rig.position).applyMatrix4(this.#toInterior);
-    eye.position.copy(camera.position);
+    const { graphics, player } = this.world;
+    camera.matrix.multiplyMatrices(this.#toInterior, graphics.view.matrixWorld).decompose(camera.position, camera.quaternion, this.#scale);
+    feet.copy(graphics.rig.position).applyMatrix4(this.#toInterior);
+    eye.position.setFromMatrixPosition(graphics.camera.matrixWorld).applyMatrix4(this.#toInterior);
     // Not the head's own rotation in the world: while a program holds the visitor, that has the program's yaw.
-    eye.quaternion.copy(this.world.controls.look);
+    eye.rotation.set(player.body.pitch, player.body.yaw, 0, 'YXZ');
     eye.updateMatrixWorld();
-    if (this.#steering) {
-      camera.position.copy(this.#view.position);
-      camera.quaternion.copy(this.#view.rotation);
-    }
-    this.#project(one, this.#steering ? this.#view.fov : undefined);
+    this.#project(one);
     camera.updateMatrixWorld();
   }
 
-  /** Whether the rig is in the box, given whether it was: it is in from `STEP` inside the wall, and out from `STEP` outside. */
-  #isInside(block: Visit['box'], was: boolean): boolean {
-    const margin = was ? -STEP : STEP;
-    const { x, y, z } = this.world.graphics.rig.position;
-    const inX = x >= block.min.x + margin && x <= block.min.x + block.size.x - margin;
-    const inZ = z >= block.min.z + margin && z <= block.min.z + block.size.z - margin;
-    // Nobody walks through the floor or the roof, so there is no step there.
-    return inX && inZ && y >= (was ? -STEP : 0) && y < block.size.y;
+  /** Whether the visitor is in a block with this box, or so little past its sides that the program that holds them has not let them out. */
+  #isInside(box: Box): boolean {
+    return outside(this.world.player.pivot, 0, raised(box)) < (this.steering ? STEP : 0);
   }
 
   /**
@@ -669,9 +762,9 @@ export class Interiors extends System<InteriorsEvents> {
         this.#drop(one);
         continue;
       }
-      one.inside = this.#isInside(block, one.inside);
-      if (one.state === 'ready' && one.inside) this.#stepIn(one);
-      else if (one.state === 'entered' && !one.inside) this.#stepOut(one);
+      const inside = this.#isInside(block);
+      if (one.state === 'ready' && inside) this.#stepIn(one);
+      else if (one.state === 'entered' && !inside) this.#stepOut(one);
       // Whoever stands in an interior keeps it, visited or not.
       one.unvisited = block.visit === 'visiting' || one.state === 'entered' ? 0 : one.unvisited + delta;
       if (one.unvisited > LINGER_SECONDS) this.#drop(one);
@@ -680,7 +773,7 @@ export class Interiors extends System<InteriorsEvents> {
     // Of those that only linger, no more than a few are kept: the ones left longest ago go.
     const lingering = [...held.values()].filter((one) => one.unvisited > 0).sort((a, b) => a.unvisited - b.unvisited);
     for (const one of lingering.slice(MAX_LINGERING)) this.#drop(one);
-    if (this.#visit && !this.#isInside(this.#visit.box, true)) this.#visit = null;
+    if (this.#visit && !this.#isInside(this.#visit.box)) this.#visit = null;
     if (!entered || !enteredBlock) return false;
     const visit = (this.#visit ??= { box: enteredBlock, steered: false, silences: 0, refused: false });
     visit.box = enteredBlock;
@@ -691,7 +784,10 @@ export class Interiors extends System<InteriorsEvents> {
     const interior = one.interior!;
     this.#place(one, enteredBlock);
     try {
-      interior.give({ held: visit.refused ? 2 : this.#steering ? 1 : 0, ...this.world.controls.input });
+      const { controls, graphics, player } = this.world;
+      // A body that a program moves stands on the floor or on nothing.
+      const grounded = this.steering ? graphics.rig.position.y === 0 : player.body.grounded;
+      interior.give({ held: visit.refused ? 2 : this.steering ? 1 : 0, grounded, ...controls.given });
       interior.update(time, delta);
       this.world.avatars.gather({ block: enteredBlock, people: interior.people, known: interior.known });
       const drawn = interior.render();

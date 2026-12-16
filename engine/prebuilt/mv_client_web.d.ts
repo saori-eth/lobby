@@ -459,6 +459,12 @@ export class WebClient {
      */
     release(now_ms: number): void;
     /**
+     * Whether `host` says that its block is empty, while the client is a visitor of it. False
+     * while it has said nothing yet. No output tells of it, except that a `scene-gone` takes away
+     * what was there before.
+     */
+    says_empty(host: string): boolean;
+    /**
      * What is in the block `host` hosts, if a `scene-known` output told of it and no
      * `scene-refused` or `scene-gone` came since. It is the scene the latest `scene-known` for
      * that host told of.
@@ -674,6 +680,7 @@ export interface InitOutput {
     readonly webclient_relay_send: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly webclient_relay_start: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly webclient_release: (a: number, b: number) => void;
+    readonly webclient_says_empty: (a: number, b: number, c: number) => number;
     readonly webclient_scene: (a: number, b: number, c: number) => number;
     readonly webclient_scenes_sent: (a: number) => number;
     readonly webclient_send_program: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];

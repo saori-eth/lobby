@@ -45,8 +45,9 @@
         gap: 8px 17px; justify-content: center; font-size: 12px; box-sizing: border-box; transition: opacity .3s; }
       kbd { display: inline-block; padding: 2px 6px; margin-right: 4px; background: #e3edff12; border: 1px solid #d1dfff30;
         border-bottom-width: 2px; border-radius: 5px; font: 600 11px/1.35 system-ui; color: white; }
-      #notice { top: calc(88px + env(safe-area-inset-top)); padding: 8px 14px; text-align: center; }
-      #notice:empty, body.inside #view, body.inside .outside { display: none; }
+      #notice { top: calc(88px + env(safe-area-inset-top)); padding: 8px 14px; text-align: center;
+        width: max-content; max-width: 92vw; box-sizing: border-box; }
+      #notice:empty, body.inside .outside, body.steered .own { display: none; }
       /* Only while a block's program holds the person, and a moment after. Its amber border is its own: nothing
          a program names may be drawn like the way out of it. `engine/systems/Hud.ts` shows it, and it is
          disabled once the person has the controls again. */
@@ -87,8 +88,24 @@
         border-radius: 50%; background: #baf6ffb3; box-shadow: 0 0 12px rgba(0, 220, 255, 0.5);
         will-change: transform;
       }
+      /* The jump button, in the corner across from the stick and shown when the stick is. */
+      #jump {
+        position: fixed; right: calc(36px + env(safe-area-inset-right)); bottom: calc(64px + env(safe-area-inset-bottom));
+        width: 80px; height: 80px; border-radius: 50%; box-sizing: border-box; display: none; touch-action: none;
+        background: rgba(10, 13, 38, 0.5); border: 1px solid #cffafe94; color: #baf6ff; opacity: 0.6; transition: opacity 0.15s;
+      }
+      #jump:active { opacity: 1; }
+      #jump svg { width: 30px; height: 30px; }
+      /* And the hint is above the two. */
       body.touch #stick { display: block; }
-      @media (pointer: coarse) { #stick { display: block; } #control kbd { display: none; } }
+      body.touch #jump { display: grid; }
+      body.touch #hint { bottom: calc(178px + env(safe-area-inset-bottom)); }
+      @media (pointer: coarse) {
+        #stick { display: block; }
+        #jump { display: grid; }
+        #hint { bottom: calc(178px + env(safe-area-inset-bottom)); }
+        #control kbd { display: none; }
+      }
     </style>
   </head>
   <body>
@@ -105,7 +122,7 @@
             <path d="M2 5a4 4 0 0 1 2-3M21 18a6 6 0 0 1-3 3"/>
           </svg>
         </button>
-        <button id="view" aria-label="Third person" aria-pressed="true" title="Switch to first person (V)">
+        <button class="own" id="view" aria-label="Third person" aria-pressed="true" title="Switch to first person (V)">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5h4l2-3h6l2 3h4a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></svg>
         </button>
         <button id="stats" aria-label="Diagnostics" title="Diagnostics (I)" aria-controls="hud" aria-expanded="false">
@@ -118,10 +135,12 @@
     <pre class="glass" id="hud" hidden>Starting…</pre>
     <div id="hint" class="glass">
       <span>Click to look</span><span><kbd>WASD</kbd> Move</span><span><kbd>Shift</kbd> Faster</span>
-      <span><kbd>C</kbd> Crouch</span><span class="outside"><kbd>E</kbd> Wave</span><span class="outside"><kbd>V</kbd> Camera</span>
-      <span class="outside"><kbd>Q</kbd> Look back</span><span><kbd>Esc</kbd> Release</span>
+      <span class="own"><kbd>Space</kbd> Jump</span><span class="own"><kbd>F</kbd> Fly</span>
+      <span class="own"><kbd>C</kbd> Crouch</span><span class="outside"><kbd>E</kbd> Wave</span><span class="own"><kbd>V</kbd> or wheel Camera</span>
+      <span class="own"><kbd>Q</kbd> Look back</span><span><kbd>Esc</kbd> Release</span>
     </div>
     <div id="stick"><div id="stick-knob"></div></div>
+    <button id="jump" tabindex="-1" aria-label="Jump"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 13 7-7 7 7M5 19l7-7 7 7"/></svg></button>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -4,10 +4,10 @@
 // would have said (a block is listed, the visit stands, a scene is named, its files arrive, another
 // version is named, the visit ends, the block goes), and reads what the page made of it.
 //
-// The world here is the page's (engine/createBrowserWorld.ts) without what shows or sends a person,
+// The world here is the page's (engine/createBrowserWorld.ts) without what shows the person themselves,
 // and with the stand-in network of engine/tests/fakes.mjs in the place of the real one, given the
-// three things the page's systems ask a network for: the bytes of a blob, where the visits stand, and
-// how it is.
+// things the page's systems ask a network for: the bytes of a blob, where the visits stand, whether a
+// host says its block is empty, and how it is.
 // A scene is packed by the real packer (`packProgram` of the client's WASM), so the names of its
 // version and of its blobs are the ones a host would give, and the numbers an outside is given in
 // place of chance are the ones every visitor of that version gets.
@@ -37,6 +37,8 @@ import { Graphics } from 'mv-engine/systems/Graphics';
 import { Hud } from 'mv-engine/systems/Hud';
 import { Interiors } from 'mv-engine/systems/Interiors';
 import { Outsides } from 'mv-engine/systems/Outsides';
+import { Physics } from 'mv-engine/systems/Physics';
+import { Player } from 'mv-engine/systems/Player';
 import { Programs } from 'mv-engine/systems/Programs';
 import { decode, encode } from 'mv-engine/systems/programs/frames';
 import type { Frame } from 'mv-engine/systems/programs/frames';
@@ -56,6 +58,8 @@ class PlayedNetwork extends FakeNetwork {
   /** The blobs that have arrived, by name, and where each visit stands, by host. */
   blobs = new Map<string, Uint8Array>();
   standing = new Map<string, string>();
+  /** The hosts that say nothing is in their block. */
+  empty = new Set<string>();
 
   blob(hash: string): Uint8Array | undefined {
     return this.blobs.get(hash)?.slice();
@@ -63,6 +67,10 @@ class PlayedNetwork extends FakeNetwork {
 
   visits(): Map<string, string> {
     return new Map(this.standing);
+  }
+
+  saysEmpty(host: string): boolean {
+    return this.empty.has(host);
   }
 
   stats(): { node: string; links: number; opening: number } {
@@ -94,7 +102,9 @@ const world = new World();
 world.register('hud', Hud);
 world.register('graphics', Graphics);
 world.register('network', PlayedNetwork as never);
+world.register('physics', Physics);
 world.register('controls', Controls);
+world.register('player', Player);
 world.register('avatars', Avatars);
 world.register('blocks', Blocks);
 world.register('content', Content);
@@ -117,6 +127,9 @@ await world.init({
   outsideCache: cache,
   programTimes: given({ paceMs: named('pace'), clockBackoffMs: query.get('backoff')?.split(',').map(Number) }),
 });
+
+// Every case says where the eye is and looks from there.
+world.player.distance = 0;
 
 const network = world.network as unknown as PlayedNetwork & { say(name: string, ...given: unknown[]): void };
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -272,9 +285,9 @@ const stage = {
     network.say('blockGone', host);
   },
 
-  /** The node admitted this client to the block: the visit stands. */
-  visit(host: string): void {
-    network.standing.set(host, 'visiting');
+  /** The node admitted this client to the block: the visit stands. Or it stands as `how` says: the node refused it, for one. */
+  visit(host: string, how = 'visiting'): void {
+    network.standing.set(host, how);
     network.say('visitsChanged', network.visits());
   },
 
@@ -323,6 +336,17 @@ const stage = {
   /** Hands over what `serve` held back, and says that the scene is complete. */
   deliver: (): void => {},
 
+  /** The host says that nothing is in its block. */
+  empties(host: string): void {
+    network.empty.add(host);
+    network.say('sceneGone', host);
+  },
+
+  /** The host has sent nothing for a while. */
+  stall(host: string): void {
+    network.say('sceneStalled', host);
+  },
+
   /** The host named a scene that the client refuses. */
   refuse(host: string, why: string): void {
     network.say('sceneRefused', host, why);
@@ -338,6 +362,8 @@ const stage = {
       outside: world.outsides.of(host),
       content: world.content.list().find((one) => one.host === host),
       interior: world.interiors.list().find((one) => one.host === host),
+      /** Why the block lets nobody in, or null if its wall is open. */
+      closed: world.blocks.list().filter((one) => one.host === host).map((one) => world.programs.closed(one))[0],
       /** What the renderer is handed: the mesh in the scene, by its own counts. */
       drawn: mesh ? { vertices: mesh.geometry.getAttribute('position').count, triangles: (mesh.geometry.getIndex()?.count ?? 0) / 3 } : null,
       panel: (document.getElementById('hud')!.textContent ?? '').split('\n').find((line) => line.startsWith('content')) ?? '',

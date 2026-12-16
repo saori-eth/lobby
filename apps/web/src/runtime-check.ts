@@ -52,8 +52,6 @@ type Vec = [number, number, number];
 /** A place to look from: the eye, what it looks at, the vertical field of view in degrees. In the box's frame. */
 type View = [eye: Vec, at: Vec, fov: number];
 
-/** How far past a wall the eye must be before the picture changes, as in mv-engine/systems/Interiors. */
-const STEP = 0.3;
 /** The most device pixels to one CSS pixel while an interior is drawn, as in mv-engine/systems/Interiors. */
 const INSIDE_PIXEL_RATIO = 1.5;
 /** The dark the page clears to, as the screen shows it, as in mv-engine/systems/Graphics. */
@@ -376,11 +374,8 @@ async function main(): Promise<void> {
       }
     }
   }
-  /** Whether the eye is in the box, given whether it was: with the step at the wall, and none at the floor or the roof. */
-  const isInside = (was: boolean): boolean => {
-    const margin = was ? -STEP : STEP;
-    return Math.abs(eye.x) <= size[0] / 2 - margin && Math.abs(eye.z) <= size[2] / 2 - margin && eye.y >= (was ? -STEP : 0) && eye.y < size[1];
-  };
+  /** Whether the eye is in the box. */
+  const isInside = (): boolean => Math.abs(eye.x) < size[0] / 2 && Math.abs(eye.z) < size[2] / 2 && eye.y >= 0 && eye.y < size[1];
 
   const host: InteriorHost = {
     renderer,
@@ -459,7 +454,7 @@ async function main(): Promise<void> {
       eye.x = x; eye.y = y + HEAD; eye.z = z;
     }
     placeCamera();
-    inside = isInside(inside);
+    inside = isInside();
     if (state === 'ready' && inside) stepIn();
     else if (state === 'entered' && !inside) stepOut();
     if (now - lastSaid > 250) {
@@ -479,7 +474,7 @@ async function main(): Promise<void> {
           camera.updateProjectionMatrix();
           camera.updateMatrixWorld();
         }
-        interior.give({ held: released ? 2 : asked ? 1 : 0, keys: new Set([...keys, ...taps]), move });
+        interior.give({ held: released ? 2 : asked ? 1 : 0, keys: new Set([...keys, ...taps]), move, grounded: true });
       }
       taps.clear();
       interior.update(ms / 1000, delta);

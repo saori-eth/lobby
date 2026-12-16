@@ -4,7 +4,7 @@
 // holds what is drawn with those objects and is not an object itself: the background and the fog, the
 // environment the surfaces reflect, the planar mirror, the picture's last steps (bloom, vignette,
 // grain, tone mapping, the screen's colour space), the switch for shadow maps, where the page hangs the
-// other people inside, and sound. It also gets an interior ready before anybody steps in, by really
+// people inside, and sound. It also gets an interior ready before anybody steps in, by really
 // drawing it into a tiny target a piece at a time (THE WARM PASS, below).
 //
 // THE RENDERER is the page's. It draws the world in a linear colour space with no tone mapping and no
@@ -44,16 +44,18 @@ export interface InteriorScene {
   /** The parts of Alive the scene provides, for createMirror. */
   readonly special: Pick<Alive, 'mirror' | 'sceneColor' | 'bloom'>;
   /**
-   * Where the page hangs the other people inside, in the block's frame. It is drawn with everything else
+   * Where the page hangs the people inside, in the block's frame. It is drawn with everything else
    * and the planar mirror shows it. It stands beside the mirror's root and not under it: what is in it is
    * never counted, admitted or freed here.
    */
   readonly people: THREE.Group;
   /**
-   * The part of `people` for those the program is told of, whom it may draw itself: `people` of the
+   * The part of `people` for the others the program is told of, whom it may draw itself: `people` of the
    * world's numbers shows and hides this group, and nothing hides who hangs in `people` beside it.
    */
   readonly known: THREE.Group;
+  /** Whether the visitor may fly inside: `fly` of the world's numbers. */
+  readonly flies: boolean;
   /** Takes the mirror's groups. Call once, after createMirror. */
   attach(mirror: Mirror): void;
   /** The mirror hands these on: 'world', 'sound', 'voice' and their drops. */
@@ -425,6 +427,7 @@ export function createInteriorScene(
   let fogKind = 0;
   let envTarget: THREE.RenderTarget | null = null;
   let pmrem: THREE.PMREMGenerator | null = null;
+  let flies = true;
 
   function setWorld(item: Extract<Item, { k: 'world' }>): void {
     const num = (name: string): number => {
@@ -442,6 +445,7 @@ export function createInteriorScene(
     world.shadows = num('shadows') >= 0.5;
     if (entered) renderer.shadowMap.enabled = world.shadows;
     known.visible = num('people') >= 0.5;
+    flies = num('fly') >= 0.5;
 
     (scene.background as THREE.Color).setRGB(clamp(item.background?.[0], 0, 1000, 0), clamp(item.background?.[1], 0, 1000, 0), clamp(item.background?.[2], 0, 1000, 0));
     (envScene.background as THREE.Color).setRGB(clamp(item.envBackground?.[0], 0, 1000, 0), clamp(item.envBackground?.[1], 0, 1000, 0), clamp(item.envBackground?.[2], 0, 1000, 0));
@@ -1120,6 +1124,9 @@ export function createInteriorScene(
     special,
     people,
     known,
+    get flies() {
+      return flies;
+    },
 
     attach(to) {
       if (mirror) throw new Error('the scene has its mirror already');

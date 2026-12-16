@@ -10,6 +10,7 @@
 //
 // People hang in the world's scene, but for those the visitor is in a block with: a block's inside is a
 // scene of its own (./Interiors), and they are put into that for as long as the visitor is in it (`gather`).
+// The visitor's own avatar (./Player) goes with them.
 
 import * as THREE from 'three';
 import { animations } from '../avatar/animations';
@@ -70,13 +71,6 @@ class Person {
     this.drive.right = hand(this.right, 21);
     this.posed = true;
     this.avatar.drive(this.drive, delta, !blocks.at(this.position));
-  }
-
-  /** Hangs the avatar under `parent`, and has it drawn as that asks: as on the street, or as inside a block. */
-  hang(parent: THREE.Object3D, where: 'street' | 'inside'): void {
-    if (this.avatar.object.parent === parent) return;
-    this.avatar.stand(where);
-    parent.add(this.avatar.object);
   }
 
   /** What the avatar was last driven with, in the world: the very values it is drawn from. Null until a pose has arrived and a tick has drawn from it. */
@@ -180,19 +174,21 @@ export class Avatars extends System {
    * Says what this tick's picture is of: the inside of a block, or null, the world. Whoever is drawn at a
    * place in the block's box is put under `people` of its scene, and everybody else in the world's scene,
    * so nobody is ever in two of them or in none. Those of them the block's program knows (`Programs.knows`)
-   * are put under `known`, a part of `people` that the program can hide. The block's own host stays in the
-   * world's: it is the machine that serves the block, stands in the box for as long as the block does, and
-   * is nobody inside to the program either. It is called in every tick after `lateUpdate` and before the
-   * picture.
+   * are put under `known`, a part of `people` that the program can hide. The visitor's own avatar is not:
+   * the program cannot tell whether they see themselves, so it could not draw them in its place. The
+   * block's own host stays in the world's: it is the machine that serves the block, stands in the box for
+   * as long as the block does, and is nobody inside to the program either. It is called in every tick after
+   * `lateUpdate` and before the picture.
    */
   gather(inside: { block: BlockInfo; people: THREE.Object3D; known: THREE.Object3D } | null): void {
-    const { blocks, graphics, programs } = this.world;
+    const { blocks, graphics, player, programs } = this.world;
     this.#inside = inside?.people ?? null;
     if (inside) inside.people.position.set(-(inside.block.min.x + inside.block.size.x / 2), 0, -(inside.block.min.z + inside.block.size.z / 2));
+    player.avatar?.hang(inside ? inside.people : graphics.scene, inside ? 'inside' : 'street');
     for (const [peer, person] of this.#people) {
       const drawn = inside && peer !== inside.block.host && person.drawn();
-      if (drawn && blocks.at(drawn.position)?.host === inside.block.host) person.hang(programs.knows(inside.block.host, peer) ? inside.known : inside.people, 'inside');
-      else person.hang(graphics.scene, 'street');
+      if (drawn && blocks.at(drawn.position)?.host === inside.block.host) person.avatar.hang(programs.knows(inside.block.host, peer) ? inside.known : inside.people, 'inside');
+      else person.avatar.hang(graphics.scene, 'street');
     }
   }
 
