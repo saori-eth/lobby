@@ -37,8 +37,9 @@ const REFUSED: Partial<Record<VisitStatus, string>> = {
 /**
  * The panel and the strip as a system. `say` sets a line of the panel at any time, and in every tick's
  * `postTick`, when the tick has been drawn, this counts it and twice a second sets the lines about the
- * world. It also says when the program of a block holds the person, beside how they get themselves back,
- * which the page says in its own words alone: nothing of a program's is ever written there. It emits nothing.
+ * world. It also says why the block at whose wall the person is lets nobody in (`closed` of ./Interiors),
+ * and when the program of a block holds the person, beside how they get themselves back. The page says both
+ * in its own words alone: nothing of a program's is ever written there. It emits nothing.
  */
 export class Hud extends System {
   readonly #element = document.getElementById('hud')!;
@@ -83,6 +84,7 @@ export class Hud extends System {
     network.on('ready', (identity, key) => this.say('me', `${identity.slice(0, 8)} / ${key.slice(0, 8)}`));
     network.on('failed', (error) => this.say('node', `failed to start: ${error}`));
     interiors.on('said', (text) => this.say('interior', text));
+    interiors.on('closed', (why) => (this.#notice.textContent = why));
     interiors.on('steered', (on) => this.#steered(on));
   }
 
@@ -208,7 +210,7 @@ export class Hud extends System {
     return (inside && programs.channelNote(inside.host)) || 'none';
   }
 
-  /** Keep connection failures and interior loading visible with diagnostics folded away. */
+  /** Keeps connection failures visible with the panel folded away. */
   #summarize(name: string, text: string): void {
     if (name === 'cell') this.#cell.textContent = 'Cell ' + text;
     if (name === 'position') this.#coords.textContent = 'X ' + text.replace(', ', ' · Z ');
@@ -219,12 +221,6 @@ export class Hud extends System {
       this.#status.classList.toggle('online', online);
       this.#population.textContent = online ? count + ' nearby' : /lost|failed|not found|disconnected/.test(node) ? 'Offline' : 'Connecting';
       this.#population.title = node;
-    }
-    if (name === 'interior') {
-      // Progress details, owner keys and rendering backend belong in diagnostics.
-      if (text.includes('getting ready')) this.#notice.textContent = 'Loading interior…';
-      else if (text.includes('failed')) this.#notice.textContent = 'Interior unavailable · Open diagnostics for details';
-      else this.#notice.textContent = '';
     }
     if (name === 'gpu' && text.startsWith('failed')) this.#notice.textContent = text;
   }

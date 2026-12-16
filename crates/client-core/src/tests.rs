@@ -2388,9 +2388,9 @@ fn standing_at(x: f32) -> Pose {
     standing_on(x, 7.0)
 }
 
-/// A pose on the ground at `x` and `z`.
+/// A pose on the ground at `x` and `z`, of somebody who does not move.
 fn standing_on(x: f32, z: f32) -> Pose {
-    Pose { position: [x, 0.0, z], ..pose_at(x) }
+    Pose { position: [x, 0.0, z], velocity: [0.0; 3], ..pose_at(x) }
 }
 
 /// Session rules under which no announce falls due for a long time, so that the client's next
@@ -2928,6 +2928,85 @@ fn a_leave_distance_shorter_than_the_enter_distance_counts_as_the_enter_distance
     assert_eq!(walk(&mut client, 12.0, T), [visit_sent(N0, &host)]);
     assert_eq!(walk(&mut client, 12.0, T + 100), []);
     assert_eq!(walk(&mut client, 11.9, T + 200), [leave_sent(N0, &host)]);
+}
+
+/// Moves the avatar to `x` with `speed` metres a second along x, and returns what the client did
+/// about visits.
+fn glide(client: &mut Client, x: f32, speed: f32, now: u64) -> Vec<ClientOutput> {
+    client.set_pose(Pose { velocity: [speed, 0.0, 0.0], ..standing_at(x) }, now);
+    about_visits(client)
+}
+
+#[test]
+fn a_visit_is_asked_for_a_second_ahead_of_an_avatar_on_its_way_to_the_block() {
+    // In a second at 9 m/s it comes from 17.1 m to 8.1 m, which is not near, and from 16.9 m to
+    // 7.9 m, which is.
+    let host = device(2);
+    let mut client = client_near_a_block(&host);
+    assert_eq!(glide(&mut client, 2.9, 9.0, T), []);
+    assert_eq!(glide(&mut client, 3.1, 9.0, T + 100), [visit_sent(N0, &host)]);
+
+    // Not for one who stands there, goes the other way, or goes past too far off.
+    for velocity in [[0.0, 0.0, 0.0], [-9.0, 0.0, 0.0], [0.0, 0.0, 9.0]] {
+        let mut client = client_near_a_block(&host);
+        client.set_pose(Pose { velocity, ..standing_at(3.1) }, T);
+        assert_eq!(about_visits(&mut client), [], "{velocity:?}");
+    }
+
+    // One so fast that it is past the box a second later comes near it on the way.
+    let mut client = client_near_a_block(&host);
+    assert_eq!(glide(&mut client, 10.0, 60.0, T), [visit_sent(N0, &host)]);
+}
+
+#[test]
+fn a_visit_that_began_ahead_stands_when_the_avatar_slows_down_and_ends_when_it_goes_away() {
+    let host = device(2);
+    let mut client = client_near_a_block(&host);
+    assert_eq!(glide(&mut client, 4.0, 9.0, T), [visit_sent(N0, &host)]);
+    admit(&mut client, N0, &host, T);
+    assert_eq!(about_visits(&mut client), [visit_started(&host)]);
+
+    // It began 16 m away, so it is kept to four metres beyond that.
+    assert_eq!(walk(&mut client, 4.0, T + 100), []);
+    assert_eq!(walk(&mut client, 0.0, T + 200), []);
+    assert_eq!(walk(&mut client, -0.1, T + 300), [leave_sent(N0, &host), visit_over(&host)]);
+
+    // The next one begins as far away and comes nearer: from then on it is kept to four metres
+    // beyond the nearest, and to the usual distance once it has been near.
+    assert_eq!(glide(&mut client, 4.0, 9.0, T + 10_000), [visit_sent(N0, &host)]);
+    assert_eq!(walk(&mut client, 9.0, T + 10_100), []);
+    assert_eq!(walk(&mut client, 5.1, T + 10_200), []);
+    assert_eq!(walk(&mut client, 13.0, T + 10_300), []);
+    assert_eq!(walk(&mut client, 8.1, T + 10_400), []);
+    assert_eq!(walk(&mut client, 7.9, T + 10_500), [leave_sent(N0, &host)]);
+}
+
+#[test]
+fn somebody_who_runs_past_a_block_leaves_it_as_near_as_one_who_walks() {
+    // At 20 m/s it is asked for 27 m before the box, and left 12 m beyond it.
+    let host = device(2);
+    let mut client = client_near_a_block(&host);
+    assert_eq!(glide(&mut client, -7.0, 20.0, T), [visit_sent(N0, &host)]);
+    for step in 1..=48_u8 {
+        assert_eq!(glide(&mut client, -7.0 + f32::from(step), 20.0, T + 50 * u64::from(step)), []);
+    }
+    assert_eq!(glide(&mut client, 41.9, 20.0, T + 2_500), []);
+    assert_eq!(glide(&mut client, 42.1, 20.0, T + 2_600), [leave_sent(N0, &host)]);
+}
+
+#[test]
+fn of_the_blocks_in_reach_the_one_the_avatar_is_going_to_comes_first() {
+    let (behind, ahead) = (device(2), device(3));
+    let mut client = Client::new(ClientConfig { max_visits: 1, ..ClientConfig::default() }, device(1));
+    sign_in(&mut client, N0, T);
+    client.set_pose(standing_at(50.0), T);
+    let boxes = vec![block(&behind, bounds([2, 2], [3, 10])), block(&ahead, box_ahead())];
+    list_blocks(&mut client, N0, boxes, vec![]);
+    about_visits(&mut client);
+
+    // It is 5 m from the one behind it and 10 m from the one it will be at in a second.
+    assert_eq!(walk(&mut client, 10.0, T), [visit_sent(N0, &behind)]);
+    assert_eq!(glide(&mut client, 10.0, 10.0, T + 100), [leave_sent(N0, &behind), visit_sent(N0, &ahead)]);
 }
 
 #[test]

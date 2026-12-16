@@ -590,6 +590,11 @@ export class Network extends System<NetworkEvents> {
     return this.#ready ? this.#readVisits() : new Map();
   }
 
+  /** Whether `host` says that there is nothing in its block, which this client visits. False while it has said nothing yet. */
+  saysEmpty(host: string): boolean {
+    return this.#ready && this.#client.says_empty(host);
+  }
+
   /**
    * The bytes of the blob with this name in hex, if it has arrived whole. A blob of a scene that is known
    * stays held while the scene stands. The bytes are a copy: ask once and keep them.

@@ -84,6 +84,16 @@
 //             in is killed: bob is drawn until the next one has welcomed them both, and then is not. The
 //             program draws whom it is told of while people are off, and from the kill on each of the two is
 //             drawn once in every frame, by the page or by the program.
+//   wall      Nobody is in a block before its inside is ready (runtime/programs/door, served by real
+//             hosts). Somebody runs at a block whose inside takes three seconds: the wall stops them, the page
+//             says that the block is loading, they slide along it, and with the key still down they are inside
+//             as soon as it is ready. In no frame did they stand in the box before. The program is then edited
+//             to one that fails: it fails around them, they are not moved, walk out, are not let in again and
+//             are told why, until it is edited to one that works. When that one is edited while they are
+//             inside they stay where they are, and are in again when the new one is ready. A block with one
+//             place and somebody in it is closed and says that it is full, and lets the next one in once the
+//             first has gone. The sample, which has no inside, is open, and so is everything with
+//             `?safemode`. With WebGL 2 there is no inside.
 //   start     With `?at=` in its address a page starts at that place, looks the way it says and walks that
 //             way. One whose address names a place out of reach starts at 0,0.
 //   world     A page with no node in its address signs in to those that world.json lists, one or several,
@@ -112,6 +122,7 @@
 //                 The case `plate` saves what one of its people sees of the room with the lamp on, and
 //                 after the reload with the lamp off.
 //                 The cases `others` and `unknown` save what ann sees of the other people, on and off.
+//                 The case `wall` saves what the page says at each closed wall.
 //   NODE_PATH     must lead to a `playwright` package if Node cannot find one from this directory.
 //   CHROMIUM_ARGS extra Chromium flags, space separated, e.g. --enable-unsafe-webgpu --use-angle=vulkan
 //
@@ -231,21 +242,21 @@ let hostEnded;
  * the case may edit: the host watches it. The host claims the box the folder's block.json names, with
  * its corner at CORNER. Its key file, which it makes, and its control socket lie in a directory of
  * their own, which goes when the case ends. Its one UDP socket is bound on 127.0.0.1. A second host of a
- * case takes a `corner` of its own.
+ * case takes a `corner` of its own. `places` is how many visitors it takes at once.
  *
  * What it gives also asks the host that runs (`ask('status', '--json')` is `mv-host status <dir> --json`
  * and gives what it printed and what it exited with), kills it as a fault would, with no word to
  * anybody (`kill`, which resolves when the process is gone), and starts it again on the same folder
  * with the same key (`start`). `pid` is the process id of the host that runs.
  */
-function startHostOf(node, folder, corner = CORNER) {
+function startHostOf(node, folder, corner = CORNER, places = 8) {
   check(existsSync(hostBin), `the host is not at ${hostBin}`);
   const dir = mkdtempSync(join(tmpdir(), 'mv-page-test-block-'));
   cpSync(resolve(root, 'dev/blocks', folder), dir, { recursive: true });
   const own = mkdtempSync(join(tmpdir(), 'mv-page-test-host-'));
   const control = join(own, 'control.sock');
   const args = [
-    hostBin, 'run', dir, '--node', node, '--corner', corner, '--max-visitors', '8',
+    hostBin, 'run', dir, '--node', node, '--corner', corner, '--max-visitors', String(places),
     '--key', join(own, 'host.key'), '--rtc-bind', '127.0.0.1', '--control', control,
   ];
   let child;
@@ -1828,6 +1839,148 @@ async function unknown(browser, node) {
   return `with people off the one who is welcomed is gone (${bobs[0]} pixels) and the one who is not is drawn (${cats[1]} pixels); while no host half ran both were drawn, and the next one hid the first again; each was drawn once in all of those ${frames} frames, the first by the program in ${marked} and else by the page`;
 }
 
+/**
+ * Runs in the page. Notes of every frame where the person stands, how the inside of the block nearest to
+ * them stands and what the page says above the world, and how many frames they were in that block's box
+ * without its inside being ready: `window.walked`.
+ */
+function watchWall() {
+  const { blocks, interiors, world } = window.mv;
+  const { position } = world.rig;
+  const notice = document.getElementById('notice');
+  const walked = (window.walked = { frames: 0, early: 0, says: [], z: position.z });
+  const look = () => {
+    const block = blocks.at(position);
+    const state = block && interiors.list().find((one) => one.host === block.host)?.state;
+    walked.frames += 1;
+    walked.early += Number(block !== null && state !== 'ready' && state !== 'entered');
+    if (walked.says.at(-1) !== notice.textContent) walked.says.push(notice.textContent);
+    requestAnimationFrame(look);
+  };
+  look();
+}
+
+/** Nobody is in a block before its inside is ready: what a wall does while it is closed, and when it is. */
+async function wall(browser, node) {
+  const BODY = 0.3; // engine/lib/wall.ts
+  const door = resolve(here, 'runtime/programs/door');
+  const slow = startHostOf(node, door, '29,29');
+  const { page, errors } = await openPage(browser, node);
+  if ((await page.evaluate(() => window.mv.world.backend)) !== 'webgpu') return 'not shown: without WebGPU no inside is drawn, and no wall stops anybody';
+  const until = (page, what, is, arg, within = 10_000) => page.waitForFunction(is, arg, { timeout: within }).catch(async () => {
+    const now = await page.evaluate(() => ({ at: window.mv.world.rig.position.toArray(), says: document.getElementById('notice').textContent, interiors: window.mv.interiors.list() }));
+    throw new Error(`${what}: ${JSON.stringify(now)}`);
+  });
+  const stands = (page) => page.evaluate(() => {
+    const { blocks, world } = window.mv;
+    const [block] = blocks.list();
+    const { x, z } = world.rig.position;
+    return { x: x - block.min.x, out: z - block.min.z - block.size.z, says: document.getElementById('notice').textContent };
+  });
+  const entered = (page, what, within) => until(page, what, () => window.mv.interiors.list()[0]?.state === 'entered' && document.getElementById('notice').textContent === '', null, within);
+  /** Waits until the person presses against the wall they came at, with the page saying `says`, and gives where they stand. */
+  const stopped = async (page, says) => {
+    await until(page, `at the wall the page does not say "${says}"`, ([says, body]) => {
+      const { blocks, world } = window.mv;
+      const [block] = blocks.list();
+      return Math.abs(world.rig.position.z - block.min.z - block.size.z - body) < 1e-6 && document.getElementById('notice').textContent.startsWith(says);
+    }, [says, BODY], WAIT_MS);
+    if (shots) await page.screenshot({ path: join(shots, `wall-${says.toLowerCase().replaceAll(/[^a-z]+/g, '-')}.png`) });
+    return stands(page);
+  };
+  /** Whether the person is still held at the wall after `ms` of pressing on. */
+  const holds = async (page, ms, why) => {
+    await page.waitForTimeout(ms);
+    const now = await stands(page);
+    check(Math.abs(now.out - BODY) < 1e-6, `${why}: pressing on led to ${JSON.stringify(now)}`);
+  };
+  const rests = (page) => until(page, 'the person does not come to rest', () => window.mv.controls.velocity.length() === 0);
+  const write = (host, word) => {
+    const file = join(host.dir, 'main.js');
+    const text = readFileSync(file, 'utf8');
+    writeFileSync(file, text.replace(/GETS_READY = '[^']*'/, `GETS_READY = '${word}'`));
+  };
+
+  // From 20 m away and as fast as anybody goes, which is 0.4 m a frame.
+  await standBefore(page, 20, 2);
+  await page.evaluate(watchWall);
+  await page.keyboard.down('ShiftLeft');
+  await page.keyboard.down('KeyW');
+  const pressed = await stopped(page, 'This block is loading');
+  check(Math.abs(pressed.x - 2) < 1e-6, `the wall moved the person aside: ${JSON.stringify(pressed)}`);
+  await page.keyboard.up('ShiftLeft');
+  await page.keyboard.down('KeyD');
+  await until(page, 'the person does not slide along the wall', (x) => window.mv.world.rig.position.x - window.mv.blocks.list()[0].min.x > x, pressed.x + 2);
+  await page.keyboard.up('KeyD');
+  await holds(page, 300, 'the block was still loading');
+  await entered(page, 'the wall did not open by itself');
+  await page.keyboard.up('KeyW');
+  const first = await page.evaluate(() => window.walked);
+  check(first.early === 0, `the person was in the box in ${first.early} of ${first.frames} frames before its inside was ready`);
+
+  // The program fails around them. They stay where they are, and walk out backwards.
+  await rests(page);
+  const before = await stands(page);
+  write(slow, 'never');
+  await until(page, 'nothing says that the program failed', () => document.getElementById('notice').textContent === 'This block is closed: its program failed', null, WAIT_MS);
+  const after = await stands(page);
+  check(after.x === before.x && after.out === before.out && after.out < -BODY, `the person was moved from ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
+  await page.keyboard.down('KeyS');
+  await until(page, 'the person cannot walk out of a block that failed', () => {
+    const [block] = window.mv.blocks.list();
+    return window.mv.world.rig.position.z > block.min.z + block.size.z + 3;
+  });
+  await page.keyboard.up('KeyS');
+  check((await stands(page)).says === '', 'the page speaks of a wall that nobody is at');
+  await page.keyboard.down('KeyW');
+  await stopped(page, 'This block is closed: its program failed');
+  await holds(page, 1000, 'the program had failed');
+  write(slow, 'at once');
+  await entered(page, 'a program that works did not open the wall', WAIT_MS);
+  await page.keyboard.up('KeyW');
+
+  // Another version that works is served while they are inside: they are not moved, and are in again when it is ready.
+  await rests(page);
+  const inside = await stands(page);
+  write(slow, 'slowly');
+  await until(page, 'nothing says that the new version is loading', () => document.getElementById('notice').textContent.startsWith('This block is loading'), null, WAIT_MS);
+  await entered(page, 'whoever stood in the box is not in the new version', WAIT_MS);
+  const still = await stands(page);
+  check(still.x === inside.x && still.out === inside.out, `a new version moved the person from ${JSON.stringify(inside)} to ${JSON.stringify(still)}`);
+
+  // One place, and somebody in it.
+  const small = `${29 + 64 * 3},29`;
+  startHostOf(node, door, small, 1);
+  const at = `at=${29 + 64 * 3 + 4},${29 + 8 + 4}`;
+  const ann = await openPage(browser, node, { query: at });
+  await ann.page.waitForFunction(() => window.mv.interiors.list()[0]?.state === 'ready', null, { timeout: WAIT_MS });
+  const bob = await openPage(browser, node, { query: at });
+  await bob.page.evaluate(watchWall);
+  await bob.page.waitForFunction(() => window.mv.blocks.list()[0]?.visit === 'full', null, { timeout: WAIT_MS });
+  await bob.page.keyboard.down('KeyW');
+  await stopped(bob.page, 'This block is full');
+  await holds(bob.page, 1000, 'the block was full');
+  await ann.page.close();
+  await entered(bob.page, 'the place that was given up let nobody in', WAIT_MS);
+  await bob.page.keyboard.up('KeyW');
+  const second = await bob.page.evaluate(() => window.walked);
+  check(second.early === 0, `bob was in the box in ${second.early} of ${second.frames} frames before its inside was ready`);
+
+  // No inside, and nothing that runs an inside.
+  const open = `${29 + 64 * 6},29`;
+  startHostOf(node, 'sample', open);
+  const cat = await openPage(browser, node, { query: `at=${29 + 64 * 6 + 3},${29 + 6 + 4}` });
+  await outsideDrawn(cat.page);
+  await cat.page.waitForFunction(() => window.mv.programs.list()[0]?.inside === false, null, { timeout: WAIT_MS });
+  await walkIn(cat.page, 1);
+  check((await stands(cat.page)).says === '', 'the page says something of a block without an inside');
+  const dan = await openPage(browser, node, { query: `safemode&at=${29 + 4},${29 + 8 + 4}` });
+  await standBefore(dan.page, 4);
+  await walkIn(dan.page, 1);
+  for (const one of [{ errors }, ann, bob, cat, dan]) check(one.errors.length === 0, `the page threw: ${one.errors.join('; ')}`);
+  return `stopped at 21.6 m/s, slid, let in with the key down, and in the box in none of ${first.frames} and ${second.frames} frames before its inside was ready; said: ${[...new Set(first.says)].filter(Boolean).join(' | ')}; failed around the visitor and walked out of; a new version came up around them; full until a place was given up; open without an inside and with safemode`;
+}
+
 /** What `?at=` makes of the start: the place, as the chip at the top left says it too, and the way to look. */
 async function start(browser, node) {
   const stands = ({ page }) => page.evaluate(() => {
@@ -1869,7 +2022,7 @@ async function world(browser, node) {
   return 'signed in to the one node of the file, to the one of two that is up, and to the one of the address';
 }
 
-const cases = { text, player, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings, others, unknown, start, world };
+const cases = { text, player, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings, others, unknown, wall, start, world };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

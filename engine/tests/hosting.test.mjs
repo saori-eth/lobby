@@ -321,18 +321,36 @@ test('a folder that fails to load is read again only once it has changed', async
 
 // --- what Hosting does, by the numbers of its plan ---
 
-test('1. on start the box is claimed, and the first look is due at the first tick', async () => {
+test('1. the first look is due at the first tick, and the box is claimed once the scene it finds is in force', async () => {
   const { folder, network, hosting, tick } = await host({ files: ONE_PILLAR });
-  assert.deepEqual(network.log, [['claim', BOX, 8]]);
+  assert.deepEqual(network.log, []);
   assert.deepEqual(folder.log, [], 'the folder was looked at before a tick');
   assert.deepEqual(hosting.status().block, { box: BOX, maxVisitors: 8, live: false });
   await tick(T);
   assert.deepEqual(folder.reads(), ['block.json', 'pillar.js']);
+  assert.deepEqual(network.log.map(([what]) => what), ['setScene', 'claim']);
+  assert.deepEqual(network.calls('claim'), [[BOX, 8]]);
   network.say('blockLive', BOUNDS);
   assert.deepEqual(hosting.status().block, { box: BOX, maxVisitors: 8, live: true, placed: GIVEN });
   network.say('blockSuspended');
   assert.equal(hosting.status().block.live, false);
+  await tick(T + POLL);
   assert.equal(network.calls('claim').length, 1, 'a block that is suspended is claimed again by the client itself');
+});
+
+test('1. nothing is claimed while the folder is being checked, and what the check says does not matter', async () => {
+  // A block that stood there with no scene in force would tell its visitors that nothing is in it, and let them in.
+  const verdicts = { passes: () => ({ errors: [], outside: null }), fails: () => ({ errors: ['it is broken'], outside: null }), 'cannot be made': () => { throw new Error('no child'); } };
+  for (const [name, verdict] of Object.entries(verdicts)) {
+    let answer;
+    const check = () => new Promise((done, failed) => (answer = () => { try { done(verdict()); } catch (error) { failed(error); } }));
+    const { network, tick } = await host({ files: ONE_PILLAR, options: { check } });
+    for (let n = 0; n < 5; n += 1) await tick(T + n * POLL);
+    assert.deepEqual(network.calls('claim'), [], name);
+    answer();
+    await settled();
+    assert.deepEqual(network.calls('claim'), [[BOX, 8]], name);
+  }
 });
 
 test('1. a world that hosts and was given no hosting options does not start', async () => {
@@ -1326,10 +1344,11 @@ test('a world of a ticker, a network and the hosting claims, stands, serves and 
     hosting: { box: BOX, maxVisitors: 8, at: [12.5, -3], folder, format: fakeFormat() },
   };
   await world.init(options);
-  assert.deepEqual(network.log, [['claim', BOX, 8]]);
+  assert.deepEqual(network.log, []);
 
   t.mock.timers.tick(TICK_MS);
   await settled();
+  assert.deepEqual(network.calls('claim'), [[BOX, 8]]);
   assert.equal(network.poses.length, 1);
   assert.deepEqual(network.served(), ['// a pillar']);
   t.mock.timers.tick(TICK_MS);

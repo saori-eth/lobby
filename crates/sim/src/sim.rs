@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use mv_client_core::{
     Client, ClientConfig, ClientEvent, ClientOutput, Hosting, NodeLostReason, NodeSlot, PeerView, ProgramSend,
-    VisitStatus, VisitView,
+    VISIT_AHEAD_S, VisitStatus, VisitView,
 };
 use mv_content::{Content, ContentEvent, ContentOutput, SceneStatus, SceneView, UPLOAD_BURST_MS};
 use mv_interest::POSE_INTERVAL_SLOWEST_MS;
@@ -3748,7 +3748,7 @@ impl Sim {
             // than it may visit, which ones is its own choice (it prefers those it holds). So it
             // is held to nothing then. What it is shown counts as well as what is live: a block
             // whose host vanished is shown until the host's session runs out, and takes a place.
-            let reach = config.visit_leave_m + margin;
+            let reach = client.farthest_visit_m(&config) + margin;
             let in_reach: BTreeSet<PeerKey> = live
                 .values()
                 .chain(&shown)
@@ -3799,7 +3799,7 @@ impl Sim {
             let host = &self.clients[h as usize];
             for &c in visitors {
                 let client = &self.clients[c as usize];
-                let reach = config.visit_leave_m + margin;
+                let reach = client.farthest_visit_m(&config) + margin;
                 if live.get(&h).is_some_and(|block| block.bounds.distance_to(client.position) <= reach) {
                     continue;
                 }
@@ -4006,6 +4006,17 @@ impl SimClient {
         let per_second = speed / apart;
         self.velocity = [to[0] * per_second, to[1] * per_second, to[2] * per_second];
         false
+    }
+
+    /// The farthest it can be from a block it visits: the distance at which a visit is left, and
+    /// as much more as it goes in the time ahead for which a client asks for visits (see
+    /// [`VISIT_AHEAD_S`]).
+    fn farthest_visit_m(&self, config: &ClientConfig) -> f32 {
+        let speed = match self.movement {
+            Movement::RandomWalk { speed, .. } | Movement::Patrol { speed, .. } => speed,
+            Movement::Still | Movement::Teleport { .. } => 0.0,
+        };
+        config.visit_leave_m + speed * VISIT_AHEAD_S
     }
 
     /// The pose for where the client stands: a head and two hands above its feet.

@@ -66,6 +66,7 @@ export const webclient_relay_routes: (a: number, b: number, c: number) => [numbe
 export const webclient_relay_send: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
 export const webclient_relay_start: (a: number, b: number, c: number, d: number, e: number) => number;
 export const webclient_release: (a: number, b: number) => void;
+export const webclient_says_empty: (a: number, b: number, c: number) => number;
 export const webclient_scene: (a: number, b: number, c: number) => number;
 export const webclient_scenes_sent: (a: number) => number;
 export const webclient_send_program: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];

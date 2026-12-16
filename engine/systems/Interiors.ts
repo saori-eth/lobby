@@ -24,6 +24,14 @@
 // hosts serve, and hands each one here (`hold`) as something that makes an `Interior`. What stands
 // behind `Interior` is always that mirror.
 //
+// THE WALL of a block is open, and one walks through it, once the block's inside is ready or if it has
+// none. Until then it stops the visitor, and the page says why beside it: `Programs.closed` decides
+// whether a block is closed and has the words. `walk` is the one way the visitor's own steps take, and
+// the arithmetic of it is ../lib/wall. It holds the rig, which the visitor steers. It does not hold a
+// head that leans over from there, nor a rig that a program places. Nobody is ever moved by it: whoever
+// stands in a box when it closes goes about in it and walks out. The other people's avatars are where
+// their own pages have them.
+//
 // THE OTHER PEOPLE who are in the block's box are drawn inside with their ordinary avatars. They are the
 // page's (`Avatars.gather`) and stand in the scene beside the mirror of the program's scene, not in it:
 // no program reaches them, and they cost it nothing. A program that draws people itself turns that off,
@@ -33,6 +41,7 @@
 import * as THREE from 'three/webgpu';
 import type { Avatar } from '../avatar/avatar';
 import { System } from '../core/System';
+import { BODY, outside, step } from '../lib/wall';
 import type { Asked, Given } from '../sandbox/control';
 import { CTL_FOV, EXIT_MARGIN, PLAYER_HEADROOM } from '../sandbox/wire';
 import { spareAvatar } from './Avatars';
@@ -157,6 +166,12 @@ export interface InteriorInfo {
  * visitor out.
  */
 export const STEP = 0.3;
+
+/**
+ * How far from a closed block's wall the page still says why it is closed, in metres: a little farther
+ * than where the wall stops the visitor, so that the line does not come and go as they press and let go.
+ */
+const SAID_M = BODY + 1.2;
 
 /**
  * How long an interior is kept after the visit to its block ended, in seconds. A visit ends when the
@@ -287,6 +302,11 @@ export interface InteriorsEvents {
    */
   said: [text: string];
   /**
+   * Why the closed block whose wall the visitor is at, or in whose box they stand, lets nobody in, in the
+   * page's own words, and empty once there is no such block: whenever that changes.
+   */
+  closed: [why: string];
+  /**
    * The interior of the block `host` hosts is held no longer, for whatever cause: it was asked to be
    * dropped, its block went or changed hands, it was not visited for too long, or its program has no
    * inside. Its program has been ended. It comes once for each `hold`.
@@ -318,6 +338,9 @@ export class Interiors extends System<InteriorsEvents> {
   /** The visit to the ground the visitor is on, once they were drawn inside an interior there. */
   #visit: Visit | null = null;
 
+  /** What `closed` last said. */
+  #closed = '';
+
   /** Whether the program of the entered interior holds the visitor in this tick. */
   #steering = false;
 
@@ -348,6 +371,11 @@ export class Interiors extends System<InteriorsEvents> {
   /** The interior of this host's block once it is ready. For a test or the console. */
   of(host: string): Interior | undefined {
     return this.#held.get(host)?.interior;
+  }
+
+  /** Where the interior of this host's block stands, if one is held. */
+  state(host: string): InteriorState | undefined {
+    return this.#held.get(host)?.state;
   }
 
   /** Whether an interior is held for the block `host` hosts, in whatever state. */
@@ -385,10 +413,28 @@ export class Interiors extends System<InteriorsEvents> {
   }
 
   /**
+   * Moves the rig over the ground by `velocity`, in metres a second, for `delta` seconds, as far as no
+   * closed block is in the way, and takes out of `velocity` what a wall stopped. Every step a visitor
+   * takes themselves goes through here.
+   */
+  walk(velocity: THREE.Vector3, delta: number): void {
+    const { position } = this.world.graphics.rig;
+    const by = { x: velocity.x * delta, z: velocity.z * delta };
+    const reach = Math.hypot(by.x, by.z) + BODY;
+    const closed = this.world.blocks.list().filter((block) => outside(position, block) <= reach && this.world.programs.closed(block) !== null);
+    const { x, z, stopped } = step(position, by, closed);
+    position.x = x;
+    position.z = z;
+    if (stopped.x) velocity.x = 0;
+    if (stopped.z) velocity.z = 0;
+  }
+
+  /**
    * Has the program of the entered interior hold the visitor, or gives them themselves back, by what it
-   * asks and whether it answers.
+   * asks and whether it answers. And says why the block at the visitor is closed, if one is.
    */
   update(): void {
+    this.#tellClosed();
     const visit = this.#visit;
     const one = [...this.#held.values()].find(({ state }) => state === 'entered');
     if (!one || !visit) return;
@@ -449,6 +495,22 @@ export class Interiors extends System<InteriorsEvents> {
     this.#steering = on;
     this.world.controls.carried = on;
     this.emit('steered', on);
+  }
+
+  /**
+   * Emits `closed`, if what is to be said has changed: of the closed blocks near enough, the nearest is
+   * spoken of. Nothing is said to a visitor inside an interior, whose block is the world.
+   */
+  #tellClosed(): void {
+    const { position } = this.world.graphics.rig;
+    const inside = [...this.#held.values()].some(({ state }) => state === 'entered');
+    const near = inside ? [] : this.world.blocks.list().filter((block) => outside(position, block) <= SAID_M);
+    near.sort((a, b) => outside(position, a) - outside(position, b));
+    let why = '';
+    for (const block of near) if ((why = this.world.programs.closed(block) ?? '')) break;
+    if (why === this.#closed) return;
+    this.#closed = why;
+    this.emit('closed', why);
   }
 
   /** Emits the panel's line: the interior the visitor is in or the one being got ready, before any other. */

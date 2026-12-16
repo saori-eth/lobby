@@ -1013,6 +1013,19 @@ export class WebClient {
         wasm.webclient_release(this.__wbg_ptr, now_ms);
     }
     /**
+     * Whether `host` says that its block is empty, while the client is a visitor of it. False
+     * while it has said nothing yet. No output tells of it, except that a `scene-gone` takes away
+     * what was there before.
+     * @param {string} host
+     * @returns {boolean}
+     */
+    says_empty(host) {
+        const ptr0 = passStringToWasm0(host, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.webclient_says_empty(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
      * What is in the block `host` hosts, if a `scene-known` output told of it and no
      * `scene-refused` or `scene-gone` came since. It is the scene the latest `scene-known` for
      * that host told of.
