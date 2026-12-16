@@ -167,6 +167,13 @@ Decided by the owner on 2026-12-15: the first public node is the owner's own, on
 
 What was tried: two browsers and a host, on one computer at home, at https://lobby.ws, with direct links and with everything relayed. What stays open: two homes; phones, Firefox and Safari; a person whose network lets no UDP out; what it costs in a month. The allowance was tried on the machine itself with 2 MB: it turned itself off, and every request on the same day started it only for it to end at once.
 
+## Cheap nodes first (2026-12-15)
+
+Settled by the owner. Neither is built yet.
+
+72. **Nobody is offered a way to hide their address.** People near each other, and a block's host and its visitors, connect directly and can learn each other's internet address; whoever minds can use a VPN. Cheap nodes matter more, and somebody who hides sends everything through one. Relaying (decision 4) stays, tightly limited, as the fallback for pairs that cannot connect directly. Proposed with it: the page says plainly that people nearby can learn one's address. To be taken out: `?hideip` on the page and `--hide-ip` as something hosts are offered. The home blocks on the public machine (71) still need to reach their visitors through the node beside them, so what the host has for that stays in some form.
+73. **The protocol changes come before the friend's test.** Until somebody else hosts, the node, the page and the homes are brought up to date together, so a new version costs nothing. This replaces the plan to merge the shared things (70) only after the test. Proposed order: the closed wall (69); then going quiet when still and keeping block files in the browser, which need no new version; then the shared things and, together, compressed block files, smaller poses, less traffic through walls and the message for voice. The friend comes in after that. The controller (jumping, flying, the camera) can be built beside it once the wall is merged; voice itself and following people come later.
+
 ## Working assumptions (proposed, not yet confirmed)
 
 - A shared core in Rust, native for the node and host, compiled to WASM for the browser.
@@ -174,7 +181,6 @@ What was tried: two browsers and a host, on one computer at home, at https://lob
 - Poses carry head plus two hands.
 - Interest follows `ref/blockspace-engine/src/systems/ServerInterest.ts`: cell grid, enter and leave distances, a cap on nearest peers, per-pair rate tiers. The node computes membership and peers apply the rate tiers.
 - Static content is addressed by hash, and visitors re-serve it to each other.
-- Peer connections are direct by default, with a per-user "hide my IP" switch that routes through a node. Follows from not monetizing users: hiding everyone by default would make nodes too costly to volunteer.
 
 ## Open questions from the first build (2026-12-13)
 
