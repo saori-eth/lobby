@@ -4,6 +4,13 @@
 // file only opens the one connection, moves whole binary messages over it and says how it ended.
 
 /**
+ * How long a node may take to open the connection, in milliseconds. Where nothing answers at all a browser
+ * goes on trying for minutes. After this the connection is given up and reported as closed, so that the
+ * person reads that they are offline and the node is tried again.
+ */
+const OPEN_WAIT_MS = 15_000;
+
+/**
  * How long a connection that `close` closed may take to say that it has closed, in milliseconds. A
  * WebSocket waits for the other end to answer the close, and a browser waits over half a minute for a node
  * that answers nothing. After this the connection is reported as closed all the same, so that whoever
@@ -53,8 +60,11 @@ export function nodeSocket(url: string, events: SocketEvents): NodeSocket {
   const ws = new WebSocket(url);
   /** Reports the connection as closed if the node does not answer a close in time. */
   let waiting: ReturnType<typeof setTimeout> | undefined;
+  /** Gives the connection up if it is not open in time: one that is not open yet closes at once. */
+  const opening = setTimeout(() => ws.close(), OPEN_WAIT_MS);
   /** Takes the listeners off, so that nothing is reported from now on. */
   const silence = (): void => {
+    clearTimeout(opening);
     clearTimeout(waiting);
     ws.onopen = ws.onmessage = ws.onclose = null;
   };
@@ -63,7 +73,10 @@ export function nodeSocket(url: string, events: SocketEvents): NodeSocket {
     events.closed();
   };
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => events.opened();
+  ws.onopen = () => {
+    clearTimeout(opening);
+    events.opened();
+  };
   ws.onmessage = (event) => {
     if (event.data instanceof ArrayBuffer) events.frame(new Uint8Array(event.data));
   };

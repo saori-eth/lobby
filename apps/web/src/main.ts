@@ -12,6 +12,15 @@ const asked = new URLSearchParams(location.search);
 const devWorld = import.meta.env.MV_DEV_WORLD || (import.meta.env.DEV && nodes.length === 0);
 
 const world = createBrowserWorld();
+// The built page fetches the rest of its files into the browser's cache (`later` in ../vite.config.ts) once
+// it has all it begins with, of which the network's WebAssembly is the last. A new build takes the old one's
+// files off the server, and a page that stays open meanwhile has to have them by then, or it runs no block's
+// program until it is loaded again.
+world.network.on('ready', () => {
+  for (const { href } of document.querySelectorAll<HTMLLinkElement>('link[data-later]')) {
+    fetch(href, { priority: 'low' }).then((file) => file.arrayBuffer()).catch(() => {});
+  }
+});
 await world.init({
   // The page's own I/O to the node and the peers, and the person this browser remembers being. Who that
   // is is read as the network begins: in a browser that refuses its storage the network fails to start

@@ -25,12 +25,13 @@ const RECONNECT_MS = 2000;
  * nothing until it is started.
  *
  * `nodes` is the world's list of nodes. `?node=<id>@<ws url>` in the page's address, once or several times,
- * goes before it. An empty list is a world without a node, which is said like a node that was not found.
- * Left out, this is the development world (see `findNode`).
+ * goes before it, but on a page that came over https a node of the list stays where the list says it is (see
+ * `namedNode`). An empty list is a world without a node, which is said like a node that was not found. Left
+ * out, this is the development world (see `findNode`).
  */
 export function browserTransport(options: PeerOptions & { nodes?: readonly NodeAddress[] } = {}): Transport {
   const names = new URLSearchParams(globalThis.location?.search).getAll('node');
-  const listed = names.length > 1 ? names.map(namedNode) : names.length === 0 ? options.nodes : undefined;
+  const listed = names.length > 1 ? names.map((name) => namedNode(name, options.nodes)) : names.length === 0 ? options.nodes : undefined;
   const nodes = listed?.length ? listed : undefined;
   const servers = new Map<number, string>();
   const sockets = new Map<number, NodeSocket>();
@@ -56,7 +57,7 @@ export function browserTransport(options: PeerOptions & { nodes?: readonly NodeA
   async function dial(): Promise<void> {
     try {
       if (listed) throw new Error('the world file names no node');
-      const address = await findNode();
+      const address = await findNode(options.nodes);
       if (stopped) return;
       // The listener refuses the id by throwing, which ends here like a node that was not found.
       events.nodeFound(address.id);
@@ -147,10 +148,19 @@ export function browserTransport(options: PeerOptions & { nodes?: readonly NodeA
   };
 }
 
-function namedNode(named: string): NodeAddress {
+/**
+ * Reads the `<id>@<ws url>` of `?node=`. A node's name is public and what the visitor signs for it holds
+ * the name alone, so a link with the name of a true node and the address of somebody else would have them
+ * sign in through that somebody, who can then speak as them at the node. On a page that came over https, a
+ * node of the world's list is therefore connected to where the list says. A page that was served at home
+ * takes the address as it is named: a home may reach its own node only at an address inside it (docs/node.md).
+ */
+function namedNode(named: string, world: readonly NodeAddress[] = []): NodeAddress {
   const at = named.indexOf('@');
   if (at !== 64) throw new Error('?node= must be <64 hex digits>@<ws url>');
-  return { id: named.slice(0, at), url: named.slice(at + 1) };
+  const id = named.slice(0, at).toLowerCase();
+  const listed = location.protocol === 'https:' ? world.find((node) => node.id.toLowerCase() === id) : undefined;
+  return listed ?? { id, url: named.slice(at + 1) };
 }
 
 /**
@@ -158,9 +168,9 @@ function namedNode(named: string): NodeAddress {
  * development world: the node is on port 7700 of whatever host served the page, and it is asked
  * for its own id, which proves nothing about it and is only good enough for development.
  */
-async function findNode(): Promise<NodeAddress> {
+async function findNode(world?: readonly NodeAddress[]): Promise<NodeAddress> {
   const named = new URLSearchParams(location.search).get('node');
-  if (named) return namedNode(named);
+  if (named) return namedNode(named, world);
   const secure = location.protocol === 'https:';
   const host = `${location.hostname}:7700`;
   const response = await fetch(`${secure ? 'https' : 'http'}://${host}/`, { headers: { Accept: 'application/json' } });

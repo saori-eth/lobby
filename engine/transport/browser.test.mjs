@@ -21,10 +21,10 @@ const named = ({ id, url }) => `node=${id}@${url}`;
  * what the transport looked for by itself: the node it found, or why it found none. It is undefined for
  * one that has a list, which is in `listed`, and waits to be told.
  */
-async function looked(t, search, nodes) {
+async function looked(t, search, nodes, protocol = 'http:') {
   const sockets = [];
   const values = {
-    location: { search, protocol: 'http:', hostname: '127.0.0.1' },
+    location: { search, protocol, hostname: '127.0.0.1' },
     window: new EventTarget(),
     WebSocket: class { constructor(url) { sockets.push(url); } close() {} },
     fetch: async (url) => ({ json: async () => (assert.equal(url, 'http://127.0.0.1:7700/'), { id: DEV.id }) }),
@@ -51,6 +51,16 @@ test('the nodes of the address go before them', async (t) => {
   assert.deepEqual(await looked(t, `?${named(TWO)}`, [ONE]), { listed: undefined, found: TWO.id, sockets: [TWO.url] });
   assert.deepEqual(await looked(t, `?${named(TWO)}&${named(ONE)}`, [ONE]), { listed: [TWO, ONE], found: undefined, sockets: [] });
   assert.deepEqual(await looked(t, `?${named(TWO)}`, []), { listed: undefined, found: TWO.id, sockets: [TWO.url] });
+});
+
+test('on a page that came over https a link cannot lead a node of the world elsewhere', async (t) => {
+  const away = (node) => named({ ...node, url: 'wss://elsewhere.example' });
+  const ab = { id: DEV.id, url: 'wss://ab.example' };
+  assert.deepEqual(await looked(t, `?${away(ab)}`, [ONE, ab], 'https:'), { listed: undefined, found: ab.id, sockets: [ab.url] });
+  const shouted = away({ id: ab.id.toUpperCase() });
+  assert.deepEqual(await looked(t, `?${shouted}`, [ab], 'https:'), { listed: undefined, found: ab.id, sockets: [ab.url] });
+  assert.deepEqual((await looked(t, `?${away(ab)}&${away(TWO)}`, [ab], 'https:')).listed, [ab, { id: TWO.id, url: 'wss://elsewhere.example' }]);
+  assert.deepEqual((await looked(t, `?${away(ab)}`, [ab])).sockets, ['wss://elsewhere.example']);
 });
 
 test('a world without a node is said, and nothing else is looked for', async (t) => {
