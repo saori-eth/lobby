@@ -76,6 +76,14 @@ function bodyMaterial(inside: boolean): THREE.NodeMaterial {
 // The veil follows the spine. Build its width perpendicular to the projected
 // spine so the glow banks with the torso without shearing or turning edge-on.
 export const AURA_HEAD = 0.56;
+/** How strong the veil is at `p` on its quad, without its sparks. */
+export const haze = (p: THREE.Node<'vec2'>): Scalar => {
+  const head = p.sub(vec2(0, AURA_HEAD));
+  const falloff = exp(p.x.pow2().mul(-20).sub(p.y.pow2().mul(2.7)));
+  return falloff.mul(0.26).add(exp(dot(head, head).mul(-53)).mul(0.43)) as Scalar;
+};
+/** The veil's colour on somebody of this tint. */
+export const veil = (tint: Color): Color => mix(tint, vec3(0.69, 0.83, 1), 0.2) as Color;
 function auraMaterial(inside: boolean): THREE.NodeMaterial {
   const material = new THREE.NodeMaterial();
   material.transparent = true;
@@ -98,14 +106,11 @@ function auraMaterial(inside: boolean): THREE.NodeMaterial {
     const tint = userData('tint', 'color') as unknown as Color;
     const p = positionGeometry.xy;
     const t = time.add(dot(tint, vec3(8, 11, 4)));
-    const head = p.sub(vec2(0, AURA_HEAD));
-    const falloff = exp(p.x.pow2().mul(-20).sub(p.y.pow2().mul(2.7)));
-    const haze = falloff.mul(0.26).add(exp(dot(head, head).mul(-53)).mul(0.43));
     const sparks = dust(vec3(p.mul(7), 0.5).sub(vec3(sin(t.add(p.y.mul(4))).mul(0.35), t.mul(0.68), 0)), t, 0.25);
     const fade = oneMinus(smoothstep(0.68, 1.1, abs(p.y))).mul(oneMinus(smoothstep(0.38, 0.64, abs(p.x))));
     const distance = cameraPosition.sub(positionWorld).length();
-    const alpha = haze.add(sparks.mul(0.83)).mul(fade).mul(oneMinus(smoothstep(12, 36, distance)));
-    const color = mix(tint, vec3(0.69, 0.83, 1), 0.2);
+    const alpha = haze(p).add(sparks.mul(0.83)).mul(fade).mul(oneMinus(smoothstep(12, 36, distance)));
+    const color = veil(tint);
     return inside ? over(ground(), color.mul(alpha), float(0), distance) : vec4(color, alpha);
   })();
   if (inside) blendsLight(material);
