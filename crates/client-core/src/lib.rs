@@ -249,6 +249,38 @@
 //!   all. The same holds for a peer the client forgot the count of because it remembered too
 //!   many.
 //!
+//! # Standing still
+//!
+//! Nearly all the client sends is poses, and somebody who stands still has nothing new to say. So
+//! when the avatar has not really moved for [`QUIET_AFTER_MS`], a joined peer is sent its pose at
+//! [`QUIET_INTERVAL_MS`] and no longer at the interval for the distance: the **quiet**. Each peer
+//! has its own, and nothing but the rate changes. A peer whose interval is as slow as that anyway
+//! never notices.
+//!
+//! * **Real movement** is [`STILL_M`] of the position, the head or a hand, [`STILL_DEG`] of turning
+//!   of the head or a hand, or a hand that comes or goes. In the quiet it is measured from the pose
+//!   the quiet began with, so one that drifts away slowly has moved in the end. What is less is
+//!   not sent in the quiet.
+//! * **Going quiet.** The avatar is sent at the full rate for `QUIET_AFTER_MS` from where it came
+//!   to rest, so several poses say where that is and a lost one costs nothing. The last of them is
+//!   the one the quiet is measured from, and it says that the avatar has stopped: its velocity is
+//!   zero whatever the application's is. Whoever draws an avatar on along its velocity must not do
+//!   so for a second.
+//! * **The interval that is told** ([`PeerDatagram::Pose::interval_ms`]) stays the one for the
+//!   distance. A receiver draws an avatar as far in the past as that says, and would show one that
+//!   starts to walk late if it were the longer one.
+//! * **Moving again** ends the quiet in the same call. A receiver moves an avatar from each pose to
+//!   the next over the time between them, and the last one it has may be a second old. So the pose
+//!   the avatar stood in goes first, with the last moment at which it was true, and the new pose
+//!   behind it. Where the last pose sent is no more than an interval older than that moment it is
+//!   left out, since then nothing is missing.
+//! * **What begins afresh.** A peer that joins is sent a pose at once, and so is the host whose box
+//!   the avatar is found to be at because a visit began: both go quiet only after `QUIET_AFTER_MS`
+//!   of their own. A change of interval is told at once in the quiet too, and does not end it.
+//!
+//! The application does nothing for this but hand over the pose it has at every step, also when it
+//! is the same one ([`Client::set_pose`]): that is what says until when the avatar stood there.
+//!
 //! # What the link transport must do
 //!
 //! The transport is whatever opens links (WebRTC in production). The client tells it
@@ -314,8 +346,8 @@ use mv_proto::{
     BlobRef, Block, BlockBounds, ByeReason, ClaimRefusal, ClientToNode, DOMAIN_NODE_AUTH, DOMAIN_SIGNAL,
     MAX_PROGRAM_PAYLOAD_LEN, MAX_SIGNAL_PAYLOAD_LEN, MAX_VISITS, NodeId, NodeToClient, PROGRAM_BURST_MS,
     PROGRAM_BYTES_PER_S, PROGRAM_MESSAGES_PER_S, PROGRAM_SLACK_MS, PROTOCOL_VERSION, PeerDatagram, PeerKey,
-    PeerReliable, PeerUpdate, Pose, RejectReason, SessionParams, Signal, Vec3, VisitRefusal, auth_message, cell_owner,
-    is_initiator, sequence_newer, signal_message,
+    PeerReliable, PeerUpdate, Pose, RejectReason, SessionParams, Signal, Transform, Vec3, VisitRefusal, auth_message,
+    cell_owner, is_initiator, sequence_newer, signal_message,
 };
 
 mod relay;
@@ -487,7 +519,7 @@ pub enum ClientEvent {
         pose: Pose,
         /// The peer's clock when it was in that pose ([`PeerDatagram::Pose::time_ms`]).
         time_ms: u64,
-        /// The interval the peer is sending its poses at ([`PeerDatagram::Pose::interval_ms`]).
+        /// The interval at which the peer sends its poses while it moves ([`PeerDatagram::Pose::interval_ms`]).
         interval_ms: u16,
     },
     /// A joined peer sent [`PeerReliable::Scene`]: what it says is in its block. The client
@@ -820,6 +852,20 @@ impl VisitState {
     }
 }
 
+/// How long the avatar must have stood still before a peer is sent its pose less often (see the
+/// crate docs under *Standing still*, also for the three below).
+pub const QUIET_AFTER_MS: u64 = 500;
+
+/// The interval between the poses a peer is sent while the avatar stands still.
+pub const QUIET_INTERVAL_MS: u32 = POSE_INTERVAL_SLOWEST_MS;
+
+/// How far the position, the head or a hand may be from where it was without having really moved,
+/// in metres.
+pub const STILL_M: f32 = 0.01;
+
+/// How far the head or a hand may have turned without having really moved, in degrees.
+pub const STILL_DEG: f32 = 1.0;
+
 /// How far ahead of a moving avatar the client asks for visits, in seconds at the velocity of its
 /// pose (see the crate docs under *Visiting*).
 pub const VISIT_AHEAD_S: f32 = 1.0;
@@ -914,7 +960,7 @@ enum Link {
         proven: Option<IdentityId>,
     },
     /// The link is open and a valid `Hello` has arrived.
-    Joined(Joined),
+    Joined(Box<Joined>),
     /// The last attempt failed and the transport holds no link. Open again at `retry_at_ms`.
     Backoff { retry_at_ms: u64 },
 }
@@ -935,10 +981,26 @@ struct Joined {
     /// The interval between poses in use for this pair, which is also the `previous` passed to
     /// `mv_interest::pose_interval_ms` for hysteresis.
     interval_ms: u32,
+    /// How the avatar stands still, as this peer is told of it. `None` until there is a pose to
+    /// send, and again where the peer is to be told afresh.
+    still: Option<Still>,
     /// The newest pose received on this link and its sequence number.
     received: Option<(u16, Pose)>,
     /// What waits to be sent on this link in [`PeerReliable::Program`] messages.
     programs: Programs,
+}
+
+/// Since when the local avatar stands still, and where. See the crate docs under *Standing still*.
+struct Still {
+    /// The pose movement is measured from: the first after the last real movement, and in the
+    /// quiet the one that is sent.
+    pose: Pose,
+    /// When the avatar last really moved.
+    since_ms: u64,
+    /// The last moment at which the avatar was in that pose, as [`PeerDatagram::Pose::time_ms`].
+    until_ms: u64,
+    /// The `time_ms` of the last pose sent in the quiet. `None` while there is no quiet.
+    told_ms: Option<u64>,
 }
 
 /// What waits to be sent to one joined peer with [`Client::send_program`]. It belongs to the
@@ -1485,6 +1547,10 @@ impl Client {
 
     /// The local avatar's latest pose. Nothing is announced or sent until the first call.
     ///
+    /// Call it at every step, also with a pose that has not changed: that the avatar still stands
+    /// there is news to whoever draws it, and what makes its next movement begin on time (see the
+    /// crate docs under *Standing still*).
+    ///
     /// Sends whatever the new pose makes due: an [`ClientToNode::Announce`] to each node the
     /// avatar has moved far enough from, a [`PeerDatagram::Pose`] to each joined peer whose
     /// interval has passed, and a [`ClientToNode::Visit`] or [`ClientToNode::Leave`] for each
@@ -1964,6 +2030,11 @@ impl Client {
         for host in self.settle_boxes() {
             let Some(entry) = self.peers.get_mut(&host) else { continue };
             entry.refresh_interval(self.pose.as_ref(), self.at_box.contains(&host));
+            if let (Link::Joined(joined), true) = (&mut entry.link, self.at_box.contains(&host)) {
+                // The host hears of the visit from the node, and may have had no use for the
+                // poses it was sent before that.
+                joined.still = None;
+            }
             if let Some(now_ms) = now_ms {
                 entry.service_pose(host, self.pose.as_ref(), self.pose_at_ms, now_ms, &mut self.outputs);
             }
@@ -2456,15 +2527,16 @@ impl Peer {
         now_ms: u64,
         out: &mut VecDeque<ClientOutput>,
     ) {
-        self.link = Link::Joined(Joined {
+        self.link = Link::Joined(Box::new(Joined {
             identity,
             since_ms: now_ms,
             next_sequence: 0,
             sent_at_ms: None,
             interval_ms: POSE_INTERVAL_SLOWEST_MS.max(1),
+            still: None,
             received: None,
             programs: Programs::new(),
-        });
+        }));
         out.push_back(ClientOutput::Event(ClientEvent::PeerJoined { peer: key, identity }));
         self.refresh_interval(pose, at_box);
         self.service_pose(key, pose, pose_at_ms, now_ms, out);
@@ -2530,8 +2602,8 @@ impl Peer {
     }
 
     /// Sends a joined peer the local pose if one is due. Never sends more than one, however late
-    /// the call. `pose_at_ms` is when the pose was set: the pose says where the avatar was then, not
-    /// where it is as this is sent.
+    /// the call, but for the pose that goes ahead of the first after a quiet. `pose_at_ms` is when
+    /// the pose was set: the pose says where the avatar was then, not where it is as this is sent.
     fn service_pose(
         &mut self,
         key: PeerKey,
@@ -2541,26 +2613,90 @@ impl Peer {
         out: &mut VecDeque<ClientOutput>,
     ) {
         let (Link::Joined(joined), Some(pose)) = (&mut self.link, pose) else { return };
+        let moved_from = match &mut joined.still {
+            Some(still) if stands(&still.pose, pose) => {
+                still.until_ms = pose_at_ms;
+                None
+            }
+            still => still.replace(Still { pose: *pose, since_ms: now_ms, until_ms: pose_at_ms, told_ms: None }),
+        };
         if now_ms < joined.pose_due_ms() {
             return;
         }
-        let sequence = joined.next_sequence;
-        joined.next_sequence = sequence.wrapping_add(1);
-        joined.sent_at_ms = Some(now_ms);
-        let interval_ms = u16::try_from(joined.interval_ms).unwrap_or(u16::MAX);
-        let message = PeerDatagram::Pose { sequence, time_ms: pose_at_ms, interval_ms, pose: *pose };
-        out.push_back(ClientOutput::SendDatagram { peer: key, message });
+        if let Some(Still { pose: stood, until_ms, told_ms: Some(told_ms), .. }) = moved_from {
+            // Ahead of the new pose, also where the two were set in one millisecond, and after
+            // the last one sent, or it is of no use to the receiver.
+            let until_ms = until_ms.min(pose_at_ms.saturating_sub(1));
+            if until_ms >= told_ms.saturating_add(u64::from(joined.interval_ms)) {
+                joined.send_pose(key, stood, until_ms, now_ms, out);
+            }
+        }
+        let mut pose = *pose;
+        let may_rest = joined.may_rest();
+        if let Some(still) = &mut joined.still {
+            if still.told_ms.is_none() && may_rest && now_ms.saturating_sub(still.since_ms) >= QUIET_AFTER_MS {
+                still.pose = Pose { velocity: [0.0; 3], ..pose };
+                still.told_ms = Some(pose_at_ms);
+            }
+            if let Some(told_ms) = &mut still.told_ms {
+                pose = still.pose;
+                *told_ms = pose_at_ms;
+            }
+        }
+        joined.send_pose(key, pose, pose_at_ms, now_ms, out);
     }
 }
 
 impl Joined {
-    /// When the next pose to this peer is due: on joining, then one interval after the last.
+    /// Whether this peer may be sent fewer poses while the avatar stands still. Not where its
+    /// interval is as long already. Whatever else is to go to a peer at the full rate beside the
+    /// pose is to be asked for here: it holds off the quiet and interrupts one that has begun.
+    fn may_rest(&self) -> bool {
+        self.interval_ms < QUIET_INTERVAL_MS
+    }
+
+    /// When the next pose to this peer is due: on joining, then one interval after the last, which
+    /// in the quiet is [`QUIET_INTERVAL_MS`].
     fn pose_due_ms(&self) -> u64 {
+        let quiet = self.may_rest() && self.still.as_ref().is_some_and(|still| still.told_ms.is_some());
+        let interval_ms = if quiet { QUIET_INTERVAL_MS } else { self.interval_ms };
         match self.sent_at_ms {
-            Some(sent_at_ms) => sent_at_ms.saturating_add(u64::from(self.interval_ms)),
+            Some(sent_at_ms) => sent_at_ms.saturating_add(u64::from(interval_ms)),
             None => self.since_ms,
         }
     }
+
+    /// Sends this peer a pose the avatar was in at `time_ms`.
+    fn send_pose(&mut self, key: PeerKey, pose: Pose, time_ms: u64, now_ms: u64, out: &mut VecDeque<ClientOutput>) {
+        let sequence = self.next_sequence;
+        self.next_sequence = sequence.wrapping_add(1);
+        self.sent_at_ms = Some(now_ms);
+        let interval_ms = u16::try_from(self.interval_ms).unwrap_or(u16::MAX);
+        let message = PeerDatagram::Pose { sequence, time_ms, interval_ms, pose };
+        out.push_back(ClientOutput::SendDatagram { peer: key, message });
+    }
+}
+
+/// Whether an avatar that was in the pose `was` and is now in `is` has not really moved: see the
+/// crate docs under *Standing still*. A coordinate that is not a number counts as movement.
+fn stands(was: &Pose, is: &Pose) -> bool {
+    // The cosine of half the angle between two rotations is the product of their quaternions, here
+    // squared, which spares a sign and a root.
+    let least = (STILL_DEG / 2.0).to_radians().cos().powi(2);
+    let product = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+    let held = |a: &Transform, b: &Transform| {
+        distance(a.position, b.position) <= STILL_M
+            && product(a.rotation, b.rotation).powi(2)
+                >= least * product(a.rotation, a.rotation) * product(b.rotation, b.rotation)
+    };
+    let hand = |a: &Option<Transform>, b: &Option<Transform>| match (a, b) {
+        (Some(a), Some(b)) => held(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    distance(was.position, is.position) <= STILL_M
+        && held(&was.head, &is.head)
+        && hand(&was.left_hand, &is.left_hand)
+        && hand(&was.right_hand, &is.right_hand)
 }
 
 /// The fastest interval between poses: what `mv_interest::pose_interval_ms` gives two avatars

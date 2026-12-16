@@ -27,7 +27,7 @@ async fn three_joined(nodes: &[mv_bot::NodeAddr], seed: u64) -> Vec<BotHandle> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_bots_near_each_other_join_prove_who_they_are_and_exchange_poses_at_the_fast_rate() {
+async fn two_bots_near_each_other_join_prove_who_they_are_and_send_poses_fast_while_they_move() {
     let node = start_node(1).await;
     let nodes = [addr_of(&node)];
     let started = Instant::now();
@@ -56,6 +56,7 @@ async fn two_bots_near_each_other_join_prove_who_they_are_and_exchange_poses_at_
         || describe(&both),
     )
     .await;
+    let seen = Instant::now();
     let (sees_bob, sees_alice) = (alice.joined().remove(0), bob.joined().remove(0));
     assert!(sees_bob.receive && sees_bob.send && sees_alice.receive && sees_alice.send);
     let pose = sees_bob.pose.unwrap();
@@ -63,21 +64,25 @@ async fn two_bots_near_each_other_join_prove_who_they_are_and_exchange_poses_at_
     assert_eq!(pose.head.position, [3.0, mv_bot::HEAD_HEIGHT, 4.0]);
     assert_eq!(sees_alice.pose.unwrap().position, [0.0, 0.0, 0.0]);
 
-    // 5 m apart is the fast tier: a pose every 125 ms. Count over a few seconds, both ways.
+    // 5 m apart is the fast tier: a pose every 125 ms from alice, who sets out, and one a second from
+    // bob, who goes on standing (`mv_client_core`, *Standing still*). Bob goes quiet some time after the
+    // two joined, however long that took. Count over a few seconds, both ways.
+    alice.set_movement(Movement::RandomWalk { center: [0.0, 0.0], size: 4.0, speed: 1.4 });
+    until("bob has been seen to stand for a second", || seen.elapsed() >= Duration::from_secs(1), String::new).await;
     let (from, at) = ((alice.stats(), bob.stats()), Instant::now());
     until("three seconds of poses have been counted", || at.elapsed() >= Duration::from_secs(3), String::new).await;
     let (to, seconds) = ((alice.stats(), bob.stats()), at.elapsed().as_secs_f64());
     let rates = [
-        ("alice sends", (to.0.poses_sent - from.0.poses_sent) as f64 / seconds),
-        ("alice receives", (to.0.poses_received - from.0.poses_received) as f64 / seconds),
-        ("bob sends", (to.1.poses_sent - from.1.poses_sent) as f64 / seconds),
-        ("bob receives", (to.1.poses_received - from.1.poses_received) as f64 / seconds),
+        ("alice sends", (to.0.poses_sent - from.0.poses_sent) as f64 / seconds, 5.0..=8.5),
+        ("bob receives", (to.1.poses_received - from.1.poses_received) as f64 / seconds, 5.0..=8.5),
+        ("bob sends", (to.1.poses_sent - from.1.poses_sent) as f64 / seconds, 0.3..=1.5),
+        ("alice receives", (to.0.poses_received - from.0.poses_received) as f64 / seconds, 0.3..=1.5),
     ];
     println!("poses per second: {rates:?}");
-    for (who, rate) in rates {
+    for (who, rate, expected) in rates {
         // The next tier down is 4 a second, so anything well above that is the fast tier. A loaded machine
         // sends each pose a little late and so falls a little short of 8.
-        assert!((5.0..=8.5).contains(&rate), "{who} {rate:.2} poses per second, expected about 8");
+        assert!(expected.contains(&rate), "{who} {rate:.2} poses per second, expected {expected:?}");
     }
 
     let (alice, bob) = (alice.stats(), bob.stats());
@@ -417,7 +422,10 @@ async fn with_two_nodes_stopping_one_changes_nothing_for_the_bots() {
         for (bot, before) in all.iter().zip(&before) {
             let stats = bot.stats();
             let received = stats.poses_received - before.poses_received;
-            assert!(received >= 2 * 8 * 2, "poses kept flowing: {received} in over three seconds from two peers");
+            assert!(
+                received >= 2 * 2,
+                "poses kept flowing: {received} in over three seconds from two peers that stand"
+            );
             let failures = stats.node_connect_failures - before.node_connect_failures;
             assert!(failures >= 1, "the bot keeps trying the stopped node");
         }

@@ -939,7 +939,12 @@ pub enum PeerDatagram {
     /// described it to the sender ([`NodeToClient::Blocks`]). A host then knows where its
     /// visitors stand in its block wherever its own avatar is and however many peers are near
     /// it. A sender that does not make the exception keeps to the paragraph above, and a
-    /// receiver need not know which a sender does: every pose says the interval it was sent at.
+    /// receiver need not know which a sender does: every pose says the interval in use.
+    ///
+    /// A sender whose avatar stands still may send its pose less often than the interval says, but at
+    /// least at the slowest interval, once its poses have said for a while where it came to rest. As soon
+    /// as the avatar moves it is back at the interval. So a receiver takes a second without a pose for
+    /// somebody who stands still, and not for one who is gone: whether a peer is there the link says.
     ///
     /// When the interval changes, the sender sends a pose at once and counts the new interval from it. The
     /// receiver then learns the new interval straight away; left to find out with the next pose, it would
@@ -954,7 +959,8 @@ pub enum PeerDatagram {
         /// did for the sender however unevenly the poses were sent or arrived. The clock therefore need not
         /// be right, only steady: a sender whose clock steps looks wrong to its receivers and to nobody else.
         time_ms: u64,
-        /// The interval, in milliseconds, at which the sender is now sending this receiver its pose. A
+        /// The interval, in milliseconds, at which the sender sends this receiver its pose while the avatar
+        /// moves. It stays the same while the avatar stands still and poses come less often. A
         /// receiver draws the avatar about one and a half intervals in the past, so that there is nearly
         /// always a later pose to move towards, and uses this to know how far back that is.
         interval_ms: u16,

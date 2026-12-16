@@ -447,11 +447,12 @@
  *
  * Who is inside. The host half is told, in every `frame`, of every welcomed visitor whose feet are
  * inside the box, at most 64, each where their last pose put them (a visitor at the box sends its host
- * eight poses a second; nothing is smoothed). Somebody who was inside counts as inside until their
- * feet are 0.3 m beyond the wall, and is told to be at the wall until then. Whoever flies in through
- * the top is so inside for the host half a moment before their own copy is entered. A visitor's copy
- * is told, in every `frame` while its own visitor is inside, of the others inside whom the host has
- * welcomed and the visitor's page draws, at most 64, as smoothly as the page draws them.
+ * eight poses a second while they move and one while they stand still; nothing is smoothed). Somebody
+ * who was inside counts as inside until their feet are 0.3 m beyond the wall, and is told to be at the
+ * wall until then. Whoever flies in through the top is so inside for the host half a moment before
+ * their own copy is entered. A visitor's copy is told, in every `frame` while its own visitor is
+ * inside, of the others inside whom the host has welcomed and the visitor's page draws, at most 64, as
+ * smoothly as the page draws them.
  * `app.on('enter')` and `app.on('leave')` are raised from the difference between two frames, at both
  * ends.
  *

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use mv_client_core::{
     Client, ClientConfig, ClientEvent, ClientOutput, Hosting, NodeLostReason, NodeSlot, PeerView, ProgramSend,
-    VISIT_AHEAD_S, VisitStatus, VisitView,
+    QUIET_AFTER_MS, QUIET_INTERVAL_MS, STILL_M, VISIT_AHEAD_S, VisitStatus, VisitView,
 };
 use mv_content::{Content, ContentEvent, ContentOutput, SceneStatus, SceneView, UPLOAD_BURST_MS};
 use mv_interest::POSE_INTERVAL_SLOWEST_MS;
@@ -21,7 +21,7 @@ use mv_proto::{
 };
 
 use crate::config::{
-    Action, ClientId, ClientSpec, Movement, NodeHandle, OfferOnOpenLink, Rotten, SceneSpec, SimConfig,
+    Action, ClientId, ClientSpec, FIDGET_M, Movement, NodeHandle, OfferOnOpenLink, Rotten, SceneSpec, SimConfig,
 };
 use crate::keys::device_identity;
 use crate::report::{
@@ -415,6 +415,12 @@ struct SimClient {
     target: Vec3,
     /// For `Movement::Patrol`: whether it is heading for `b`.
     towards_b: bool,
+    /// For `Movement::WalkAndRest`: until when it stands where it is.
+    rests_until: u64,
+    /// For `Movement::Fidget`: whether the head and the hands are to the side.
+    aside: bool,
+    /// See [`ClientSpec::tracked_hands`].
+    tracked_hands: bool,
     /// For `Movement::Teleport`: when it jumps next.
     next_jump_at: u64,
     rng: Rng,
@@ -427,6 +433,14 @@ struct SimClient {
     offline_since: Option<u64>,
     /// Time online within the measured window, not counting the current stretch.
     online_ms: u64,
+    /// What its movement is measured from, by the simulator's own account: its pose when it last
+    /// moved by more than [`STILL_M`].
+    stood_in: Pose,
+    /// When that was.
+    moved_at: u64,
+    /// The last step at which it had stood still for [`QUIET_AFTER_MS`], so that its client could
+    /// go quiet.
+    rested_at: Option<u64>,
     /// The last time something happened that excuses this client from the truth checks for a
     /// while: it came online, jumped, or gained or lost a node.
     stable_since: u64,
@@ -669,7 +683,7 @@ struct Truth {
     poses_starved: BTreeSet<(u32, u32)>,
     scene_fetch: Histogram,
     report: TruthReport,
-    staleness: [Histogram; 4],
+    staleness: [Histogram; 5],
     join_latency: Histogram,
     max_receive: u64,
     max_send: u64,
@@ -845,6 +859,13 @@ impl Sim {
             .collect();
 
         let join_at = spec.join_at_ms.unwrap_or(self.now).max(self.now);
+        let standing = Pose {
+            position: spec.position,
+            velocity: [0.0; 3],
+            head: Transform::at(spec.position),
+            left_hand: None,
+            right_hand: None,
+        };
         self.clients.push(SimClient {
             person,
             device,
@@ -854,9 +875,15 @@ impl Sim {
             epoch: 0,
             position: spec.position,
             velocity: [0.0; 3],
+            stood_in: standing,
+            moved_at: 0,
+            rested_at: None,
             movement: spec.movement,
             target: spec.position,
             towards_b: false,
+            rests_until: 0,
+            aside: false,
+            tracked_hands: spec.tracked_hands,
             next_jump_at: 0,
             rng: Rng::new(seed, 1000 + u64::from(index)),
             slots,
@@ -1111,7 +1138,7 @@ impl Sim {
         }
 
         let seconds = |ms: u64| ms as f64 / 1000.0;
-        let mut rates: [Vec<f64>; 10] = Default::default();
+        let mut rates: [Vec<f64>; 12] = Default::default();
         let mut links = LinkCounts { blocked_pairs: self.blocked_seen.len() as u64, ..LinkCounts::default() };
         let (mut introduced, mut joined, mut open_links) = (Vec::new(), Vec::new(), Vec::new());
         for client in &self.clients {
@@ -1124,7 +1151,7 @@ impl Sim {
             links.left += counters.left;
             let online_ms = client.online_ms + client.online_since.map_or(0, |since| now - since);
             if online_ms > 0 {
-                let per_second = |bytes: u64| bytes as f64 / seconds(online_ms);
+                let per_second = |count: u64| count as f64 / seconds(online_ms);
                 let sent = counters.node_tx_bytes
                     + counters.reliable_tx_bytes
                     + counters.datagram_tx_bytes
@@ -1144,6 +1171,8 @@ impl Sim {
                     counters.blob_rx_bytes,
                     sent,
                     received,
+                    counters.datagrams_tx,
+                    counters.datagrams_rx,
                 ];
                 for (list, value) in rates.iter_mut().zip(values) {
                     list.push(per_second(value));
@@ -1167,6 +1196,8 @@ impl Sim {
             blob_rx,
             total_tx,
             total_rx,
+            datagrams_tx,
+            datagrams_rx,
         ] = rates.map(Summary::of);
 
         let nodes = self
@@ -1233,6 +1264,8 @@ impl Sim {
                 peer_datagram_rx: datagram_rx,
                 peer_blob_tx: blob_tx,
                 peer_blob_rx: blob_rx,
+                datagrams_tx,
+                datagrams_rx,
                 total_tx,
                 total_rx,
             },
@@ -1252,6 +1285,7 @@ impl Sim {
                 medium: self.truth.staleness[1].summary(),
                 far: self.truth.staleness[2].summary(),
                 unflagged: self.truth.staleness[3].summary(),
+                still: self.truth.staleness[4].summary(),
             },
             scene_fetch_ms: self.truth.scene_fetch.summary(),
             truth,
@@ -1560,6 +1594,8 @@ impl Sim {
         client.online_since = Some(now.max(self.measure_from));
         client.offline_since = None;
         client.stable_since = now;
+        client.moved_at = now;
+        client.rested_at = None;
         client.wake_at = None;
         client.towards_b = false;
         client.target = client.position;
@@ -1738,6 +1774,7 @@ impl Sim {
         }
         client.advance(step_ms as f32 / 1000.0, now);
         let pose = client.pose();
+        client.note_rest(pose, now);
         let Some(core) = client.core.as_mut() else { return };
         core.set_pose(pose, unix);
         self.pump_client(c, None);
@@ -3381,17 +3418,23 @@ impl Sim {
                 // hold in front of a pose. Before the first pose there is no interval to hold
                 // the sender to but the slowest.
                 let flows = |end: &BlobEnd| end.busy || end.queued > 0;
+                // A host that sets its upload rate above its uplink is given no more for it: the
+                // allowance is for one that keeps the rate under what it carries.
+                let rate = upload.min(peer.uplink_bytes_per_s);
+                let burst = (rate * UPLOAD_BURST_MS / 1000).max(largest) + largest;
+                let behind_blobs = (burst * 1000).div_ceil(peer.uplink_bytes_per_s);
+                let path = u64::from(local.latency) + jitter + behind_blobs;
+                // One that stands still may have gone quiet. One that has moved since has said so
+                // at its next step, and from when that can have arrived it is held to the
+                // interval again.
+                let rests = peer.rested_at.is_some_and(|at| now - at <= u64::from(self.cfg.step_ms) + path);
                 if lossless && (flows(&local.blob) || flows(&other.blob)) {
                     let interval = match state.pose_sent_at {
+                        Some(_) if rests => u64::from(state.pose_interval_ms.max(QUIET_INTERVAL_MS)),
                         Some(_) => u64::from(state.pose_interval_ms),
                         None => u64::from(POSE_INTERVAL_SLOWEST_MS),
                     };
-                    // A host that sets its upload rate above its uplink is given no more for
-                    // it: the allowance is for one that keeps the rate under what it carries.
-                    let rate = upload.min(peer.uplink_bytes_per_s);
-                    let burst = (rate * UPLOAD_BURST_MS / 1000).max(largest) + largest;
-                    let behind_blobs = (burst * 1000).div_ceil(peer.uplink_bytes_per_s);
-                    let allowed = interval + u64::from(local.latency) + jitter + behind_blobs;
+                    let allowed = interval + path;
                     let age = now.saturating_sub(since);
                     if age > allowed {
                         starved.push((c, *p, age, allowed));
@@ -3400,6 +3443,7 @@ impl Sim {
                 let apart = mv_interest::distance(client.position, peer.position);
                 let tier = match (view.receive, apart) {
                     (false, _) => 3,
+                    (true, _) if rests => 4,
                     (true, apart) if apart <= 32.0 => 0,
                     (true, apart) if apart <= 80.0 => 1,
                     (true, _) => 2,
@@ -3968,6 +4012,26 @@ impl SimClient {
                     ];
                 }
             }
+            Movement::WalkAndRest { min, size, speed, rest_ms } => {
+                // Where it starts it has arrived already, and walks on at once.
+                if now < self.rests_until {
+                    return;
+                }
+                if self.position == self.target {
+                    self.target = [
+                        self.rng.range_f32(min[0], min[0] + size),
+                        self.position[1],
+                        self.rng.range_f32(min[1], min[1] + size),
+                    ];
+                }
+                if self.walk_towards_target(speed, dt) {
+                    self.rests_until = now + u64::from(rest_ms);
+                }
+            }
+            Movement::Fidget => {
+                self.velocity = [0.0; 3];
+                self.aside = !self.aside;
+            }
             Movement::Patrol { a, b, speed } => {
                 self.target = if self.towards_b { b } else { a };
                 if self.walk_towards_target(speed, dt) {
@@ -4008,26 +4072,48 @@ impl SimClient {
         false
     }
 
+    /// Keeps count of how long it has stood still, now that it is in this pose.
+    fn note_rest(&mut self, pose: Pose, now: u64) {
+        let parts = |pose: &Pose| {
+            let hands = [pose.left_hand, pose.right_hand].map(|hand| hand.map(|hand| hand.position));
+            [Some(pose.position), Some(pose.head.position), hands[0], hands[1]]
+        };
+        let near = |(was, is): (Option<Vec3>, Option<Vec3>)| match (was, is) {
+            (Some(was), Some(is)) => mv_interest::distance(was, is) <= STILL_M,
+            (was, is) => was == is,
+        };
+        if !parts(&self.stood_in).into_iter().zip(parts(&pose)).all(near) {
+            (self.stood_in, self.moved_at) = (pose, now);
+        }
+        if now - self.moved_at >= QUIET_AFTER_MS {
+            self.rested_at = Some(now);
+        }
+    }
+
     /// The farthest it can be from a block it visits: the distance at which a visit is left, and
     /// as much more as it goes in the time ahead for which a client asks for visits (see
     /// [`VISIT_AHEAD_S`]).
     fn farthest_visit_m(&self, config: &ClientConfig) -> f32 {
         let speed = match self.movement {
-            Movement::RandomWalk { speed, .. } | Movement::Patrol { speed, .. } => speed,
-            Movement::Still | Movement::Teleport { .. } => 0.0,
+            Movement::RandomWalk { speed, .. }
+            | Movement::WalkAndRest { speed, .. }
+            | Movement::Patrol { speed, .. } => speed,
+            Movement::Still | Movement::Fidget | Movement::Teleport { .. } => 0.0,
         };
         config.visit_leave_m + speed * VISIT_AHEAD_S
     }
 
-    /// The pose for where the client stands: a head and two hands above its feet.
+    /// The pose for where the client stands: a head above its feet, and two hands if they are tracked.
     fn pose(&self) -> Pose {
         let [x, y, z] = self.position;
+        let x = if self.aside { x + FIDGET_M } else { x };
+        let hand = |side: f32| self.tracked_hands.then(|| Transform::at([x + side, y + 1.1, z]));
         Pose {
             position: self.position,
             velocity: self.velocity,
             head: Transform::at([x, y + 1.7, z]),
-            left_hand: Some(Transform::at([x - 0.25, y + 1.1, z])),
-            right_hand: Some(Transform::at([x + 0.25, y + 1.1, z])),
+            left_hand: hand(-0.25),
+            right_hand: hand(0.25),
         }
     }
 }

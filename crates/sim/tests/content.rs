@@ -519,7 +519,9 @@ fn a_host_on_a_thin_uplink(upload_bytes_per_s: u32, seed: u64) -> (Sim, ClientId
     sim.add_node();
     let plot = bounds([10, 10], [20, 20]);
     let scene = SceneSpec::of(8, 1024 * KIB);
-    let host = sim.add_client(ClientSpec::at(middle(plot)).hosting(plot).serving(scene).uplink(256 * KIB));
+    // It is never quite still, so it sends its poses at the full rate.
+    let host = ClientSpec::at(middle(plot)).moving(Movement::Fidget).hosting(plot).serving(scene).uplink(256 * KIB);
+    let host = sim.add_client(host);
     let guests: Vec<ClientId> = (0..12)
         .map(|n| sim.add_client(ClientSpec::at([12.0 + 5.0 * (n % 4) as f32, 0.0, 13.0 + 6.0 * (n / 4) as f32])))
         .collect();
@@ -568,6 +570,16 @@ fn a_host_that_sends_more_than_its_uplink_carries_starves_its_own_poses_and_is_c
         let expected = TruthReport { poses_starved: guests.len() as u64, ..TruthReport::default() };
         assert_eq!(report.truth, expected, "at {times} times the uplink:\n{report}");
     }
+
+    // One that stands still owes a pose a second, and is caught as well when those wait behind its
+    // blobs. The wait comes and goes with the second, so a visitor may be counted more than once.
+    let (mut sim, host, guests) = a_host_on_a_thin_uplink(16 * 256 * KIB, 57);
+    sim.schedule(0, Action::SetMovement(host, Movement::Still));
+    sim.run_until(30_000);
+    let report = sim.report();
+    let starved = report.truth.poses_starved;
+    assert!(starved >= guests.len() as u64, "{report}");
+    assert_eq!(report.truth, TruthReport { poses_starved: starved, ..TruthReport::default() }, "{report}");
 }
 
 /// One host away from its block and one guest standing in it, the two as `host` and `guest`

@@ -458,7 +458,7 @@ impl Output {
         self.time
     }
 
-    /// The interval the peer is sending its poses at, in milliseconds, for `peer-pose`.
+    /// The interval at which the peer sends its poses while it moves, in milliseconds, for `peer-pose`.
     #[wasm_bindgen(getter)]
     pub fn interval(&self) -> u16 {
         self.interval

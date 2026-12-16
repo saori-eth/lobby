@@ -21,6 +21,9 @@ World
   --seed X           seed for everything random, keys included           [1]
   --speed MPS        walking speed; 0 makes everyone stand still         [1.5]
   --still SHARE      share of clients that stand still, 0 to 1           [0.2]
+  --rest S           those who walk stand still for this long at every
+                     place they reach                                    [0]
+  --desktop          poses without tracked hands, as of people at desks
   --warmup S         seconds left out of the measurements at the start   [0]
 
 Network
@@ -51,6 +54,8 @@ struct Options {
     seed: u64,
     speed: f32,
     still: f64,
+    rest: f64,
+    desktop: bool,
     warmup: f64,
     churn: f64,
     vanish: f64,
@@ -84,6 +89,8 @@ fn parse() -> Result<Option<Options>, String> {
         seed: 1,
         speed: 1.5,
         still: 0.2,
+        rest: 0.0,
+        desktop: false,
         warmup: 0.0,
         churn: 0.0,
         vanish: 0.5,
@@ -103,6 +110,8 @@ fn parse() -> Result<Option<Options>, String> {
             "--seed" => options.seed = number(flag, args.next())?,
             "--speed" => options.speed = number(flag, args.next())?,
             "--still" => options.still = number(flag, args.next())?,
+            "--rest" => options.rest = number(flag, args.next())?,
+            "--desktop" => options.desktop = true,
             "--warmup" => options.warmup = number(flag, args.next())?,
             "--node-latency" => options.config.node_link.latency_ms = pair(flag, args.next(), '-')?,
             "--peer-latency" => options.config.peer_link.latency_ms = pair(flag, args.next(), '-')?,
@@ -165,12 +174,14 @@ fn main() -> ExitCode {
     for _ in 0..options.clients {
         let position = [scatter.range_f32(0.0, area), 0.0, scatter.range_f32(0.0, area)];
         let walks = options.speed > 0.0 && !scatter.chance(options.still);
-        let movement = if walks {
-            Movement::RandomWalk { min: [0.0, 0.0], size: area, speed: options.speed }
-        } else {
-            Movement::Still
+        let (min, speed) = ([0.0, 0.0], options.speed);
+        let movement = match (walks, (options.rest * 1000.0) as u32) {
+            (false, _) => Movement::Still,
+            (true, 0) => Movement::RandomWalk { min, size: area, speed },
+            (true, rest_ms) => Movement::WalkAndRest { min, size: area, speed, rest_ms },
         };
-        let _: ClientId = sim.add_client(ClientSpec::at(position).moving(movement));
+        let spec = ClientSpec::at(position).moving(movement);
+        let _: ClientId = sim.add_client(if options.desktop { spec.at_a_desk() } else { spec });
     }
     for (node, at) in &options.kills {
         sim.schedule((at * 1000.0) as u64, Action::KillNode(NodeHandle(*node)));

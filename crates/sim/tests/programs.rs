@@ -5,7 +5,7 @@
 //! about the poses a host gets from a visitor at its block.
 
 use mv_proto::BlockBounds;
-use mv_sim::{Action, ClientId, ClientSpec, NodeLinkConfig, PeerLinkConfig, Report, Sim, SimConfig, What};
+use mv_sim::{Action, ClientId, ClientSpec, Movement, NodeLinkConfig, PeerLinkConfig, Report, Sim, SimConfig, What};
 
 fn bounds(min: [i32; 2], size: [u16; 2]) -> BlockBounds {
     BlockBounds { min, size, height: 8 }
@@ -467,7 +467,7 @@ fn a_host_far_from_its_block_gets_a_visitors_poses_eight_times_a_second_while_it
     // The host's avatar is far away, so no node flags it for the guest or the guest for it:
     // by flags and distance alone each gets the other's pose once a second.
     let host = sim.add_client(ClientSpec::at(AWAY).hosting(plot()));
-    let guest = sim.add_client(ClientSpec::at(outside(5.0)));
+    let guest = sim.add_client(ClientSpec::at(outside(5.0)).moving(Movement::Fidget));
     sim.run_until(10_000);
     let view = sim.client(guest).peer(host).expect("introduced for the visit");
     assert!(!view.send && !view.receive);
@@ -498,6 +498,17 @@ fn a_host_far_from_its_block_gets_a_visitors_poses_eight_times_a_second_while_it
     }
     sim.schedule(sim.now_ms(), Action::Teleport(guest, outside(0.9)));
     sim.run_for(1_000);
+    let fast = poses_in(&mut sim, host, guest, 10_000);
+    assert!((78..=82).contains(&fast), "{fast} poses in ten seconds");
+
+    // Once the guest stands still its place is no news, and one pose a second says so: no less,
+    // and at the moment it moves again all eight.
+    sim.schedule(sim.now_ms(), Action::SetMovement(guest, Movement::Still));
+    sim.run_for(1_000);
+    let quiet = poses_in(&mut sim, host, guest, 10_000);
+    assert!((9..=11).contains(&quiet), "{quiet} poses in ten seconds while it stands still");
+    assert_eq!(sim.client(host).visitors(), [sim.client(guest).key()], "and it is a visitor all the while");
+    sim.schedule(sim.now_ms(), Action::SetMovement(guest, Movement::Fidget));
     let fast = poses_in(&mut sim, host, guest, 10_000);
     assert!((78..=82).contains(&fast), "{fast} poses in ten seconds");
 

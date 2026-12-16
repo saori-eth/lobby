@@ -249,6 +249,21 @@ pub enum Movement {
         /// Walking speed in metres per second.
         speed: f32,
     },
+    /// Walks to a random point inside a square, stands still there for a while, and walks on to
+    /// another, for ever.
+    WalkAndRest {
+        /// The square's corner with the lowest `x` and `z`.
+        min: [f32; 2],
+        /// The square's side in metres.
+        size: f32,
+        /// Walking speed in metres per second.
+        speed: f32,
+        /// How long it stands at each point, in milliseconds.
+        rest_ms: u32,
+    },
+    /// Stays where it is and is never still: the head and the hands go [`FIDGET_M`] to one side and
+    /// back, a step each way, as those of somebody in a headset who talks might.
+    Fidget,
     /// Jumps to a random point inside a square every so often and stands still in between.
     Teleport {
         /// The square's corner with the lowest `x` and `z`.
@@ -259,6 +274,9 @@ pub enum Movement {
         every_ms: u32,
     },
 }
+
+/// How far the head and the hands go to one side and back with [`Movement::Fidget`], in metres.
+pub(crate) const FIDGET_M: f32 = 0.03;
 
 /// What a hosting client serves in its block: a scene the simulator generates.
 ///
@@ -332,6 +350,9 @@ pub struct ClientSpec {
     pub position: Vec3,
     /// How it moves.
     pub movement: Movement,
+    /// Whether its poses carry two tracked hands, as those of somebody in a headset do. Somebody
+    /// at a desk has none, and their pose is about half as long. Default true.
+    pub tracked_hands: bool,
     /// The nodes it connects to. `None` means every node there is when it is added.
     pub nodes: Option<Vec<NodeHandle>>,
     /// When it comes online, in milliseconds since the start. `None` means when it is added.
@@ -394,6 +415,7 @@ impl ClientSpec {
         Self {
             position,
             movement: Movement::Still,
+            tracked_hands: true,
             nodes: None,
             join_at_ms: None,
             same_person_as: None,
@@ -415,6 +437,12 @@ impl ClientSpec {
     /// Sets how it moves.
     pub fn moving(mut self, movement: Movement) -> Self {
         self.movement = movement;
+        self
+    }
+
+    /// Gives it no tracked hands: somebody at a desk.
+    pub fn at_a_desk(mut self) -> Self {
+        self.tracked_hands = false;
         self
     }
 

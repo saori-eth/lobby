@@ -6,7 +6,7 @@
 //
 //   node load-visitor.mjs <node id>@<ws url> <x,z>
 //
-// It stands at x, z in the world, and takes one word a line on its standard input:
+// It stands at x, z in the world, a little restless, and takes one word a line on its standard input:
 //
 //   toggle   send 'toggle' as often as a copy behind the wall may send (`MAX_SENDS_A_SECOND` of
 //            engine/sandbox/wire.ts), until told otherwise
@@ -71,7 +71,12 @@ const pose = new Float32Array(29);
 pose.set([x, 0, z]);
 pose.set([x, 1.6, z], 6);
 pose[12] = 1;
-const standing = setInterval(() => network.setPose(pose), POSE_MS);
+// It shifts its weight, two centimetres and back: somebody who stood quite still would be sent to the host once
+// a second and not as often as anybody is, and the host is to be at its limit.
+const standing = setInterval(() => {
+  pose[0] = pose[0] === Math.fround(x) ? x + 0.02 : x;
+  network.setPose(pose);
+}, POSE_MS);
 
 /** The block's host and the copy's channel to its host half, once the host's scene is known. */
 let host;

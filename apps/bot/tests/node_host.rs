@@ -591,7 +591,7 @@ async fn a_node_host_starts_claims_its_block_serves_its_folder_answers_and_leave
     .await;
 }
 
-/// Mirrors `two_bots_near_each_other_join_prove_who_they_are_and_exchange_poses_at_the_fast_rate` of
+/// Mirrors `two_bots_near_each_other_join_prove_who_they_are_and_send_poses_fast_while_they_move` of
 /// `e2e.rs`, as far as it is about who the two are: alice is the Node host.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs node, the built WASM (scripts/build-wasm.sh), a built mv-bot and apps/host"]

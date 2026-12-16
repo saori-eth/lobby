@@ -164,9 +164,22 @@ fn sent_signals(outputs: &[ClientOutput]) -> Vec<(NodeSlot, PeerKey, Signal)> {
 
 /// Ticks every millisecond over `from..=to` and returns when each pose went out.
 fn pose_times(client: &mut Client, from: u64, to: u64) -> Vec<u64> {
+    pose_times_at(client, from, to, |client, now| client.tick(now))
+}
+
+/// The same while the avatar stays where it is and moves its head up and down all the time, so that
+/// it never stands still.
+fn pose_times_restless(client: &mut Client, from: u64, to: u64) -> Vec<u64> {
+    let down = client.pose.expect("a pose has been set");
+    let mut up = down;
+    up.head.position[1] += 2.0 * STILL_M;
+    pose_times_at(client, from, to, |client, now| client.set_pose(if now % 2 == 0 { up } else { down }, now))
+}
+
+fn pose_times_at(client: &mut Client, from: u64, to: u64, step: impl Fn(&mut Client, u64)) -> Vec<u64> {
     let mut times = Vec::new();
     for now in from..=to {
-        client.tick(now);
+        step(client, now);
         let sent = pose_sequences(&drain(client)).len();
         assert!(sent <= 1, "more than one pose in a tick");
         if sent == 1 {
@@ -1304,7 +1317,7 @@ fn poses_go_out_at_the_interval_of_each_distance_tier() {
         let changed = interval != POSE_INTERVAL_SLOWEST_MS;
         assert_eq!(pose_sequences(&drain(&mut client)), if changed { vec![1] } else { vec![] });
 
-        let times = pose_times(&mut client, T + 1, T + 4000);
+        let times = pose_times_restless(&mut client, T + 1, T + 4000);
         assert!(times.len() >= 4);
         let last_sent = if changed { T + 1 } else { T };
         assert_eq!(times[0], last_sent + u64::from(interval), "the interval counts from the last pose sent");
@@ -1410,13 +1423,20 @@ fn a_late_tick_sends_one_pose_not_a_burst() {
     client.link_datagram(peer.key.public(), datagram(0, 1.0), T + 1);
     drain(&mut client);
 
-    client.tick(T + 10_000);
+    client.tick(T + 400);
     assert_eq!(pose_sequences(&drain(&mut client)), vec![2]);
-    client.tick(T + 10_000);
-    client.tick(T + 10_124);
+    client.tick(T + 400);
+    client.tick(T + 524);
     assert_eq!(pose_sequences(&drain(&mut client)), vec![]);
-    client.tick(T + 10_125);
+    client.tick(T + 525);
     assert_eq!(pose_sequences(&drain(&mut client)), vec![3]);
+    // The same in the quiet, where a second lies between two of them.
+    client.tick(T + 10_000);
+    assert_eq!(pose_sequences(&drain(&mut client)), vec![4]);
+    client.tick(T + 10_999);
+    assert_eq!(pose_sequences(&drain(&mut client)), vec![]);
+    client.tick(T + 11_000);
+    assert_eq!(pose_sequences(&drain(&mut client)), vec![5]);
 }
 
 #[test]
@@ -1489,6 +1509,331 @@ fn a_pose_carries_the_time_it_was_set_and_the_interval_it_is_sent_at() {
     assert_eq!(sent(drain(&mut client)), vec![]);
     client.tick(T + 625);
     assert_eq!(sent(drain(&mut client)), vec![(T + 600, 125)]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Standing still
+// ---------------------------------------------------------------------------------------------
+
+/// A pose as it went out, and when.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sent {
+    at: u64,
+    sequence: u16,
+    time_ms: u64,
+    interval_ms: u16,
+    pose: Pose,
+}
+
+/// Hands the client the pose `pose_at` gives for each time from `from` to `to`, every `STEP` ms as a
+/// page does, and returns every pose that went to `peer`.
+fn stepped(client: &mut Client, peer: PeerKey, from: u64, to: u64, pose_at: impl Fn(u64) -> Pose) -> Vec<Sent> {
+    let mut sent = Vec::new();
+    for at in (from..=to).step_by(STEP as usize) {
+        client.set_pose(pose_at(at), at);
+        client.tick(at);
+        sent.extend(poses_to(&drain(client), peer, at));
+    }
+    sent
+}
+
+/// The poses for `peer` among `outputs`, which went out at `at`.
+fn poses_to(outputs: &[ClientOutput], peer: PeerKey, at: u64) -> Vec<Sent> {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            ClientOutput::SendDatagram {
+                peer: to,
+                message: PeerDatagram::Pose { sequence, time_ms, interval_ms, pose },
+            } if *to == peer => {
+                Some(Sent { at, sequence: *sequence, time_ms: *time_ms, interval_ms: *interval_ms, pose: *pose })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// How often a page hands over its pose, here a divisor of every interval.
+const STEP: u64 = 25;
+
+/// A client and a joined peer `metres` away from its place at the origin, where it has stood since
+/// `T`, long enough to have gone quiet, and what it was sent of that.
+fn a_quiet_client(metres: f32) -> (Client, PeerKey, Vec<Sent>) {
+    let (mut client, peer) = client_with_joined_peer(true);
+    let key = peer.key.public();
+    client.link_datagram(key, datagram(0, metres), T);
+    let sent = stepped(&mut client, key, T, T + 5_000, |_| pose_at(0.0));
+    (client, key, sent)
+}
+
+#[test]
+fn somebody_who_stands_still_is_told_of_several_times_at_the_full_rate_and_then_once_a_second() {
+    assert_eq!((QUIET_AFTER_MS, QUIET_INTERVAL_MS), (500, 1_000));
+    // The poses an application sets may say that the avatar has a velocity where it does not move,
+    // as one that walks against a wall does.
+    assert_ne!(pose_at(0.0).velocity, [0.0; 3]);
+    for interval in [125u32, 250] {
+        let (mut client, _, sent) = a_quiet_client(distance_in_tier(interval));
+        let times: Vec<u64> = sent.iter().map(|sent| sent.at - T).collect();
+        let full = (0..=500).step_by(interval as usize);
+        assert_eq!(times, full.chain([1_500, 2_500, 3_500, 4_500]).collect::<Vec<_>>());
+        // The one that begins the quiet says that the avatar has stopped, and so does all that
+        // comes after it.
+        for sent in &sent {
+            let velocity = if sent.at < T + 500 { pose_at(0.0).velocity } else { [0.0; 3] };
+            assert_eq!(sent.pose, Pose { velocity, ..pose_at(0.0) });
+            // The pose is as new as ever, and the interval the one it will be sent at again.
+            assert_eq!((sent.time_ms, u32::from(sent.interval_ms)), (sent.at, interval));
+        }
+        // Who keeps the client's deadlines is not woken for more either.
+        assert_eq!(client.next_deadline_ms(), Some(T + 5_500));
+        client.tick(T + 5_499);
+        assert_eq!(drain(&mut client), []);
+    }
+}
+
+#[test]
+fn the_slowest_interval_is_the_same_for_somebody_who_stands_still() {
+    let key = device(2).key.public();
+    let run = |pose: fn(u64) -> Pose| {
+        let (mut client, peer) = client_with_joined_peer(false);
+        client.link_datagram(peer.key.public(), datagram(0, 1.0), T);
+        stepped(&mut client, key, T, T + 10_000, pose)
+    };
+    let still = run(|_| pose_at(0.0));
+    // Nor is anything different about the poses themselves, also if the avatar moves again.
+    assert!(still.iter().all(|sent| sent.pose == pose_at(0.0)));
+    let walks = run(|at| pose_at(if at < T + 5_300 { 0.0 } else { (at - T - 5_300) as f32 * 0.003 }));
+    let at = |sent: &[Sent]| sent.iter().map(|sent| (sent.at, sent.time_ms, sent.sequence)).collect::<Vec<_>>();
+    assert_eq!(at(&still), (0..=10).map(|n| (T + n * 1000, T + n * 1000, n as u16)).collect::<Vec<_>>());
+    assert_eq!(at(&walks), at(&still));
+}
+
+#[test]
+fn the_first_real_movement_ends_the_quiet_with_the_pose_that_was_left_and_the_new_one() {
+    let (mut client, peer, before) = a_quiet_client(1.0);
+    let last = before.last().unwrap();
+    assert_eq!(last.at, T + 4_500);
+    // It walks at 3 m/s from T + 5200 on, so the step after that is the first that shows it.
+    let walk = |at: u64| pose_at(at.saturating_sub(T + 5_200) as f32 * 0.003);
+    let sent = stepped(&mut client, peer, T + 5_025, T + 6_000, walk);
+
+    let stood = Sent {
+        at: T + 5_225,
+        sequence: last.sequence + 1,
+        time_ms: T + 5_200,
+        interval_ms: 125,
+        pose: Pose { velocity: [0.0; 3], ..pose_at(0.0) },
+    };
+    assert_eq!(sent[0], stood, "where it stood until the step before");
+    let moved = Sent { sequence: last.sequence + 2, time_ms: T + 5_225, pose: walk(T + 5_225), ..stood };
+    assert_eq!(sent[1], moved);
+    // From there on as ever: one pose an interval, each as it was set.
+    for (index, sent) in sent[1..].iter().enumerate() {
+        let at = T + 5_225 + index as u64 * 125;
+        assert_eq!((sent.at, sent.sequence), (at, moved.sequence + index as u16));
+        assert_eq!((sent.time_ms, sent.pose), (at, walk(at)));
+    }
+}
+
+#[test]
+fn a_movement_soon_after_a_pose_waits_for_the_interval_and_one_after_it_has_nothing_to_add() {
+    // The last pose of the quiet went out at T + 4500, and the next is due an interval later at the
+    // full rate. Until then the receiver misses nothing that it did not miss before.
+    let soon = |moves_at: u64, peer: PeerKey, client: &mut Client| {
+        let place = move |at: u64| pose_at(if at < moves_at { 0.0 } else { 1.0 });
+        stepped(client, peer, T + 4_525, T + 4_750, place)
+    };
+    for (moves_after, sent_at) in [(50, 4_625), (125, 4_625), (150, 4_650)] {
+        let (mut client, peer) = client_with_joined_peer(true);
+        let key = peer.key.public();
+        client.link_datagram(key, datagram(0, 1.0), T);
+        stepped(&mut client, key, T, T + 4_500, |_| pose_at(0.0));
+        let sent = soon(T + 4_500 + moves_after, key, &mut client);
+        let first = sent[0];
+        if moves_after == 150 {
+            // The step before the movement is a whole interval after the last pose.
+            assert_eq!((first.at, first.time_ms, first.pose.position[0]), (T + sent_at, T + 4_625, 0.0));
+            assert_eq!((sent[1].at, sent[1].time_ms, sent[1].pose), (T + sent_at, T + 4_650, pose_at(1.0)));
+        } else {
+            assert_eq!((first.at, first.time_ms, first.pose), (T + sent_at, T + sent_at, pose_at(1.0)));
+            assert_eq!(sent.iter().filter(|sent| sent.at == first.at).count(), 1);
+        }
+    }
+}
+
+#[test]
+fn the_pose_that_was_left_never_has_the_time_of_another_or_an_older_one_than_the_last() {
+    // Set twice within one millisecond: it still was where it stood the millisecond before.
+    let (mut client, peer, _) = a_quiet_client(1.0);
+    client.set_pose(pose_at(0.0), T + 5_200);
+    client.set_pose(pose_at(1.0), T + 5_200);
+    let sent = poses_to(&drain(&mut client), peer, T + 5_200);
+    assert_eq!(sent.iter().map(|sent| sent.time_ms).collect::<Vec<_>>(), [T + 5_199, T + 5_200]);
+
+    // An application that lets the client tick and sets a pose only when there is a new one: the
+    // last pose sent has the time of the last one set, and there is no later moment to speak for.
+    let (mut client, peer, before) = a_quiet_client(1.0);
+    assert_eq!(before.last().unwrap().time_ms, T + 4_500);
+    client.tick(T + 5_500);
+    client.tick(T + 6_500);
+    assert_eq!(poses_to(&drain(&mut client), peer, 0).iter().map(|s| s.time_ms).collect::<Vec<_>>(), [T + 5_000; 2]);
+    client.set_pose(pose_at(1.0), T + 7_000);
+    let sent = poses_to(&drain(&mut client), peer, T + 7_000);
+    assert_eq!(sent.iter().map(|sent| (sent.time_ms, sent.pose)).collect::<Vec<_>>(), [(T + 7_000, pose_at(1.0))]);
+
+    // Whatever an avatar does, the times and the numbers of one link only ever rise.
+    let (mut client, peer, mut all) = a_quiet_client(1.0);
+    let mut x = 0.0;
+    let mut now = T + 5_000;
+    for round in 0..400u64 {
+        // It stands for anything from nothing to 1.6 s, and then takes a step.
+        now += 1 + round * 37 % 1_600;
+        client.tick(now - 1);
+        all.extend(poses_to(&drain(&mut client), peer, now));
+        client.set_pose(pose_at(x), now);
+        x += 0.02;
+        client.set_pose(pose_at(x), now + round % 3);
+        all.extend(poses_to(&drain(&mut client), peer, now));
+        now += 3;
+    }
+    assert!(all.windows(2).all(|pair| pair[1].sequence == pair[0].sequence + 1), "a number was left out");
+    assert!(all.windows(2).all(|pair| pair[1].time_ms >= pair[0].time_ms), "a time went back");
+}
+
+#[test]
+fn a_slow_drift_is_movement_in_the_end_and_a_tremble_is_not() {
+    // Somebody who strolls moves less than a centimetre from one step to the next, and is never quiet.
+    let (mut client, peer) = client_with_joined_peer(true);
+    let peer = peer.key.public();
+    client.link_datagram(peer, datagram(0, 1.0), T);
+    let sent = stepped(&mut client, peer, T, T + 5_000, |at| pose_at((at - T) as f32 * 0.0003));
+    assert_eq!(sent.len(), 41);
+    assert!(sent.iter().all(|sent| sent.pose == pose_at((sent.at - T) as f32 * 0.0003)));
+    // Two millimetres a second: after five seconds it has drifted a centimetre, and that is told.
+    let (mut client, peer, _) = a_quiet_client(1.0);
+    let drift = |at: u64| pose_at((at - T - 5_000) as f32 * 2e-6);
+    let sent = stepped(&mut client, peer, T + 5_025, T + 25_000, drift);
+    let places: BTreeSet<u32> = sent.iter().map(|sent| (sent.pose.position[0] * 1000.0).round() as u32).collect();
+    assert!(places.len() >= 4, "{places:?}");
+    for sent in &sent {
+        assert!((sent.pose.position[0] - drift(sent.time_ms).position[0]).abs() <= STILL_M + 1e-4);
+    }
+    // Less than that, to and fro for as long as it likes, is told as standing still, and the pose is
+    // the one it stood in: a receiver sees nothing jump once a second.
+    let (mut client, peer, _) = a_quiet_client(1.0);
+    let tremble = |at: u64| pose_at(if (at / STEP).is_multiple_of(2) { 0.009 } else { -0.009 });
+    let sent = stepped(&mut client, peer, T + 5_025, T + 25_000, tremble);
+    assert_eq!(sent.len(), 20);
+    assert!(sent.iter().all(|sent| sent.pose.position == [0.0; 3]));
+}
+
+#[test]
+fn a_centimetre_and_a_degree_of_the_body_the_head_or_a_hand_are_real_movement() {
+    assert_eq!((STILL_M, STILL_DEG), (0.01, 1.0));
+    /// Turns by `degrees` about an axis, from a rotation that is not the simplest there is.
+    fn turned(degrees: f32) -> [f32; 4] {
+        let half = (50.0 + degrees).to_radians() / 2.0;
+        [0.6 * half.sin(), 0.0, 0.8 * half.sin(), half.cos()]
+    }
+    let hand = Transform { position: [0.3, 1.2, 0.1], rotation: turned(0.0) };
+    let base = Pose {
+        position: [1.0, 2.0, 3.0],
+        velocity: [0.0; 3],
+        head: Transform { position: [1.0, 3.6, 3.0], rotation: turned(0.0) },
+        left_hand: None,
+        right_hand: Some(hand),
+    };
+    let changed = |change: &dyn Fn(&mut Pose)| {
+        let mut pose = base;
+        change(&mut pose);
+        pose
+    };
+    let still = [
+        base,
+        changed(&|pose| pose.velocity = [3.0; 3]),
+        changed(&|pose| pose.position[1] += 0.009),
+        changed(&|pose| pose.head.position[2] -= 0.009),
+        changed(&|pose| pose.head.rotation = turned(0.9)),
+        changed(&|pose| pose.head.rotation = turned(0.0).map(|part| -part)),
+        changed(&|pose| pose.right_hand = Some(Transform { rotation: turned(-0.9), ..hand })),
+    ];
+    let moved = [
+        changed(&|pose| pose.position[1] += 0.011),
+        changed(&|pose| pose.head.position[2] -= 0.011),
+        changed(&|pose| pose.head.rotation = turned(1.1)),
+        changed(&|pose| pose.right_hand = Some(Transform { position: [0.311, 1.2, 0.1], ..hand })),
+        changed(&|pose| pose.right_hand = Some(Transform { rotation: turned(-1.1), ..hand })),
+        changed(&|pose| pose.right_hand = None),
+        changed(&|pose| pose.left_hand = Some(hand)),
+        changed(&|pose| pose.position[0] = f32::NAN),
+        changed(&|pose| pose.head.rotation[3] = f32::NAN),
+    ];
+    for pose in still {
+        assert!(stands(&base, &pose) && stands(&pose, &base), "{pose:?}");
+    }
+    for pose in moved {
+        assert!(!stands(&base, &pose) && !stands(&pose, &base), "{pose:?}");
+    }
+}
+
+#[test]
+fn a_peer_that_joins_in_the_quiet_is_sent_the_pose_at_once_and_has_a_quiet_of_its_own() {
+    let (mut client, first, _) = a_quiet_client(1.0);
+    let second = device(3);
+    let key = second.key.public();
+    introduce(&mut client, N0, &second, true, true, T + 5_100);
+    join(&mut client, &second, T + 5_100);
+    client.link_datagram(key, datagram(0, 1.0), T + 5_110);
+    let sent = poses_to(&drain(&mut client), key, T + 5_110);
+    assert_eq!(sent.len(), 2, "one for the join and one for the interval, now that it is known");
+    assert!(sent.iter().all(|sent| sent.pose.position == [0.0; 3]));
+
+    let mut to_both = [0, 0];
+    for at in (T + 5_125..=T + 10_100).step_by(STEP as usize) {
+        client.set_pose(pose_at(0.0), at);
+        let outputs = drain(&mut client);
+        to_both[0] += poses_to(&outputs, first, at).len();
+        to_both[1] += poses_to(&outputs, key, at).len();
+    }
+    assert_eq!(to_both[0], 5, "the first hears no more of it than before");
+    // Four more in the half second after it joined, the last of which begins its quiet.
+    assert!((8..=9).contains(&to_both[1]), "{to_both:?}");
+}
+
+#[test]
+fn a_change_of_interval_is_told_at_once_in_the_quiet_and_does_not_end_it() {
+    let (near, medium, far) = (1.0, distance_in_tier(250), distance_in_tier(1000));
+    let (mut client, peer, _) = a_quiet_client(near);
+    let mut now = T + 5_000;
+    for (sequence, (metres, interval)) in [(medium, 250), (near, 125), (far, 1000), (near, 125)].into_iter().enumerate()
+    {
+        now += 100;
+        client.set_pose(pose_at(0.0), now);
+        client.link_datagram(peer, datagram(1 + sequence as u16, metres), now);
+        let sent = poses_to(&drain(&mut client), peer, now);
+        assert_eq!(sent.iter().map(|sent| (sent.time_ms, sent.interval_ms)).collect::<Vec<_>>(), [(now, interval)]);
+        assert_eq!(client.next_deadline_ms(), Some(now + 1_000), "at {metres} m");
+    }
+}
+
+#[test]
+fn a_visit_that_begins_around_somebody_who_stands_still_tells_the_host_where_they_stand() {
+    let host = device(2);
+    let key = host.key.public();
+    let mut client = client_linked_to_a_host(Some((1.0, 3.0)), &host);
+    // The host stands beside its block and is sent poses at the fastest interval as it is, so the
+    // visit changes nothing about the interval.
+    introduce(&mut client, N0, &host, true, true, T);
+    client.link_datagram(key, datagram(0, 25.0), T);
+    stepped(&mut client, key, T, T + 5_000, |_| standing_at(25.0));
+    assert_eq!(client.next_deadline_ms(), Some(T + 5_500));
+    admit(&mut client, N0, &host, T + 5_010);
+    assert_eq!(poses_to(&drain(&mut client), key, 0).len(), 1, "it is told at once");
+    // The node tells the host of its visitor by another way, which may take longer than the pose.
+    let sent = stepped(&mut client, key, T + 5_025, T + 8_000, |_| standing_at(25.0));
+    let times: Vec<u64> = sent.iter().map(|sent| sent.at - T - 5_000).collect();
+    assert_eq!(times, [150, 275, 400, 525, 1_525, 2_525]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5997,18 +6342,18 @@ fn a_visitor_at_the_box_sends_its_host_poses_at_the_fastest_interval_whatever_th
 
     // Within a metre of the box: the fastest interval, told with a pose at once.
     assert_eq!(step_to(&mut client, 19.0, T + 200), [125]);
-    let times = pose_times(&mut client, T + 201, T + 1_200);
+    let times = pose_times_restless(&mut client, T + 201, T + 1_200);
     assert_eq!((times[0], gaps(&times)), (T + 200 + 125, vec![125; 7]));
     // Inside it, and above its footprint however high: the same, with nothing sent ahead of time.
     assert_eq!(step_to(&mut client, 25.0, T + 1_201), []);
     client.set_pose(Pose { position: [25.0, 50.0, 7.0], ..standing_at(25.0) }, T + 1_202);
     assert_eq!(pose_intervals(&drain(&mut client)), []);
-    assert_eq!(gaps(&pose_times(&mut client, T + 1_203, T + 2_200)), vec![125; 7]);
+    assert_eq!(gaps(&pose_times_restless(&mut client, T + 1_203, T + 2_200)), vec![125; 7]);
 
     // Out again: it stays fast to three metres from the box, and is slow beyond.
     assert_eq!(step_to(&mut client, 18.0, T + 2_201), []);
     assert_eq!(step_to(&mut client, 17.0, T + 2_202), []);
-    assert_eq!(gaps(&pose_times(&mut client, T + 2_203, T + 3_200)), vec![125; 7]);
+    assert_eq!(gaps(&pose_times_restless(&mut client, T + 2_203, T + 3_200)), vec![125; 7]);
     assert_eq!(step_to(&mut client, 16.9, T + 3_201), [1000], "the change is told with a pose at once");
     assert_eq!(pose_times(&mut client, T + 3_202, T + 3_299), []);
     // Coming back, three metres is not near enough: it must come within one again.
@@ -6021,7 +6366,7 @@ fn a_visitor_at_the_box_sends_its_host_poses_at_the_fastest_interval_whatever_th
     introduce(&mut client, N0, &host, true, true, T + 3_500);
     client.link_datagram(host.key.public(), datagram(0, 500.0), T + 3_510);
     assert_eq!(pose_intervals(&drain(&mut client)), []);
-    assert_eq!(gaps(&pose_times(&mut client, T + 3_511, T + 4_500)), vec![125; 7]);
+    assert_eq!(gaps(&pose_times_restless(&mut client, T + 3_511, T + 4_500)), vec![125; 7]);
     // Away from the box the flags and the distance decide again.
     assert_eq!(step_to(&mut client, 16.0, T + 4_501), [1000]);
 }
@@ -6551,8 +6896,9 @@ fn the_next_deadline_is_always_real_work_neither_early_nor_missed() {
         tally(&outputs, &mut counts);
         counts[4] += 1;
 
-        // Keep the world moving: the avatar walks, and the flaky link opens and breaks again.
-        if counts[4] % 7 == 0 {
+        // Keep the world moving: the avatar walks for the first half and stands still for the
+        // second, and the flaky link opens and breaks again.
+        if counts[4] % 2 == 0 && now < T + 30_000 {
             client.set_pose(pose_at(counts[4] as f32 * 0.01), now);
         }
         if outputs.contains(&ClientOutput::OpenLink {
@@ -6572,8 +6918,8 @@ fn the_next_deadline_is_always_real_work_neither_early_nor_missed() {
     let [announced, posed, opened, closed, steps] = counts;
     // Node 0 beats every 800 ms and node 1 every 5600 ms, plus early announces while walking.
     assert!(announced >= 60_000 / 800 + 60_000 / 5600, "{announced} announces");
-    // The near peer alone takes eight poses a second.
-    assert!(posed >= 60 * 8 + 60 * 4 + 60, "{posed} poses");
+    // The near peer alone takes eight poses a second while the avatar walks, and one after that.
+    assert!((30 * 13 + 30 * 3..30 * 16 + 30 * 6).contains(&posed), "{posed} poses");
     // The silent peer times out every 17 s.
     assert!(closed >= 3 && opened >= 3, "{opened} opens, {closed} closes");
     // And the caller was never woken more often than there was work.

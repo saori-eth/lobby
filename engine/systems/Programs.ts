@@ -124,8 +124,9 @@
 //
 // HOW OFTEN THE HOST HEARS WHERE A VISITOR STANDS is the client state machine's to keep and nothing
 // here has a part in it: a visitor whose avatar is within a metre of the box of a block it visits
-// sends that block's host its pose at the fastest interval, eight times a second, until it is three
-// metres away (`ClientConfig::host_pose_m` in crates/client-core, on by default).
+// sends that block's host its pose at the fastest interval, eight times a second while it moves and
+// once while it stands still, until it is three metres away (`ClientConfig::host_pose_m` in
+// crates/client-core, on by default).
 
 import { System } from '../core/System';
 import type { WorldOptions } from '../core/World';

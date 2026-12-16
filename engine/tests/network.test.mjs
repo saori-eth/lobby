@@ -75,6 +75,16 @@ function poseAt([x, z]) {
   return pose;
 }
 
+/**
+ * Has the figure of `network` sway about `x`, `z` by two centimetres until the test is over, so that its
+ * poses go out as often as those of somebody who walks: one that stands still sends one a second.
+ */
+function sway(t, network, [x, z]) {
+  let aside = 0;
+  const timer = setInterval(() => network.setPose(poseAt([x + (aside = 0.02 - aside), z])), 25);
+  t.after(() => clearInterval(timer));
+}
+
 /** Everything `system` emits under `names` from now on, each as its name and what came with it. */
 function record(system, names) {
   const log = [];
@@ -1012,8 +1022,7 @@ test('a 96 KiB/s visitor receives 3 MB and live poses on one relay', { skip: NO_
     proxy.stdout.once('data', (line) => resolve(Number(line)));
   });
   const visitor = await downloadClient(t, { id: node.id, url: 'ws://127.0.0.1:' + port }, INSIDE);
-  const timer = setInterval(() => served.network.setPose(poseAt([30, 30])), 25);
-  t.after(() => clearInterval(timer));
+  sway(t, served.network, [30, 30]);
   let worst = 0, last = 0, gap = 0, poses = 0;
   visitor.network.on('peerPose', (_, pose, time) => {
     const now = Date.now();
@@ -1100,8 +1109,7 @@ test('direct promotion during downloads preserves ordered programs and live pose
   const files = { 'block.json': blockFile('m.js'), 'm.js': '// ' + 'x'.repeat(3_000_000) };
   const served = await host(t, { nodes: [node], files, options: { transport: make(true) }, hosting: { maxVisitors: 32 } });
   const hostKey = served.network.key;
-  const stand = setInterval(() => served.network.setPose(poseAt([30, 30])), 25);
-  t.after(() => clearInterval(stand));
+  sway(t, served.network, [30, 30]);
   const visitors = [];
   for (let n = 1; n <= count; n++) {
     const c = await client(t, { nodes: [node], n, at: INSIDE, options: { transport: make() } });

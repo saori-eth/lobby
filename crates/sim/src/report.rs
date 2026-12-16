@@ -26,7 +26,7 @@ pub struct Report {
     /// A hash of every delivered message and every client event since the start, in hex. Empty if
     /// the transcript was turned off.
     pub transcript: String,
-    /// Bytes per second per client, by kind of traffic.
+    /// Bytes and datagrams per second per client, by kind of traffic.
     pub traffic: ClientTraffic,
     /// One entry per node.
     pub nodes: Vec<NodeReport>,
@@ -64,7 +64,7 @@ impl Report {
     }
 }
 
-/// Bytes per second per client, summarised across clients. A client's rate is its bytes in the
+/// Bytes and datagrams per second per client, summarised across clients. A client's rate is its bytes in the
 /// window divided by the time it was online in the window. Bytes are those of the encoded
 /// protocol messages, without any framing or encryption a real link adds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -81,6 +81,11 @@ pub struct ClientTraffic {
     pub peer_datagram_tx: Summary,
     /// Received from peers as datagrams (lost ones are not counted).
     pub peer_datagram_rx: Summary,
+    /// How many datagrams were sent to peers. A real link puts IP, UDP, DTLS and SCTP around
+    /// each, so for poses what goes over the wire follows this more than the bytes.
+    pub datagrams_tx: Summary,
+    /// How many datagrams came from peers (lost ones are not counted).
+    pub datagrams_rx: Summary,
     /// Sent to peers on the `blob` channel: requests, and the chunks of blobs.
     pub peer_blob_tx: Summary,
     /// Received from peers on the `blob` channel.
@@ -164,8 +169,16 @@ pub struct LinkCounts {
 /// The age of the newest pose a receiver holds from a joined sender, in milliseconds, measured at
 /// each sample and grouped by the true distance between the two. A receiver that holds no pose
 /// yet counts the time since it joined.
+///
+/// The first three are of senders that move. One that has stood still for a while sends a pose a
+/// second whatever the distance, and is counted by itself, so that how old their poses are does
+/// not depend on how many of them stand about.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Staleness {
+    /// Flagged `receive`, at any distance, from a sender that has stood still for
+    /// `mv_client_core::QUIET_AFTER_MS`, or did until so lately that word of its moving again may
+    /// be on its way.
+    pub still: Summary,
     /// Flagged `receive`, within 32 m: the sender should be at the fastest interval.
     pub near: Summary,
     /// Flagged `receive`, beyond 32 m and within 80 m: the medium interval.
@@ -310,7 +323,13 @@ pub struct TruthReport {
     /// the burst of the uplink's own rate and no more, so that the setting the check is there
     /// to catch does not widen it. Checked at each sample for every link, alive at both ends,
     /// that has taken, delivered or held queued a `blob` message either way since the sample
-    /// before, unless datagrams are lost by design ([`crate::PeerLinkConfig::loss`]). Counted
+    /// before, unless datagrams are lost by design ([`crate::PeerLinkConfig::loss`]).
+    ///
+    /// A peer that stands still, by its true pose, may send one a second, and is allowed that
+    /// instead of the interval it gave. It is allowed it from when it has stood still for
+    /// `mv_client_core::QUIET_AFTER_MS` until the first pose of its next movement has had the
+    /// time to arrive. So one that moves is held to its interval, and one that stands still and
+    /// has stalled is caught too. Counted
     /// once per client and peer for as long as it lasts.
     pub poses_starved: u64,
     /// A `PeerProgram` event for a peer that was not, by the events the same client had
@@ -487,6 +506,10 @@ impl fmt::Display for Report {
         row(f, "sent in all", &self.traffic.total_tx)?;
         row(f, "received in all", &self.traffic.total_rx)?;
 
+        header(f, "Datagrams per second per client")?;
+        row(f, "to peers", &self.traffic.datagrams_tx)?;
+        row(f, "from peers", &self.traffic.datagrams_rx)?;
+
         for node in &self.nodes {
             writeln!(
                 f,
@@ -536,6 +559,7 @@ impl fmt::Display for Report {
         row(f, &format!("within 32 m ({})", self.staleness.near.count), &self.staleness.near)?;
         row(f, &format!("32 to 80 m ({})", self.staleness.medium.count), &self.staleness.medium)?;
         row(f, &format!("beyond 80 m ({})", self.staleness.far.count), &self.staleness.far)?;
+        row(f, &format!("from who stands still ({})", self.staleness.still.count), &self.staleness.still)?;
         row(f, &format!("not flagged receive ({})", self.staleness.unflagged.count), &self.staleness.unflagged)?;
 
         header(f, "Scene known to scene complete, ms")?;

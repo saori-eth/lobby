@@ -65,8 +65,8 @@ fn joined_at(sim: &Sim, client: ClientId, peer: ClientId, from_ms: u64) -> Optio
 #[test]
 fn two_clients_near_each_other_join_exchange_poses_at_the_fast_tier_and_prove_who_they_are() {
     let mut sim = world(SimConfig::default());
-    let ada = sim.add_client(ClientSpec::at([0.0, 0.0, 0.0]));
-    let bob = sim.add_client(ClientSpec::at([10.0, 0.0, 0.0]));
+    let ada = sim.add_client(ClientSpec::at([0.0, 0.0, 0.0]).moving(Movement::Fidget));
+    let bob = sim.add_client(ClientSpec::at([10.0, 0.0, 0.0]).moving(Movement::Fidget));
     sim.run_until(3_000);
 
     for (me, other) in [(ada, bob), (bob, ada)] {
@@ -96,7 +96,7 @@ fn two_clients_near_each_other_join_exchange_poses_at_the_fast_tier_and_prove_wh
 #[test]
 fn a_client_walking_away_drops_through_the_rate_tiers_and_leaves_then_rejoins_on_the_way_back() {
     let mut sim = world(SimConfig::default());
-    let ada = sim.add_client(ClientSpec::at([0.0, 0.0, 0.0]));
+    let ada = sim.add_client(ClientSpec::at([0.0, 0.0, 0.0]).moving(Movement::Fidget));
     let far_end = [200.0, 0.0, 0.0];
     let bob = sim.add_client(ClientSpec::at([10.0, 0.0, 0.0]).moving(Movement::Patrol {
         a: [10.0, 0.0, 0.0],
@@ -267,6 +267,97 @@ fn poses_keep_advancing_and_never_go_backwards_when_datagrams_are_lost_and_reord
     // Some arrived after a newer one and were dropped, as the sequence rule says.
     assert!(shown < received, "{shown} poses shown of {received} received: nothing was overtaken");
     assert!(shown > received / 4);
+}
+
+#[test]
+fn people_who_walk_stop_and_walk_on_are_seen_where_they_are_although_datagrams_are_lost() {
+    let run = |movement: Movement| {
+        let mut config = SimConfig { seed: 31, ..SimConfig::default() };
+        config.peer_link.loss = 0.1;
+        let mut sim = world(config);
+        let clients = scatter(&mut sim, 10, 20.0, |_| movement, 31);
+        sim.run_until(5_000);
+        sim.reset_measurements();
+        (sim, clients)
+    };
+    let (min, size, speed) = ([0.0, 0.0], 20.0, 2.0);
+    let (mut walkers, _) = run(Movement::RandomWalk { min, size, speed });
+    walkers.run_for(60_000);
+    let always = walkers.report();
+
+    let (mut sim, clients) = run(Movement::WalkAndRest { min, size, speed, rest_ms: 6_000 });
+    let mut stood = vec![(sim.client(clients[0]).position(), sim.now_ms()); clients.len()];
+    let (mut at_rest, mut walking) = (0, 0);
+    for _ in 0..600 {
+        sim.run_for(100);
+        let now = sim.now_ms();
+        for (client, stood) in clients.iter().zip(&mut stood) {
+            let place = sim.client(*client).position();
+            if place != stood.0 {
+                *stood = (place, now);
+            }
+            for other in clients.iter().filter(|other| *other != client) {
+                let held =
+                    sim.client(*other).peer(*client).and_then(|view| view.pose).expect("a pose is held").position;
+                if now - stood.1 > 1_000 {
+                    // Several poses said where it came to rest, so a lost one is not missed for the
+                    // second that the quiet takes.
+                    assert_eq!(held, place, "client {} at {now} ms, at rest since {}", client.0, stood.1);
+                    at_rest += 1;
+                } else if now == stood.1 {
+                    // It walks, and what is held of it is never older than 0.9 s: the way here, an
+                    // interval, and as many again as were lost in a row.
+                    let behind = mv_interest::distance(held, place);
+                    assert!(behind <= speed * 0.9, "client {} is seen {behind:.2} m behind", client.0);
+                    walking += 1;
+                }
+            }
+        }
+    }
+    assert!(at_rest > 10_000 && walking > 10_000, "{at_rest} and {walking} looks");
+    let report = sim.report();
+    assert_clean(&report);
+    // Those who walk are no worse off for those who stand, and are counted apart from them.
+    assert!(report.staleness.near.p95 <= always.staleness.near.p95 + 20.0, "{report}\n{always}");
+    assert!(always.staleness.still.count == 0 && report.staleness.still.count > 1_000, "{report}");
+    let (fewer, all) = (report.traffic.datagrams_tx.mean, always.traffic.datagrams_tx.mean);
+    assert!((0.35..0.75).contains(&(fewer / all)), "{fewer:.1} datagrams a second of {all:.1}");
+}
+
+/// Sixteen people in a block and sixteen on the street within 32 m of them, half of each standing
+/// still: what a lively block costs those around it.
+#[test]
+fn a_block_and_a_street_half_of_whose_people_stand_still_send_little_over_half_the_poses() {
+    let run = |restless: bool| {
+        let mut sim = world(SimConfig { seed: 32, ..SimConfig::default() });
+        let plot = BlockBounds { min: [4, 4], size: [16, 16], height: 6 };
+        for index in 0..32u32 {
+            // The block, and beside it as much ground that nobody has claimed.
+            let corner = if index < 16 { [4.5, 4.5] } else { [4.5, 22.5] };
+            let place = [corner[0] + (index % 4) as f32 * 4.0, 0.0, corner[1] + (index % 16 / 4) as f32 * 4.0];
+            let movement = match index % 2 {
+                0 if restless => Movement::Fidget,
+                0 => Movement::Still,
+                _ => Movement::RandomWalk { min: corner, size: 14.0, speed: 1.5 },
+            };
+            let spec = ClientSpec::at(place).moving(movement).at_a_desk();
+            sim.add_client(if index == 0 { spec.hosting(plot) } else { spec });
+        }
+        sim.run_until(8_000);
+        sim.reset_measurements();
+        sim.run_for(20_000);
+        let report = sim.report();
+        assert_clean(&report);
+        assert_eq!(sim.client(ClientId(0)).visitors().len(), 16, "as many as it serves");
+        report.traffic
+    };
+    let (before, after) = (run(true), run(false));
+    // Sixteen at eight a second and sixteen at one, of thirty-two at eight.
+    let share = after.datagrams_tx.mean / before.datagrams_tx.mean;
+    assert!((0.54..0.60).contains(&share), "{share:.3} of {:.1} a second", before.datagrams_tx.mean);
+    // Somebody at a desk sends a pose of 64 bytes.
+    let bytes = after.peer_datagram_tx.mean / after.datagrams_tx.mean;
+    assert!((62.0..67.0).contains(&bytes), "{bytes:.1} bytes a pose");
 }
 
 #[test]
