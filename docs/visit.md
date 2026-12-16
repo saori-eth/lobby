@@ -28,14 +28,19 @@ Whoever changes the page, or is in a world without a public one, can serve it to
 |---|---|
 | click, then the mouse | look around |
 | `W` `A` `S` `D` or the arrows | walk; with `Shift` faster |
+| `Space` | jump |
+| `F` | start and stop flying, also in the middle of a jump: then `W` goes where they look, `Space` up and `C` down |
 | `E` / `C` | wave / crouch |
 | `V` / `Q` | through their own eyes or from behind / look back |
+| the wheel | the camera nearer or farther |
 | `I` | what the page knows: the node, the people, the blocks |
 | `Esc` | gives the mouse back, and takes the controls back from a block that steers them |
 
-With a finger: the stick at the lower left walks, a drag anywhere else looks.
+With a finger: the stick at the lower left walks, a drag anywhere else looks, and two fingers pinch the camera nearer or farther. The button at the lower right jumps; tapped twice it starts and stops flying, and held it then rises.
 
-Blocks are the boxes with lit edges. One is empty until the person comes near, and then shows what its owner built. They walk in through any side, once the inside has loaded: until then the wall stops them and a line at the top says so, and it opens by itself. A block that is full or broken stays closed, and the line says which. Inside, the block is the whole world, and nothing in it is solid unless it steers them. A block's program is somebody else's code and runs shut in, without the person's files or network.
+All of this goes on inside a block, at a walker's pace, unless the block forbids flying or steers them itself.
+
+Blocks are the boxes with lit edges. One is empty until the person comes near, and then shows what its owner built. They walk in through any side, or fly in through the top, once the inside has loaded: until then the wall stops them and a line at the top says so, and it opens by itself. A block that is full or broken stays closed, and the line says which. Inside, the block is the whole world, and nothing in it is solid unless it steers them. A block's program is somebody else's code and runs shut in, without the person's files or network.
 
 ## In the page's address
 

@@ -6,7 +6,7 @@ import {
   oneMinus, positionGeometry, select, sin, smoothstep, userData, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import { blendsLight, ground, light, over, shown } from './inside';
-import { AURA_HEAD, haze, veil } from './material';
+import { AURA_HEAD, haze, nearness, veil } from './material';
 import { JOINT, SIDES, type Rig } from './skeleton';
 
 // Scale the cloud around the tracked head without changing the rig or camera.
@@ -203,7 +203,7 @@ function particleMaterial(inside: boolean): THREE.NodeMaterial {
     const tint = userData('tint', 'color') as unknown as THREE.Node<'vec3'>;
     // Fade the emission itself before blending. Fog on a premultiplied
     // point would otherwise light up even its fully transparent corners.
-    const fade = oneMinus(smoothstep(42, 420, view.z.negate())).mul(smoothstep(0.1, 0.55, view.z.negate()));
+    const fade = oneMinus(smoothstep(42, 420, view.z.negate())).mul(nearness(view.z.negate() as THREE.Node<'float'>));
     const color = mix(tint.mul(1.21), WHITE, white);
     glow.assign(vec4(color, style.y.mul(alpha).mul(flicker).mul(fade)));
     if (under) {
@@ -288,7 +288,10 @@ export class Ghost {
       const { v, offset, rate, drag, lift } = this.flow[i];
       v.lerp(velocity, 1 - Math.exp(-delta * rate)).clampLength(0, 23);
       offset.set(-cos * v.x + sin * v.z, 0, -sin * v.x - cos * v.z).multiplyScalar(drag);
-      offset.y = -drop * (i + 1) / 3 * (1 - v.length() * lift);
+      offset.y = -drop * (i + 1) / 3 * (1 - Math.hypot(v.x, v.z) * lift);
+      // A climb draws the wake out and a fall gathers it. It must never turn over the head.
+      const pull = v.y * drag;
+      offset.y *= 1 + 0.6 * pull / (1 + Math.abs(pull));
       if (i > 0) offset.z += i * 0.14;
     }
   }

@@ -68,6 +68,11 @@
  * - People walk with their feet at y = 0 and through everything, unless the program holds them. So
  *   what they are to walk on has its top there, or a few centimetres above. The walls of the box stop
  *   them too, but only from the street and only until the inside is ready (THE LIFE OF A PROGRAM).
+ * - THE TOP OF THE BOX IS AS ITS WALLS: open while they are, so people fly and fall in and out through
+ *   it, and a roof to stand on while they are not. A visitor is in, and sees the inside, once their
+ *   head is under it. In a box less than 3.3 m high they are in up to that height, so that nobody jumps
+ *   out of it. The host half and the other visitors go by the feet, and so have somebody in the box
+ *   about a person's height sooner (Who is inside).
  *
  * The outside must stay inside the box: a mesh with a vertex outside it is refused whole
  * (`mesh-outside`). Keep what touches a wall a centimetre inside it. The inside is drawn only for
@@ -106,7 +111,7 @@
  *    of the box stops the visitor, and the page says that the block is loading. Somebody who walks
  *    up takes one to two seconds to the wall, so an inside that is ready by then is never seen
  *    closed. A program without `init` is open at once.
- * 5. When the visitor steps through a wall (0.3 m past it), `enter()` is called. From then on
+ * 5. The moment the visitor passes a wall of the box, `enter()` is called. From then on
  *    `frame(f)` is called once for each picture, and what changed in the scene is drawn. When
  *    they step out, `leave()` is called and the calls to `frame` stop. They may step in again.
  * 6. Half a minute after the visitor has walked away, the sandbox is closed. Nothing of it is
@@ -194,14 +199,15 @@
  * THE INSIDE
  *
  * The inside is a three.js scene. `scene` of 'mv' is its root: what the program adds to it is
- * mirrored to the visitor's page, which makes its own three objects from it and draws them with
- * the visitor's eye as the camera, or with a camera of the program's own while it holds its visitor
- * (HOLDING THE VISITOR). A program written like any three.js program mostly just works.
- * What is different:
+ * mirrored to the visitor's page, which makes its own three objects from it and draws them from
+ * where the visitor chooses to look, or with a camera of the program's own while it holds its visitor
+ * (HOLDING THE VISITOR). The visitor chooses their own eyes or a camera some metres behind them. That one
+ * stays in the box, and goes through furniture and inner walls. A program written like any three.js
+ * program mostly just works. What is different:
  *
  * - There is no renderer and no document, and no camera that the program must make. The eye is the
- *   visitor's own head, which the page places every frame. `frame(f)` is told where it is, and which
- *   keys the visitor presses (`f.input`). There are no events to listen for.
+ *   visitor's own head, which the page places every frame. `frame(f)` is told where it is, whatever the
+ *   picture is drawn from, and which keys the visitor presses (`f.input`). There are no events to listen for.
  * - `'three'` is three's core (r187): the maths, `Object3D`, `Group`, `Mesh`, `InstancedMesh`,
  *   `Points`, `Line`, `LineSegments`, `Sprite`, `BufferGeometry` and the geometry classes, the
  *   lights, `Color`, `Fog` and `FogExp2`, `DataTexture`, `CanvasTexture` and the materials. The
@@ -242,8 +248,10 @@
  *
  * HOLDING THE VISITOR
  *
- * A visitor who steps in walks and looks as they do on the street, and a program need do nothing about
- * it. A program that wants more (a body they see from behind, a jump, a boat, a board) TAKES CONTROL:
+ * A visitor who steps in walks, jumps, flies and looks as they do on the street, sees themselves from
+ * behind if they like, and goes at 3 m/s, or at 6 with Shift. A program need do nothing about it. It has
+ * three choices: to leave it at that; `world.set({ fly: false })`, for the same without flight; or, if it
+ * wants more (walls that stop them, a ladder, a boat, a board), to TAKE CONTROL:
  *
  *     c = control.take();                  // in enter() or later
  *     c.held                               // whether the visitor is still this program's
@@ -258,14 +266,16 @@
  * THE KEYS are in `f.input`, in every `frame` while the visitor is inside, whether or not the program
  * holds them: `f.input.move` is where they steer, from the keyboard or from the stick of a touch
  * screen; `f.input.down('KeyE')` whether a key is down; `f.input.pressed('KeyE')` whether it went down
- * since the last frame. A key goes by its `KeyboardEvent.code`, the name of its place on the keyboard:
+ * since the last frame. The jump button of a touch screen is 'Space'.
+ * A key goes by its `KeyboardEvent.code`, the name of its place on the keyboard:
  * 'KeyA' to 'KeyZ', 'Digit0' to 'Digit9', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space',
  * 'Enter', 'Tab', 'Backspace', 'ShiftLeft', 'ShiftRight', 'Minus', 'Equal', 'BracketLeft',
  * 'BracketRight', 'Backslash', 'Semicolon', 'Quote', 'Backquote', 'Comma', 'Period', 'Slash', and for
  * the buttons of the mouse 'Mouse0' (left), 'Mouse1' (middle) and 'Mouse2' (right), which count while
  * the mouse is captured. Any other name throws. Escape is never told, nor anything the visitor types
  * into the page itself, nor a key pressed with Ctrl, Alt or Meta. While the program does not hold its
- * visitor the same press also does what it does on the street: W walks them. Where they look needs no
+ * visitor the same press also does what it does on the street: W walks them, Space is their jump, C has them
+ * crouch, F starts and stops their flight, and V and Q move their camera. Where they look needs no
  * key: `f.me.head` and `f.me.ray` are the visitor's own look, which the mouse or a finger goes on
  * turning while the program holds them, whatever `c.camera` shows.
  *
@@ -275,7 +285,8 @@
  *
  * WHEN IT ENDS. The program releases; the visitor leaves the box; the visitor presses Esc or the
  * "Take back" the page shows them. Then `c.held` is false for good and the visitor walks as on the
- * street again, from where the program left them, in that same moment: the program is not asked. After
+ * street again, from where the program left them, in that same moment: the program is not asked. Whoever
+ * was left in the air falls. A flight ends when a program takes its visitor, and is not taken up again. After
  * Esc a new `control.take()` gives nothing until they have left and come in again. A program that
  * leaves the page without an answer for 250 ms loses its visitor until it answers again, and the third
  * time in one visit it loses them as after Esc. An `enter` or `frame` that throws releases the visitor
@@ -285,16 +296,18 @@
  *
  * - keep them out of its own solid things and on its own floor. Nothing else does: while a program holds
  *   a visitor there is no collision and no gravity but what its `frame` computes.
- * - let them walk out. They are outside once their feet are 0.3 m past a wall, so let them walk through
- *   the walls, or through a door if the place is closed, and never carry them back in.
+ * - let them walk out. While held they are outside once their feet are 0.3 m past a wall, so let
+ *   them walk through the walls, or through a door if the place is closed, and never carry them back
+ *   in.
  * - show which keys it uses, where they are used ("E climb"). The page shows nothing of them, and a
- *   visitor on a touch screen has the stick of `f.input.move` and no keys.
+ *   visitor on a touch screen has the stick of `f.input.move`, a jump button that is 'Space', and no other
+ *   key.
  * - turn its camera with the visitor's look, and not fast by itself: it is their eyes.
  * - look at `c.held` in every frame, and when it is false stop drawing their body and play on without
  *   them, as for a visitor who walks by themselves.
  * - be quick in `frame`. The picture waits for nobody, but the visitor's own steps wait for the program.
  *
- * A walking player with a camera that follows, whole, for a box of 12 x 6 x 12 m:
+ * A walking player whom a pillar stops, with a camera that follows, whole, for a box of 12 x 6 x 12 m:
  *
  *     import * as THREE from 'three';
  *     import { scene, world, control } from 'mv';
@@ -433,12 +446,14 @@
  * visit its message came in on, which the host knows from the link and no sender can choose.
  *
  * Who is inside. The host half is told, in every `frame`, of every welcomed visitor whose feet are
- * inside the box, at most 64, each where their last pose put them (a visitor at the box sends its
- * host eight poses a second; nothing is smoothed). Somebody who was inside counts as inside until
- * their feet are 0.3 m beyond the wall, and is told to be at the wall until then. A visitor's copy is told, in every `frame` while
- * its own visitor is inside, of the others inside whom the host has welcomed and the visitor's page
- * draws, at most 64, as smoothly as the page draws them. `app.on('enter')` and `app.on('leave')`
- * are raised from the difference between two frames, at both ends.
+ * inside the box, at most 64, each where their last pose put them (a visitor at the box sends its host
+ * eight poses a second; nothing is smoothed). Somebody who was inside counts as inside until their
+ * feet are 0.3 m beyond the wall, and is told to be at the wall until then. Whoever flies in through
+ * the top is so inside for the host half a moment before their own copy is entered. A visitor's copy
+ * is told, in every `frame` while its own visitor is inside, of the others inside whom the host has
+ * welcomed and the visitor's page draws, at most 64, as smoothly as the page draws them.
+ * `app.on('enter')` and `app.on('leave')` are raised from the difference between two frames, at both
+ * ends.
  *
  * The host half is the one place that sees every visitor's events in one order, so what has to be
  * the same for everybody is decided there and put in `app.state`: a visitor's copy sends what its
@@ -911,7 +926,7 @@ declare module 'mv' {
       readonly hands: readonly [null, null];
       /** Where they look from and which way: the head's place and its forward direction. */
       readonly ray: { readonly origin: Vec3; readonly direction: Vec3 };
-      /** Whether they stand on the ground. Always true today: a program that makes its visitor jump knows better. */
+      /** Whether they stand on the ground: false in a jump, in a fall and in flight. While this program holds them, whether their feet are at 0. */
       readonly grounded: boolean;
     };
     /**
@@ -967,18 +982,23 @@ declare module 'mv' {
     /** Whether lights with `castShadow` cast shadows [true]. */
     shadows?: boolean;
     /**
-     * Whether the page draws the other people who are inside the box [true]: each with their ordinary
-     * avatar, where the page knows them to be. The visitor's own is never drawn. Light does not fall on
-     * them and they cast no shadow; the fog, the tone mapping and `post` apply to them as to the rest of
-     * the picture, and a `mirror` shows them. They cost the program nothing: they are not in `scene` and
-     * count toward none of `block.limits`. A program that draws people itself, from `world.players()` or
-     * `frame.others`, sets this to false, or everybody is there twice. False hides those alone whom
-     * `world.players()` gives, from the picture of the first `frame` that gives them to that of the last:
-     * draw each of them in all of those. Somebody inside whom this copy does not know is drawn by the page
+     * Whether the page draws the people who are inside the box [true]: each with their ordinary
+     * avatar, where the page knows them to be. Light does not fall on them and they cast no shadow; the
+     * fog, the tone mapping and `post` apply to them as to the rest of the picture, and a `mirror` shows
+     * them. They cost the program nothing: they are not in `scene` and count toward none of
+     * `block.limits`. A program that draws people itself, from `frame.others`, sets this to false, or everybody is there twice. False hides those alone whom
+     * `frame.others` gives, from the picture of the first `frame` that gives them to that of the last: draw
+     * each of them in all of those. Somebody inside whom this copy does not know is drawn by the page
      * all the same: whoever the host has not welcomed, which is everybody while `world.me` is 0. It may
      * change at any time.
+     *
+     * It says nothing of the visitor themselves. While they see themselves from behind the page draws
+     * them, whatever this is, and while the program holds them it does not. So draw the first of
+     * `world.players()`, who is the visitor, only while you hold them.
      */
     people?: boolean;
+    /** Whether the visitor may fly inside the box [true]. Set to false, whoever flies in falls to the floor and the key does nothing. They still jump, and nothing changes outside. It may change at any time. */
+    fly?: boolean;
     /** The last steps of the picture. null puts all of it back. */
     post?: {
       /** The glow of what is bright: strength [0 to 3, 0], radius [0 to 1, 0.5], threshold [0 to 100, 1]. */

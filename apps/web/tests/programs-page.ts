@@ -4,7 +4,7 @@
 // would have said (a block is listed, the visit stands, a scene is named, its files arrive, another
 // version is named, the visit ends, the block goes), and reads what the page made of it.
 //
-// The world here is the page's (engine/createBrowserWorld.ts) without what shows or sends a person,
+// The world here is the page's (engine/createBrowserWorld.ts) without what shows the person themselves,
 // and with the stand-in network of engine/tests/fakes.mjs in the place of the real one, given the
 // things the page's systems ask a network for: the bytes of a blob, where the visits stand, whether a
 // host says its block is empty, and how it is.
@@ -37,6 +37,8 @@ import { Graphics } from 'mv-engine/systems/Graphics';
 import { Hud } from 'mv-engine/systems/Hud';
 import { Interiors } from 'mv-engine/systems/Interiors';
 import { Outsides } from 'mv-engine/systems/Outsides';
+import { Physics } from 'mv-engine/systems/Physics';
+import { Player } from 'mv-engine/systems/Player';
 import { Programs } from 'mv-engine/systems/Programs';
 import { decode, encode } from 'mv-engine/systems/programs/frames';
 import type { Frame } from 'mv-engine/systems/programs/frames';
@@ -100,7 +102,9 @@ const world = new World();
 world.register('hud', Hud);
 world.register('graphics', Graphics);
 world.register('network', PlayedNetwork as never);
+world.register('physics', Physics);
 world.register('controls', Controls);
+world.register('player', Player);
 world.register('avatars', Avatars);
 world.register('blocks', Blocks);
 world.register('content', Content);
@@ -123,6 +127,9 @@ await world.init({
   outsideCache: cache,
   programTimes: given({ paceMs: named('pace'), clockBackoffMs: query.get('backoff')?.split(',').map(Number) }),
 });
+
+// Every case says where the eye is and looks from there.
+world.player.distance = 0;
 
 const network = world.network as unknown as PlayedNetwork & { say(name: string, ...given: unknown[]): void };
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');

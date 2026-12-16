@@ -283,7 +283,7 @@ export const KEY_CODES: readonly string[] = [
 export const KEY_BITS = 24;
 /** The field of view a program's camera may have, in degrees from top to bottom: the range it is clamped to, and what a number that is none becomes. */
 export const CTL_FOV: readonly [low: number, high: number, standard: number] = [20, 100, 50];
-/** How far past a wall a program may stand its visitor, in metres. It is more than the page's step at the wall (STEP in ../systems/Interiors), so a program can walk its visitor out, and far less than the ground between two blocks. */
+/** How far past a wall a program may stand its visitor, in metres. It is more than how far past it they are let go (STEP in ../systems/Interiors), so a program can walk its visitor out, and far less than the ground between two blocks. */
 export const EXIT_MARGIN = 0.5;
 /** How far under the roof of the box the visitor's feet are held, in metres. At the roof the page would take them to be outside while they stand in the box's footprint. */
 export const PLAYER_HEADROOM = 2;
@@ -371,7 +371,8 @@ export type NetDown =
  * identity, a name, an address, the page's URL, anything of another block, or the visitor's pose and
  * keys while they are outside the box (ticks stop at the wall). `FEET`, `HEAD` and `HEAD_ROTATION` are
  * the visitor's own also while a program draws the picture from a camera of its own: the rotation is
- * where they look, which the mouse still turns.
+ * where they look, which the mouse still turns. `GROUNDED` is 1 while they stand on something and 0 in a
+ * jump, a fall or flight; while the program holds them it is whether their feet are at 0.
  *
  * `HANDS` is the visitor's two hands, the left at `HANDS` and the right at `HANDS + HAND.LENGTH`, each
  * laid out as `HAND`. A page without tracked hands leaves both at 0.
@@ -636,11 +637,11 @@ export const LIGHT = { INTENSITY: 0, DISTANCE: 1, DECAY: 2, ANGLE: 3, PENUMBRA: 
  */
 export const SHADOW = { SIDE: 0, BIAS: 1, NORMAL_BIAS: 2, RADIUS: 3, NEAR: 4, FAR: 5, LEFT: 6, RIGHT: 7, TOP: 8, BOTTOM: 9, LENGTH: 10 } as const;
 
-/** The numbers of a `world` item: the range each is clamped to and its default. `shadows` is 0 or 1, and so is `people`: whether the page draws those of the other people inside whom the program is told of. `envBlur` is how much the environment is blurred when photographed. */
+/** The numbers of a `world` item: the range each is clamped to and its default. `shadows` is 0 or 1, and so are `people`, whether the page draws the people inside whom the program is told of, and `fly`, whether the visitor may fly. `envBlur` is how much the environment is blurred when photographed. */
 export const WORLD_NUMBERS: Readonly<Record<string, [low: number, high: number, standard: number]>> = {
   exposure: [0, 16, 1], environmentIntensity: [0, 10, 1], envBlur: [0, 1, 0.04], shadows: [0, 1, 1],
   bloomStrength: [0, 3, 0], bloomRadius: [0, 1, 0.5], bloomThreshold: [0, 100, 1], vignette: [0, 1, 0], grain: [0, 0.1, 0],
-  people: [0, 1, 1],
+  people: [0, 1, 1], fly: [0, 1, 1],
 };
 /** The places in a `world` item's fog: `KIND` 1 is three's Fog (then `A` near, `B` far), 2 its FogExp2 (then `A` density). */
 export const FOG = { KIND: 0, R: 1, G: 2, B: 3, A: 4, B_FAR: 5, LENGTH: 6 } as const;

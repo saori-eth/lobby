@@ -225,7 +225,7 @@ window.mvTest = {
     f.set(spec.feet || [0, 0, 0], TICK.FEET);
     f.set(spec.head || [0, 1.6, 0], TICK.HEAD);
     f.set(spec.rotation || [0, 0, 0, 1], TICK.HEAD_ROTATION);
-    if (spec.given) writeGiven(f, { held: 0, move: [0, 0], ...spec.given, keys: new Set(spec.given.keys) });
+    if (spec.given) writeGiven(f, { held: 0, move: [0, 0], grounded: true, ...spec.given, keys: new Set(spec.given.keys) });
     f[TICK.OTHERS] = spec.count === undefined ? others.length : spec.count;
     others.forEach((o, n) => {
       const at = TICK.OTHERS + 1 + n * PLAYER.LENGTH;

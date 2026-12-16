@@ -274,7 +274,7 @@ export function init() {
   // the world, and a sound
   const env = new THREE.Scene(); env.background = new THREE.Color(0x05070c);
   const card = new THREE.Mesh(new THREE.PlaneGeometry(10, 4), new THREE.MeshBasicMaterial({ color: 0xffffff })); card.position.set(0, 8, -10); env.add(card);
-  world.set({ environment: env, environmentIntensity: 0.5, toneMapping: 'aces', exposure: 1.1, shadows: true, people: false, post: { bloom: { strength: 0.4, radius: 0.5, threshold: 1 }, vignette: 0.2 } });
+  world.set({ environment: env, environmentIntensity: 0.5, toneMapping: 'aces', exposure: 1.1, shadows: true, people: false, fly: false, post: { bloom: { strength: 0.4, radius: 0.5, threshold: 1 }, vignette: 0.2 } });
   samples = new Float32Array(8000); for (let i = 0; i < samples.length; i++) samples[i] = Math.sin(i * 0.2) * 0.2;
   const voice = audio.play(audio.buffer([samples], 8000), { loop: true, gain: 0.5 }); voice.set({ gain: 0.25 });
   console.log('scene made');
@@ -473,7 +473,7 @@ async function sceneCase(page) {
     check(`${label}: 307 drawn things and 4 lights are mirrored, the environment's card apart`, r.mirror.drawnThings === 307 && r.mirror.lights === 4 && r.mirror.envThings === 1, r.mirror);
     check(`${label}: geometries, textures and materials are shared as the program shares them`, r.kinds.geom === 9 && r.kinds.tex === 2 && r.kinds.mat === 14 && r.kinds.obj === 308 && r.kinds.light === 4, r.kinds);
     const worldItem = r.others.find((o) => o.k === 'world');
-    check(`${label}: the world item carries the settings, the fog and the environment`, !!worldItem && worldItem.tone === 'aces' && worldItem.env === 1 && worldItem.fog[0] === 2 && Math.abs(worldItem.num.exposure - 1.1) < 1e-6 && worldItem.num.bloomStrength === 0.4 && worldItem.num.shadows === 1 && worldItem.num.people === 0, worldItem);
+    check(`${label}: the world item carries the settings, the fog and the environment`, !!worldItem && worldItem.tone === 'aces' && worldItem.env === 1 && worldItem.fog[0] === 2 && Math.abs(worldItem.num.exposure - 1.1) < 1e-6 && worldItem.num.bloomStrength === 0.4 && worldItem.num.shadows === 1 && worldItem.num.people === 0 && worldItem.num.fly === 0, worldItem);
     check(`${label}: the sound and its voice crossed, the voice changed once`, r.others.filter((o) => o.k === 'sound').length === 1 && r.others.filter((o) => o.k === 'voice').length === 2 && r.others.filter((o) => o.k === 'voice')[1].gain === 0.25, r.others.filter((o) => o.k !== 'world'));
     const d0 = await page.evaluate((v) => window.mvTest.draw(v), view);
     if (pictures) await page.locator('#view').screenshot({ path: join(pictures, `inside-scene-${plain ? 'plain-' : ''}0.png`) });
@@ -1417,7 +1417,7 @@ async function controlCase(page) {
   // ---- the walking player the contract prints ------------------------------------------------------
   {
     const contract = readFileSync(new URL('../../../../engine/program.d.ts', import.meta.url), 'utf8');
-    const text = /\* A walking player with a camera that follows, whole, for a box of 12 x 6 x 12 m:\n([\s\S]*?)\n \* THE OTHER END OF THE BLOCK\n/.exec(contract)[1].split('\n').map((line) => line.replace(/^ \*(?: {5})?/, '')).join('\n');
+    const text = /\* A walking player whom a pillar stops, with a camera that follows, whole, for a box of 12 x 6 x 12 m:\n([\s\S]*?)\n \* THE OTHER END OF THE BLOCK\n/.exec(contract)[1].split('\n').map((line) => line.replace(/^ \*(?: {5})?/, '')).join('\n');
     const id = await start({ 'main.js': text });
     await enter(id);
     const feet = async (count, given, rotation) => { let ctl; for (let n = 0; n < count; n++) { await step(page, id, n / 10, { delta: 0.05, given, rotation, feet: ctl && ctl.slice(0, 3) }); ctl = (await readOf(page, id)).lastState.ctl; } return ctl; };

@@ -220,6 +220,7 @@ if (mode === 'plain') {
   window.t = {
     mode, reports, scene, mirror, made, renderer, camera,
     state: () => readState(renderer),
+    flies: () => scene.flies,
     visible,
     /** Hands everything to the scene as a batch would. `withMirror` false keeps the road back. */
     add(withRoad = true) {

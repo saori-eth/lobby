@@ -98,4 +98,10 @@ export class Pose {
     JOINTS.forEach((name, joint) => rig.bones[name].quaternion.fromArray(this.rotations, joint * 4));
     rig.bones.hips.position.copy(rig.measure.joints[JOINT.hips]).add(this.hips);
   }
+
+  /** Takes the pose the skeleton is in, as after its legs were bent to reach the ground. */
+  read(rig: Rig): void {
+    JOINTS.forEach((name, joint) => rig.bones[name].quaternion.toArray(this.rotations, joint * 4));
+    this.hips.copy(rig.bones.hips.position).sub(rig.measure.joints[JOINT.hips]);
+  }
 }

@@ -12,6 +12,9 @@
 //             never be taken for a number of bytes to make: the first page's WASM memory may not grow by it,
 //             and since the text decodes to nothing the link is closed and opened again.
 //   player    Two visitors switch cameras, crouch and wave. The other sees the same pose.
+//   fly       One visitor jumps and flies, by the keys and by the touch button, and a second page draws
+//             them in the air and back on the ground. Whatever way they look, from the open street and with
+//             each side against a block, they are drawn in the third person in every frame.
 //   arrivals  An avatar, a block and its outside arrive in an empty world and leave again, three times. The
 //             renderer builds nothing for them and gives nothing up (`Graphics.keep` in
 //             engine/systems/Graphics.ts): its count of shader programs stays what it was before the first of
@@ -66,17 +69,23 @@
 //   endings   Every way out of being held, each with W down all the while: Escape, also where the
 //             person has it on another key, the button by mouse and by a finger while another steers, a program
 //             that throws, one that hangs, its host with an edited folder, the block gone. Each time the person
-//             walks on at their own pace, on the floor, through their own eyes, and stands still once W is up.
+//             walks on at their own pace, on the floor, with their eye at its height, and stands still once W is up.
 //             Somebody else sees them in the box and its margin, also while the program asks for a place past
 //             the wall and a kilometre up. What a real Escape does to a locked pointer is not to be had here: a
 //             browser under test is sent its keys past the part that ends the lock.
+//   through   Somebody flies into a block through its top and out through a wall, and on (the same program).
+//             They are in the third person all the while: in every frame their avatar is in the scene that is
+//             drawn and shown there, and the camera, which is close to them when the picture goes from one to
+//             the other, is on their side of the walls. The program takes them out of the air and lets them go:
+//             their avatar is not shown while it has them, and they fall. It forbids flight: they fall, the key
+//             does nothing, they jump, they fly outside, and their flight ends where they come in.
 //   others    Two people inside blocks that real hosts serve (runtime/programs/people, twice)
 //             are drawn to each other there, where they stand. In every frame of both pages the other one is
 //             in the scene that is drawn and in no second one, or, seen from inside and standing outside, in
 //             the world's: while one walks out through the wall and back, while the other does, and while they
 //             go to the next block, one of them from one frame to the next. The first to come in has the
-//             renderer build nothing. The program takes people out of the picture and brings them back while
-//             somebody is there. Last the host of the block goes with both inside, and then one of the two:
+//             renderer build nothing. The program takes the others out of the picture, and not the
+//             visitor, and brings them back while somebody is there. Last the host of the block goes with both inside, and then one of the two:
 //             nobody is left behind.
 //   unknown   The same block with three people inside: the host has welcomed ann and bob, and not cat, whose
 //             page was opened with `?safemode` and runs no copy. When the program turns people off, ann's
@@ -94,6 +103,9 @@
 //             place and somebody in it is closed and says that it is full, and lets the next one in once the
 //             first has gone. The sample, which has no inside, is open, and so is everything with
 //             `?safemode`. With WebGL 2 there is no inside.
+//   closed    A block whose program fails lets nobody in who comes at it as fast as anybody goes: from each of
+//             its sides, flying down on it, flying at it aslant and falling on it from 60 m. They stand on it
+//             as on a roof, jump there and walk off it, and in no frame are they in the box.
 //   start     With `?at=` in its address a page starts at that place, looks the way it says and walks that
 //             way. One whose address names a place out of reach starts at 0,0.
 //   world     A page with no node in its address signs in to those that world.json lists, one or several,
@@ -122,6 +134,8 @@
 //                 The case `plate` saves what one of its people sees of the room with the lamp on, and
 //                 after the reload with the lamp off.
 //                 The cases `others` and `unknown` save what ann sees of the other people, on and off.
+//                 The case `through` saves what somebody sees who flies in the block, and who stands in it.
+//                 The case `fly` saves what the person who flies sees, and what the other sees of them.
 //                 The case `wall` saves what the page says at each closed wall.
 //   NODE_PATH     must lead to a `playwright` package if Node cannot find one from this directory.
 //   CHROMIUM_ARGS extra Chromium flags, space separated, e.g. --enable-unsafe-webgpu --use-angle=vulkan
@@ -420,7 +434,19 @@ async function text(browser, node) {
   return report.join(', ');
 }
 
-/** Both clients start at the origin. The eye, never the follow camera, drives the network pose. */
+/** What puts fingers on the page: `touch(type, points)`, each point with an `id`, and where the middle of an element is. */
+async function fingers({ page, context }) {
+  const cdp = await context.newCDPSession(page);
+  return {
+    touch: (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints }),
+    middle: (id) => page.evaluate((id) => {
+      const { left, top, width, height } = document.getElementById(id).getBoundingClientRect();
+      return { x: left + width / 2, y: top + height / 2 };
+    }, id),
+  };
+}
+
+/** Both clients start at the origin. The eye, never the camera, drives the network pose. */
 async function player(browser, node) {
   const actor = await openPage(browser, node);
   const observer = await openPage(browser, node);
@@ -437,14 +463,26 @@ async function player(browser, node) {
   const waitFor = (joint, threshold, above) =>
     observer.page.waitForFunction(atHeight, [joint, threshold, above], { timeout: 10000 });
   const visible = (shown) => window.mv.world.scene.getObjectByName('local player')?.visible === shown;
+  // Where the picture is drawn from, against where the person stands and which way they look.
+  const camera = () => page.evaluate(() => {
+    const { view, rig } = window.mv.world;
+    const { x, y, z } = view.position.clone().sub(rig.position).applyQuaternion(rig.quaternion.clone().invert());
+    return [x, y, z];
+  });
+  const stands = async (said, ...expected) => {
+    const found = await camera();
+    check(found.every((one, at) => Math.abs(one - expected[at]) < 0.02), `${said} the camera stands at ${found}, not ${expected}`);
+  };
   await page.waitForFunction(visible, true);
   await waitFor('head', 1.47, true);
+  await stands('behind somebody who has just come', 0.75, 1.44, 6);
   await page.keyboard.down('c');
   await waitFor('head', 1.2, false);
   await page.keyboard.up('c');
   await waitFor('head', 1.47, true);
   await page.keyboard.press('v');
   await page.waitForFunction(visible, false);
+  await stands('in the first person', 0, 1.6, 0);
   await page.click('#wave');
   await waitFor('rightHand', 1.53, true);
   await waitFor('rightHand', 1.3, false);
@@ -472,37 +510,147 @@ async function player(browser, node) {
     return moving ? hips.x > 0.15 && foot.x > hips.x + 0.25 : Math.abs(hips.x) < 0.04 && foot.x < 0.24;
   };
   await page.keyboard.down('a');
-  await page.waitForFunction(() => window.mv.controls.velocity.x < -8.6);
+  await page.waitForFunction(() => window.mv.player.body.velocity.x < -8.6);
   await observer.page.waitForFunction(trailing, true, { timeout: 10000 });
   await page.keyboard.down('Shift');
-  await page.waitForFunction(() => window.mv.controls.velocity.x < -21.5);
+  await page.waitForFunction(() => window.mv.player.body.velocity.x < -21.5);
   await page.keyboard.up('a');
   await page.keyboard.up('Shift');
-  await page.waitForFunction(() => window.mv.controls.velocity.lengthSq() === 0);
+  await page.waitForFunction(() => window.mv.player.body.velocity.lengthSq() === 0);
   await observer.page.waitForFunction(trailing, false, { timeout: 10000 });
 
-  // Switching from follow to first person at a block must keep a level view.
-  const viewHeight = () => {
-    const { view, rig } = window.mv.world;
-    return view.getWorldPosition(rig.position.clone()).y - rig.position.y;
-  };
-  const before = await page.evaluate(viewHeight);
-  check(Math.abs(before - 1.6) < 0.01, `outdoor camera height is ${before}`);
+  // In a block the camera stays behind them, and on their side of the wall, which is 2 m behind.
   await page.evaluate(() => {
     const { blocks, world } = window.mv;
     const x = Math.floor(world.rig.position.x) - 5;
     blocks.seen('bf'.padEnd(64, '0'), 'ee'.padEnd(64, '0'), Int32Array.from([x, -20, 10, 22, 4, 8]));
   });
-  await page.waitForFunction(visible, false);
-  const inside = await page.evaluate(viewHeight);
-  check(Math.abs(inside - before) < 0.01, `camera height changed from ${before} to ${inside} on entry`);
+  await page.waitForFunction(() => window.mv.world.view.position.z < 2);
+  await stands('in a block', 0.75, 1.44, 1.8 - (await page.evaluate(() => window.mv.world.rig.position.z)));
   await page.keyboard.down('w');
-  await page.waitForFunction(() => window.mv.world.rig.position.z < -1);
-  const speed = await page.evaluate(() => window.mv.controls.velocity.length());
-  check(Math.abs(speed - 2.2) < 0.02, 'inside walking speed changed');
+  await page.waitForFunction(() => window.mv.world.rig.position.z < -3);
+  const speed = await page.evaluate(() => window.mv.player.body.velocity.length());
+  check(Math.abs(speed - 3) < 0.02, `inside a block one walks at ${speed} m/s`);
+  check(await page.evaluate(visible, true), 'in a block the person does not see themselves');
   await page.keyboard.up('w');
   check(actor.errors.length + observer.errors.length === 0, [...actor.errors, ...observer.errors].join('; '));
   return 'third and first person, remote crouch and wave, head-led glide, boost, settle and land';
+}
+
+async function fly(browser, node) {
+  const actor = await openPage(browser, node, { query: 'at=-20,20' });
+  const observer = await openPage(browser, node, { query: 'at=-16,24' });
+  await Promise.all([linked(actor), linked(observer)]);
+  const { page } = actor;
+  const until = (on, what, is, arg) => on.waitForFunction(is, arg, { timeout: 10_000 }).catch(async () => {
+    throw new Error(`${what}: the body is at ${JSON.stringify(await page.evaluate(() => window.mv.player.body.position.toArray()))}`);
+  });
+  // How high the other page has drawn the person since this was last set to nothing.
+  await observer.page.evaluate(() => {
+    const { scene } = window.mv.world;
+    window.drawn = { now: 0, top: 0 };
+    const note = () => {
+      requestAnimationFrame(note);
+      const root = scene.children.find((part) => part.name.startsWith('avatar ') && part.visible);
+      if (root) window.drawn = { now: root.position.y, top: Math.max(window.drawn.top, root.position.y) };
+    };
+    note();
+  });
+  const drawnUp = (from, to) => until(observer.page, `the other page did not draw them ${from} to ${to} m up`, ([from, to]) => window.drawn.top >= from && window.drawn.top <= to, [from, to]);
+  const drawnDown = async () => {
+    await until(observer.page, 'the other page did not draw them back on the ground', () => window.drawn.now < 0.01);
+    await observer.page.evaluate(() => (window.drawn.top = 0));
+  };
+  const stands = () => until(page, 'they did not land', () => window.mv.player.body.grounded && window.mv.player.body.position.y === 0);
+  // Every frame from here on, in which they are not to be in the first person.
+  await page.evaluate(() => {
+    const { player, world } = window.mv;
+    const seen = (window.third = { frames: 0, first: 0, low: Infinity });
+    const { commit } = world;
+    world.commit = function () {
+      commit.call(this);
+      seen.frames += 1;
+      seen.first += Number(!world.scene.getObjectByName('local player').visible || player.distance !== 6);
+      seen.low = Math.min(seen.low, world.view.position.y);
+    };
+  });
+
+  // A jump, also by somebody who has just clicked a button: it is no second click.
+  await page.click('#stats');
+  await page.keyboard.press('Space');
+  await drawnUp(1.2, 1.6);
+  await stands();
+  await drawnDown();
+  check(await page.evaluate(() => !document.getElementById('hud').hidden), 'Space pressed the button that was clicked before');
+  await page.click('#stats');
+  await page.keyboard.press('KeyF');
+  await page.keyboard.down('Space');
+  await drawnUp(5, 80);
+  await page.keyboard.up('Space');
+  if (shots) {
+    mkdirSync(shots, { recursive: true });
+    await page.screenshot({ path: join(shots, 'fly-self.png') });
+    await observer.page.evaluate(() => {
+      const { player, world } = window.mv;
+      const { x, y, z } = world.scene.children.find((part) => part.name.startsWith('avatar ')).position.clone().sub(world.rig.position);
+      player.face(Math.atan2(-x, -z), Math.atan2(y, Math.hypot(x, z)));
+    });
+    await observer.page.waitForTimeout(400);
+    await observer.page.screenshot({ path: join(shots, 'fly-other.png') });
+  }
+  const held = await page.evaluate(() => window.mv.player.body.position.y);
+  await page.waitForTimeout(500);
+  check(await page.evaluate((held) => Math.abs(window.mv.player.body.position.y - held) < 1, held), 'whoever flies does not stay up');
+  await page.keyboard.press('KeyF');
+  await stands();
+  await drawnDown();
+
+  // The same with a finger on the button, which is there from the first touch on.
+  const { touch, middle } = await fingers(actor);
+  await touch('touchStart', [{ x: 600, y: 300, id: 1 }]);
+  await touch('touchEnd', []);
+  const on = { ...(await middle('jump')), id: 2 };
+  check(on.x > 900 && on.y > 500, `the jump button is at ${on.x}, ${on.y}`);
+  const tap = async () => {
+    await touch('touchStart', [on]);
+    await page.waitForTimeout(40);
+    await touch('touchEnd', []);
+  };
+  await tap();
+  await drawnUp(1.2, 1.6);
+  await stands();
+  await drawnDown();
+  await page.waitForTimeout(400);
+  await tap();
+  await page.waitForTimeout(60);
+  await tap();
+  await until(page, 'two taps did not start flying', () => window.mv.player.body.flying);
+  await touch('touchStart', [on]);
+  await drawnUp(5, 80);
+  await touch('touchEnd', []);
+  await page.waitForTimeout(450);
+  await tap();
+  await page.waitForTimeout(60);
+  await tap();
+  await stands();
+  await drawnDown();
+
+  // Every way to look, in the open and against each side of a block.
+  await page.evaluate(async () => {
+    const { blocks, player, world } = window.mv;
+    blocks.seen('bf'.padEnd(64, '0'), 'ee'.padEnd(64, '0'), Int32Array.from([-40, 0, 8, 8, 5, 8]));
+    for (const [x, z] of [[-20, 20], [-40.31, 4], [-31.69, 4], [-36, -0.31], [-36, 8.31]]) {
+      world.rig.position.set(x, 0, z);
+      for (let way = 0; way < 40; way += 1) {
+        player.face(way * 0.7, Math.sin(way) * 1.5);
+        await new Promise(requestAnimationFrame);
+      }
+    }
+  });
+  const third = await page.evaluate(() => window.third);
+  check(third.first === 0 && third.low > 0, `of ${third.frames} frames ${third.first} were in the first person, and the lowest from ${third.low} m`);
+  check(actor.errors.length + observer.errors.length === 0, [...actor.errors, ...observer.errors].join('; '));
+  return `jumped and flew by the keys and by the button, and a second page drew it; in the third person in all of ${third.frames} frames, none from lower than ${third.low.toFixed(2)} m`;
 }
 
 async function arrivals(browser, node) {
@@ -760,13 +908,13 @@ async function geometry(browser, node) {
   await page.waitForFunction(() => !window.mv.world.scene.getObjectByName('local player').visible);
   const other = 'b7'.padEnd(64, '0');
   await page.evaluate((host) => {
-    const { world, controls } = window.mv;
+    const { world, player } = window.mv;
     const mesh = world.scene.getObjectByName(`outside ${host}`).getObjectByName('mesh');
     const position = mesh.geometry.getAttribute('position');
     window.__placed = { vertices: position.count, triangles: mesh.geometry.getIndex().count / 3, buffer: position.array.buffer.slice(0) };
     // Away from the host's block, which ends the visit: its outside goes and its box is behind the eye.
     world.rig.position.set(0, 0, 0);
-    controls.velocity.set(0, 0, 0);
+    player.body.velocity.set(0, 0, 0);
     for (const element of document.querySelectorAll('#hud, #hint, #notice, header')) element.style.visibility = 'hidden';
   }, seen.host);
   const made = (wide) => page.evaluate(([other, wide]) => {
@@ -1065,7 +1213,7 @@ async function plate(browser, node) {
   for (const one of [ann, bob]) await one.page.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
   await standAt(ann.page, 0, 1.2);
   await standAt(bob.page, 2.5, -3);
-  await bob.page.evaluate(() => window.mv.controls.face(Math.PI - 0.45, 0.1));
+  await bob.page.evaluate(() => window.mv.player.face(Math.PI - 0.45, 0.1));
   const shoot = async (name) => {
     if (!shots) return;
     mkdirSync(shots, { recursive: true });
@@ -1228,7 +1376,7 @@ async function hidden(browser, node) {
 
 async function steer(browser, node) {
   startHostOf(node, resolve(here, 'runtime/programs/steer'));
-  const { page, errors } = await openPage(browser, node);
+  const { page, errors, context } = await openPage(browser, node);
   if ((await page.evaluate(() => window.mv.world.backend)) !== 'webgpu') return 'not shown: without WebGPU no inside is drawn';
   await page.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
   const until = (what, is, arg) => page.waitForFunction(is, arg, { timeout: 10_000 }).catch(() => {
@@ -1257,19 +1405,19 @@ async function steer(browser, node) {
     await until('the visitor is still inside', () => window.mv.interiors.list()[0]?.state === 'ready');
   };
   const press = (key) => page.keyboard.press(key, { delay: 50 });
-  const held = (what, is) => until(what, (is) => window.mv.controls.carried === is, is);
+  const held = (what, is) => until(what, (is) => window.mv.interiors.steering === is, is);
   const take = async () => {
     await press('KeyT');
     await held('the program was not given its visitor', true);
   };
   const look = () => page.evaluate(() => {
-    const { blocks, controls, world } = window.mv;
+    const { blocks, interiors, player, world } = window.mv;
     const [block] = blocks.list();
     const { x, y, z } = world.rig.position;
     const control = document.getElementById('control');
     return {
       x: x - block.min.x - block.size.x / 2, y, z: z - block.min.z - block.size.z / 2, eye: world.camera.position.y,
-      carried: controls.carried, velocity: controls.velocity.toArray(), given: { keys: [...window.given.keys], held: window.given.held },
+      held: interiors.steering, velocity: player.body.velocity.toArray(), given: { keys: [...window.given.keys], held: window.given.held },
       chip: control.hidden ? '' : control.innerText.replace(/\s+/g, ' ').trim(), panel: !document.getElementById('hud').hidden,
     };
   });
@@ -1283,7 +1431,7 @@ async function steer(browser, node) {
     if (!interior.asked()) throw new Error('the program asks for nothing while it holds its visitor');
   });
   await page.keyboard.down('KeyD');
-  await until('the program did not walk its visitor', () => window.mv.controls.velocity.x > 1.8);
+  await until('the program did not walk its visitor', () => window.mv.player.body.velocity.x > 1.8);
   seen = await look();
   check(seen.velocity[0] < 2.6 && seen.x > 0, `walked by the program at 2 m/s the person is told to others at ${seen.velocity}`);
   await page.keyboard.up('KeyD');
@@ -1294,6 +1442,21 @@ async function steer(browser, node) {
   check(Math.abs(seen.eye - 1.6) < 0.01 && !seen.panel, `shortcuts of the page worked while the program held the visitor: the eye is at ${seen.eye} and the panel is ${seen.panel ? 'open' : 'closed'}`);
   check(['KeyC', 'KeyI', 'KeyV', 'KeyQ', 'KeyE'].every((key) => seen.given.keys.includes(key)), `the program was given only ${seen.given.keys}`);
   await page.keyboard.up('KeyC');
+
+  // The jump button of a touch screen is Space to it, and no flight, however often it is tapped.
+  await page.evaluate(() => document.body.classList.add('touch'));
+  const { touch, middle } = await fingers({ page, context });
+  const on = { ...(await middle('jump')), id: 1 };
+  check(!seen.given.keys.includes('Space'), 'the program was given a Space nobody pressed');
+  for (let tap = 0; tap < 2; tap += 1) {
+    await touch('touchStart', [on]);
+    await page.waitForTimeout(50);
+    await touch('touchEnd', []);
+  }
+  await page.waitForTimeout(50);
+  await page.evaluate(() => document.body.classList.remove('touch'));
+  seen = await look();
+  check(seen.held && seen.given.keys.includes('Space') && !(await page.evaluate(() => window.mv.player.body.flying)), `the button told the program of ${seen.given.keys}`);
 
   // What is typed into the page, and what goes with ctrl, is nobody's but the page's.
   const ticked = () => page.evaluate(() => window.__ticked);
@@ -1336,11 +1499,11 @@ async function steer(browser, node) {
   // Escape, which the program is not told of, and which lasts until they have left.
   await press('Escape');
   seen = await look();
-  check(!seen.carried && seen.given.held === 2 && seen.chip === 'You have the controls again', `after Escape: ${JSON.stringify(seen)}`);
+  check(!seen.held && seen.given.held === 2 && seen.chip === 'You have the controls again', `after Escape: ${JSON.stringify(seen)}`);
   check(seen.given.keys.length === 0 && (await ticked()).every((bits) => bits === 0), 'the program was given Escape');
   await press('KeyT');
   await page.waitForTimeout(700);
-  check(!(await look()).carried, 'the program took its visitor again after Escape');
+  check(!(await look()).held, 'the program took its visitor again after Escape');
   // Nor by where they stand does it hear of a shortcut: the keys of one walk nobody.
   const before = await look();
   for (const shortcut of ['ControlLeft', 'AltLeft', 'MetaLeft']) {
@@ -1354,7 +1517,7 @@ async function steer(browser, node) {
   await comeIn(0, 2);
   await take();
   await page.click('#control');
-  check(!(await look()).carried, 'the button did not give the visitor back');
+  check(!(await look()).held, 'the button did not give the visitor back');
   await until('the page goes on saying that the controls are back', () => document.getElementById('control').hidden);
 
   // Two silences pause it, the third refuses it.
@@ -1368,37 +1531,45 @@ async function steer(browser, node) {
   }
   await page.waitForTimeout(700);
   seen = await look();
-  check(!seen.carried && seen.given.held === 2, `after the third silence: ${JSON.stringify(seen)}`);
+  check(!seen.held && seen.given.held === 2, `after the third silence: ${JSON.stringify(seen)}`);
 
   // Walked out by the program.
   await goOut();
   await comeIn(0, 3);
   await take();
-  // They look elsewhere than the program has them face, and the first picture of the world is to be drawn the way they look.
+  // They look elsewhere than the program has them face. The first picture of the world goes on from the last of the inside, and then gets to where they look.
   await page.evaluate(() => {
-    const { controls, engine } = window.mv;
-    controls.face(1, 0);
+    const { engine, player } = window.mv;
+    player.face(1, 0);
     const { commit } = engine.graphics;
+    let before;
     engine.graphics.commit = function () {
       commit.call(this);
-      if (this.covered) return;
-      window.outwards = Math.atan2(this.view.matrixWorld.elements[8], this.view.matrixWorld.elements[10]);
-      delete this.commit;
+      const { position, quaternion } = this.view;
+      if (!this.covered) {
+        window.outwards = { moved: position.distanceTo(before.position), turned: quaternion.angleTo(before.quaternion) };
+        delete this.commit;
+      }
+      before = { position: position.clone(), quaternion: quaternion.clone() };
     };
   });
   await page.keyboard.down('KeyS');
   await until('the program could not walk its visitor out', () => window.mv.interiors.list()[0]?.state === 'ready');
   await page.keyboard.up('KeyS');
   seen = await look();
-  check(!seen.carried && seen.z > 4.3 && seen.z <= 4.9, `walked out the person stands at ${seen.z}, and the wall is at 4`);
+  check(!seen.held && seen.z > 4.3 && seen.z <= 4.9, `walked out the person stands at ${seen.z}, and the wall is at 4`);
   const outwards = await page.evaluate(() => window.outwards);
-  check(Math.abs(outwards - 1) < 0.01, `the first picture of the world after being walked out is turned by ${outwards}, and the person looks to 1`);
+  check(outwards.moved < 1 && outwards.turned < 0.3, `the first picture of the world after being walked out is ${JSON.stringify(outwards)} from the one before`);
+  await until('the picture does not get to where the person looks', () => {
+    const { elements } = window.mv.world.view.matrixWorld;
+    return Math.abs(Math.atan2(elements[8], elements[10]) - 1) < 0.01;
+  });
 
   // What no gate lets through.
   await comeIn(0, 2);
   await take();
   const odd = await page.evaluate(async () => {
-    const { blocks, controls, interiors, world } = window.mv;
+    const { blocks, interiors, player, world } = window.mv;
     const [block] = blocks.list();
     const interior = interiors.of(block.host);
     const asked = interior.asked;
@@ -1414,8 +1585,8 @@ async function steer(browser, node) {
           return one;
         };
         await frames();
-        const numbers = [...world.rig.matrixWorld.elements, ...world.camera.matrixWorld.elements, ...controls.velocity.toArray()];
-        if (controls.carried || !numbers.every(Number.isFinite)) found.push(`${spoil} with ${bad}`);
+        const numbers = [...world.rig.matrixWorld.elements, ...world.camera.matrixWorld.elements, ...player.body.velocity.toArray()];
+        if (interiors.steering || !numbers.every(Number.isFinite)) found.push(`${spoil} with ${bad}`);
       }
     }
     interior.asked = () => ({ player: { position: [0, 1e9, -1e9], yaw: 9 }, view: { position: [1e9, 1e9, 1e9], rotation: [0, 0, 0, 5], fov: 900 } });
@@ -1495,11 +1666,11 @@ async function endings(browser, node) {
   };
   const take = async () => {
     await page.keyboard.press('KeyT', { delay: 50 });
-    await until('the program was not given its visitor', () => window.mv.controls.carried);
+    await until('the program was not given its visitor', () => window.mv.interiors.steering);
   };
   const place = () => page.evaluate(() => {
     const { x, y, z } = window.mv.world.rig.position;
-    return { x, y, z, speed: window.mv.controls.velocity.length(), at: performance.now() };
+    return { x, y, z, speed: window.mv.player.body.velocity.length(), at: performance.now() };
   });
 
   const edit = async () => {
@@ -1512,21 +1683,16 @@ async function endings(browser, node) {
     button: () => page.click('#control'),
     async finger() {
       // One thumb stays on the stick, and another finger taps the button.
-      const cdp = await context.newCDPSession(page);
-      const middle = (id) => page.evaluate((id) => {
-        const { left, top, width, height } = document.getElementById(id).getBoundingClientRect();
-        return { x: left + width / 2, y: top + height / 2 };
-      }, id);
+      const { touch, middle } = await fingers({ page, context });
       await page.evaluate(() => document.body.classList.add('touch'));
       const thumb = { ...(await middle('stick')), id: 1 };
       const tap = { ...(await middle('control')), id: 2 };
-      const touch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
       await touch('touchStart', [thumb]);
       await touch('touchStart', [thumb, tap]);
       await page.waitForTimeout(60);
       await touch('touchEnd', [tap]);
       await page.waitForTimeout(300);
-      const back = await page.evaluate(() => !window.mv.controls.carried);
+      const back = await page.evaluate(() => !window.mv.interiors.steering);
       await touch('touchEnd', []);
       await page.evaluate(() => document.body.classList.remove('touch'));
       check(back, 'a tap on the button did nothing while a thumb was on the stick');
@@ -1558,18 +1724,18 @@ async function endings(browser, node) {
     await page.waitForTimeout(150);
     const from = Date.now();
     await end();
-    await until(`${name}: the person is still held`, () => !window.mv.controls.carried);
+    await until(`${name}: the person is still held`, () => !window.mv.interiors.steering);
     took.push(`${name} ${Date.now() - from}`);
-    // Down on the floor, at their own pace, through their own eyes.
+    // Down on the floor, at their own pace, with their eye at its height.
     await until(`${name}: the person does not walk on the floor by themselves`, () => {
-      const { controls, interiors, world } = window.mv;
-      const speed = controls.velocity.length();
+      const { interiors, player, world } = window.mv;
+      const speed = player.body.velocity.length();
       const inside = interiors.list().some(({ state }) => state === 'entered');
-      return !controls.carried && world.rig.position.y === 0 && speed > 2.15 && speed < (inside ? 2.25 : 8.8)
+      return !interiors.steering && world.rig.position.y === 0 && speed > 2.95 && speed < (inside ? 3.05 : 8.8)
         && Math.abs(world.rig.rotation.y) < 1e-6 && Math.abs(world.camera.position.y - (inside ? 1.6 : world.camera.position.y)) < 0.01 && world.camera.position.z === 0;
     });
     await page.keyboard.up('KeyW');
-    await until(`${name}: the person walks on with no key down`, () => window.mv.controls.velocity.length() === 0);
+    await until(`${name}: the person walks on with no key down`, () => window.mv.player.body.velocity.length() === 0);
     const one = await place();
     await page.waitForTimeout(200);
     const two = await place();
@@ -1585,12 +1751,154 @@ async function endings(browser, node) {
 }
 
 /**
+ * Runs in a page: from now on notes, at the end of every tick, where the person's own avatar is drawn and
+ * where they are seen from (`window.seen`). `wrong` counts the frames in which it was not in the scene that was
+ * drawn, `unseen` those in which it was not shown or, held by a program, was. `away` is the farthest the camera
+ * was from them in a frame on either side of each time the picture went from one scene to the other, and
+ * `beyond` the farthest it was on the other side of the block's walls.
+ */
+function watchSelf() {
+  const { blocks, interiors, player, world } = window.mv;
+  const seen = (window.seen = { frames: 0, inside: 0, wrong: 0, unseen: 0, away: [], beyond: 0 });
+  const { min, size } = blocks.list()[0];
+  const { commit } = world;
+  let before;
+  world.commit = function () {
+    commit.call(this);
+    const covered = document.body.classList.contains('inside');
+    const { object } = player.avatar;
+    const { x, y, z } = world.view.position;
+    const away = Math.hypot(x - world.rig.position.x, y - world.rig.position.y - 1.44, z - world.rig.position.z);
+    let shown = object.visible;
+    for (let part = object.parent; part; part = part.parent) shown &&= part.visible;
+    seen.frames += 1;
+    seen.inside += Number(covered);
+    seen.wrong += Number(object.parent !== (covered ? interiors.of(interiors.drawn).people : world.scene));
+    seen.unseen += Number(shown === interiors.steering);
+    if (before && before.covered !== covered) seen.away.push(Math.max(away, before.away));
+    if (!interiors.steering) {
+      const within = Math.min(x - min.x, min.x + size.x - x, z - min.z, min.z + size.z - z, size.y - y);
+      seen.beyond = Math.max(seen.beyond, covered ? -within : within);
+    }
+    before = { covered, away };
+  };
+}
+
+/** A block is gone through in the air and in the third person, and its program has the last word on flight. */
+async function through(browser, node) {
+  startHostOf(node, resolve(here, 'runtime/programs/steer'));
+  const { page, errors } = await openPage(browser, node);
+  if ((await page.evaluate(() => window.mv.world.backend)) !== 'webgpu') return 'not shown: without WebGPU no inside is drawn';
+  await standBefore(page, 8);
+  await page.waitForFunction(() => window.mv.interiors.list()[0]?.state === 'ready', null, { timeout: WAIT_MS });
+  const stands = () => page.evaluate(() => {
+    const { blocks, interiors, player, world } = window.mv;
+    const [block] = blocks.list();
+    const { x, y, z } = world.rig.position;
+    const { flying, grounded } = player.body;
+    return { x: x - block.min.x - block.size.x / 2, y, z: z - block.min.z - block.size.z / 2, flying, grounded, told: window.told, inside: interiors.drawn !== undefined, held: interiors.steering };
+  });
+  /** Waits until what `stands` gives has all of `want`: a value, or the least and the most of a number. */
+  const until = async (what, want) => {
+    const end = Date.now() + 10_000;
+    for (;;) {
+      const now = await stands();
+      if (Object.entries(want).every(([key, value]) => (Array.isArray(value) ? now[key] >= value[0] && now[key] <= value[1] : now[key] === value))) return now;
+      if (Date.now() > end) throw new Error(`${what}: ${JSON.stringify(now)}`);
+      await new Promise((done) => setTimeout(done, 10));
+    }
+  };
+  const press = (key) => page.keyboard.press(key, { delay: 50 });
+  const go = async (key, what, want) => {
+    await page.keyboard.down(key);
+    await until(what, want);
+    await page.keyboard.up(key);
+  };
+  const shoot = async (name) => {
+    if (!shots) return;
+    mkdirSync(shots, { recursive: true });
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: join(shots, `through-${name}.png`) });
+  };
+  // What the program is told of whether its visitor stands on something.
+  await page.evaluate(() => {
+    const { blocks, interiors } = window.mv;
+    const interior = interiors.of(blocks.list()[0].host);
+    const { give } = interior;
+    interior.give = (given) => {
+      window.told = given.grounded;
+      give(given);
+    };
+  });
+  await page.evaluate(watchSelf);
+
+  // In through the top, and out through the wall on the far side.
+  await press('KeyF');
+  await go('Space', 'they do not fly up', { flying: true, y: [8, 80] });
+  await go('KeyW', 'they do not fly over the block', { z: [-3, 1.5] });
+  await page.waitForTimeout(400);
+  await go('KeyC', 'they do not sink into the block', { inside: true, y: [0, 1.6] });
+  await page.waitForTimeout(300);
+  const within = await stands();
+  check(within.flying && within.told === false && within.y > 0.1, `flown in through the top they are at ${JSON.stringify(within)}`);
+  await shoot('flying');
+  await go('KeyW', 'they do not fly out through the wall', { inside: false, z: [-40, -5] });
+  const out = await stands();
+  check(out.flying && Math.abs(out.y - within.y) < 0.05, `flown out through the wall they are at ${JSON.stringify(out)}, and were at ${JSON.stringify(within)}`);
+  const seen = await page.evaluate(() => window.seen);
+  check(seen.away.length === 2 && seen.away.every((far) => far < 1), `the picture went from one scene to the other with the camera ${seen.away} m away`);
+
+  // The program takes them out of the air, keeps them there, and lets them go.
+  await standAt(page, 0, 2);
+  await go('Space', 'they do not fly up inside', { inside: true, flying: true, y: [1, 2] });
+  await press('KeyT');
+  const held = await until('the program was not given its visitor', { held: true });
+  check(!held.flying && held.y > 0.9 && held.told === false, `taken out of the air they are at ${JSON.stringify(held)}`);
+  await page.waitForTimeout(300);
+  check((await stands()).y > 0.9, 'they fell while the program held them');
+  await press('KeyT');
+  await until('let go in the air they do not fall to the floor', { held: false, flying: false, grounded: true, y: 0, told: true });
+
+  // No flight in here.
+  await press('KeyF');
+  await go('Space', 'they do not fly up inside', { flying: true, y: [1, 2] });
+  await press('KeyL');
+  await until('they fly on where the program forbids it', { flying: false, grounded: true, y: 0 });
+  await shoot('standing');
+  await press('KeyF');
+  await page.waitForTimeout(200);
+  check((await stands()).grounded, 'the key started a flight that the program forbids');
+  await press('Space');
+  await until('they cannot jump where flight is forbidden', { grounded: false, told: false, y: [0.3, 1.6] });
+  await until('they did not land', { grounded: true, told: true });
+  await go('KeyS', 'they did not walk out', { inside: false, z: [5, 40] });
+  await press('KeyF');
+  await go('Space', 'they cannot fly outside', { flying: true, y: [0.5, 2] });
+  await page.waitForTimeout(400);
+  await go('KeyW', 'they fly in where the program forbids it', { inside: true, flying: false });
+  await until('they do not fall once they are in', { grounded: true, y: 0 });
+  await press('KeyL');
+  await page.waitForTimeout(200);
+  check((await stands()).grounded, 'the flight was taken up again by itself');
+  await press('KeyF');
+  await until('they cannot fly after the program allowed it again', { flying: true });
+
+  const all = await page.evaluate(() => window.seen);
+  check(all.inside > 0 && all.inside < all.frames && all.wrong + all.unseen === 0, `of ${all.frames} frames their avatar was in a scene that was not drawn in ${all.wrong}, and not shown, or shown while they were held, in ${all.unseen}`);
+  check(all.beyond < 0.001, `the camera was ${all.beyond} m on the other side of a wall`);
+  check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
+  return `in through the top and out through a wall with the camera ${seen.away.map((far) => far.toFixed(2)).join(' and ')} m away; taken out of the air and dropped; no flight where it is forbidden; seen by themselves in all ${all.frames} frames, ${all.inside} of them inside`;
+}
+
+/**
  * Runs in a page: from now on notes, at the end of every tick, where the one other person is drawn and
- * whether that is right (`window.others`). A block's host has an avatar too, which is never to be inside.
+ * whether that is right (`window.others`). A block's host has an avatar too, which is never to be inside, and
+ * may be in the world for a moment before its block is.
  */
 function watchOther() {
   const { interiors, blocks, world } = window.mv;
   const seen = (window.others = { frames: 0, inside: 0, missing: 0, twice: 0, wrong: [], at: null });
+  const other = world.scene.children.find(({ name }) => name.startsWith('avatar ') && !blocks.list().some(({ host }) => name.endsWith(host))).name;
   const commit = world.commit;
   world.commit = function () {
     commit.call(this);
@@ -1598,7 +1906,7 @@ function watchOther() {
     const here = rooms.find(({ state }) => state === 'entered');
     const found = [world.scene, ...rooms.map(({ room }) => room.scene)].flatMap((scene) => {
       const inIt = [];
-      scene.traverse((thing) => thing.name.startsWith('avatar ') && (scene !== world.scene || !blocks.list().some(({ host }) => thing.name.endsWith(host))) && inIt.push({ scene, thing }));
+      scene.traverse((thing) => (scene === world.scene ? thing.name === other : thing.name.startsWith('avatar ')) && inIt.push({ scene, thing }));
       return inIt;
     });
     seen.frames += 1;
@@ -1649,9 +1957,13 @@ async function others(browser, node) {
   const sees = (one, what, want) => until(one, what, (want) => Object.entries(want).every(([key, value]) => (typeof value === 'number' ? Math.abs(window.others.at?.[key] - value) < 0.1 : window.others.at?.[key] === value)), want);
   for (const one of both) await one.page.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
 
-  // Ann alone inside, looking at the middle from the far wall. Bob waits by the road, and then walks in.
+  // Ann alone inside, looking at the middle from the far wall, through her own eyes. Bob waits by the road, and then walks in.
   await standAt(ann.page, 0, -2.5);
-  await ann.page.evaluate(() => window.mv.controls.face(Math.PI, 0));
+  await ann.page.evaluate(() => {
+    const { player } = window.mv;
+    player.face(Math.PI, 0);
+    player.distance = 0;
+  });
   await standAt(bob.page, 0.5, 6);
   await entered(ann);
   for (const one of both) {
@@ -1703,6 +2015,21 @@ async function others(browser, node) {
   const pixels = [await differ(shown, hidden), await differ(hidden, again)];
   check(pixels.every((count) => count > 2000), `bob takes ${pixels} pixels of ann's picture`);
 
+  // What bob sees of himself is not the program's to take out.
+  const himself = (shown) => until(bob, `the program ${shown ? 'shows' : 'takes out'} more or less than ann`, (shown) => {
+    const { interiors, player } = window.mv;
+    const { people, known } = interiors.of(interiors.drawn);
+    const { object } = player.avatar;
+    return object.visible && object.parent === people && people.visible && known.visible === shown;
+  }, shown);
+  for (const shown of [false, true]) {
+    await himself(!shown);
+    // Up and down again within one frame is no second press.
+    await bob.page.waitForTimeout(100);
+    await bob.page.keyboard.press('KeyP', { delay: 50 });
+    await himself(shown);
+  }
+
   // Bob walks out through the wall and back in, and then ann does through another.
   await walk(bob, 'KeyS', zIs, [1, 5]);
   await sees(ann, 'bob walked out and is still drawn inside', { inside: false });
@@ -1720,7 +2047,7 @@ async function others(browser, node) {
   startHostOf(node, folder, `${x + 12},${z}`);
   for (const one of both) {
     await until(one, 'the block next door is not ready', () => window.mv.interiors.list().filter(({ state }) => state === 'ready').length === 1, null, WAIT_MS);
-    await one.page.evaluate(() => window.mv.controls.face(-Math.PI / 2, 0));
+    await one.page.evaluate(() => window.mv.player.face(-Math.PI / 2, 0));
   }
   const nextDoor = (corner) => window.mv.world.rig.position.x > corner + 14;
   await walk(ann, 'KeyW', nextDoor, x);
@@ -1744,11 +2071,11 @@ async function others(browser, node) {
   await bob.context.close();
   opened.splice(opened.indexOf(bob.context), 1);
   await until(ann, 'bob is gone and still drawn', () => {
-    const { avatars, interiors } = window.mv;
+    const { avatars, interiors, player } = window.mv;
     const { host } = interiors.list().find(({ state }) => state === 'entered');
     const { people, known } = interiors.of(host);
-    // The two hosts have an avatar each. `known` hangs in `people`.
-    return avatars.count() === 2 && people.children.length === 1 && known.children.length === 0;
+    // The two hosts have an avatar each. `known` hangs in `people`, and what is ann's own beside it.
+    return avatars.count() === 2 && known.children.length === 0 && people.children.length === 2 && people.children.includes(player.avatar.object);
   }, null, WAIT_MS);
   for (const one of both) check(one.errors.length + one.complaints.length === 0, `${one.name}'s page: ${[...one.errors, ...one.complaints].join('; ')}`);
   return `each drawn to the other in all of ${seen.map(({ frames, inside }) => `${frames} frames (${inside} inside)`).join(' and ')}, ${pixels[0]} pixels of the picture; ${before[0]} programs before the first came in and after; off and on again by the program; out and back, into the next block, the block gone and back, and gone for good`;
@@ -1785,9 +2112,13 @@ async function unknown(browser, node) {
   if ((await ann.page.evaluate(() => window.mv.world.backend)) !== 'webgpu') return 'not shown: without WebGPU no inside is drawn';
   const bob = await open('bob'), cat = await open('cat', 'safemode');
   for (const one of [ann, bob, cat]) await one.page.waitForFunction(() => window.mv.blocks.count() > 0, null, { timeout: WAIT_MS });
-  // Ann looks in from the far wall: bob is on the left of her picture and cat on the right.
+  // Ann looks in from the far wall, through her own eyes: bob is on the left of her picture and cat on the right.
   await standAt(ann.page, 0, -3);
-  await ann.page.evaluate(() => window.mv.controls.face(Math.PI, 0));
+  await ann.page.evaluate(() => {
+    const { player } = window.mv;
+    player.face(Math.PI, 0);
+    player.distance = 0;
+  });
   await standAt(bob.page, 0.8, -1);
   await standAt(cat.page, -0.8, -1);
 
@@ -1860,9 +2191,15 @@ function watchWall() {
   look();
 }
 
+/** Edits the program of runtime/programs/door that a host serves, to one that gets ready like this. */
+function getsReady(host, word) {
+  const file = join(host.dir, 'main.js');
+  writeFileSync(file, readFileSync(file, 'utf8').replace(/GETS_READY = '[^']*'/, `GETS_READY = '${word}'`));
+}
+
 /** Nobody is in a block before its inside is ready: what a wall does while it is closed, and when it is. */
 async function wall(browser, node) {
-  const BODY = 0.3; // engine/lib/wall.ts
+  const BODY = 0.3; // engine/player/PlayerBody.ts
   const door = resolve(here, 'runtime/programs/door');
   const slow = startHostOf(node, door, '29,29');
   const { page, errors } = await openPage(browser, node);
@@ -1894,12 +2231,7 @@ async function wall(browser, node) {
     const now = await stands(page);
     check(Math.abs(now.out - BODY) < 1e-6, `${why}: pressing on led to ${JSON.stringify(now)}`);
   };
-  const rests = (page) => until(page, 'the person does not come to rest', () => window.mv.controls.velocity.length() === 0);
-  const write = (host, word) => {
-    const file = join(host.dir, 'main.js');
-    const text = readFileSync(file, 'utf8');
-    writeFileSync(file, text.replace(/GETS_READY = '[^']*'/, `GETS_READY = '${word}'`));
-  };
+  const rests = (page) => until(page, 'the person does not come to rest', () => window.mv.player.body.velocity.length() === 0);
 
   // From 20 m away and as fast as anybody goes, which is 0.4 m a frame.
   await standBefore(page, 20, 2);
@@ -1921,7 +2253,7 @@ async function wall(browser, node) {
   // The program fails around them. They stay where they are, and walk out backwards.
   await rests(page);
   const before = await stands(page);
-  write(slow, 'never');
+  getsReady(slow, 'never');
   await until(page, 'nothing says that the program failed', () => document.getElementById('notice').textContent === 'This block is closed: its program failed', null, WAIT_MS);
   const after = await stands(page);
   check(after.x === before.x && after.out === before.out && after.out < -BODY, `the person was moved from ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
@@ -1935,14 +2267,14 @@ async function wall(browser, node) {
   await page.keyboard.down('KeyW');
   await stopped(page, 'This block is closed: its program failed');
   await holds(page, 1000, 'the program had failed');
-  write(slow, 'at once');
+  getsReady(slow, 'at once');
   await entered(page, 'a program that works did not open the wall', WAIT_MS);
   await page.keyboard.up('KeyW');
 
   // Another version that works is served while they are inside: they are not moved, and are in again when it is ready.
   await rests(page);
   const inside = await stands(page);
-  write(slow, 'slowly');
+  getsReady(slow, 'slowly');
   await until(page, 'nothing says that the new version is loading', () => document.getElementById('notice').textContent.startsWith('This block is loading'), null, WAIT_MS);
   await entered(page, 'whoever stood in the box is not in the new version', WAIT_MS);
   const still = await stands(page);
@@ -1979,6 +2311,77 @@ async function wall(browser, node) {
   await walkIn(dan.page, 1);
   for (const one of [{ errors }, ann, bob, cat, dan]) check(one.errors.length === 0, `the page threw: ${one.errors.join('; ')}`);
   return `stopped at 21.6 m/s, slid, let in with the key down, and in the box in none of ${first.frames} and ${second.frames} frames before its inside was ready; said: ${[...new Set(first.says)].filter(Boolean).join(' | ')}; failed around the visitor and walked out of; a new version came up around them; full until a place was given up; open without an inside and with safemode`;
+}
+
+/** Nobody gets into a closed block, however fast they come at it. */
+async function closed(browser, node) {
+  const host = startHostOf(node, resolve(here, 'runtime/programs/door'));
+  getsReady(host, 'never');
+  const { page, errors } = await openPage(browser, node);
+  if ((await page.evaluate(() => window.mv.world.backend)) !== 'webgpu') return 'not shown: without WebGPU no inside is drawn, and no wall stops anybody';
+  const until = (what, is, arg) => page.waitForFunction(is, arg, { timeout: WAIT_MS }).catch(async () => {
+    throw new Error(`${what}: the person is at ${JSON.stringify(await page.evaluate(() => [window.mv.world.rig.position.toArray(), window.mv.player.body.velocity.toArray(), window.mv.blocks.list(), window.mv.interiors.list(), window.mv.programs.closed(window.mv.blocks.list()[0])]))}`);
+  });
+  await standBefore(page, 6);
+  await until('the program did not fail', () => /failed/.test(window.mv.programs.closed(window.mv.blocks.list()[0]) ?? ''));
+  await page.evaluate(watchWall);
+  /** Puts them so many metres from the middle of the block's floor, looking this way, and has the keys down for what `act` does. */
+  const come = async (x, y, z, yaw, pitch, keys, act) => {
+    await page.evaluate(([x, y, z, yaw, pitch]) => {
+      const { blocks, player } = window.mv;
+      const [{ min, size }] = blocks.list();
+      player.body.reset(player.body.position.clone().set(min.x + size.x / 2 + x, y, min.z + size.z / 2 + z));
+      player.face(yaw, pitch);
+    }, [x, y, z, yaw, pitch]);
+    for (const key of keys) await page.keyboard.down(key);
+    await act();
+    for (const key of keys) await page.keyboard.up(key);
+  };
+  const onRoof = () => until('they do not stop at the roof', () => window.mv.player.body.position.y === window.mv.blocks.list()[0].size.y);
+  const flies = (on) => page.evaluate((on) => window.mv.player.body.toggleFlying(on), on);
+
+  for (const [x, z, yaw] of [[0, 24, 0], [24, 0, Math.PI / 2], [0, -24, Math.PI], [-24, 0, -Math.PI / 2]]) {
+    await come(x, 0, z, yaw, 0, ['ShiftLeft', 'KeyW'], async () => {
+      await until('they do not get up to speed', () => window.mv.player.body.velocity.length() > 21);
+      await until('the wall does not stop them', () => {
+        const { blocks, player } = window.mv;
+        const [{ min, size }] = blocks.list();
+        const { x, z } = player.body.position;
+        // The radius of a body (engine/player/PlayerBody.ts).
+        return Math.abs(Math.max(min.x - x, x - min.x - size.x, min.z - z, z - min.z - size.z) - 0.3) < 1e-6;
+      });
+      await page.waitForTimeout(300);
+    });
+  }
+  await flies(true);
+  await come(0, 40, 0, 0, 0, ['ShiftLeft', 'KeyC'], async () => {
+    await until('they do not get up to speed', () => window.mv.player.body.velocity.y < -21);
+    await onRoof();
+    await page.waitForTimeout(300);
+  });
+  check(await page.evaluate(() => window.mv.player.body.flying), 'the roof ended their flight');
+  // Aslant and at the edge, where the roof and a wall meet.
+  await come(0, 24, 24, 0, -Math.PI / 4, ['ShiftLeft', 'KeyW'], async () => {
+    await until('they do not get up to speed', () => window.mv.player.body.velocity.length() > 21);
+    await until('they do not get past the block', () => window.mv.world.rig.position.z < window.mv.blocks.list()[0].min.z - 3);
+  });
+  await flies(false);
+  await come(0, 60, 0, 0, 0, [], async () => {
+    await until('they do not fall', () => window.mv.player.body.velocity.y < -29);
+    await onRoof();
+    await until('they do not stand on the roof', () => window.mv.player.body.grounded);
+  });
+  await page.keyboard.press('Space', { delay: 50 });
+  await until('they cannot jump on the roof', () => window.mv.player.body.position.y > window.mv.blocks.list()[0].size.y + 1);
+  await until('they do not land on the roof again', () => window.mv.player.body.grounded);
+  await onRoof();
+  await page.keyboard.down('KeyW');
+  await until('they cannot walk off the roof', () => window.mv.player.body.grounded && window.mv.player.body.position.y === 0);
+  await page.keyboard.up('KeyW');
+  const { frames, early } = await page.evaluate(() => window.walked);
+  check(early === 0, `they were in the box in ${early} of ${frames} frames`);
+  check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
+  return `stopped at each side at 21.6 m/s, on the roof flying at 21.6 m/s and falling at 30, jumped there and walked off; in the box in none of ${frames} frames`;
 }
 
 /** What `?at=` makes of the start: the place, as the chip at the top left says it too, and the way to look. */
@@ -2022,7 +2425,7 @@ async function world(browser, node) {
   return 'signed in to the one node of the file, to the one of two that is up, and to the one of the address';
 }
 
-const cases = { text, player, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings, others, unknown, wall, start, world };
+const cases = { text, player, fly, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings, through, others, unknown, wall, closed, start, world };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

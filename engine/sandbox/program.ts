@@ -11,11 +11,12 @@
 // WHAT GOES DOWN to a program is written here and nowhere else: one tick for each picture while the
 // visitor is inside, laid out as `TICK` of ./wire says. It holds the time since the program started,
 // and where the visitor's head and feet are inside the box. A place outside the box is never sent:
-// the page steps out a little beyond the wall (see STEP in ../systems/Interiors), and until then the place
-// that goes down is held at the wall. While nobody is inside nothing of the visitor goes down at all.
+// a program may take its visitor a little beyond the wall before they are out (see STEP in
+// ../systems/Interiors), and until then the place that goes down is held at the wall. While nobody is inside nothing of the visitor goes down at all.
 // The head is the visitor's own (`eye` of the interior's host), never the camera the picture is drawn
 // from, which may be the program's. What the visitor steers and presses is what the page last gave
-// (`give`), and it goes down in every tick, whether or not the program holds the visitor.
+// (`give`), and it goes down in every tick, whether or not the program holds the visitor. So is whether they
+// stand on something.
 //
 // WHAT A PROGRAM ASKS OF ITS VISITOR (control, ./wire rule 10) comes up in the answers to the ticks.
 // Here it is only kept, as the gate let it through, for the page to ask for (`asked`), and so is how
@@ -668,6 +669,9 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
         scene: mirror.root.parent as THREE.Scene,
         people: scene.people,
         known: scene.known,
+        get flies() {
+          return scene.flies;
+        },
 
         update(_time, delta) {
           // A sandbox that was ended has no program to go on with: the page takes the visitor back to the world.
@@ -692,8 +696,6 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
           moved = true;
           head.toArray(f, TICK.HEAD);
           turn.toArray(f, TICK.HEAD_ROTATION);
-          // The page walks its visitor on the floor. Where a program moves them it knows itself whether they stand.
-          f[TICK.GROUNDED] = 1;
           // The page tracks no hands: both stay at 0, which says that they are not there.
           writeGiven(f, given);
           quiet += Math.min(QUIET_FRAME_MS, seconds * 1000);
@@ -727,7 +729,7 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
         },
 
         give(now) {
-          given = { held: now.held, move: [now.move[0], now.move[1]], keys: new Set(now.keys) };
+          given = { held: now.held, move: [now.move[0], now.move[1]], keys: new Set(now.keys), grounded: now.grounded };
         },
 
         asked: () => (alive && entered && !ended ? asked : null),

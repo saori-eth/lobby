@@ -7,6 +7,7 @@
 // world is a summary of some of those lines, which stays in view while the panel is folded away.
 
 import { System } from '../core/System';
+import { ControlPriorities } from '../lib/control-priorities';
 import { CELL_SIZE } from '../lib/grid';
 import type { BlockInfo } from './Blocks';
 import type { VisitStatus } from './Network';
@@ -72,8 +73,12 @@ export class Hud extends System {
       this.#diagnostics.setAttribute('aria-expanded', String(!this.#element.hidden));
     };
     this.#diagnostics.addEventListener('click', toggle);
-    window.addEventListener('keydown', (event) => {
-      if (event.code === 'KeyI' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && !this.world.controls.carried) toggle();
+    this.world.controls.bind({
+      priority: ControlPriorities.PLAYER,
+      onKeyDown(code, held) {
+        if (code === 'KeyI' && !held) toggle();
+        return false;
+      },
     });
 
     this.say('node', 'starting');
@@ -93,7 +98,8 @@ export class Hud extends System {
     const control = this.#control;
     clearTimeout(this.#backTimer);
     control.hidden = false;
-    // `index.html` has the words for both.
+    // `index.html` has the words for both, and hides the keys that are not theirs meanwhile.
+    document.body.classList.toggle('steered', on);
     control.disabled = !on;
     if (!on) this.#backTimer = setTimeout(() => (control.hidden = true), BACK_MS);
   }

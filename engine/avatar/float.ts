@@ -32,7 +32,11 @@ export class FloatMotion {
   private readonly arms = new Swing();
   private readonly legs = new Swing();
 
-  constructor(private readonly measure: Measure) {}
+  private readonly measure: Measure;
+
+  constructor(measure: Measure) {
+    this.measure = measure;
+  }
 
   reset() {
     this.torso.reset();
@@ -40,9 +44,10 @@ export class FloatMotion {
     this.legs.reset();
   }
 
+  /** `height` is how far the head is above what the toes must clear, and `airborne` how much of the body is in the air. */
   pose(
     out: Pose, motion: Motion, velocity: THREE.Vector3,
-    front: THREE.Vector3, right: THREE.Vector3, height: number, delta: number,
+    front: THREE.Vector3, right: THREE.Vector3, height: number, delta: number, airborne: number,
   ) {
     const { speed, time, seed } = motion;
     // Drag against gravity gives a tilt that levels off at high speed.
@@ -76,15 +81,17 @@ export class FloatMotion {
     const fold = Math.acos(THREE.MathUtils.clamp((hipHeight - 0.24) / (leg.upper + leg.lower), 0, 1));
     const tuck = Math.max(0.34, fold);
     const moving = THREE.MathUtils.smoothstep(speed, 0, 7);
+    // In the air the arms lift, and the legs part with the rise and close with the fall.
+    const rise = THREE.MathUtils.clamp(velocity.y / 5, -1, 1) * airborne;
     for (const side of SIDES) {
       const swing = Math.sin(time * 1.9 + side * 1.4 + seed);
-      const spread = 0.32 + 0.08 * drift + 0.13 * moving;
+      const spread = 0.32 + 0.08 * drift + 0.13 * moving + (0.25 - 0.15 * rise) * airborne;
       out.set(upperArm(side), armPitch - 0.22 + 0.11 * swing, 0, side * (spread - Math.PI / 2) + armRoll * 0.55);
       out.set(lowerArm(side), -0.22, side * (0.4 + 0.13 * swing), armRoll * 0.34);
       out.set(hand(side), -0.15, 0, side * (0.08 * sway - 0.15));
 
       const bend = tuck + (1.42 - tuck) * (0.07 * swing + moving * (0.09 + side * 0.08));
-      out.set(upperLeg(side), legPitch + bend + side * 0.11, 0, side * (0.105 + 0.04 * drift) + legRoll * 0.75);
+      out.set(upperLeg(side), legPitch + bend + side * (0.11 + 0.12 * rise), 0, side * (0.105 + 0.04 * drift) + legRoll * 0.75);
       out.set(lowerLeg(side), -2 * bend + 0.06 * pitch, 0, legRoll * 0.25);
       out.set(foot(side), -0.47 + 0.13 * swing + 0.18 * moving, -side * 0.13);
     }

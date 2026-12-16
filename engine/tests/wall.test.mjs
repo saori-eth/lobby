@@ -1,14 +1,35 @@
-// What a closed block's wall does to a step (../lib/wall.ts). Run it with
-// `node --test 'engine/tests/*.test.mjs'`.
+// What a closed block's wall does to a step over the ground: the person's body (../player/PlayerBody.ts)
+// among closed blocks (../systems/Physics.ts). Run it with `node --test 'engine/tests/*.test.mjs'`.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { BODY, outside, step } from '../lib/wall.ts';
+import * as THREE from 'three';
+import './resolve-ts.mjs';
 
-const box = (x, z, width, depth) => ({ min: { x, z }, size: { x: width, z: depth } });
+const { PLAYER, PlayerBody } = await import('../player/PlayerBody.ts');
+const { Physics } = await import('../systems/Physics.ts');
+const { outside: outsideBox } = await import('../lib/boxes.ts');
+
+const BODY = PLAYER.radius;
+const box = (x, z, width, depth) => ({ min: { x, z }, size: { x: width, y: 8, z: depth } });
+const outside = ({ x, y = 3, z }, one) => outsideBox({ x, y, z }, PLAYER.height, one);
 const BOX = box(10, 20, 6, 8);
 const close = (found, expected, said) => assert.ok(Math.abs(found - expected) < 1e-6, `${said ?? 'a number'}: ${found}, not ${expected}`);
+/** The step from `from` by `way` with the blocks `closed` in its way: where it ended, and whether a wall stopped it along each axis. */
+let closed = [];
+const body = new PlayerBody(new Physics({ blocks: { list: () => closed }, programs: { closed: () => 'closed' } }));
+const by = new THREE.Vector3();
+function step(from, way, boxes) {
+  closed = boxes;
+  body.position.set(from.x, 0, from.z);
+  body.velocity.set(way.x, 0, way.z);
+  body.move(by.copy(body.velocity));
+  const stopped = {};
+  for (const axis of ['x', 'z']) if (way[axis] !== 0 && body.velocity[axis] === 0) stopped[axis] = true;
+  return { x: body.position.x, z: body.position.z, stopped };
+}
+
 /** Walks `ticks` steps of `by` from `from`, and gives where it ended and which axes were stopped on the way. */
 function walk(from, by, boxes, ticks) {
   let at = from;
@@ -31,6 +52,8 @@ test('how far outside a box a place is', () => {
   assert.equal(outside({ x: 8, z: 31 }, BOX), 3);
   assert.equal(outside({ x: 16, z: 24 }, BOX), 0);
   assert.equal(outside({ x: 12, z: 24 }, BOX), -2);
+  assert.equal(outside({ x: 12, y: 8, z: 24 }, BOX), 0);
+  assert.equal(outside({ x: 8, y: 13, z: 24 }, BOX), 5);
 });
 
 test('every wall stops whoever walks straight at it, a body away from it', () => {
@@ -44,7 +67,7 @@ test('every wall stops whoever walks straight at it, a body away from it', () =>
     const other = axis === 'x' ? 'z' : 'x';
     close(found[axis], end, axis);
     assert.equal(found[other], from[other]);
-    assert.deepEqual(found.stopped, { [axis]: BOX });
+    assert.deepEqual(found.stopped, { [axis]: true });
   }
 });
 
@@ -63,7 +86,7 @@ test('pressed against a wall a person slides along it and off its end', () => {
   const found = step(pressed, { x: 0.1, z: 0.1 }, [BOX]);
   assert.equal(found.x, pressed.x);
   close(found.z, 21.1);
-  assert.deepEqual(found.stopped, { x: BOX });
+  assert.deepEqual(found.stopped, { x: true });
   // Beyond the corner nothing is in the way, so the step is whole again.
   const off = walk(pressed, { x: 0.1, z: 0.1 }, [BOX], 90);
   close(off.z, 30);
@@ -125,7 +148,7 @@ test('another box still stops whoever walks out of one', () => {
   const boxes = [box(0, 0, 10, 10), box(12, 0, 10, 10)];
   const found = step({ x: 5, z: 5 }, { x: 30, z: 0 }, boxes);
   close(found.x, 12 - BODY);
-  assert.deepEqual(found.stopped, { x: boxes[1] });
+  assert.deepEqual(found.stopped, { x: true });
 });
 
 test('a walk of any kind ends in no box it did not start in', () => {

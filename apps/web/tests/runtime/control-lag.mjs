@@ -86,12 +86,12 @@ function probe() {
 
 /** Puts the person back, just left of the line and facing it, and waits until the picture's middle is black. */
 async function reset(page, held) {
-  await page.waitForFunction(() => window.mv.controls.velocity.lengthSq() === 0, null, { timeout: WAIT_MS });
+  await page.waitForFunction(() => window.mv.player.body.velocity.lengthSq() === 0, null, { timeout: WAIT_MS });
   if (held) await page.keyboard.press('KeyR', { delay: 40 });
   await page.evaluate((held) => {
-    const { blocks, controls, world } = window.mv;
+    const { blocks, player, world } = window.mv;
     const [block] = blocks.list();
-    controls.face(0, 0);
+    player.face(0, 0);
     if (!held) world.rig.position.set(block.min.x + block.size.x / 2 - 0.004, 0, block.min.z + block.size.z / 2 + 0.35);
     Object.assign(window.lag, { seen: null, looking: true, white: true });
   }, held);
@@ -141,8 +141,10 @@ try {
   await page.goto(`${BASE}?node=${encodeURIComponent(address)}`);
   await page.waitForFunction(() => window.mv?.blocks.count() > 0, null, { timeout: WAIT_MS });
   await page.evaluate(() => {
-    const { blocks, world } = window.mv;
+    const { blocks, player, world } = window.mv;
     const [block] = blocks.list();
+    // The program shows the visitor's own eyes, so the page is to as well.
+    player.distance = 0;
     world.rig.position.set(block.min.x + block.size.x / 2 - 0.004, 0, block.min.z + block.size.z / 2 + 0.35);
   });
   await page.waitForFunction(() => window.mv.interiors.list()[0]?.state === 'entered', null, { timeout: WAIT_MS });
@@ -160,12 +162,12 @@ try {
     if (held) {
       await reset(page, false);
       await page.keyboard.press('KeyT', { delay: 40 });
-      await page.waitForFunction(() => window.mv.controls.carried, null, { timeout: WAIT_MS });
+      await page.waitForFunction(() => window.mv.interiors.steering, null, { timeout: WAIT_MS });
     }
     await measure(page, held, 'a key', 'keydown', () => page.keyboard.down('KeyD'), () => page.keyboard.up('KeyD'));
     const turn = () => page.evaluate(() => document.dispatchEvent(new MouseEvent('mousemove', { movementX: 100, bubbles: true })));
     await measure(page, held, 'a turn of the mouse', 'mousemove', turn, () => {});
-    if ((await page.evaluate(() => window.mv.controls.carried)) !== held) throw new Error(held ? 'the program lost its visitor while it was measured' : 'the program held its visitor while the page was measured');
+    if ((await page.evaluate(() => window.mv.interiors.steering)) !== held) throw new Error(held ? 'the program lost its visitor while it was measured' : 'the program held its visitor while the page was measured');
   }
 } catch (error) {
   failed = true;
