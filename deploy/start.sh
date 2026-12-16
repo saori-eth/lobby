@@ -2,6 +2,10 @@
 # Runs the node and Caddy beside each other. When one ends, for whatever reason, the other is stopped
 # and this ends as well with status 1, so that the machine is started anew with both.
 #
+# Beside them it runs a host for each home block of MV_HOMES. What a host says to the node stays inside the
+# machine and costs no traffic, also what one home says to another. A host that ends is started again by
+# itself, and when memory or the processor runs short, the hosts go first and the node last.
+#
 # It also keeps the bill bounded. Whoever rents out the machine charges for traffic and has no limit of
 # their own, so every byte the machine sends and receives is counted, and once a day's allowance is used
 # up this ends with status 0, which leaves the machine off (./fly.toml). Nothing can be sent through a
@@ -12,6 +16,10 @@
 #   MV_NODE_ID     the node's name, as world.json has it.
 #   MV_NODE_ARGS   more of the node's options, separated by spaces.
 #   MV_DAY_MB      the day's allowance in MB of 1000 kB, both ways together.
+#   MV_HOMES       the home blocks, a line for each: <name> <folder in /srv/homes/dev/blocks> <corner x,z>
+#                  <where its host stands x,z>, and no-host-half for a block whose visitors share nothing:
+#                  its host then costs a third of the processor. None if it is empty.
+#   HOME_KEY_<NAME>  the key file of each, in base64: a secret of the app. A home without one is left out.
 #   GOMEMLIMIT     the memory Caddy tries to stay in. A WebSocket costs it about 65 kB and the node about 12,
 #                  and left alone it lets its memory grow to nine tenths of the machine: 2000 connections
 #                  that said nothing ended a machine of 256 MB. With this, 3000 did not (2026-12-15).
@@ -48,14 +56,69 @@ close() {
 }
 within || close
 
+# The world file lists this node alone, so the hosts are given it as their whole world, at its address in here.
+# Their keys and sockets, in memory alone, for the user they run as. The keys leave the environment before
+# anything else is started.
+HOMES=/dev/shm/homes
+readied=()
+ready_homes() {
+    local name folder corner at half secret
+    mkdir -p "$HOMES" && chmod 711 "$HOMES"
+    while read -r name folder corner at half; do
+        [ -n "$name" ] || continue
+        secret="HOME_KEY_${name^^}"
+        if [ -n "${!secret:-}" ]; then
+            install -d -o home -g home -m 700 "$HOMES/$name"
+            (umask 077 && base64 -d <<<"${!secret}" >"$HOMES/$name/key") && chown home:home "$HOMES/$name/key"
+            readied+=("$name $folder $corner $at $half")
+        else
+            echo "start.sh: no secret $secret, so $name is not hosted" >&2
+        fi
+        unset "$secret"
+    done <<<"${MV_HOMES:-}"
+}
+
+# Serves one home for as long as this machine runs.
+home() {
+    local name="$1" folder="$2" corner="$3" at="$4" half="${5:+--$5}" pid=""
+    trap 'kill "$pid" 2>/dev/null; wait "$pid"; exit 0' TERM
+    cd /srv/homes && echo 500 >/proc/self/oom_score_adj && ulimit -c 0
+    while :; do
+        # shellcheck disable=SC2086 # $half is one word or none
+        # Its address is hidden, which has it reach its visitors through the node: UDP from here would need a
+        # port of the machine's own for each host.
+        env -i PATH="$PATH" HOME="$HOMES/$name" TMPDIR=/tmp nice -n 5 \
+            setpriv --reuid=home --regid=home --clear-groups --no-new-privs \
+            node apps/host/bin/mv-host.mjs run "dev/blocks/$folder" --node "$MV_NODE_ID@ws://$MV_NODE_BIND" \
+            --corner "$corner" --at "$at" --max-visitors 32 --hide-ip $half \
+            --key "$HOMES/$name/key" --control "$HOMES/$name/control" &
+        pid=$!
+        wait "$pid"
+        # 3: another host with the same key has taken over, and would be thrown out in turn.
+        [ $? -ne 3 ] || { echo "start.sh: $name is hosted elsewhere" >&2; exit 0; }
+        echo "start.sh: the host of $name ended; starting it again in 10 s" >&2
+        sleep 10 &
+        pid=$!
+        wait "$pid"
+    done
+}
+ready_homes
+
 (while within; do sleep 2; done; exit "$USED_UP") &
+needed=($!)
 # shellcheck disable=SC2086 # the options are to be split
 mv-node --bind "$MV_NODE_BIND" --id "$MV_NODE_ID" --world-file /srv/world.json ${MV_NODE_ARGS:-} &
+needed+=($!)
 caddy run --config /srv/Caddyfile --adapter caddyfile &
+needed+=($!)
+for line in "${readied[@]}"; do
+    # shellcheck disable=SC2086 # the words of the line are the arguments
+    home $line &
+done
 
 stop() { kill $(jobs -p) 2>/dev/null; wait; }
 trap 'stop; exit 0' TERM INT
-wait -n
+wait -n "${needed[@]}"
 ended=$?
 stop
 [ "$ended" -ne "$USED_UP" ] || close

@@ -9,6 +9,9 @@
 !engine
 !apps
 !deploy
+!dev/blocks/street
+!dev/blocks/mulholland
+!dev/blocks/rainforest
 **/node_modules
 **/dist
 **/target
