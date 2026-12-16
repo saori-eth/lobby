@@ -1,3 +1,6 @@
 {
-  "nodes": []
+  "page": "https://lobby.ws/",
+  "nodes": [
+    { "id": "a0e6c0b9847a6254a8bcc16aff237d15b9ff38f7b8cdac6d07eacd6cc703ad0f", "url": "wss://node.lobby.ws" }
+  ]
 }

@@ -1,0 +1,61 @@
+# The node wss://node.lobby.ws and the page https://lobby.ws, as one Fly app. From the top of the repository:
+#   fly deploy . -c deploy/fly.toml --local-only --ha=false
+# Never more than one machine: what a node knows is in its memory, and two of them under one name would be
+# two worlds. UDP needs an IPv4 address of the app's own (fly ips allocate-v4), and Cloudflare must not stand
+# in front of node.lobby.ws, since it passes no UDP on. That name has no AAAA record: Fly passes no UDP over
+# IPv6, and a browser may try that alone.
+app = "lobby-ws"
+primary_region = "dfw"
+kill_signal = "SIGTERM"
+kill_timeout = "10s"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  # Fly delivers UDP to this address alone, and to the port it was sent to.
+  MV_NODE_BIND = "fly-global-services:443"
+  MV_NODE_ID = "a0e6c0b9847a6254a8bcc16aff237d15b9ff38f7b8cdac6d07eacd6cc703ad0f"
+  # Traffic passed on for others is at most 500 kB a second, 1300 GB in a month that is full of it. 500
+  # connections are what 256 MB hold if every one of them means harm (docs/node.md), beside Caddy.
+  MV_NODE_ARGS = "--max-relay 500 --max-connections 500 --stats 300"
+
+[deploy]
+  strategy = "immediate"
+
+[[restart]]
+  policy = "always"
+
+# The page and the WebSockets. TLS ends at Fly.
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "connections"
+    # More than the node takes, so that the page still loads when the node is full.
+    soft_limit = 600
+    hard_limit = 800
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/"
+
+# STUN. The port is the one of the node's address in world.json (engine/transport/stun.ts).
+[[services]]
+  protocol = "udp"
+  internal_port = 443
+
+  [[services.ports]]
+    port = 443
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "256mb"

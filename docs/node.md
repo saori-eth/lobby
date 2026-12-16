@@ -4,7 +4,9 @@ You are a coding agent, and the person you work for wants to help carry this wor
 
 A **node** introduces people to each other: it knows who is near whom and whose block stands where, and it passes traffic on for those who cannot connect directly. It stores nothing, and it cannot read what it passes on. It does see the internet address of everybody who signs in.
 
-**Tell the person first:** no node has run on the public internet yet. Steps 1 to 3 were tried on one computer, with no other machine involved. The rest is how it is meant to work, and they would be the first to find out.
+**Tell the person first:** one node is on the public internet, `node.lobby.ws`, and it was set up another way (`deploy/fly.toml`). Nobody has joined it with a second one yet. Of the steps below, 1 to 3 were tried on one computer, with no other machine involved. The rest is how it is meant to work, and they would be the first to find out.
+
+**To visit or to host a block nobody needs a node of their own.** A second node takes a part of the ground and of the work. When one is down, people still meet through the other, and the blocks on the ground of the first are away until it is back. To join the world at https://lobby.ws it also needs a domain name and a certificate, because of the page's `https` (step 5).
 
 ## 1. Where it runs, and what it costs
 
@@ -16,7 +18,8 @@ Ask the person which it will be:
 Either way it takes:
 
 - A computer that stays on. A small one will do: the development world's node, with 18 peers and nothing to pass on, used 5 MB of memory, under 1 percent of one processor core and about 13 MB of traffic in an hour.
-- Upload and download for the pairs of people it passes traffic on for: about 3 kB a second each way for a pair that only moves about, about 11 kB while one of them downloads a block. Ten people of whom no two can connect directly are 45 pairs, 1 to 4 Mbit/s each way. It passes on at most 16 MiB a second in all and 512 KiB a second for one device. No option makes that less. [relay.md](relay.md) has the measurements and what they leave out.
+- Upload and download for the pairs of people it passes traffic on for: about 3 kB a second each way for a pair that only moves about, about 11 kB while one of them downloads a block. Ten people of whom no two can connect directly are 45 pairs, 1 to 4 Mbit/s each way. It passes on at most 16 MiB a second in all and 512 KiB a second for one device. Used all the time, the first is about 43 500 GB in a month. Where traffic is paid for by the gigabyte, make it less with `--max-relay`, in kB a second: 1000 is at most about 2600 GB a month, and 100, the least it takes, 260. At 100 a few pairs can still move about and download. Eight people of whom no two can connect directly need 150, and 1000 if they all download from each other at once (simulated). What the node itself says to people comes on top. [relay.md](relay.md) has the measurements and what they leave out.
+- Memory for every connection: about 30 kB, and up to 90 kB for one that means harm. With little memory, give `--max-connections` too. For 256 MB, shared with a proxy, `--max-connections 500 --max-relay 1000` is right: the node then stayed under 130 MB with 495 people on it who all tried to fill its memory, and without the two options it went past 170 MB within seconds (tried on one computer, over loopback).
 - One port open to the internet, and the server's or the home's internet address in `world.json`, which everybody in this world reads.
 
 ## 2. Build it
@@ -41,7 +44,7 @@ target/release/mv-node --bind 192.168.1.20:7700 --id <the name> --world-file wor
 
 It says `mv-node listening on ws://192.168.1.20:7700 id ...`, and a line of counters every 10 seconds. It also warns that `world.json` does not list it, which step 5 mends. `curl http://192.168.1.20:7700/` answers with a small page that names the node and its protocol version.
 
-Give it that one address and never `0.0.0.0`, which is every network the computer is in. At home, reserve the address for this computer in the router, so that it stays the same.
+Give it that one address and never `0.0.0.0`, which is every network the computer is in. A host name that leads to the address does as well; it is looked up once, at the start. At home, reserve the address for this computer in the router, so that it stays the same.
 
 ## 4. Let the world in
 
@@ -75,7 +78,7 @@ Add it to `nodes` in `world.json`:
 
 Many routers do not lead their own public address back inside. A host or a page in the same home can then use the home address with the same name: `--node <the name>@ws://192.168.1.20:7700` for the host, `?node=<the name>@ws://192.168.1.20:7700` in the page's address. With more nodes in the list, give all of them that way.
 
-**A page that is served over https can only use a node with `wss://`.** A plain `ws://` node serves pages that are opened from `http://localhost`, which is how everybody visits today. `wss://` takes a domain name and a proxy with a certificate in front of the node, which also forwards UDP on the same port number ([relay.md](relay.md)). Nobody has set that up for a public node yet.
+**A page that is served over https can only use a node with `wss://`.** A plain `ws://` node serves pages that are opened from `http://localhost`, and everybody at https://lobby.ws would be without it. `wss://` takes a domain name and a proxy with a certificate in front of the node, which also forwards UDP on the same port number ([relay.md](relay.md)). `deploy/` does that on Fly.io; on a server of one's own nobody has done it yet.
 
 ## 6. Keep it up
 

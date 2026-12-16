@@ -9,7 +9,7 @@ A **block** is a box of ground. What is in it is a small program that you write 
 1. **Linux.** The host watches the block's program through `/proc`, which macOS and Windows do not have. On Windows, WSL2 should do, but nobody has tried it yet: say so.
 2. **Node 26.** `node --version` says `v26` or more. A distribution's own package is often older: get it from [nodejs.org](https://nodejs.org/en/download), or with [nvm](https://github.com/nvm-sh/nvm) and `nvm install 26`.
 3. **The packages:** `npm install -g pnpm` if there is no `pnpm`, then `(cd apps/web && pnpm install)`. No Rust and no build is needed.
-4. **A world to join.** Look at `world.json`. If its `nodes` list is empty there is no public world yet. Have the person ask whoever told them of this world for their node's entry, `{ "id": "<64 hex digits>", "url": "ws://..." }`, and put it in the list. Everybody in one world has the same list. (If a later `git pull` stops at `world.json`, run `git checkout world.json` and pull again: the new one has the list.)
+4. **A world to join.** `world.json` names it, and there is nothing to do: the block will stand in the world at https://lobby.ws. For another world, have the person ask whoever told them of it for its `world.json`, and add `--world <that file>` wherever the host is started. Everybody in one world has the same list of nodes.
 
 ## 2. Ask the person three things
 
@@ -42,7 +42,7 @@ node apps/host/bin/mv-host.mjs status blocks/garden
 
 `block` ends with `live`, and `place` says where the block stands, **which side faces the start of the world**, and a link that starts somebody in front of it. A block is never turned, so the door goes in that side: set `FRONT` in `blocks/garden/main.js` to it (`'+z'`, `'-z'`, `'+x'` or `'-x'`).
 
-The ground is theirs now. Start the page for the person ([visit.md](visit.md), from its step 3) and have them open the link. From farther than 8 m a block is an empty box of light.
+The ground is theirs now. Have the person open the link in a recent Chrome or Edge ([visit.md](visit.md)). From farther than 8 m a block is an empty box of light.
 
 ## 4. Build while it runs
 
@@ -104,7 +104,7 @@ loginctl enable-linger                        # it also runs while nobody is log
 
 | What you see | What it means |
 |---|---|
-| `the world file ... lists no node` | Step 1.4. |
+| `the world file ... lists no node` | It is not the one of this repository (step 1.4): `git checkout world.json`. |
 | `status` says `not ready: no connection` | The node is off or cannot be reached. The host goes on trying. |
 | `not live: the node says this ground is another node's` | A node has joined or left, and this `world.json` is older than the node's. `git pull`, then start the host again. |
 | `rejected: UnsupportedVersion` | This copy and the node are of different versions. `git pull`, then start the host again. |

@@ -1,11 +1,19 @@
 # Visit the world
 
-You are a coding agent, and the person you work for wants to walk around in this world. There is no public page yet, so this computer serves the page to its own browser. Run every command from the top of this repository.
+You are a coding agent, and the person you work for wants to walk around in this world.
 
 ## Start
 
+Have them open **https://lobby.ws** in a recent Chrome or Edge on a computer. That is all: nothing has to be installed, and this repository is not needed for it. Phones, Firefox and Safari have not been tried.
+
+They are in when the top right says how many people are nearby, with a green dot. The top left says where they stand: `X 12.0 · Z -30.5`. Everybody starts at 0, 0. The browser remembers who they are, so in another browser or at another address they are somebody else.
+
+### The page from this computer
+
+Whoever changes the page, or is in a world without a public one, can serve it to their own browser. Run every command from the top of this repository.
+
 1. **Node 26** (`node --version` says `v26` or more; from [nodejs.org](https://nodejs.org/en/download), or with [nvm](https://github.com/nvm-sh/nvm) and `nvm install 26`) and the packages: `npm install -g pnpm` if there is no `pnpm`, then `(cd apps/web && pnpm install)`. No Rust is needed. Only Linux has been tried.
-2. **A world.** If the `nodes` list in `world.json` is empty there is no public world yet. Have the person ask whoever told them of this world for their node's entry and put it in the list.
+2. **A world.** The page signs in to the nodes in the `nodes` list of `world.json`.
 3. **The page.** Start it in the background and leave it running:
 
    ```bash
@@ -13,8 +21,6 @@ You are a coding agent, and the person you work for wants to walk around in this
    ```
 
 4. Have the person open **http://localhost:7701/** in a recent Chrome or Edge. It has to be this very address: a browser gives a page over plain `http` what it needs to draw only if the page comes from its own computer, and it remembers who they are under that name.
-
-They are in when the top right says how many people are nearby, with a green dot. The top left says where they stand: `X 12.0 · Z -30.5`. Everybody starts at 0, 0.
 
 ## Walk
 
@@ -33,7 +39,7 @@ Blocks are the boxes with lit edges. One is empty until the person is 8 m from i
 
 ## In the page's address
 
-Put `?` before the first and `&` between them, as in `http://localhost:7701/?at=40,-30&hideip`.
+Put `?` before the first and `&` between them, as in `https://lobby.ws/?at=40,-30&hideip`.
 
 | | |
 |---|---|
@@ -44,7 +50,7 @@ Put `?` before the first and `&` between them, as in `http://localhost:7701/?at=
 
 ## When something is wrong
 
-- **The top right stays at "Connecting" or "Offline":** the node is off, cannot be reached, or is not the one `world.json` names. `I` shows more at `node`.
-- **The world is empty, or a block is missing that others see:** a node has joined, and this `world.json` is older than the others'. `git pull`, run the install of step 1, and start the page again.
+- **The top right stays at "Connecting" or "Offline":** the node is off, cannot be reached, or is not the one `world.json` names. `I` shows more at `node`. After the world was brought up to date an open page may have to be loaded again.
+- **The world is empty, or a block is missing that others see:** a node has joined, and this page is older than the others'. Load it again. A page from this computer needs a `git pull`, the install of its step 1 and a new start.
 - **Blocks look right from the street, and stepping in changes nothing:** the inside needs WebGPU. `I` then says `webgl2` at `gpu`. Try a recent Chrome. On Linux, switch on "Unsafe WebGPU Support" and "Vulkan" in `chrome://flags`.
 - **`Port 7701 is already in use`:** the page already runs, or name another port: `(cd apps/web && MV_DEV_WEB_PORT=7702 pnpm exec vite)`.

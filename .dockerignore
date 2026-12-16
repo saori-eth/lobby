@@ -1,0 +1,16 @@
+# What goes into the image of deploy/Dockerfile, and nothing else of this folder.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!world.json
+!engine
+!apps
+!deploy
+**/node_modules
+**/dist
+**/target
+**/tests
+engine/wasm

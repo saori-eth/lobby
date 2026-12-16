@@ -1,0 +1,54 @@
+# What stands in front of the node and the page (./Dockerfile). Whoever runs this image has TLS end before
+# it, as Fly does, so Caddy speaks plain HTTP on 8080. The headers are those of apps/web/tests/built.mjs,
+# which says what each is for and tries the built page with them: change them there first.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	# A WebSocket is for the node, whatever name and path it asks for.
+	@node {
+		header Connection *pgrade*
+		header Upgrade websocket
+	}
+	handle @node {
+		reverse_proxy {$MV_NODE_BIND}
+	}
+
+	handle {
+		# One address for the page: a browser remembers who somebody is for each address apart.
+		@elsewhere host www.lobby.ws node.lobby.ws lobby-ws.fly.dev
+		redir @elsewhere https://lobby.ws{uri}
+
+		root * /srv/page
+
+		header {
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			Cross-Origin-Opener-Policy same-origin
+			Cross-Origin-Resource-Policy same-origin
+		}
+		@page not path /assets/*
+		header @page {
+			Content-Security-Policy "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; script-src-attr 'none'; worker-src 'self' blob:; connect-src 'self' ws: wss:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			Cache-Control "no-cache, no-transform"
+		}
+		@asset path /assets/*
+		header @asset {
+			Content-Security-Policy "default-src 'none'; script-src 'wasm-unsafe-eval'; connect-src 'self'"
+			Cache-Control "public, max-age=31536000, immutable"
+		}
+
+		file_server {
+			precompressed gzip
+		}
+	}
+
+	# A file that is not there is a 404 that nobody may keep, and never the page in its place.
+	handle_errors {
+		header Cache-Control no-store
+		respond "{err.status_code}"
+	}
+}
