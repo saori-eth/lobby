@@ -1,5 +1,6 @@
 // The page: a visitor's world, made of the engine's systems and started here.
 
+import { createBlobStore } from 'mv-engine/content/kept';
 import { createBrowserWorld } from 'mv-engine/createBrowserWorld';
 import { parseStart } from 'mv-engine/lib/start';
 import { browserSeed, browserTransport } from 'mv-engine/transport/browser';
@@ -10,6 +11,11 @@ const asked = new URLSearchParams(location.search);
 // world it signs in to that world's node instead, whatever the file says: scripts/dev.sh says so with
 // MV_DEV_WORLD, and a dev server takes it to be so as long as the file lists no node.
 const devWorld = import.meta.env.MV_DEV_WORLD || (import.meta.env.DEV && nodes.length === 0);
+
+// The files of the blocks this browser has visited, kept so that their hosts are asked for nothing but
+// what has changed (see mv-engine/content/kept).
+const keptBlobs = createBlobStore();
+if (asked.has('forget')) void keptBlobs.clear();
 
 const world = createBrowserWorld();
 // The built page fetches the rest of its files into the browser's cache (`later` in ../vite.config.ts) once
@@ -30,6 +36,7 @@ await world.init({
   // times, names the nodes to sign in to in place of those above.
   transport: browserTransport({ hideIp: asked.has('hideip'), nodes: devWorld ? undefined : nodes }),
   seed: browserSeed,
+  keptBlobs,
   // `?at=<x>,<z>` or `?at=<x>,<z>,<degrees>` has the person start there, looking that far to the left of -Z.
   start: parseStart(asked.get('at')),
   // `?safemode` in the address has nobody's program run at all: every block is its plain box, which
@@ -39,8 +46,8 @@ await world.init({
   // this one once the visitor has stepped through the wall (see mv-engine/systems/Interiors).
   safemode: asked.has('safemode'),
   // `?forget` has this browser forget what it remembers of the blocks it has drawn: the outsides it
-  // keeps so that a block seen again is drawn at once, which are also a list of where it has been
-  // (see mv-engine/outside/cache).
+  // keeps so that a block seen again is drawn at once (see mv-engine/outside/cache), and their files,
+  // above. Both are also a list of where it has been.
   forgetOutsides: asked.has('forget'),
 });
 
@@ -54,7 +61,7 @@ await world.init({
 // mv-engine/systems/Programs), `mv.outsides.list()` the outsides that are drawn (`OutsideInfo` in
 // mv-engine/systems/Outsides), and `mv.interiors.list()` how each block's interior stands
 // (`InteriorInfo` in mv-engine/systems/Interiors). `mv.blob(hash)` is the bytes of a blob that has
-// arrived.
+// arrived, and `mv.keptBlobs.held()` how much is kept of the blocks' files for the next visit.
 //
 // `mv` is there once every system has been started, which is a moment before the world ticks: the
 // renderer is still building what the spares are drawn with then (`Graphics.start`), and the first tick
@@ -73,6 +80,7 @@ if (import.meta.env.DEV) {
     controls,
     player,
     blob: (hash: string) => network.blob(hash),
+    keptBlobs,
     get visits() {
       if (network.identity !== undefined) blocks.visits(network.visits());
       return blocks.list().flatMap(({ host, owner, visit }) => (visit ? [{ host, owner, status: visit }] : []));

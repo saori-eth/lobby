@@ -76,6 +76,31 @@ export interface SceneProgress {
 }
 
 /**
+ * What keeps blobs for longer than the page lives (../content/kept is the page's, and says how). The state
+ * machine decides what is asked of it, asks it before it asks a host, and checks every byte it gives.
+ * None of its calls throws.
+ *
+ * `owner` is the identity in hex the block belongs to for which a blob is wanted or kept, as the host's own
+ * certificate proved it. What was kept for one owner is never given for another: crates/client-web says
+ * why, under *Content*.
+ */
+export interface KeptBlobs {
+  /** Called once, before every other: `person` is the identity this client acts for, in hex. What was kept for somebody else is not given. */
+  begin(person: string): void;
+  /**
+   * Has `answer` called once for each of these blobs, in any order: with its bytes, or without if it is not kept.
+   * It may be called before this returns. Whoever asks does not wait for ever.
+   */
+  recall(owner: string, blobs: readonly string[], answer: (blob: string, bytes?: Uint8Array) => void): void;
+  /** Keeps a blob, which this owner's host has just sent. `bytes` gives a copy of its bytes for as long as they are held, and is called later or not at all. */
+  keep(owner: string, blob: string, bytes: () => Uint8Array | undefined): void;
+  /** Notes that a blob was used, if it is kept for this owner. If it is not, nothing is kept: it may have come from another's host. */
+  used(owner: string, blob: string): void;
+  /** Drops what is kept under this name: it was not the blob. */
+  drop(owner: string, blob: string): void;
+}
+
+/**
  * What the network reports, as the events of `Network`: for each name, what its listeners are given. An
  * event is emitted as the thing happens: from inside a call that asks something of the state machine
  * (`setPose`, `claim`, `setScene` and the like), which carries out what the state machine has queued, and
@@ -238,6 +263,11 @@ const REPLACED = 'bye: Replaced';
  * node or a peer that takes nothing any more must not keep a host from ending.
  */
 const LEAVE_WAIT_MS = 2_000;
+/**
+ * How long the store of a world that has one (`keptBlobs` in `WorldOptions`) may say nothing before what it
+ * was asked for is fetched from the host, in milliseconds. It answers within a few, unless it hangs.
+ */
+const RECALL_WAIT_MS = 1_000;
 
 /** One node as `Network.nodes` gives it. */
 export interface NodeStatus {
@@ -330,6 +360,9 @@ export class Network extends System<NetworkEvents> {
   /** Whether the state machine is made with a host's settings, and its upload rate if the world named one. */
   #host = false;
   #uploadBytesPerSecond: number | undefined;
+
+  /** What keeps blobs for the next time, if the world has it. */
+  #kept: KeptBlobs | undefined;
 
   /**
    * Whether this network connects to its nodes itself, because the world gave `nodes`, and the node
@@ -545,6 +578,7 @@ export class Network extends System<NetworkEvents> {
     this.#transport = transport;
     this.#host = options.client === 'host';
     this.#uploadBytesPerSecond = options.uploadBytesPerSecond;
+    this.#kept = options.keptBlobs;
     this.#signInMs = options.signInMs ?? SIGN_IN_MS;
     if (nodes) {
       this.#dials = true;
@@ -834,17 +868,15 @@ export class Network extends System<NetworkEvents> {
    */
   #make(rootSeed: Uint8Array, deviceSeed: Uint8Array): WebClient {
     let client: WebClient;
-    if (this.#host || this.#uploadBytesPerSecond !== undefined) {
-      const settings = this.#host ? ClientOptions.host() : new ClientOptions();
-      try {
-        if (this.#uploadBytesPerSecond !== undefined) settings.upload_bytes_per_s = this.#uploadBytesPerSecond;
-        client = WebClient.with_options(rootSeed, deviceSeed, settings, Date.now());
-      } finally {
-        settings.free();
-      }
-    } else {
-      client = new WebClient(rootSeed, deviceSeed, Date.now());
+    const settings = this.#host ? ClientOptions.host() : new ClientOptions();
+    try {
+      if (this.#uploadBytesPerSecond !== undefined) settings.upload_bytes_per_s = this.#uploadBytesPerSecond;
+      if (this.#kept) settings.recall_wait_ms = RECALL_WAIT_MS;
+      client = WebClient.with_options(rootSeed, deviceSeed, settings, Date.now());
+    } finally {
+      settings.free();
     }
+    this.#kept?.begin(client.id);
     // With the list the state machine believes a block only from the node that arbitrates its cell, and
     // sends a claim to that node (see crates/client-web).
     if (this.#dials) client.set_world(this.#nodes.map((link) => link.address.id), Date.now());
@@ -1108,6 +1140,20 @@ export class Network extends System<NetworkEvents> {
         case 'scene-gone':
           this.emit('sceneGone', peer);
           break;
+        case 'recall-blobs':
+          this.#recall(peer, output.text, output.blobs);
+          break;
+        case 'keep-blob': {
+          const [blob] = output.blobs;
+          this.#kept?.keep(output.text, blob, () => this.blob(blob));
+          break;
+        }
+        case 'used-blob':
+          this.#kept?.used(output.text, output.blobs[0]);
+          break;
+        case 'drop-blob':
+          this.#kept?.drop(output.text, output.blobs[0]);
+          break;
       }
       output.free();
     }
@@ -1178,6 +1224,18 @@ export class Network extends System<NetworkEvents> {
     this.emit('sceneKnown', host, known);
   }
 
+  /** Asks the world's store for these blobs of the block `host` hosts, and tells the state machine each answer as it comes. */
+  #recall(host: string, owner: string, blobs: string[]): void {
+    // What an answer causes is carried out by `#carryOut`, which called this, for as long as this runs.
+    let asking = true;
+    this.#kept?.recall(owner, blobs, (blob, bytes) => {
+      if (this.#left || this.#destroyed) return;
+      this.#client.recalled(host, blob, bytes, Date.now());
+      if (!asking) this.#pump();
+    });
+    asking = false;
+  }
+
   /**
    * Tells the state machine how much each `blob` channel that was written to still holds, which is the
    * first of the two moments it wants to hear it at; the other is when the channel says its queue has run
@@ -1230,6 +1288,11 @@ declare module '../core/World' {
      * machine's own rate if left out.
      */
     uploadBytesPerSecond?: number;
+    /**
+     * What keeps the files of visited blocks for the next time this world is made, so that a host is asked
+     * for nothing but what has changed (`KeptBlobs`). Left out, everything is fetched again.
+     */
+    keptBlobs?: KeptBlobs;
     /**
      * The nodes of the world, each by its id in hex and its WebSocket address, taken to be the world's
      * whole list. A network that is given them connects to every one itself, the first as node connection

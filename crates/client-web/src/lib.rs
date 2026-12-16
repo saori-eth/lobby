@@ -48,6 +48,20 @@
 //! blob's bytes in `mv-content`, where it is checked before the copy. A whole blob the page asks
 //! for is copied once, into a buffer JavaScript owns.
 //!
+//! A page that can keep blobs for longer than it lives says so when it makes the client
+//! ([`ClientOptions::set_recall_wait_ms`]), and carries out four more kinds of output (see *A store
+//! that outlives the machine* in the `mv-content` docs): `recall-blobs`, which it answers for each
+//! blob with [`WebClient::recalled`], `keep-blob`, `used-blob` and `drop-blob`. Each names the owner
+//! of the block it is about, which is the identity the host's certificate proved as its link opened:
+//! it is known before any blob of that host is spoken of, and neither the host nor a node can name
+//! somebody else. The page must keep apart what it keeps, in two ways, since a host sees what it is
+//! asked for and could read the rest from what it is not asked for:
+//!
+//! * **by the owner.** What is kept for one is never given for another, or a host that listed
+//!   another block's files would learn who has been there;
+//! * **by the person the page acts for** ([`WebClient::id`]). A host that had served somebody files
+//!   made for them alone would know them again as somebody else.
+//!
 //! A client that hosts a block serves its visitors on the same channel, and what it serves
 //! leaves as `send-blob` outputs like its own requests (see *Hosting*). A client with no scene
 //! of its own in force has nothing to serve: a peer that asks it for a blob is answered that it
@@ -139,8 +153,8 @@ use std::collections::{BTreeMap, VecDeque};
 use mv_client_core::{
     Client, ClientConfig, ClientEvent, ClientOutput, NodeLostReason, NodeSlot, ProgramSend, VisitStatus,
 };
-use mv_content::{Content, ContentConfig, ContentEvent, ContentOutput, Progress};
-use mv_proto::mv_identity::{Bytes32, DevicePublicKey, RootKey};
+use mv_content::{Content, ContentConfig, ContentEvent, ContentOutput, Progress, StoreRequest};
+use mv_proto::mv_identity::{Bytes32, DevicePublicKey, IdentityId, RootKey};
 use mv_proto::{
     BlobRef, BlockBounds, ClaimRefusal, MAX_BLOB_LEN, MAX_PROGRAM_FILES, MAX_PROGRAM_PAYLOAD_LEN, Manifest,
     ManifestError, Message, NodeId, NodeToClient, PeerDatagram, PeerKey, PeerReliable, Pose, ProgramFile, Transform,
@@ -207,6 +221,8 @@ pub struct ClientOptions {
     scene_budget_bytes: u64,
     /// `ContentConfig::cache_budget_bytes`.
     cache_budget_bytes: u64,
+    /// `ContentConfig::recall_wait_ms`.
+    recall_wait_ms: u32,
     /// How long the device certificate is valid, counted from when the client is made.
     cert_lifetime_ms: u64,
 }
@@ -224,6 +240,7 @@ impl ClientOptions {
             upload_bytes_per_s: ContentConfig::default().upload_bytes_per_s,
             scene_budget_bytes: SCENE_BUDGET_BYTES,
             cache_budget_bytes: CACHE_BUDGET_BYTES,
+            recall_wait_ms: ContentConfig::default().recall_wait_ms,
             cert_lifetime_ms: CERT_LIFETIME_MS,
         }
     }
@@ -240,6 +257,7 @@ impl ClientOptions {
             upload_bytes_per_s: content.upload_bytes_per_s,
             scene_budget_bytes: content.scene_budget_bytes,
             cache_budget_bytes: content.cache_budget_bytes,
+            recall_wait_ms: content.recall_wait_ms,
             cert_lifetime_ms: HOST_CERT_LIFETIME_MS,
         }
     }
@@ -280,6 +298,14 @@ impl ClientOptions {
     pub fn set_cache_budget_bytes(&mut self, bytes: f64) {
         self.cache_budget_bytes = bytes as u64;
     }
+
+    /// Says that the page keeps blobs for longer than it lives, and how long it may take to say
+    /// what it keeps before the client asks the host (`ContentConfig::recall_wait_ms`). 0, which is
+    /// what a tab and a host begin with, says that it keeps none: it is never asked.
+    #[wasm_bindgen(setter)]
+    pub fn set_recall_wait_ms(&mut self, wait_ms: u32) {
+        self.recall_wait_ms = wait_ms;
+    }
 }
 
 impl Default for ClientOptions {
@@ -295,13 +321,14 @@ impl ClientOptions {
         ClientConfig { max_visits: self.max_visits as usize, ..ClientConfig::default() }
     }
 
-    /// The content machine's settings with these options: its own but for the upload rate and
-    /// the two budgets.
+    /// The content machine's settings with these options: its own but for the upload rate, the
+    /// two budgets and the wait for what the page keeps.
     fn content(&self) -> ContentConfig {
         ContentConfig {
             upload_bytes_per_s: self.upload_bytes_per_s,
             scene_budget_bytes: self.scene_budget_bytes,
             cache_budget_bytes: self.cache_budget_bytes,
+            recall_wait_ms: self.recall_wait_ms,
             ..ContentConfig::default()
         }
     }
@@ -343,11 +370,18 @@ impl ClientOptions {
 /// | `scene-refused` | `peer`, `text` | show nothing of the block `peer` hosts, also not what was shown; `text` says why in a sentence |
 /// | `scene-stalled` | `peer` | know the host has delivered nothing for a while; what is shown stands and the client goes on by itself |
 /// | `scene-gone` | `peer` | remove what was shown of the block `peer` hosts: the visit is over, the link closed, or the host says the block is empty |
+/// | `recall-blobs` | `peer`, `text`, `blobs` | say for each of these blobs what it keeps of it for the owner `text`: [`WebClient::recalled`], with `peer` |
+/// | `keep-blob` | `peer`, `text`, `blobs` | keep this one blob, which the owner `text`'s host has sent: [`WebClient::blob`] gives its bytes |
+/// | `used-blob` | `peer`, `text`, `blobs` | note that this one blob was used if it is kept for the owner `text`, and not keep it if it is not |
+/// | `drop-blob` | `peer`, `text`, `blobs` | drop what it keeps under this one name for the owner `text`: it was not the blob |
 ///
 /// The `scene-` kinds and `blob-ready` are the events of `mv-content`, in its order: see
 /// `ContentEvent` there for what follows what. They come only for a block this client is a
 /// visitor of. `scene-stalled` can come before any `scene-known`, when the manifest itself does
 /// not arrive; `scene-gone` comes only after a `scene-known` or a `scene-refused`.
+///
+/// `recall-blobs`, `keep-blob`, `used-blob` and `drop-blob` come only to a page that keeps blobs (see
+/// *Content* in the crate docs). Their `text` is the identity in hex the block of `peer` belongs to.
 ///
 /// `peer-program` comes only from a peer that is joined and the other end of a visit at that
 /// moment: after its `peer-joined` and before its `peer-left`, and after a `visitor-joined` for
@@ -404,6 +438,7 @@ pub struct Output {
     /// A block's box and cap of visitors, as the six numbers of [`Output::bounds`].
     bounds: Option<[i32; 6]>,
     progress: Option<Progress>,
+    blobs: Vec<BlobRef>,
 }
 
 #[wasm_bindgen]
@@ -484,6 +519,13 @@ impl Output {
     pub fn progress(&self) -> Option<Vec<f64>> {
         self.progress.map(progress_numbers)
     }
+
+    /// The names in hex of the blobs, for `recall-blobs`, `keep-blob`, `used-blob` and `drop-blob`. All
+    /// but the first have one.
+    #[wasm_bindgen(getter)]
+    pub fn blobs(&self) -> Vec<String> {
+        self.blobs.iter().map(|blob| hex(&blob.hash)).collect()
+    }
 }
 
 impl Output {
@@ -500,6 +542,7 @@ impl Output {
             interval: 0,
             bounds: None,
             progress: None,
+            blobs: Vec::new(),
         }
     }
 
@@ -731,6 +774,8 @@ pub struct WebClient {
     /// [`WebClient::scene`] gives. `mv-content` hands a manifest over once, with the event. There
     /// is at most one for each block the client visits.
     scenes: BTreeMap<PeerKey, (BlobRef, Manifest)>,
+    /// The identity each joined peer proved as its link opened: whose the block it hosts is.
+    owners: BTreeMap<PeerKey, IdentityId>,
     /// Outputs not yet taken by [`WebClient::poll`]: those of both state machines, in the order
     /// they were produced.
     outputs: VecDeque<Output>,
@@ -935,6 +980,18 @@ impl WebClient {
     pub fn link_blob_queued(&mut self, peer: &str, queued: u32, now_ms: f64) {
         if let Some(peer) = peer_key(peer) {
             self.content.blob_backlog(peer, queued as usize, time(now_ms));
+            self.settle(time(now_ms));
+        }
+    }
+
+    /// What the page keeps of a blob that a `recall-blobs` output named, for the owner that output
+    /// named: the blob's bytes, or nothing. `peer` is the output's and `blob` the blob's name in hex.
+    /// The bytes are checked like those a peer sends, so the page need not have checked them; ones that
+    /// are not the blob are followed by a `drop-blob`. It may be called as the output is polled.
+    /// Poll the outputs afterwards.
+    pub fn recalled(&mut self, peer: &str, blob: &str, bytes: Option<Vec<u8>>, now_ms: f64) {
+        if let (Some(peer), Some(hash)) = (peer_key(peer), unhex(blob)) {
+            self.content.recalled(peer, &hash, bytes, time(now_ms));
             self.settle(time(now_ms));
         }
     }
@@ -1208,6 +1265,7 @@ impl WebClient {
             claimed: None,
             scenes_sent: 0,
             scenes: BTreeMap::new(),
+            owners: BTreeMap::new(),
             outputs: VecDeque::new(),
         })
     }
@@ -1247,6 +1305,8 @@ impl WebClient {
                         )
                     },
                 });
+            } else if let Some(request) = self.content.poll_store() {
+                self.store_request(request);
             } else if let Some(output) = self.content.poll_output() {
                 self.content_output(output, now_ms);
             } else {
@@ -1264,8 +1324,14 @@ impl WebClient {
     fn tell_content(&mut self, output: &ClientOutput, now_ms: u64) {
         let ClientOutput::Event(event) = output else { return };
         match *event {
-            ClientEvent::PeerJoined { peer, .. } => self.content.peer_joined(peer, now_ms),
-            ClientEvent::PeerLeft { peer } => self.content.peer_left(peer, now_ms),
+            ClientEvent::PeerJoined { peer, identity } => {
+                self.owners.insert(peer, identity);
+                self.content.peer_joined(peer, now_ms);
+            }
+            ClientEvent::PeerLeft { peer } => {
+                self.owners.remove(&peer);
+                self.content.peer_left(peer, now_ms);
+            }
             ClientEvent::VisitStarted { host } => self.content.visit_started(host, now_ms),
             ClientEvent::VisitOver { host } => self.content.visit_over(host, now_ms),
             ClientEvent::VisitorJoined { peer } => self.content.visitor_joined(peer, now_ms),
@@ -1304,6 +1370,19 @@ impl WebClient {
                 self.outputs.push_back(output);
             }
         }
+    }
+
+    /// One thing the content machine wants of what the page keeps, with the owner it is kept for. It
+    /// wants nothing for a host that is not joined, so the owner is known.
+    fn store_request(&mut self, request: StoreRequest) {
+        let (kind, host, blobs) = match request {
+            StoreRequest::Recall { host, blobs } => ("recall-blobs", host, blobs),
+            StoreRequest::Keep { host, blob } => ("keep-blob", host, vec![blob]),
+            StoreRequest::Used { host, blob } => ("used-blob", host, vec![blob]),
+            StoreRequest::Discard { host, blob } => ("drop-blob", host, vec![blob]),
+        };
+        let Some(owner) = self.owners.get(&host) else { return };
+        self.outputs.push_back(Output { text: hex(owner.as_bytes()), blobs, ..Output::for_peer(kind, &host) });
     }
 
     /// One event of the content machine as the page takes it. The scene a host's block is
@@ -2980,6 +3059,73 @@ mod tests {
         let visited = ClientConfig::default().max_visits as u64;
         assert_eq!(visited * SCENE_BUDGET_BYTES + CACHE_BUDGET_BYTES, 192 * 1024 * 1024);
         assert_eq!(visited * MAX_PROGRAM_LEN + CACHE_BUDGET_BYTES, 128 * 1024 * 1024);
+    }
+
+    // ---- what the page keeps ----
+
+    /// The store requests among these outputs: each one's kind, owner and blobs.
+    fn store_outputs(outputs: &[Output]) -> Vec<(&'static str, String, Vec<String>)> {
+        let wanted = outputs.iter().filter(|output| {
+            output.kind.ends_with("-blobs") || output.kind.ends_with("p-blob") || output.kind == "used-blob"
+        });
+        wanted.map(|output| (output.kind, output.text.clone(), output.blobs())).collect()
+    }
+
+    #[test]
+    fn what_a_page_keeps_is_asked_for_and_kept_for_the_owner_the_hosts_certificate_proved() {
+        let mut options = ClientOptions::new();
+        options.set_recall_wait_ms(1000);
+        let mut client = WebClient::with_options(&[1; 32], &[2; 32], &options, T).expect("both seeds are 32 bytes");
+        sign_in(&mut client, 1);
+        // The node says that the block and its host are somebody else's.
+        let near = Block { owner: device(40).id(), ..block(HOST, [10, 10]) };
+        let host = peer_hex(&near);
+        listed(&mut client, &[near]);
+        stand_at(&mut client, 8.0, 12.0, T);
+        frame(&mut client, NodeToClient::Visiting { host: near.host }, T);
+        let introduced = PeerUpdate { peer: near.host, identity: near.owner, receive: false, send: false };
+        frame(&mut client, NodeToClient::Peers { updates: vec![introduced], gone: vec![] }, T);
+        client.link_opened(&host, T);
+        outputs(&mut client);
+        let (small, large) = two_blobs();
+        let encoded = three_files(&small, &large).encode().expect("the manifest is valid");
+        let (manifest, small_name, large_name) =
+            (hex(&name(&encoded).hash), hex(&name(&small).hash), hex(&name(&large).hash));
+        client.link_reliable(&host, &PeerReliable::Hello { cert: device(HOST).cert }.encode(), T);
+        outputs(&mut client);
+
+        named(&mut client, &host, Some(name(&encoded)), T);
+        let owner = hex(device(HOST).id().as_bytes());
+        let seen = outputs(&mut client);
+        assert_eq!(blob_messages(&seen), [], "the host is asked nothing yet");
+        assert_eq!(store_outputs(&seen), [("recall-blobs", owner.clone(), vec![manifest.clone()])]);
+        assert_eq!(seen[0].peer, host);
+
+        // The manifest is kept and the blobs are asked for together. One is kept, and one is wrong.
+        client.recalled(&host, &manifest, Some(encoded), T);
+        let seen = outputs(&mut client);
+        assert_eq!(
+            store_outputs(&seen),
+            [("recall-blobs", owner.clone(), vec![small_name.clone(), large_name.clone()])]
+        );
+        client.recalled(&host, &small_name, Some(small.clone()), T);
+        client.recalled(&host, &large_name, Some(small.clone()), T);
+        let seen = outputs(&mut client);
+        assert_eq!(store_outputs(&seen), [("drop-blob", owner.clone(), vec![large_name.clone()])]);
+        assert_eq!(blob_messages(&seen).len(), 2, "the values and the chunks of the one blob that is missing");
+        assert!(seen.iter().all(|output| output.kind != "close-link"));
+        for message in [
+            PeerBlob::Hashes { id: 0, values: mv_proto::chunk_values(&large) },
+            PeerBlob::Chunk { id: 1, index: 0, data: large[..BLOB_CHUNK_LEN].to_vec() },
+            PeerBlob::Chunk { id: 1, index: 1, data: large[BLOB_CHUNK_LEN..2 * BLOB_CHUNK_LEN].to_vec() },
+            PeerBlob::Chunk { id: 1, index: 2, data: large[2 * BLOB_CHUNK_LEN..].to_vec() },
+        ] {
+            client.link_blob(&host, &message.encode(), T);
+        }
+        let seen = outputs(&mut client);
+        assert_eq!(store_outputs(&seen), [("keep-blob", owner, vec![large_name.clone()])]);
+        assert!(seen.iter().any(|output| output.kind == "scene-complete"));
+        assert_eq!(client.held(&large_name), Some(large.as_slice()));
     }
 
     // ---- how much memory a fetched blob takes ----

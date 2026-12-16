@@ -36,7 +36,7 @@
 //
 // ONE HOST'S SHARE. With each entry goes the host whose block it was made for, for this count alone
 // (the key stays the version's name, so two hosts that serve one program share its entry). Of all
-// that is kept, the entries one host caused are at most `hostEntries` and a `HOST_SHARE`th of the
+// that is kept, the entries one host caused are at most `hostEntries` and an `OWNER_SHARE`th of the
 // bytes, in memory and in the store: a host that names a new version every few seconds, each with a
 // mesh as large as a mesh may be, pushes out its own older versions and nobody else's.
 //
@@ -54,8 +54,10 @@
 // THE STORE MAY FAIL, and nothing here lets that reach the page: a browser that gives no IndexedDB
 // (a private window may not), one that refuses to open it, a full disk, a write that is aborted, a
 // read that never answers. Each is taken as "not kept": `get` answers with what memory has or with
-// nothing, within `STORE_WAIT_MS`, and `put` gives up without a word but one line on the console.
+// nothing, within `STORE_WAIT_MS` (../lib/database), and `put` gives up without a word but one line on the console.
 
+import { aged, asked, done, ENTRY_BYTES, openDatabase, OWNER_SHARE, surplus, within } from '../lib/database';
+import type { Entry } from '../lib/database';
 import { MAX_MESH_TRIANGLES, MAX_MESH_VERTICES, MESH_TRIANGLE_BYTES, MESH_VERTEX_BYTES, OUTSIDE_API } from '../sandbox/wire';
 import type { RawMesh } from '../sandbox/wire';
 
@@ -98,7 +100,8 @@ export interface CacheLimits {
  * One host's four entries are the version it serves and the three before it, which is what an author
  * who tries a change and takes it back needs. Thirty days is long enough for a block that is passed
  * once a month to be drawn at once, and short enough that the list of where this browser has been
- * (the top of this file) does not reach back for ever.
+ * (the top of this file) does not reach back for ever. One host's share of memory's bytes
+ * (`OWNER_SHARE`) is 4 MiB, which holds the largest mesh there is (2 MiB) and a smaller one beside it.
  */
 export const CACHE_LIMITS: CacheLimits = {
   memoryEntries: 64,
@@ -109,42 +112,19 @@ export const CACHE_LIMITS: CacheLimits = {
   storeAgeMs: 30 * 24 * 60 * 60 * 1000,
 };
 
-/**
- * The part of a place's bytes that the entries of one host may take: one in this many. A quarter of
- * memory is 4 MiB, which holds the largest mesh there is (2 MiB) and a smaller one beside it.
- */
-export const HOST_SHARE = 4;
-
-/**
- * What an entry counts for beside its mesh, in bytes: its name, its numbers and what a store keeps
- * around them. It makes an entry without a mesh count for something.
- */
-const ENTRY_BYTES = 256;
-
-/**
- * How long a read or an opening of the store is waited for, in milliseconds. A store that has not
- * answered by then is taken to hold nothing: the outside is made again, which is what would have
- * happened without a cache.
- */
-const STORE_WAIT_MS = 2000;
-
 /** The name of the page's database, and of its two tables: what is known of each entry, and the meshes' bytes. */
 const DATABASE = 'mv-outsides';
 const INDEX = 'index';
 const MESHES = 'meshes';
 
 /** What the table `INDEX` holds of one entry. The mesh's bytes are in `MESHES` under the same key. */
-interface Row {
+interface Row extends Entry {
   /** `OUTSIDE_API`, a colon, and the manifest's name in hex. */
   key: string;
-  /** The `OUTSIDE_API` the entry was made under. An entry of another is never read and is the first to go. */
-  api: number;
-  /** When the entry was last put or taken, in milliseconds since 1970. */
-  used: number;
   /** The host whose block the entry was made for, in hex, or '' if nobody said: counted for one host's share and for nothing else. */
   by: string;
-  /** What the entry counts for, in bytes. */
-  bytes: number;
+  /** The `OUTSIDE_API` the entry was made under. An entry of another is never read and is the first to go. */
+  api: number;
   outside: 'drawn' | 'none';
   inside: boolean;
   vertices: number;
@@ -206,40 +186,6 @@ function meshLike(vertices: unknown, triangles: unknown, buffer: unknown): buffe
   return buffer.byteLength === MESH_VERTEX_BYTES * v + MESH_TRIANGLE_BYTES * t;
 }
 
-/** A request of the store as a promise. */
-function asked<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error('the store failed'));
-  });
-}
-
-/** A transaction of the store as a promise that is done when everything in it is written, and fails if it was aborted. */
-function done(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error ?? new Error('the store aborted'));
-    transaction.onerror = () => reject(transaction.error ?? new Error('the store failed'));
-  });
-}
-
-/** `work`, or `otherwise` if it fails or takes longer than `STORE_WAIT_MS`. */
-function within<T>(work: Promise<T>, otherwise: T): Promise<T> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(otherwise), STORE_WAIT_MS);
-    work.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      () => {
-        clearTimeout(timer);
-        resolve(otherwise);
-      },
-    );
-  });
-}
-
 /**
  * Makes a cache of outsides. The page makes one and keeps it for its life (`Programs` of
  * ../systems/Programs does, unless the world's options hand it one).
@@ -253,7 +199,9 @@ export function createOutsideCache(options: CacheOptions = {}): OutsideCache {
   const madeFor = new Map<string, string>();
   let memoryBytes = 0;
 
-  /** The store, once it was asked for: the open database, or null where there is none to be had. */
+  /** The open database, once it was asked for and however long it takes, or null where there is none to be had. */
+  let opening: Promise<IDBDatabase | null> | undefined;
+  /** The store: that database, or null also where it takes too long. */
   let store: Promise<IDBDatabase | null> | undefined;
   /** Whether a failure of the store was written to the console already. One line says it for the page's life. */
   let warned = false;
@@ -264,29 +212,22 @@ export function createOutsideCache(options: CacheOptions = {}): OutsideCache {
     console.warn(`the outsides of blocks are not kept for the next visit: ${what}: ${String(error)}`);
   };
 
-  /** Opens the database, once. Null: the browser gives none, refuses it or does not answer; nothing is kept outside memory then. */
+  /** Opens the database, once. */
+  function open(): Promise<IDBDatabase | null> {
+    opening ??= openDatabase(database, (made) => {
+      made.createObjectStore(INDEX, { keyPath: 'key' });
+      made.createObjectStore(MESHES);
+    }).catch((error: unknown) => {
+      warn('the store could not be opened', error);
+      return null;
+    });
+    return opening;
+  }
+
+  /** Gives the store. Null: the browser gives none, refuses it or does not answer; nothing is kept outside memory then. */
   function opened(): Promise<IDBDatabase | null> {
     if (options.persist === false) return Promise.resolve(null);
-    store ??= within(
-      new Promise<IDBDatabase | null>((resolve, reject) => {
-        const request = indexedDB.open(database, 1);
-        request.onupgradeneeded = () => {
-          request.result.createObjectStore(INDEX, { keyPath: 'key' });
-          request.result.createObjectStore(MESHES);
-        };
-        request.onsuccess = () => {
-          // Another tab that needs the database changed lets this one go, and this page goes on in memory.
-          request.result.onversionchange = () => request.result.close();
-          resolve(request.result);
-        };
-        request.onerror = () => reject(request.error ?? new Error('it could not be opened'));
-        request.onblocked = () => reject(new Error('another tab holds it'));
-      }).catch((error: unknown) => {
-        warn('the store could not be opened', error);
-        return null;
-      }),
-      null,
-    );
+    store ??= within(open(), null);
     return store;
   }
 
@@ -305,7 +246,7 @@ export function createOutsideCache(options: CacheOptions = {}): OutsideCache {
       bytes += bytesOf(held);
     }
     for (const [oldest, held] of memory) {
-      if (entries <= limits.hostEntries && bytes <= limits.memoryBytes / HOST_SHARE) break;
+      if (entries <= limits.hostEntries && bytes <= limits.memoryBytes / OWNER_SHARE) break;
       if (madeFor.get(oldest) !== by) continue;
       forgetInMemory(oldest);
       entries -= 1;
@@ -326,9 +267,6 @@ export function createOutsideCache(options: CacheOptions = {}): OutsideCache {
     memoryBytes -= bytesOf(held);
   }
 
-  /** Whether an entry of the store was last used too long ago to be read (`storeAgeMs`). An entry whose time is no number, or lies in the future, is as old as can be. */
-  const aged = (row: Row, now: number): boolean => !(Number.isFinite(row.used) && row.used <= now && now - row.used <= limits.storeAgeMs);
-
   /**
    * Takes out of the store what is over its limits, the entries used longest ago first: of each host
    * what is over one host's share, then of all of them what is over the store's limits. Every entry
@@ -339,49 +277,21 @@ export function createOutsideCache(options: CacheOptions = {}): OutsideCache {
     const transaction = db.transaction([INDEX, MESHES], 'readwrite');
     const finished = done(transaction);
     const all = (await asked(transaction.objectStore(INDEX).getAll())) as Row[];
-    all.sort((a, b) => a.used - b.used);
     const now = Date.now();
-    const size = (row: Row): number => (Number.isFinite(row.bytes) ? row.bytes : 0);
-    const drop = (row: Row): void => {
+    // What is not this cache's to read goes first, and counts for nothing below.
+    const mine = all.filter((row) => row.api === OUTSIDE_API && !aged(row, now, limits.storeAgeMs));
+    const bounds = {
+      entries: limits.storeEntries,
+      bytes: limits.storeBytes,
+      ownerEntries: limits.hostEntries,
+      ownerBytes: limits.storeBytes / OWNER_SHARE,
+    };
+    const left = new Set(mine);
+    for (const row of surplus(mine, bounds, make)) left.delete(row);
+    for (const row of all) {
+      if (left.has(row)) continue;
       transaction.objectStore(INDEX).delete(row.key);
       transaction.objectStore(MESHES).delete(row.key);
-    };
-    // What is not this cache's to read goes first, and counts for nothing below.
-    const rows: Row[] = [];
-    for (const row of all) {
-      if (row.api !== OUTSIDE_API || aged(row, now)) drop(row);
-      else rows.push(row);
-    }
-    // One host's share.
-    const hosts = new Map<string, { entries: number; bytes: number }>();
-    for (const row of rows) {
-      const host = hosts.get(String(row.by ?? '')) ?? { entries: 0, bytes: 0 };
-      host.entries += 1;
-      host.bytes += size(row);
-      hosts.set(String(row.by ?? ''), host);
-    }
-    const left: Row[] = [];
-    for (const row of rows) {
-      const host = hosts.get(String(row.by ?? ''))!;
-      if (host.entries <= limits.hostEntries && host.bytes <= limits.storeBytes / HOST_SHARE) {
-        left.push(row);
-        continue;
-      }
-      drop(row);
-      host.entries -= 1;
-      host.bytes -= size(row);
-    }
-    // Everything together.
-    let entries = left.length;
-    let bytes = left.reduce((sum, row) => sum + size(row), 0);
-    let room = make;
-    for (const row of left) {
-      const over = entries > limits.storeEntries || bytes > limits.storeBytes;
-      if (room <= 0 && !over) continue;
-      drop(row);
-      entries -= 1;
-      bytes -= size(row);
-      room -= 1;
     }
     await finished;
   }
@@ -448,7 +358,7 @@ export function createOutsideCache(options: CacheOptions = {}): OutsideCache {
     ]);
     if (!row) return undefined;
     let kept: Kept | undefined;
-    if (row.api === OUTSIDE_API && typeof row.inside === 'boolean' && !aged(row, Date.now())) {
+    if (row.api === OUTSIDE_API && typeof row.inside === 'boolean' && !aged(row, Date.now(), limits.storeAgeMs)) {
       if (row.outside === 'none') kept = { outside: 'none', inside: row.inside };
       else if (row.outside === 'drawn' && meshLike(row.vertices, row.triangles, buffer)) {
         kept = { outside: 'drawn', raw: { vertices: row.vertices, triangles: row.triangles, buffer }, inside: row.inside };
@@ -510,8 +420,8 @@ export function createOutsideCache(options: CacheOptions = {}): OutsideCache {
       madeFor.clear();
       memoryBytes = 0;
       if (options.persist === false) return Promise.resolve();
-      // Whoever asks for the store from now on gets it once it is empty.
-      const emptied = opened().then(async (db) => {
+      // Whoever asks for the store from now on gets it once it is empty. One that opens late is emptied late.
+      opening = open().then(async (db) => {
         if (!db) return null;
         try {
           const transaction = db.transaction([INDEX, MESHES], 'readwrite');
@@ -525,7 +435,7 @@ export function createOutsideCache(options: CacheOptions = {}): OutsideCache {
         return db;
       });
       // A store that does not answer is given up as one that is not there, as at its opening.
-      store = within(emptied, null);
+      store = within(opening, null);
       return store.then(() => undefined);
     },
 
