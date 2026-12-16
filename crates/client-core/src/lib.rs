@@ -1412,6 +1412,12 @@ impl Client {
     pub fn link_datagram(&mut self, peer: PeerKey, message: PeerDatagram, now_ms: u64) {
         match message {
             PeerDatagram::Pose { sequence, time_ms, interval_ms, pose } => {
+                // Whoever draws the pose or measures from it counts on numbers.
+                let placed = [Some(pose.head), pose.left_hand, pose.right_hand].into_iter().flatten();
+                let turned = placed.flat_map(|at| at.position.into_iter().chain(at.rotation));
+                if !turned.chain(pose.position).chain(pose.velocity).all(f32::is_finite) {
+                    return;
+                }
                 let Some(entry) = self.peers.get_mut(&peer) else { return };
                 let Link::Joined(joined) = &mut entry.link else { return };
                 if joined.received.is_some_and(|(last, _)| !sequence_newer(sequence, last)) {

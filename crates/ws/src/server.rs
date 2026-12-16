@@ -262,6 +262,9 @@ fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
     // Inherited by accepted sockets. Leave bulk traffic in the scheduler,
     // where coordination and movement can still go first.
     socket.set_send_buffer_size(16 * 1024)?;
+    // The system would let one connection have megabytes wait unread, and a few hundred of them use up
+    // a small computer's memory. This much is one frame, or 64 KiB for every round trip.
+    socket.set_recv_buffer_size(64 * 1024)?;
     socket.bind(addr)?;
     socket.listen(LISTEN_BACKLOG)
 }

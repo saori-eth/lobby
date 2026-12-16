@@ -1047,6 +1047,27 @@ fn two_clients_signal_through_the_node_exchange_hellos_and_join_each_other() {
 }
 
 #[test]
+fn a_pose_that_is_not_all_numbers_is_dropped() {
+    let (mut client, peer) = client_with_joined_peer(true);
+    let key = peer.key.public();
+    let send = |client: &mut Client, sequence, pose| {
+        client.link_datagram(key, PeerDatagram::Pose { sequence, time_ms: T, interval_ms: 125, pose }, T + 10);
+        drain(client).iter().any(|out| matches!(out, ClientOutput::Event(ClientEvent::PeerPose { .. })))
+    };
+    let hand = Transform { position: [0.0; 3], rotation: [0.0, f32::NEG_INFINITY, 0.0, 1.0] };
+    for wrong in [
+        Pose { position: [0.0, f32::NAN, 0.0], ..pose_at(1.0) },
+        Pose { velocity: [f32::INFINITY, 0.0, 0.0], ..pose_at(1.0) },
+        Pose { head: Transform::at([0.0, 0.0, f32::NAN]), ..pose_at(1.0) },
+        Pose { right_hand: Some(hand), ..pose_at(1.0) },
+    ] {
+        assert!(!send(&mut client, 7, wrong), "{wrong:?}");
+    }
+    // The dropped ones used up no number.
+    assert!(send(&mut client, 7, pose_at(1.0)));
+}
+
+#[test]
 fn joined_clients_see_each_others_poses() {
     let mut pair = Pair::introduced();
     pair.connect(T + 100);

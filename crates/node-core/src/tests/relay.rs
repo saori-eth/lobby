@@ -615,3 +615,136 @@ fn requests_from_neighbours_leave_room_for_ones_own_handshakes() {
         }
     }
 }
+
+#[test]
+fn the_lowest_total_still_carries_the_longest_messages() {
+    assert!(RelayLimits::with_total(RelayLimits::MIN_TOTAL - 1).is_none());
+    let lowest = RelayLimits::with_total(RelayLimits::MIN_TOTAL).unwrap();
+    let default = RelayLimits::default();
+    assert_eq!((lowest.total_blob, lowest.peer, lowest.total_queue), (50_000, default.peer, default.peer_queue));
+    assert_eq!(RelayLimits::with_total(1_000_000).unwrap().total_queue, 16_000_000);
+    let same = RelayLimits::with_total(default.total).unwrap();
+    assert_eq!((same.total_blob, same.total_queue), (default.total_blob, default.total_queue));
+    for class in [Control, Blob] {
+        let (mut n, [_, b, _]) = world(lowest);
+        let frame = RelayFrame { class, sequence: 0, ciphertext: vec![4; class.max_plaintext() + 16] };
+        n.received(ConnId(1), ClientToNode::Relay { to: b, frame }, NOW);
+        // A message of more than 64 KiB counts as excess for a second, and there is less for that.
+        let mut passed = sent(&mut n);
+        n.tick(NOW + 1001);
+        passed.extend(sent(&mut n));
+        assert_eq!(passed, [(2, class, 0)]);
+    }
+}
+
+// Four pairs far apart, under the lowest total. Three move and download 256 KiB each, in a 64 KiB
+// window as the real client does. The fourth floods with short messages of the one class, or with
+// signals, each as soon as it may.
+#[test]
+fn under_the_lowest_total_poses_pass_and_downloads_go_on_beside_a_flood() {
+    const SECONDS: u64 = 30;
+    for flood in [None, Some(Control), Some(Blob)] {
+        let (mut n, devs) = crowd(8, |i| (i / 2) as f32 * 1000. + (i % 2) as f32);
+        n.config.relay = RelayLimits::with_total(RelayLimits::MIN_TOTAL).unwrap();
+        let pairs = devs.as_chunks::<2>().0;
+        for [a, b] in pairs {
+            allow(&mut n, a, b);
+        }
+        let (mut started, mut chunks, mut poses, mut held, mut passed) = ([0; 3], [0; 3], 0, 0, 0);
+        for t in 0..SECONDS * 1000 {
+            n.tick(NOW + t);
+            for i in 0..devs.len() {
+                if t % 1000 == 999 {
+                    announce(&mut n, i as u64 + 1, [(i / 2) as f32 * 1000. + (i % 2) as f32, 0., 0.], NOW + t);
+                }
+                if t % 125 == 0 && i < 6 {
+                    put(&mut n, i as u64 + 1, key(&devs[i ^ 1]), Pose, t);
+                }
+            }
+            for p in 0..3 {
+                if started[p] < 16 && started[p] - chunks[p] < 4 {
+                    big(&mut n, p as u64 * 2 + 1, key(&pairs[p][1]), Blob, started[p]);
+                    started[p] += 1;
+                }
+            }
+            let [from, to] = &pairs[3];
+            match flood {
+                Some(class) if held < 32 => {
+                    let frame = RelayFrame { class, sequence: t, ciphertext: vec![4; 1900] };
+                    n.received(ConnId(7), ClientToNode::Relay { to: key(to), frame }, NOW + t);
+                    held += 1;
+                }
+                Some(_) => {}
+                None => send_signal(&mut n, 7, to, &signal(from, to, t, vec![4; 4000]), NOW + t),
+            }
+            for output in drain(&mut n) {
+                let NodeOutput::Send { conn, message } = output else { panic!("closed") };
+                match message {
+                    NodeToClient::Relay { frame, .. } => {
+                        passed += frame.ciphertext.len() as u64;
+                        match frame.class {
+                            Pose => poses += 1,
+                            _ if conn == ConnId(8) => held -= 1,
+                            _ => chunks[conn.0 as usize / 2 - 1] += 1,
+                        }
+                    }
+                    NodeToClient::Signal { signal, .. } => passed += signal.payload.len() as u64,
+                    NodeToClient::RelayBusy { .. } => panic!("cut a link beside {flood:?}"),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!((poses, chunks), (6 * 8 * SECONDS, [16; 3]), "beside {flood:?}");
+        // The second beyond is the burst.
+        assert!(passed <= u64::from(RelayLimits::MIN_TOTAL) * (SECONDS + 1), "beside {flood:?}: {passed}");
+        assert!(passed > 1_500_000, "beside {flood:?} the flood was no flood: {passed}");
+    }
+}
+
+// What a stranger next to somebody can send through the node without being asked: signals. `out` counts
+// those that come through to the second and to the fourth, who waits for an honest one now and then.
+#[test]
+fn a_flood_of_signals_neither_fills_a_writer_nor_stops_other_pairs() {
+    for length in [0, 200, 4000] {
+        let (mut n, devs) = crowd(4, |i| (i / 2) as f32 * 1000. + (i % 2) as f32);
+        n.config.relay = RelayLimits::with_total(500_000).unwrap();
+        let (flood, honest) = (vec![4; length], vec![5; 600]);
+        let mut out = [0; 2];
+        for t in 0..1000 {
+            n.tick(NOW + t);
+            for _ in 0..20 {
+                send_signal(&mut n, 1, &devs[1], &signal(&devs[0], &devs[1], t, flood.clone()), NOW + t);
+            }
+            if t % 50 == 0 {
+                send_signal(&mut n, 3, &devs[3], &signal(&devs[2], &devs[3], t, honest.clone()), NOW + t);
+            }
+            for output in drain(&mut n) {
+                match output {
+                    NodeOutput::Send { conn: ConnId(2), message: NodeToClient::Signal { .. } } => out[0] += 1,
+                    NodeOutput::Send { conn: ConnId(4), message: NodeToClient::Signal { .. } } => out[1] += 1,
+                    _ => {}
+                }
+            }
+        }
+        // A writer holds 1024 messages (crates/ws). A pair has a second's credit saved up and earns another.
+        assert!(out[0] <= 2 * 32 * 1024 / (length + 192), "{length}: {out:?}");
+        assert_eq!(out[1], 20, "{length}");
+    }
+}
+
+#[test]
+fn several_who_flood_one_person_cannot_fill_their_writer() {
+    let (mut n, devs) = crowd(12, |i| i as f32);
+    let mut got = 0;
+    for t in 0..1000 {
+        n.tick(NOW + t);
+        for (i, from) in devs.iter().enumerate().skip(1) {
+            send_signal(&mut n, i as u64 + 1, &devs[0], &signal(from, &devs[0], t, Vec::new()), NOW + t);
+        }
+        got += drain(&mut n)
+            .iter()
+            .filter(|o| matches!(o, NodeOutput::Send { conn: ConnId(1), message: NodeToClient::Signal { .. } }))
+            .count();
+    }
+    assert!((512..=1024).contains(&got), "{got}");
+}

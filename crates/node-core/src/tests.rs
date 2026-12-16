@@ -1834,6 +1834,28 @@ fn the_visitor_cap_is_applied_in_the_order_visitors_arrive_and_nobody_is_turned_
 }
 
 #[test]
+fn who_comes_and_goes_without_end_is_refused_before_the_hosts_writer_is_full() {
+    let mut node = node();
+    let (host, visitor) = (device(1), device(2));
+    let (_, t) = block_in_view(&mut node, &host, &[&visitor], 16);
+    let mut told = 0;
+    let mut refused = 0;
+    for _ in 0..2000 {
+        visit(&mut node, 2, &host, t + 10);
+        leave(&mut node, 2, &host, t + 10);
+        for output in drain(&mut node) {
+            told += usize::from(matches!(output, NodeOutput::Send { conn: ConnId(1), .. }));
+            refused += usize::from(output == visit_refused(2, &host, VisitRefusal::TooMany));
+        }
+    }
+    // The host is told of each visit twice, as it begins and as it ends.
+    assert_eq!((told, refused), (2 * 32, 2000 - 32));
+    // A moment later the visitor may come in again.
+    visit(&mut node, 2, &host, t + 100);
+    assert_eq!(drain(&mut node), [visiting(2, &host), visitor_joined(1, &visitor)]);
+}
+
+#[test]
 fn a_peer_visits_at_most_the_protocols_number_of_blocks_at_once() {
     let mut node = node();
     let visitor = device(100);

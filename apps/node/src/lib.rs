@@ -20,11 +20,11 @@ mod stun;
 
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use mv_node_core::{ConnId, Node, NodeConfig, NodeOutput, NodeStats};
+use mv_node_core::{ConnId, Node, NodeConfig, NodeOutput, NodeStats, RelayLimits};
 use mv_proto::mv_identity::Bytes32;
 use mv_proto::{ClientToNode, MAX_NODE_MESSAGE_LEN, Message, NodeId, PROTOCOL_VERSION};
 use mv_ws::{InfoPage, Server, ServerConfig, ServerEvent};
@@ -298,6 +298,33 @@ pub fn parse_hex32(text: &str) -> Option<[u8; 32]> {
     Some(bytes)
 }
 
+/// Reads an address and a port to listen on, such as `127.0.0.1:7700` or `localhost:7700`. A host name
+/// is looked up here, once, and stands for the first address found; that can take a while. What is wrong
+/// is said in words for a person.
+pub fn bind_address(text: &str) -> Result<SocketAddr, String> {
+    match text.to_socket_addrs() {
+        Ok(mut found) => found.next().ok_or_else(|| format!("no address is known for the name in {text}")),
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+            Err(format!("{text} is not an address and a port, such as 127.0.0.1:7700, nor a host name and a port"))
+        }
+        Err(error) => Err(format!("no address is known for the name in {text}: {error}")),
+    }
+}
+
+/// The relay's limits when all that is passed on for others may take `kilobytes` of 1000 bytes a second,
+/// or why it may not be that.
+pub fn relay_limits(kilobytes: u64) -> Result<RelayLimits, String> {
+    let lowest = RelayLimits::MIN_TOTAL / 1000;
+    let total = kilobytes.checked_mul(1000).and_then(|bytes| u32::try_from(bytes).ok());
+    let total = total.ok_or_else(|| format!("at most {}", u32::MAX / 1000))?;
+    RelayLimits::with_total(total).ok_or_else(|| {
+        format!(
+            "at least {lowest}: with less, a few pairs of people who need it at once stop each other's downloads, \
+             and below 75 the longest messages do not fit at all"
+        )
+    })
+}
+
 /// Reads the names of the world's nodes from the text of a world file, `world.json`: an object whose
 /// `nodes` is a list of objects, each with its name in `id`. A node needs no more of the file than that,
 /// so everything else in it is left unread. What is wrong with a text that is no world file is said in
@@ -364,6 +391,32 @@ mod tests {
         assert_eq!(parse_hex32(&"é".repeat(32)), None);
         // A sign is not a digit, though Rust reads "+f" as a number.
         assert_eq!(parse_hex32(&"+f".repeat(32)), None);
+    }
+
+    #[test]
+    fn a_bind_address_is_an_address_or_a_name_that_is_known() {
+        for text in ["192.0.2.7:443", "0.0.0.0:0", "[::1]:7700"] {
+            assert_eq!(bind_address(text), Ok(text.parse().unwrap()));
+        }
+        let local = bind_address("localhost:7700").unwrap();
+        assert!(local.ip().is_loopback() && local.port() == 7700, "{local}");
+        for text in ["", "127.0.0.1", "localhost", "localhost:", "localhost:web", "localhost:70000"] {
+            assert!(bind_address(text).unwrap_err().contains("is not an address and a port"), "{text}");
+        }
+        // Names that end so never exist (RFC 6761).
+        let error = bind_address("node.invalid:443").unwrap_err();
+        assert!(error.starts_with("no address is known for the name in node.invalid:443"), "{error}");
+    }
+
+    #[test]
+    fn the_relays_total_is_given_in_kilobytes_and_has_a_floor() {
+        let limits = relay_limits(1000).unwrap();
+        assert_eq!((limits.total, limits.total_blob), (1_000_000, 500_000));
+        assert!(relay_limits(100).is_ok());
+        assert!(relay_limits(99).unwrap_err().starts_with("at least 100: "));
+        assert!(relay_limits(0).is_err());
+        assert_eq!(relay_limits(4_294_968).unwrap_err(), "at most 4294967");
+        assert!(relay_limits(u64::MAX).is_err());
     }
 
     #[test]

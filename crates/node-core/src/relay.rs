@@ -38,6 +38,26 @@ impl Default for RelayLimits {
     }
 }
 
+impl RelayLimits {
+    /// The lowest [`RelayLimits::total`] with which the relay still works for a few pairs. Below
+    /// 75 000 the longest control message never fits, and the node ends the link that sends one.
+    /// At this value four pairs that move about and whose programs send 8 kB a second each still
+    /// finish downloads. The poses of eight people who all need the relay take more than this.
+    pub const MIN_TOTAL: u32 = 100_000;
+
+    /// The default limits with another total, half of it for downloads as in the default. `None` for
+    /// less than [`RelayLimits::MIN_TOTAL`].
+    ///
+    /// The node then holds at most 16 seconds of the total, within the defaults for one peer and for the
+    /// node: an upload window of 64 KiB for each of as many pairs as it can carry the poses of, at 4 kB a
+    /// second. A small node need not have the memory for more.
+    pub fn with_total(total: u32) -> Option<Self> {
+        let default = Self::default();
+        let total_queue = total.saturating_mul(16).clamp(default.peer_queue, default.total_queue);
+        (total >= Self::MIN_TOTAL).then_some(Self { total, total_blob: total / 2, total_queue, ..default })
+    }
+}
+
 // Debt in thousandths of a byte. Replenish lazily and only commit on success.
 #[derive(Default, Clone, Copy)]
 struct Bucket {
@@ -63,6 +83,7 @@ const CLAIM_MS: u64 = 100;
 // The frame whose turn it is at one peer, short of nothing but that peer's
 // credit. Others may pass only with credit beyond what it needs, or small
 // frames would spend every bit of credit before a chunk could ever be paid.
+// The node's own credit has one too, and there `other` is the recipient.
 #[derive(Clone, Copy)]
 struct Claim {
     other: PeerKey,
@@ -82,6 +103,8 @@ pub(super) struct Quota {
     blobs: Bucket,
     signals: Bucket,
     signals_in: Bucket,
+    plain_in: Bucket,
+    visits: Bucket,
     queued: u64,
     // Fair queueing by bytes among this peer's links, whatever class they use.
     // A link that was idle starts here and cannot save up turns.
@@ -111,6 +134,11 @@ impl Quota {
             self.blobs = self.blobs.charged(now, blob_limit, cost)?;
         }
         Some(self)
+    }
+
+    // Whether the node's credit still pays for the frame that claims it, if there is one.
+    fn spares(self, claim: Option<Claim>, now: u64, limits: RelayLimits, blob: bool) -> bool {
+        claim.is_none_or(|c| self.reserve(now, limits.total, limits.total_blob, c.cost, blob && c.blob, true).is_some())
     }
 }
 
@@ -177,6 +205,7 @@ struct Route {
     expected: Option<(u8, [u8; 64])>,
     setup: Bucket,
     requests: Bucket,
+    plain: Bucket,
     // Ordinary bytes forwarded, as each end counts them. In key order.
     served: [u64; 2],
     pose_input: Bucket,
@@ -279,6 +308,39 @@ impl Node {
             Some(Ready(_)) => route.expected = None,
             _ => unreachable!(),
         }
+        true
+    }
+
+    // A signal that sets up no relay is passed on too, so it spends the credit of
+    // ordinary traffic, or a pair could send around the limits. It does not wait
+    // for credit and gives way to every frame that does.
+    pub(super) fn pay_for_signal(&mut self, from: PeerKey, to: PeerKey, signal: &mv_proto::Signal) -> bool {
+        let (now, limits) = (self.now_ms, self.config.relay);
+        let cost = signal.payload.len() as u64 + 192;
+        // One pair may not use up what others connect with, and nobody may be sent more than
+        // their writer holds, since a full one ends their connection.
+        let route = self.relay.routes.entry(pair(from, to)).or_default();
+        let Some(plain) = route.plain.charged(now, 32 * 1024, cost) else { return false };
+        let Some(inbound) = self.sessions[&to].quota.plain_in.charged(now, 512, 1) else { return false };
+        let sender = &mut self.sessions.get_mut(&from).unwrap().quota;
+        let Some(paid) = sender.reserve(now, limits.peer, limits.peer_blob, cost, false, true) else { return false };
+        let node = self.relay.total;
+        let claim = node.claim.filter(|c| now.saturating_sub(c.at) <= CLAIM_MS);
+        let total = node.reserve(now, limits.total, limits.total_blob, cost, false, true);
+        let Some(total) = total.filter(|q| q.spares(claim, now, limits, false)) else { return false };
+        *sender = paid;
+        self.relay.total = total;
+        route.plain = plain;
+        self.sessions.get_mut(&to).unwrap().quota.plain_in = inbound;
+        true
+    }
+
+    // The host of a block hears of everybody who comes and goes. Somebody who does so without end
+    // would fill the host's writer, and the block would be gone.
+    pub(super) fn may_visit(&mut self, peer: PeerKey) -> bool {
+        let quota = &mut self.sessions.get_mut(&peer).unwrap().quota;
+        let Some(visits) = quota.visits.charged(self.now_ms, 32, 1) else { return false };
+        quota.visits = visits;
         true
     }
 
@@ -389,11 +451,20 @@ impl Node {
             }
             return false;
         };
-        let Some(total) = charge(self.relay.total, limits.total, limits.total_blob) else {
-            let quota = self.relay.total.reserve(now, limits.total, limits.total_blob, cost, blob, ordinary);
-            self.relay.node_short = quota.is_none();
+        let node = self.relay.total;
+        let claim = node.claim.filter(|c| c.other != to && now.saturating_sub(c.at) <= CLAIM_MS);
+        let total = charge(node, limits.total, limits.total_blob);
+        let Some(mut total) = total.filter(|q| !ordinary || q.spares(claim, now, limits, blob)) else {
+            let short = node.reserve(now, limits.total, limits.total_blob, cost, blob, ordinary).is_none();
+            self.relay.node_short = short;
+            if ordinary && claim.is_none() {
+                self.relay.total.claim = short.then_some(Claim { other: to, start: 0, cost, blob, at: now });
+            }
             return false;
         };
+        if ordinary {
+            total.claim.take_if(|c| c.other == to && c.blob == blob);
+        }
         if let Some(bucket) = reserve {
             if class == RelayClass::Pose {
                 route.poses = bucket;

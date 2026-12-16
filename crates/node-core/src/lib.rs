@@ -557,7 +557,8 @@ impl Node {
     }
 
     /// Handles [`ClientToNode::Signal`] from a signed-in peer: passes it on if the two peers have
-    /// been told about each other and the payload is small enough, and drops it otherwise.
+    /// been told about each other, the payload is small enough and the relay's limits leave credit
+    /// for it, and drops it otherwise.
     fn signal(&mut self, from: PeerKey, to: PeerKey, signal: Signal) {
         if signal.payload.len() > MAX_SIGNAL_PAYLOAD_LEN {
             return;
@@ -566,7 +567,12 @@ impl Node {
         if !knows(&from, &to) || !knows(&to, &from) {
             return;
         }
-        if signal.payload.starts_with(mv_proto::RELAY_PREFIX) && !self.route_signal(from, to, &signal) {
+        let passes = if signal.payload.starts_with(mv_proto::RELAY_PREFIX) {
+            self.route_signal(from, to, &signal)
+        } else {
+            self.pay_for_signal(from, to, &signal)
+        };
+        if !passes {
             return;
         }
         let conn = self.sessions[&to].conn;
@@ -639,6 +645,9 @@ impl Node {
         }
         if let Err(reason) = self.check_visit(session, &host) {
             return self.send(conn, NodeToClient::VisitRefused { host, reason });
+        }
+        if !self.may_visit(peer) {
+            return self.send(conn, NodeToClient::VisitRefused { host, reason: VisitRefusal::TooMany });
         }
         self.sessions.get_mut(&peer).expect("looked up above").visiting.insert(host);
         self.visitors.entry(host).or_default().insert(peer);

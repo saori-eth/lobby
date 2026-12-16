@@ -402,7 +402,9 @@ pub enum ClientToNode {
     ///    [`NodeToClient::Blocks`]);
     /// 2. [`VisitRefusal::TooMany`] if the peer is a visitor of [`MAX_VISITS`] blocks at this
     ///    node;
-    /// 3. [`VisitRefusal::Full`] if the block has [`Block::max_visitors`] visitors or more.
+    /// 3. [`VisitRefusal::Full`] if the block has [`Block::max_visitors`] visitors or more;
+    /// 4. [`VisitRefusal::TooMany`] if the peer has begun as many visits within a second as the node
+    ///    allows, since each one is told to a host.
     ///
     /// Rule 1 asks three things because what a peer was told is as old as the last `Blocks` the
     /// node sent it, and the host may have given up its claim, claimed again or moved its block
@@ -720,7 +722,8 @@ pub enum VisitRefusal {
     /// it gone since, or the claim as it stands now is out of the peer's view. See rule 1 of
     /// [`ClientToNode::Visit`].
     NoBlock,
-    /// The peer already visits [`MAX_VISITS`] blocks at this node.
+    /// The peer already visits [`MAX_VISITS`] blocks at this node, or has begun too many visits
+    /// within a second.
     TooMany,
     /// The block has as many visitors as its host will serve.
     Full,

@@ -3,17 +3,21 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use mv_node::{NodeOptions, NodeServer, hex, node_id, parse_hex32, random32, world_nodes};
+use mv_node::{NodeOptions, NodeServer, bind_address, hex, node_id, parse_hex32, random32, relay_limits, world_nodes};
+use mv_node_core::RelayLimits;
 
 const USAGE: &str = "\
 mv-node: a metaverse node
 
 USAGE:
     mv-node [--bind <addr:port>] [--id <64 hex digits>] [--world-file <path>]
-            [--world <64 hex digits> ...] [--max-connections <n>] [--stats <seconds>]
+            [--world <64 hex digits> ...] [--max-relay <kB a second>]
+            [--max-connections <n>] [--stats <seconds>]
 
 OPTIONS:
-    --bind <addr:port>       Listen for WebSocket (TCP) and STUN (UDP) [default: 127.0.0.1:7700]
+    --bind <addr:port>       Listen for WebSocket (TCP) and STUN (UDP). A host name in place of the address
+                             is looked up once, at the start, and the first address found is used
+                             [default: 127.0.0.1:7700]
     --id <hex>               This node's 32-byte name, as published in the node list. It is any random
                              one, and has to stay the same: start the node once without this, keep the
                              id it prints, and give it here from then on [default: random]
@@ -23,7 +27,14 @@ OPTIONS:
                              host and every page must have the same one [default: this node alone]
     --world <hex>            The name of another node on the world's list, beside those of the file;
                              repeat it for each
-    --max-connections <n>    Connections accepted at once [default: 20000]
+    --max-relay <kB>         The most to pass on for others in all, in kB (1000 bytes) a second: the traffic
+                             of people who cannot connect directly, of which downloads get half, and the
+                             messages that help them connect. Used all the time, each 100 comes to about
+                             260 GB sent in a month of 30 days, so 1000 to 2600 GB and the default to
+                             43 500 GB. What the node itself says to people comes on top. At least 100
+                             [default: 16777, which is 16 MiB]
+    --max-connections <n>    Connections accepted at once. Each takes about 30 kB of memory, and up to 90 kB
+                             if it means harm: 500 for a computer with 256 MB [default: 20000]
     --stats <seconds>        Print a line of counters this often; 0 turns it off [default: 10]
 ";
 
@@ -32,6 +43,7 @@ struct Args {
     id: Option<[u8; 32]>,
     world: Vec<[u8; 32]>,
     world_file: Option<String>,
+    relay: RelayLimits,
     max_connections: usize,
     stats: u64,
 }
@@ -42,6 +54,7 @@ fn parse_args() -> Result<Args, String> {
         id: None,
         world: Vec::new(),
         world_file: None,
+        relay: RelayLimits::default(),
         max_connections: 20_000,
         stats: 10,
     };
@@ -49,10 +62,14 @@ fn parse_args() -> Result<Args, String> {
     while let Some(flag) = words.next() {
         let mut value = || words.next().ok_or_else(|| format!("{flag} needs a value"));
         match flag.as_str() {
-            "--bind" => args.bind = value()?.parse().map_err(|e| format!("--bind: {e}"))?,
+            "--bind" => args.bind = bind_address(&value()?).map_err(|e| format!("--bind: {e}"))?,
             "--id" => args.id = Some(parse_hex32(&value()?).ok_or("--id must be 64 hex digits")?),
             "--world" => args.world.push(parse_hex32(&value()?).ok_or("--world must be 64 hex digits")?),
             "--world-file" => args.world_file = Some(value()?),
+            "--max-relay" => {
+                let kilobytes = value()?.parse().map_err(|e| format!("{flag}: {e}"))?;
+                args.relay = relay_limits(kilobytes).map_err(|e| format!("{flag}: {e}"))?;
+            }
             "--max-connections" => args.max_connections = value()?.parse().map_err(|e| format!("{flag}: {e}"))?,
             "--stats" => args.stats = value()?.parse().map_err(|e| format!("--stats: {e}"))?,
             "-h" | "--help" => return Err(String::new()),
@@ -90,6 +107,7 @@ async fn main() {
         }
         options.config.nodes.extend(nodes);
     }
+    options.config.relay = args.relay;
     options.max_connections = args.max_connections;
     options.stats_every = (args.stats > 0).then(|| Duration::from_secs(args.stats));
     let server = match NodeServer::bind(options).await {
