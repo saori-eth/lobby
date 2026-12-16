@@ -16,15 +16,21 @@ kill_timeout = "10s"
   # Fly delivers UDP to this address alone, and to the port it was sent to.
   MV_NODE_BIND = "fly-global-services:443"
   MV_NODE_ID = "a0e6c0b9847a6254a8bcc16aff237d15b9ff38f7b8cdac6d07eacd6cc703ad0f"
-  # Traffic passed on for others is at most 500 kB a second, 1300 GB in a month that is full of it. 500
-  # connections are what 256 MB hold if every one of them means harm (docs/node.md), beside Caddy.
+  # What may be sent and received in a day before the machine turns itself off until the next (./start.sh).
+  # Fly charges $0.02 a GB in North America and Europe and up to $0.12 elsewhere, by where the visitor is, so
+  # a month of days that are all used up costs $3.10 at the first price and $18.60 at the last.
+  MV_DAY_MB = "5000"
+  # 500 connections are what 256 MB hold if every one of them means harm (docs/node.md), beside Caddy.
   MV_NODE_ARGS = "--max-relay 500 --max-connections 500 --stats 300"
 
 [deploy]
   strategy = "immediate"
 
+# A machine that ended because its day is used up stays off. The next request starts it, and it ends again
+# at once if the day is still the same, which its disk remembers (persist_rootfs).
 [[restart]]
-  policy = "always"
+  policy = "on-failure"
+  retries = 100
 
 # The page and the WebSockets. TLS ends at Fly.
 [http_service]
@@ -59,3 +65,4 @@ kill_timeout = "10s"
   cpu_kind = "shared"
   cpus = 1
   memory = "256mb"
+  persist_rootfs = "always"

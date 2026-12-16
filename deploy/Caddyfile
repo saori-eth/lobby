@@ -22,6 +22,15 @@
 		@elsewhere host www.lobby.ws node.lobby.ws lobby-ws.fly.dev
 		redir @elsewhere https://lobby.ws{uri}
 
+		# The large files come from the proxy in front of lobby.ws, which keeps them, and not from here each time:
+		# neither past it, nor under a made-up query, which it would take for another file. Who forges the header
+		# gets them all the same, at the cost of the day's allowance (./start.sh).
+		@uncached {
+			path /assets/*
+			expression `{query} != "" || {header.Cf-Ray} == ""`
+		}
+		error @uncached 404
+
 		root * /srv/page
 
 		header {
