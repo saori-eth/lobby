@@ -66,7 +66,8 @@
  * - A thing drawn at one place by `outside` and at the same place by the inside stands in the
  *   same spot seen from the street and from within.
  * - People walk with their feet at y = 0 and through everything, unless the program holds them. So
- *   what they are to walk on has its top there, or a few centimetres above.
+ *   what they are to walk on has its top there, or a few centimetres above. The walls of the box stop
+ *   them too, but only from the street and only until the inside is ready (THE LIFE OF A PROGRAM).
  *
  * The outside must stay inside the box: a mesh with a vertex outside it is refused whole
  * (`mesh-outside`). Keep what touches a wall a centimetre inside it. The inside is drawn only for
@@ -90,8 +91,9 @@
  * network, no storage, no document and no graphics device. What it makes crosses to the visitor's
  * page as data, is checked there, and is drawn by the page. One start goes like this:
  *
- * 1. The visitor comes within 8 m of the block. The page fetches the program's files from the
- *    block's host and verifies every byte against the name of the program's version.
+ * 1. The visitor comes within 8 m of the block, or is about to: at the pace they go they will be
+ *    there within a second. The page fetches the program's files from the block's host and verifies
+ *    every byte against the name of the program's version.
  * 2. The sandbox starts, and every file reachable from the main file is loaded, dependencies
  *    first. CODE AT THE TOP LEVEL OF A FILE RUNS NOW, once.
  * 3. If the main file exports `outside` and the visitor's browser holds no mesh for this version
@@ -100,7 +102,10 @@
  *    WebGPU), `init(block)` is called, once, and awaited. What `init` adds to `scene` of 'mv' is
  *    the inside. The page gets it ready to draw, which may take seconds; `flush()` sends what is
  *    there so far, so that this work starts before `init` returns. An `init` that has not returned
- *    after 60 seconds is given up.
+ *    after 60 seconds is given up. NOBODY IS LET IN BEFORE THE INSIDE IS READY: until then the wall
+ *    of the box stops the visitor, and the page says that the block is loading. Somebody who walks
+ *    up takes one to two seconds to the wall, so an inside that is ready by then is never seen
+ *    closed. A program without `init` is open at once.
  * 5. When the visitor steps through a wall (0.3 m past it), `enter()` is called. From then on
  *    `frame(f)` is called once for each picture, and what changed in the scene is drawn. When
  *    they step out, `leave()` is called and the calls to `frame` stop. They may step in again.
@@ -124,7 +129,9 @@
  * with no host, so the copy it shows is one that nobody welcomes.
  *
  * A change to any file, or to `size`, is a new version of the program. A visitor who is there
- * sees the old outside until the new one is drawn, and the inside starts again.
+ * sees the old outside until the new one is drawn, and the inside starts again. Whoever is in the
+ * box stays where they are, sees the world meanwhile and may walk out. Nobody else comes in until the
+ * new inside is ready.
  *
  * THE OUTSIDE
  *
@@ -164,7 +171,7 @@
  *   bright). It is drawn with the world's one material, cut at the box, and both sides of every
  *   triangle are drawn.
  *
- * A visitor who never comes within 8 m sees the block as a plain box in its owner's colour, and so
+ * A visitor who never comes near sees the block as a plain box in its owner's colour, and so
  * does everyone while an outside is being made, when it failed, and when it was refused. A failed
  * or refused outside does not stop the inside at a visitor, but the host's check does not let such
  * a folder be served.
@@ -227,9 +234,9 @@
  *   `uniform` of 'three/tsl' and not by writing `opacity` in every frame.
  * - Sound is samples: `audio.buffer` takes them and `audio.play` plays them, while the visitor is
  *   inside. Start it in `enter`.
- * - A throw in `init` is the end of this start: the block has no inside until the next. A throw in
- *   `frame`, `enter`, `leave`, a timer or a promise is reported once for each distinct message,
- *   and the calls go on.
+ * - A throw in `init` is the end of this start: the block has no inside until the next, and lets
+ *   nobody in. A throw in `frame`, `enter`, `leave`, a timer or a promise is reported once for each
+ *   distinct message, and the calls go on.
  * - `console.log`, `warn` and `error` go to the author's tools, 20 lines a second at most and 500
  *   characters a line. A visitor does not see them.
  *

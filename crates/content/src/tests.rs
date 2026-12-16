@@ -817,14 +817,26 @@ fn a_host_that_names_no_scene_has_none_and_one_that_stops_naming_it_makes_it_gon
     let mut visitor = visitor_with(ContentConfig::default(), None);
     assert_eq!(drain(&mut visitor), vec![]);
     assert_eq!(visitor.scenes(), vec![]);
+    assert!(visitor.says_empty(key(H)));
 
     visitor.scene_received(key(H), Some(manifest), T);
+    assert!(!visitor.says_empty(key(H)));
     store.feed(&mut visitor, T);
     assert_eq!(visitor.scenes()[0].status, SceneStatus::Complete);
     visitor.scene_received(key(H), None, T);
     assert_eq!(drain(&mut visitor), vec![ContentOutput::Event(ContentEvent::SceneGone { host: key(H) })]);
     assert_eq!(visitor.scenes(), vec![]);
     assert!(visitor.has_blob(&name(&one)), "what was fetched and checked is kept");
+    assert!(visitor.says_empty(key(H)));
+    // It is said of a visit, and by a host that is there.
+    visitor.visit_over(key(H), T);
+    assert!(!visitor.says_empty(key(H)));
+    visitor.visit_started(key(H), T);
+    assert!(visitor.says_empty(key(H)));
+    visitor.peer_left(key(H), T);
+    assert!(!visitor.says_empty(key(H)));
+    visitor.peer_joined(key(H), T);
+    assert!(!visitor.says_empty(key(H)), "a host that has said nothing yet");
 }
 
 #[test]

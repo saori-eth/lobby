@@ -42,7 +42,7 @@ node apps/host/bin/mv-host.mjs status blocks/garden
 
 `block` ends with `live`, and `place` says where the block stands, **which side faces the start of the world**, and a link that starts somebody in front of it. A block is never turned, so the door goes in that side: set `FRONT` in `blocks/garden/main.js` to it (`'+z'`, `'-z'`, `'+x'` or `'-x'`).
 
-The ground is theirs now. Start the page for the person ([visit.md](visit.md), from its step 3) and have them open the link. From farther than 8 m a block is an empty box of light.
+The ground is theirs now. Start the page for the person ([visit.md](visit.md), from its step 3) and have them open the link. From farther away than some 8 m a block is an empty box of light.
 
 ## 4. Build while it runs
 
@@ -51,7 +51,7 @@ Edit the files in `blocks/garden` and leave the host alone. A second or two afte
 - **Read the contract first:** `engine/program.d.ts`, which is long, so read it in parts. It says what a program may do, with every call and every limit. Two of its sections can wait: HOLDING THE VISITOR, until the block is to steer its visitor, and THE OTHER END OF THE BLOCK, until visitors are to change something for each other.
 - **Start from the starter.** `CHANGE` marks each place to change. Every new file has to be named in `files` in `block.json`.
 - **Everything is modelled in code.** There are no model, picture or sound files: shapes are drawn by calls, textures are painted on a canvas, sound is computed.
-- **There are two views of one place:** `outside`, from the street, and `init` with `frame`, the inside. Keep them alike. Walls stop nobody, so people also come in from the back.
+- **There are two views of one place:** `outside`, from the street, and `init` with `frame`, the inside. Keep them alike. People come in through any wall, also from the back. They do so once the inside is ready: until `init` has returned and everything is drawn the walls are closed, so keep `init` to a second or so, and look at the inside before you serve it, since one that fails lets nobody in.
 - **The middle is taken:** from the street, the host itself is seen as a figure that stands in the middle of the block. Put something there that can have one in it. In the starter it is the tree.
 - **Examples:** `dev/blocks/plate` for something visitors change for each other, `dev/blocks/penthouse` for light, sky, textures and sound (`scene.js`), `dev/blocks/mulholland` for a body the visitor steers (`capybara.js`).
 

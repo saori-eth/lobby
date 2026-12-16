@@ -29,7 +29,7 @@ They are in when the top right says how many people are nearby, with a green dot
 
 With a finger: the stick at the lower left walks, a drag anywhere else looks.
 
-Blocks are the boxes with lit edges. One is empty until the person is 8 m from it, and then shows what its owner built. They walk in through any side: nothing is solid. Inside, the block is the whole world. A block's program is somebody else's code and runs shut in, without the person's files or network.
+Blocks are the boxes with lit edges. One is empty until the person comes near, and then shows what its owner built. They walk in through any side, once the inside has loaded: until then the wall stops them and a line at the top says so, and it opens by itself. A block that is full or broken stays closed, and the line says which. Inside, the block is the whole world, and nothing in it is solid unless it steers them. A block's program is somebody else's code and runs shut in, without the person's files or network.
 
 ## In the page's address
 
@@ -46,5 +46,6 @@ Put `?` before the first and `&` between them, as in `http://localhost:7701/?at=
 
 - **The top right stays at "Connecting" or "Offline":** the node is off, cannot be reached, or is not the one `world.json` names. `I` shows more at `node`.
 - **The world is empty, or a block is missing that others see:** a node has joined, and this `world.json` is older than the others'. `git pull`, run the install of step 1, and start the page again.
+- **A block stays closed although it is not full:** the line at its wall says why, and `I` says more at `interior` and `content`. Walk away for half a minute and come back, and it is tried again. Until its owner has repaired a broken one, nobody gets in.
 - **Blocks look right from the street, and stepping in changes nothing:** the inside needs WebGPU. `I` then says `webgl2` at `gpu`. Try a recent Chrome. On Linux, switch on "Unsafe WebGPU Support" and "Vulkan" in `chrome://flags`.
 - **`Port 7701 is already in use`:** the page already runs, or name another port: `(cd apps/web && MV_DEV_WEB_PORT=7702 pnpm exec vite)`.

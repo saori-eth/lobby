@@ -561,7 +561,10 @@ function messageOf(error: unknown): string {
  *
  *   * It holds the ground of its block through its `OwnGround` (../host/ground), which claims the box it was
  *     given or finds one, claims again after a refusal, and stands the figure there. This system starts it,
- *     calls it every tick, emits what it tells of, and ends it.
+ *     calls it every tick, emits what it tells of, and ends it. It has it claim nothing before the first
+ *     reading of the folder has reached a verdict, whatever that is: a block that stands while its folder
+ *     is still being checked says that nothing is in it, and visitors would walk in before its inside is
+ *     ready.
  *   * It looks at the folder whenever a look is due and none runs. The first is due at the first tick, and
  *     each next one `pollMs` after the one before began, or as soon as that one is over if it took longer.
  *     A look reads the folder only if the block file, or a file the last reading named, looks different
@@ -672,7 +675,7 @@ export class Hosting extends System<HostingEvents> {
     this.#options = { ...hosting, pollMs: hosting.pollMs ?? 1000, checkRetryMs };
   }
 
-  /** Makes the first look at the folder due, and starts the ground: it listens to the network, and claims the box or begins to look for one. */
+  /** Makes the first look at the folder due, and starts the ground, which listens to the network and claims nothing yet. */
   override start(): void {
     this.#started = true;
     this.#lookDue = -Infinity;
@@ -846,9 +849,10 @@ export class Hosting extends System<HostingEvents> {
   }
 
   /**
-   * The end of a look: puts what was read in force or reports it, answers the reloads, and starts the look
-   * that was asked for meanwhile. A listener that throws is not caught here either, and nobody called this
-   * who could catch it: the throw ends up wherever the platform takes a promise that failed unheard.
+   * The end of a look: puts what was read in force or reports it, answers the reloads, has the ground
+   * claimed if this is the first verdict, and starts the look that was asked for meanwhile. A listener that
+   * throws is not caught here either, and nobody called this who could catch it: the throw ends up wherever
+   * the platform takes a promise that failed unheard.
    */
   #over(read: Read | undefined): void {
     this.#looking = false;
@@ -856,6 +860,7 @@ export class Hosting extends System<HostingEvents> {
     try {
       if (read !== undefined) this.#judge(read);
     } finally {
+      if (read !== undefined && !this.#ended) this.#ground!.begin();
       if (this.#asked.length > 0 && !this.#looking && !this.#ended) this.#beginLook();
     }
   }

@@ -10,6 +10,8 @@
 // the mouse, which goes on turning their look. The program is given what they press (`input`), and that
 // is game input alone: never a key that is typed into the page's own fields, nor one that goes with ctrl,
 // alt or meta, and never Escape, which is how the person asks for themselves back (`back`).
+//
+// The one thing that stops the rig is the wall of a block that is closed (./Interiors, `walk`).
 
 import * as THREE from 'three';
 import { useGhost } from '../avatar/avatar';
@@ -316,8 +318,9 @@ export class Controls extends System<ControlsEvents> {
 
   /**
    * Moves the rig and turns the view by this tick. The person glides while the rig is in no block and
-   * walks inside one, so this asks the blocks where the rig is before it moves it. While something else
-   * carries the rig this turns the view alone.
+   * walks inside one, so this asks the blocks where the rig is before it moves it. A closed block's wall
+   * stops them, and what they had of `velocity` into it is gone. While something else carries the rig
+   * this turns the view alone.
    */
   update(delta: number): void {
     if (this.#unlockedAt !== null && performance.now() - this.#unlockedAt >= UNLOCK_SETTLE_MS) {
@@ -366,7 +369,7 @@ export class Controls extends System<ControlsEvents> {
     const response = desired.lengthSq() ? (outside ? 10 : 14) : (outside ? 14 : 24);
     velocity.lerp(desired, 1 - Math.exp(-response * delta));
     if (velocity.lengthSq() < 1e-5) velocity.set(0, 0, 0);
-    rig.position.addScaledVector(velocity, delta);
+    this.world.interiors.walk(velocity, delta);
     // Nothing here lifts the rig off the ground, but whatever carried it may have left it above.
     if (rig.position.y !== 0) rig.position.y = Math.abs(rig.position.y) < 1e-3 ? 0 : THREE.MathUtils.damp(rig.position.y, 0, 12, delta);
   }

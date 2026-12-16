@@ -76,6 +76,18 @@
 // plain box. Its interior is ./Interiors' to keep for a while, so that a walk around the corner does
 // not start the program again; this system remembers which version runs there.
 //
+// WHO IS LET IN. Nobody walks into a block before its inside is ready. `closed` says of every block
+// whether its wall stops the visitor, and why, and ./Interiors keeps to it. A block is open:
+//
+// - while its inside is ready, or the visitor is in it;
+// - if it has no inside: its host says that nothing is in it, or its program has none;
+// - wherever the page runs no inside of any block: with `?safemode`, and with WebGL 2.
+//
+// Any other is closed. Most of those are loading, which begins when the visitor comes near, and the
+// wall opens by itself. A block stays closed while it is full or its node refuses the visit, if its
+// scene is refused, if its program failed, was written for another box or is not started here for now.
+// One whose inside is ready is closed again when it is full, for whoever is not in it.
+//
 // One record is kept for each block's host, with the program's version, its files and how it stands.
 //
 // THE OTHER END. A block's program also runs once at the block's host, as its host half, and a copy
@@ -226,6 +238,8 @@ interface Held {
   triangles: number;
   from: 'cache' | 'sandbox' | undefined;
   inside: boolean | undefined;
+  /** Why the inside of this version is not started until the next visit, if it is not: the guard skips its owner, its outside took too long here a while ago, or the sandbox did not load. */
+  barred: 'skipped' | 'slow' | 'broken' | undefined;
   /** The name of the version whose inside was handed to ./Interiors and has not been dropped there. */
   running: string | undefined;
   /** The copy whose inside runs or is being started, while ./Interiors holds its interior. */
@@ -445,11 +459,43 @@ export class Programs extends System {
     }
   }
 
+  /**
+   * Why the wall of this block stops the visitor now, in a short line for them, or null if it does not
+   * (WHO IS LET IN, at the top of this file). The words are the page's own: no text of a host or its
+   * program is in them. What a program failed with is in the panel.
+   */
+  closed(block: BlockInfo): string | null {
+    const { content, graphics, interiors, network } = this.world;
+    if (this.#safemode || graphics.backend !== 'webgpu') return null;
+    const { host, visit } = block;
+    const inside = interiors.state(host);
+    if (inside === 'entered') return null;
+    if (visit === 'full') return 'This block is full';
+    if (visit === 'too-many' || visit === 'no-block') return 'This block is closed: its node did not let you in';
+    if (inside === 'ready') return null;
+    if (inside === 'failed') return 'This block is closed: its program failed';
+    if (network.saysEmpty(host)) return null;
+    const known = content.list().find((one) => one.host === host);
+    if (known?.refused !== undefined) return 'This block is closed: its content was refused';
+    if (!known) return `This block is loading${visit === 'visiting' ? ': waiting for its host' : ''}`;
+    const held = this.#held.get(host);
+    if (!held?.version) {
+      const { bytes, bytesTotal } = known.progress;
+      return `This block is loading: ${known.stalled ? 'stuck at ' : ''}${Math.floor((100 * bytes) / (bytesTotal || 1))}%`;
+    }
+    if (held.inside === false) return null;
+    if (held.outside === 'waiting' && held.waits === 'box') return 'This block is closed: its program is for another box';
+    if ((held.outside === 'waiting' && held.waits === 'guard') || held.barred === 'skipped') return 'This block is closed for now: the page crashed with it';
+    if (held.barred === 'slow') return 'This block is closed for now: it is too slow on this device';
+    if (held.barred === 'broken') return 'This block is closed: the page could not start it';
+    return 'This block is loading: building its inside';
+  }
+
   /** What is kept of a host, which is nothing yet if the host is new. */
   #entry(host: string): Held {
     let held = this.#held.get(host);
     if (!held) {
-      held = { host, version: undefined, outside: 'waiting', waits: undefined, vertices: 0, triangles: 0, from: undefined, inside: undefined, running: undefined, copy: undefined, named: undefined, block: undefined, run: 0 };
+      held = { host, version: undefined, outside: 'waiting', waits: undefined, vertices: 0, triangles: 0, from: undefined, inside: undefined, barred: undefined, running: undefined, copy: undefined, named: undefined, block: undefined, run: 0 };
       this.#held.set(host, held);
     }
     return held;
@@ -553,6 +599,7 @@ export class Programs extends System {
     // drawn until this one's is placed.
     if (held.running !== undefined && held.running !== program.name) this.world.interiors.drop(host);
     held.inside = undefined;
+    held.barred = undefined;
     held.waits = undefined;
     held.outside = this.#safemode ? 'safemode' : 'waiting';
     if (!this.#safemode) this.#consider(held, this.world.blocks.list().find((block) => block.host === host));
@@ -617,12 +664,15 @@ export class Programs extends System {
     // A record that waits for the guard asked the cache already and found nothing: only the guard is asked again.
     if (held.waits === 'guard' && (this.#guard?.skippedFor(block.owner) ?? 0) > 0) return;
     held.waits = undefined;
+    held.barred = undefined;
     held.outside = 'making';
     const run = (held.run += 1);
     this.#make(held, block, version, run).catch((error: unknown) => {
       // Nothing here is a program's doing: the sandbox's own files did not load, or the page has a fault.
       console.error(`the program of ${block.owner.slice(0, 8)}'s block could not be started`, error);
-      if (held.run === run) this.#bare(held, 'unmade');
+      if (held.run !== run) return;
+      held.barred = 'broken';
+      this.#bare(held, 'unmade');
     });
   }
 
@@ -675,9 +725,10 @@ export class Programs extends System {
       // The inside of this version may run already: it was kept while the visitor was away.
       if (held.running === version.name && this.world.interiors.holds(host)) return;
       // A program that the guard skips is not handed over: the next visit tries again.
-      if (sandbox.guard.skippedFor(block.owner) > 0) return;
+      if (sandbox.guard.skippedFor(block.owner) > 0) held.barred = 'skipped';
       // Nor is one whose outside ran out of time here a while ago: its sandbox would be ended again.
-      if (this.#slowed(host, version.name)) return;
+      else if (this.#slowed(host, version.name)) held.barred = 'slow';
+      if (held.barred) return;
       if (!(await this.#paced(host, stale))) return;
       // The program is run as if nothing were kept, so that it cannot tell (the top of this file).
       return this.#inside(sandbox, held, block, version, start, run, false);
@@ -688,7 +739,10 @@ export class Programs extends System {
       held.waits = 'guard';
       return;
     }
-    if (this.#slowed(host, version.name)) return this.#bare(held, 'unmade');
+    if (this.#slowed(host, version.name)) {
+      held.barred = 'slow';
+      return this.#bare(held, 'unmade');
+    }
     if (canDrawInside) {
       if (!(await this.#paced(host, stale))) return;
       return this.#inside(sandbox, held, block, version, start, run, true);

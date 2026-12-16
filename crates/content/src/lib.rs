@@ -1164,6 +1164,13 @@ impl Content {
             .collect()
     }
 
+    /// Whether the host of a block this client visits says that the block is empty: the last
+    /// [`PeerReliable::Scene`](mv_proto::PeerReliable::Scene) on the link names no manifest. False
+    /// while the host has said nothing. No event tells of it, since nothing is fetched or shown.
+    pub fn says_empty(&self, host: PeerKey) -> bool {
+        self.visiting.contains(&host) && self.links.get(&host).is_some_and(|link| link.scene == Some(None))
+    }
+
     // --- the cache ---
 
     /// The bytes of the blob with this name, if the cache holds it whole. Reading a blob does

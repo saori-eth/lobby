@@ -74,7 +74,7 @@ interface Search {
 }
 
 /**
- * The ground of the one block a host has. Once it has started it does the following.
+ * The ground of the one block a host has. Once it has begun it does the following.
  *
  *   * It claims the box it was given. A refusal that can pass (`taken`, `identity-hosting`) is answered by
  *     claiming again `claimRetryMs` later; any other is reported and left at that.
@@ -121,6 +121,9 @@ export class OwnGround {
   /** Where the block stands and how it came there, from a grant until the ground is lost. */
   #placed: Placed | undefined;
 
+  /** Whether `begin` was called. */
+  #begun = false;
+
   /** When a node last signed the host in, in milliseconds on the world's clock. */
   #readyAt = 0;
 
@@ -160,7 +163,7 @@ export class OwnGround {
     }
   }
 
-  /** Begins to listen to the network, and claims the box or begins to look for one. */
+  /** Begins to listen to the network. Nothing is claimed before `begin`. */
   start(): void {
     const net = this.#net;
     this.#offs = [
@@ -182,6 +185,12 @@ export class OwnGround {
         if (box && (!this.#search || inView(this.#standing, box))) this.#heard.delete(host);
       }),
     ];
+  }
+
+  /** Claims the box or begins to look for one. Called again it does nothing. Only for ground that was started. */
+  begin(): void {
+    if (this.#begun) return;
+    this.#begun = true;
     const place = this.#place;
     if (place === undefined) return this.#claim(this.#box!);
     const { near, before } = place;

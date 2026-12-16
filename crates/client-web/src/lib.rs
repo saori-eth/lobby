@@ -994,6 +994,13 @@ impl WebClient {
         Some(Scene { name: *name, manifest: manifest.clone() })
     }
 
+    /// Whether `host` says that its block is empty, while the client is a visitor of it. False
+    /// while it has said nothing yet. No output tells of it, except that a `scene-gone` takes away
+    /// what was there before.
+    pub fn says_empty(&self, host: &str) -> bool {
+        peer_key(host).is_some_and(|host| self.content.says_empty(host))
+    }
+
     /// The bytes of the blob with this name in hex, if the client holds it whole and checked. A
     /// blob of a scene that is known stays held for as long as the scene stands, and so does one
     /// of the scene in force for the client's own block; any other may be gone at the next call.
@@ -2833,6 +2840,7 @@ mod tests {
         let gone = outputs(&mut client);
         assert_eq!(gone.last().map(|output| output.kind), Some("scene-gone"));
         assert!(client.scene(&host).is_none());
+        assert!(client.says_empty(&host) && !client.says_empty("no key"));
 
         // It names the scene again, which the client still holds the manifest of, and the node
         // ends the visit.

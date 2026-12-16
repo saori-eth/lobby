@@ -1,0 +1,5 @@
+{
+  "size": [8, 4, 8],
+  "main": "main.js",
+  "files": ["main.js"]
+}

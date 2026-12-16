@@ -62,6 +62,15 @@
 //! sends [`ClientToNode::Leave`]. [`ClientEvent::VisitStarted`], [`ClientEvent::VisitRefused`] and
 //! [`ClientEvent::VisitOver`] say how each visit goes, and [`Client::visits`] where each stands.
 //!
+//! * **A little ahead.** What a block shows inside takes a while to arrive and to build, so the
+//!   client asks early for an avatar that is on its way: one that will come within
+//!   `visit_enter_m` in the next [`VISIT_AHEAD_S`], at the velocity of its pose, counts as there
+//!   already. One that only stands somewhere takes no place in a block farther away than that.
+//!   A visit that began with the avatar farther away than `visit_enter_m` is left when the avatar
+//!   has gone `visit_leave_m - visit_enter_m` farther away than the nearest it has been since, and
+//!   not before it is `visit_leave_m` away. Otherwise one that slows down on its way would lose the
+//!   visit, and could ask for it again only `visit_retry_ms` later. One that goes past leaves as
+//!   near the block as ever.
 //! * **The link to the host.** While the client is a visitor the node keeps it and the host
 //!   introduced, whether or not either was selected for the other (see [`PeerUpdate`] and
 //!   [`ClientToNode::Visit`]). Where neither was, that is a [`PeerUpdate`] with both flags false:
@@ -70,7 +79,8 @@
 //!   [`ClientConfig::host_pose_m`] set, as it is by default, poses go to that host at the
 //!   fastest interval whatever the flags are (see [`PeerDatagram::Pose`]).
 //! * **Which blocks.** Near more blocks than [`ClientConfig::max_visits`], the client visits the
-//!   nearest. When the nearest are chosen, a visit the client holds (asked for and not answered
+//!   nearest, with each as far away as the avatar comes to it in the next [`VISIT_AHEAD_S`]. When
+//!   the nearest are chosen, a visit the client holds (asked for and not answered
 //!   yet, or admitted) counts as `visit_leave_m - visit_enter_m` nearer than it is. Without that,
 //!   an avatar that sways a step between two blocks equally far away would leave one and ask
 //!   for the other each time, and two hosts would lose and gain a visitor and a link each time.
@@ -79,7 +89,7 @@
 //!   nearer than it takes its place. It has no handicap either. While it stays among the nearest
 //!   it keeps its place, so a full block is asked again and again while one that is a little
 //!   farther off and has room is not asked at all. Whether a block is in reach at all is
-//!   decided by its real distance.
+//!   decided without that advantage.
 //! * **How often it asks.** The client sends at most one `Visit` for a host in
 //!   [`ClientConfig::visit_retry_ms`], counted from the last it sent for that host, whatever
 //!   happened in between: the block was unlisted and listed again, it moved away and back, the
@@ -347,10 +357,12 @@ pub struct ClientConfig {
     /// client sends that node a [`ClientToNode::Announce`] ahead of the heartbeat.
     pub announce_epsilon: f32,
     /// How near a block's box the avatar must come, in metres over the ground, for the client to
-    /// ask to visit it. Default 8.
+    /// ask to visit it. One that moves is taken to be where it is going in the next
+    /// [`VISIT_AHEAD_S`] too (see the crate docs under *Visiting*). Default 8.
     pub visit_enter_m: f32,
     /// How far from the box of a block it visits, or is asking to visit, the avatar must go for
-    /// the client to leave it. Larger than `visit_enter_m`, so that an avatar walking along the
+    /// the client to leave it, or farther if the visit began from farther away (see the crate docs
+    /// under *Visiting*). Larger than `visit_enter_m`, so that an avatar walking along the
     /// line does not come and go; a smaller value is treated as `visit_enter_m`. The difference
     /// between the two is also how much nearer a visit the client holds counts than it is when
     /// the nearest blocks are chosen (see the crate docs under *Visiting*). Default 12.
@@ -780,6 +792,10 @@ struct Visit {
     /// The reason of the last refusal the application was told of, while that is the last thing
     /// it was told.
     refused: Option<VisitRefusal>,
+    /// How far the avatar may go from the box before the client leaves, in metres. It shrinks as
+    /// the avatar comes nearer, to [`ClientConfig::visit_leave_m`] (see the crate docs under
+    /// *Visiting*).
+    leave_m: f32,
 }
 
 /// Where a visit stands.
@@ -803,6 +819,10 @@ impl VisitState {
         }
     }
 }
+
+/// How far ahead of a moving avatar the client asks for visits, in seconds at the velocity of its
+/// pose (see the crate docs under *Visiting*).
+pub const VISIT_AHEAD_S: f32 = 1.0;
 
 /// The most [`ClientToNode::Visit`] the client leaves unanswered at one node, which bounds what
 /// it remembers of them. A node answers each at once (see [`ClientToNode::Visit`]), so this many
@@ -1865,31 +1885,37 @@ impl Client {
 
     /// The hosts of the blocks the client should be visiting, asking to visit or waiting to ask
     /// for now: those the avatar is near, the nearest first, up to [`ClientConfig::max_visits`].
-    /// Near is [`ClientConfig::visit_enter_m`] for a block that is not among the visits yet and
-    /// [`ClientConfig::visit_leave_m`] for one that is. A visit the client holds on a node ranks
-    /// as the difference between the two nearer than it is, so that two blocks about equally
-    /// far away do not keep taking each other's place (see the crate docs under *Visiting*).
-    fn wanted_visits(&self) -> Vec<PeerKey> {
+    /// With each comes how far the avatar may go before the visit is left, going by where it is now.
+    ///
+    /// A block that is not among the visits yet is near if the avatar comes within
+    /// [`ClientConfig::visit_enter_m`] of it in the next [`VISIT_AHEAD_S`], and one that is while
+    /// the avatar is within its [`Visit::leave_m`]. A visit the client holds on a node ranks
+    /// as the difference between the two distances of [`ClientConfig`] nearer than it is, so that
+    /// two blocks about equally far away do not keep taking each other's place (see the crate docs
+    /// under *Visiting*).
+    fn wanted_visits(&self) -> Vec<(PeerKey, f32)> {
         let Some(pose) = &self.pose else { return Vec::new() };
         let advantage = self.timing.visit_leave_m - self.timing.visit_enter_m;
-        let mut near: Vec<(f32, PeerKey)> = self
+        let mut near: Vec<(f32, PeerKey, f32)> = self
             .blocks
             .values()
             .filter_map(|block| {
                 let apart = block.bounds.distance_to(pose.position);
+                let ahead = nearest_ahead(&block.bounds, pose);
                 let visit = self.visits.get(&block.host);
-                let reach = match visit {
-                    Some(_) => self.timing.visit_leave_m,
-                    None => self.timing.visit_enter_m,
+                let in_reach = match visit {
+                    Some(visit) => apart <= visit.leave_m,
+                    None => ahead <= self.timing.visit_enter_m,
                 };
                 let held = visit.is_some_and(|visit| visit.state.node().is_some());
-                let rank = if held { apart - advantage } else { apart };
-                (apart <= reach).then_some((rank, block.host))
+                let rank = if held { ahead - advantage } else { ahead };
+                let leave_m = apart.max(self.timing.visit_enter_m) + advantage;
+                in_reach.then_some((rank, block.host, leave_m))
             })
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         near.truncate(self.timing.max_visits);
-        near.into_iter().map(|(_, host)| host).collect()
+        near.into_iter().map(|(_, host, leave_m)| (host, leave_m)).collect()
     }
 
     /// Brings the visits in line with where the avatar is and which blocks are listed, and asks
@@ -1983,7 +2009,8 @@ impl Client {
             }
         }
         let wanted = self.wanted_visits();
-        let unwanted: Vec<PeerKey> = self.visits.keys().filter(|host| !wanted.contains(host)).copied().collect();
+        let unwanted: Vec<PeerKey> =
+            self.visits.keys().filter(|host| !wanted.iter().any(|(near, _)| near == *host)).copied().collect();
         for host in unwanted {
             let Some(visit) = self.visits.remove(&host) else { continue };
             if let Some(slot) = visit.state.node()
@@ -1993,8 +2020,10 @@ impl Client {
             }
             visit.over(host, &mut self.outputs);
         }
-        for host in wanted {
-            self.visits.entry(host).or_insert(Visit { state: VisitState::Waiting, refused: None });
+        for (host, leave_m) in wanted {
+            let visit = self.visits.entry(host);
+            let visit = visit.or_insert(Visit { state: VisitState::Waiting, refused: None, leave_m });
+            visit.leave_m = visit.leave_m.min(leave_m);
         }
         self.settle_programs();
     }
@@ -2550,6 +2579,24 @@ fn heartbeat_ms(params: &SessionParams) -> u64 {
 /// is.
 fn arbitrates(node: NodeId, block: &Block, world: &[NodeId]) -> bool {
     world.is_empty() || cell_owner(block.bounds.cell(), world) == Some(node)
+}
+
+/// How near a box the avatar comes, in metres over the ground, on the way its velocity takes it in
+/// the next [`VISIT_AHEAD_S`]: the smallest distance at five places along it, the first of them
+/// where it is. At the fastest it can glide those are some five metres apart, so what this says is
+/// at most half of that too much.
+fn nearest_ahead(bounds: &BlockBounds, pose: &Pose) -> f32 {
+    const STEPS: u8 = 4;
+    (0..=STEPS)
+        .map(|step| {
+            let seconds = VISIT_AHEAD_S * f32::from(step) / f32::from(STEPS);
+            let mut place = pose.position;
+            for (at, speed) in place.iter_mut().zip(pose.velocity) {
+                *at += speed * seconds;
+            }
+            bounds.distance_to(place)
+        })
+        .fold(f32::INFINITY, f32::min)
 }
 
 /// The distance between two points in metres.
