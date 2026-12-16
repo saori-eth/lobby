@@ -51,7 +51,7 @@ Put `?` before the first and `&` between them, as in `https://lobby.ws/?at=40,-3
 | `at=<x>,<z>` or `at=<x>,<z>,<degrees>` | Start there, turned that far to the left. |
 | `hideip` | Keep this computer's internet address from other people. Everything then goes through a node, which is slower. The node always sees it. |
 | `safemode` | Run nobody's program: every block is its plain box. This is the way back in if a block takes the page down. |
-| `forget` | Forget the blocks this browser remembers. |
+| `forget` | Forget the blocks this browser remembers, and their files. |
 
 ## When something is wrong
 

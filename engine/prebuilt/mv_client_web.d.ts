@@ -46,6 +46,12 @@ export class ClientOptions {
      */
     set max_visits(value: number);
     /**
+     * Says that the page keeps blobs for longer than it lives, and how long it may take to say
+     * what it keeps before the client asks the host (`ContentConfig::recall_wait_ms`). 0, which is
+     * what a tab and a host begin with, says that it keeps none: it is never asked.
+     */
+    set recall_wait_ms(value: number);
+    /**
      * The most bytes of blobs the client holds for one block it visits
      * (`ContentConfig::scene_budget_bytes`): a scene whose blobs add up to more is refused.
      */
@@ -95,11 +101,18 @@ export class ClientOptions {
  * | `scene-refused` | `peer`, `text` | show nothing of the block `peer` hosts, also not what was shown; `text` says why in a sentence |
  * | `scene-stalled` | `peer` | know the host has delivered nothing for a while; what is shown stands and the client goes on by itself |
  * | `scene-gone` | `peer` | remove what was shown of the block `peer` hosts: the visit is over, the link closed, or the host says the block is empty |
+ * | `recall-blobs` | `peer`, `text`, `blobs` | say for each of these blobs what it keeps of it for the owner `text`: [`WebClient::recalled`], with `peer` |
+ * | `keep-blob` | `peer`, `text`, `blobs` | keep this one blob, which the owner `text`'s host has sent: [`WebClient::blob`] gives its bytes |
+ * | `used-blob` | `peer`, `text`, `blobs` | note that this one blob was used if it is kept for the owner `text`, and not keep it if it is not |
+ * | `drop-blob` | `peer`, `text`, `blobs` | drop what it keeps under this one name for the owner `text`: it was not the blob |
  *
  * The `scene-` kinds and `blob-ready` are the events of `mv-content`, in its order: see
  * `ContentEvent` there for what follows what. They come only for a block this client is a
  * visitor of. `scene-stalled` can come before any `scene-known`, when the manifest itself does
  * not arrive; `scene-gone` comes only after a `scene-known` or a `scene-refused`.
+ *
+ * `recall-blobs`, `keep-blob`, `used-blob` and `drop-blob` come only to a page that keeps blobs (see
+ * *Content* in the crate docs). Their `text` is the identity in hex the block of `peer` belongs to.
  *
  * `peer-program` comes only from a peer that is joined and the other end of a visit at that
  * moment: after its `peer-joined` and before its `peer-left`, and after a `visitor-joined` for
@@ -147,6 +160,11 @@ export class Output {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
+    /**
+     * The names in hex of the blobs, for `recall-blobs`, `keep-blob`, `used-blob` and `drop-blob`. All
+     * but the first have one.
+     */
+    readonly blobs: string[];
     /**
      * The block's box and visitor cap, for `block-seen`, `block-live` and `block-refused`, as
      * six whole numbers: the lowest corner's x and z, the size along x and along z, the height,
@@ -422,6 +440,14 @@ export class WebClient {
      */
     poll(): Output | undefined;
     /**
+     * What the page keeps of a blob that a `recall-blobs` output named, for the owner that output
+     * named: the blob's bytes, or nothing. `peer` is the output's and `blob` the blob's name in hex.
+     * The bytes are checked like those a peer sends, so the page need not have checked them; ones that
+     * are not the blob are followed by a `drop-blob`. It may be called as the output is polled.
+     * Poll the outputs afterwards.
+     */
+    recalled(peer: string, blob: string, bytes: Uint8Array | number[] | null | undefined, now_ms: number): void;
+    /**
      * Forget this attempt and its keys.
      */
     relay_close(peer: string, now_ms: number): void;
@@ -625,8 +651,10 @@ export interface InitOutput {
     readonly clientoptions_set_cache_budget_bytes: (a: number, b: number) => void;
     readonly clientoptions_set_cert_lifetime_ms: (a: number, b: number) => void;
     readonly clientoptions_set_max_visits: (a: number, b: number) => void;
+    readonly clientoptions_set_recall_wait_ms: (a: number, b: number) => void;
     readonly clientoptions_set_scene_budget_bytes: (a: number, b: number) => void;
     readonly clientoptions_set_upload_bytes_per_s: (a: number, b: number) => void;
+    readonly output_blobs: (a: number) => [number, number];
     readonly output_bounds: (a: number) => any;
     readonly output_bytes: (a: number) => any;
     readonly output_initiator: (a: number) => number;
@@ -672,6 +700,7 @@ export interface InitOutput {
     readonly webclient_node_frame: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly webclient_own_scene: (a: number) => [number, number];
     readonly webclient_poll: (a: number) => number;
+    readonly webclient_recalled: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly webclient_relay_close: (a: number, b: number, c: number, d: number) => void;
     readonly webclient_relay_committing: (a: number, b: number, c: number) => number;
     readonly webclient_relay_node: (a: number, b: number, c: number) => number;

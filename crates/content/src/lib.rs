@@ -13,7 +13,8 @@
 //! 1. Call the method for each thing that happens. Every method takes `now_ms`, Unix time in
 //!    milliseconds.
 //! 2. After every call, drain [`Content::poll_output`] until it returns `None` and act on each
-//!    output in order.
+//!    output in order. A driver that keeps blobs for longer than the machine lives drains
+//!    [`Content::poll_store`] too (see *A store that outlives the machine*).
 //! 3. Call [`Content::tick`] no later than [`Content::next_deadline_ms`]. Ask for the deadline
 //!    again after every call, because any call can move it.
 //!
@@ -155,6 +156,44 @@
 //! leads there. The rule is kept so that a wrong entry, should a fault ever let one in, does not
 //! keep the true blob out for as long as a scene in force lists the name.
 //!
+//! # A store that outlives the machine
+//!
+//! The cache ends with the machine. A driver that can keep bytes for longer (a browser, for the
+//! next time the page is opened) says so with [`ContentConfig::recall_wait_ms`], and the machine
+//! then asks it before it asks a host. It stays the machine that decides what is fetched: the
+//! driver keeps and gives back, and judges nothing. What it wants of the store comes out of
+//! [`Content::poll_store`] and not among the outputs, so a driver without a store has nothing to
+//! carry out and sees no difference at all.
+//!
+//! * **Recalling.** What a fetch wants and the cache lacks is first asked of the store, in one
+//!   [`StoreRequest::Recall`]: the manifest, and once that is known all of its blobs together. The
+//!   driver answers each blob by itself with [`Content::recalled`], in any order, also from
+//!   within the same turn. One that is not kept is asked of the host at once and waits for no
+//!   other, so a driver that knows what it keeps makes nobody wait who has nothing kept. A blob
+//!   some chunks of which have arrived is asked of the host alone.
+//! * **Nothing is believed.** Bytes that come back go through the same length and the same hash as
+//!   bytes from a peer. Any that fail count as not kept, and the driver is told to drop them
+//!   ([`StoreRequest::Discard`]). No link is closed over it: the host did nothing.
+//! * **A store that does not answer** for `recall_wait_ms` is given up, and what it was asked for is
+//!   fetched. Any answer shows that it works, so whoever else waits for it waits that long from then,
+//!   but nobody more than [`RECALL_WAITS`] times as long from when they asked: neither a store that
+//!   brings one blob at a time nor what is answered for another host holds a block back longer.
+//!   Until it answers anything again it is asked nothing more, so a store that hangs costs that
+//!   wait once and not once for each block. An answer that comes too late is dropped.
+//! * **Keeping.** The manifest of a scene that became known and each of its blobs that is ready is
+//!   named in a [`StoreRequest::Keep`] if this host has just sent it, and in a
+//!   [`StoreRequest::Used`] if the cache held it, so the driver learns what is still in use. What
+//!   has just come from the store is named in neither.
+//! * **For whom.** Each request names the host it is about. A host sees what it is asked for, so one
+//!   that listed another block's files could read from the silence who had been there. The driver
+//!   therefore keeps apart what it keeps for each owner of a block, and answers for a host from that
+//!   owner's share alone. It knows the owner: a scene is heard only from a peer that is joined, and
+//!   `ClientEvent::PeerJoined` carries the identity its certificate proved, so neither the host's own
+//!   word nor a node's is asked. The cache makes no such difference: for as long as the machine lives,
+//!   a blob fetched from one host is not asked of another (see *The cache*). That is why a blob the
+//!   cache held is not to be kept for the host that named it, which may never have had it: what an
+//!   owner's host did send was named in a `Keep` when it came.
+//!
 //! # What bounds each store
 //!
 //! | Store | Bound |
@@ -166,9 +205,10 @@
 //! | fetches | one for each host that is visited, joined and has named a scene |
 //! | a fetch's manifest | [`MAX_MANIFEST_LEN`] encoded, with the counts [`Manifest::validate`] allows |
 //! | a fetch's unfinished blobs | [`MAX_BLOB_REQUESTS`] blobs of its scene and one manifest: at most [`ContentConfig::scene_budget_bytes`] and [`MAX_MANIFEST_LEN`] of chunks, and [`MAX_BLOB_CHUNKS`](mv_proto::MAX_BLOB_CHUNKS) values each |
+//! | blobs asked of the driver's store, per fetch | those of its scene, or its manifest |
 //! | the cache | [`ContentConfig::cache_budget_bytes`], plus the scenes in force: the host's own, and at most `scene_budget_bytes` and one manifest for each block visited |
 //! | chunk values kept with a cached blob | 32 bytes for each [`BLOB_CHUNK_LEN`] of it, not counted against the budget |
-//! | outputs | drained by the driver; one call adds at most one burst of the upload rate, or one event for each blob of a manifest |
+//! | outputs and store requests | drained by the driver; one call adds at most one burst of the upload rate, or one event and one request for each blob of a manifest |
 //!
 //! What a peer can make this machine send is bounded too. A host can make a visitor send at
 //! most [`MAX_BLOB_REQUESTS`] requests and as many `Cancel`s for each `Scene` it sends, and
@@ -211,6 +251,10 @@ mod tests;
 /// never be paid for at a low rate.
 pub const UPLOAD_BURST_MS: u64 = 100;
 
+/// How many times [`ContentConfig::recall_wait_ms`] the driver's store has for what it was asked for at
+/// once, however often it answers meanwhile.
+pub const RECALL_WAITS: u64 = 2;
+
 /// A blob's name.
 type Hash = [u8; 32];
 
@@ -244,6 +288,11 @@ pub struct ContentConfig {
     /// How long after giving up requests that delivered nothing the machine asks again. A value
     /// of 0 is treated as 1. Default 5 000.
     pub retry_ms: u32,
+    /// How long the driver's store may say nothing before what it was asked for is fetched from the
+    /// host, which happens after [`RECALL_WAITS`] times as long whatever it says (see the crate docs
+    /// under *A store that outlives the machine*). 0 says that the driver has no store: it is never
+    /// asked, and [`Content::poll_store`] gives nothing. Default 0.
+    pub recall_wait_ms: u32,
 }
 
 impl Default for ContentConfig {
@@ -255,6 +304,7 @@ impl Default for ContentConfig {
             cache_budget_bytes: 256 * 1024 * 1024,
             request_timeout_ms: 30_000,
             retry_ms: 5_000,
+            recall_wait_ms: 0,
         }
     }
 }
@@ -288,6 +338,43 @@ pub enum ContentOutput {
     },
     /// Something the application should know.
     Event(ContentEvent),
+}
+
+/// One thing the machine wants of the store of a driver that has one. See the crate docs under *A
+/// store that outlives the machine*, also for what `host` is there for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoreRequest {
+    /// Say what is kept of these blobs for the owner of this host's block: one
+    /// [`Content::recalled`] for each.
+    Recall {
+        /// The block's host. It is joined.
+        host: PeerKey,
+        /// The blobs, in the order they are wanted. There is at least one.
+        blobs: Vec<BlobRef>,
+    },
+    /// Keep this blob, which this host has just sent, for the owner of its block.
+    /// [`Content::blob`] gives its bytes for as long as the scene stands.
+    Keep {
+        /// The block's host.
+        host: PeerKey,
+        /// The blob.
+        blob: BlobRef,
+    },
+    /// Note that this blob was used, if it is kept for the owner of this host's block. If it is not,
+    /// it must not be kept now: the cache held it, and it may be another owner's.
+    Used {
+        /// The block's host.
+        host: PeerKey,
+        /// The blob.
+        blob: BlobRef,
+    },
+    /// Drop what is kept under this name for the owner of this host's block: it is not the blob.
+    Discard {
+        /// The block's host.
+        host: PeerKey,
+        /// The blob.
+        blob: BlobRef,
+    },
 }
 
 /// Something the application should know. Every event is about the block of one host this
@@ -492,6 +579,10 @@ pub struct Content {
     turn: Option<PeerKey>,
     /// Outputs not yet taken by [`Content::poll_output`].
     outputs: VecDeque<ContentOutput>,
+    /// Requests not yet taken by [`Content::poll_store`].
+    store_requests: VecDeque<StoreRequest>,
+    /// The driver's store let a wait pass and has answered nothing since: it is not asked.
+    store_silent: bool,
 }
 
 /// [`ContentConfig`] in the form the state machine uses, with zeros raised to one.
@@ -502,6 +593,8 @@ struct Settings {
     scene_budget: u64,
     request_timeout_ms: u64,
     retry_ms: u64,
+    /// 0 for a driver that has no store.
+    recall_wait_ms: u64,
 }
 
 /// Which part of a blob a request is for.
@@ -554,8 +647,19 @@ struct Asked {
     scenes_seen: u64,
 }
 
-/// What a fetch wants a blob as.
+/// Where a blob that a fetch wanted was found.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Source {
+    /// The fetch's own host sent its last chunk.
+    Host,
+    /// The cache held it, whoever it came from.
+    Cache,
+    /// The driver's store gave it back.
+    Store,
+}
+
+/// What a fetch wants a blob as. The manifest comes before the blobs, and they come in its order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum What {
     /// The manifest the host named.
     Manifest,
@@ -593,6 +697,14 @@ struct Fetch {
     /// length: what passed for one reference proves nothing for another of the same name. See
     /// *What bounds each store* in the crate docs.
     partials: BTreeMap<BlobRef, Partial>,
+    /// What the driver's store was asked for and has not answered: the manifest of `target`, or
+    /// blobs of the known scene, which are in no queue meanwhile. Nothing of it is asked of the host.
+    recalling: BTreeMap<What, BlobRef>,
+    /// When the store is given up, while `recalling` holds anything. Any answer of it moves this on,
+    /// up to `recall_end_ms`.
+    recall_until_ms: u64,
+    /// When the store is given up whatever it has answered.
+    recall_end_ms: u64,
     /// When to ask again after requests that delivered nothing.
     retry_at_ms: Option<u64>,
     /// When the fetch last got something that passed its check, or began to wait for it.
@@ -623,8 +735,8 @@ struct Known {
     manifest: Manifest,
     /// For each blob the manifest lists, whether the application was told it is ready.
     done: Vec<bool>,
-    /// The blobs to ask for, as places in the manifest's list: those that are not done and have
-    /// no request open, in the order they are asked for.
+    /// The blobs to ask for, as places in the manifest's list: those that are not done, have no
+    /// request open and are not being recalled, in the order they are asked for.
     queue: VecDeque<u16>,
     /// How many blobs are done.
     blobs_done: u32,
@@ -672,6 +784,9 @@ impl Fetch {
             stage: Stage::Manifest,
             known: None,
             partials: BTreeMap::new(),
+            recalling: BTreeMap::new(),
+            recall_until_ms: 0,
+            recall_end_ms: 0,
             retry_at_ms: None,
             quiet_since_ms: now_ms,
             stalled: false,
@@ -692,6 +807,13 @@ impl Fetch {
     fn heard(&mut self, now_ms: u64) {
         self.quiet_since_ms = now_ms;
         self.stalled = false;
+    }
+
+    /// The driver's store does not have this, so the host is asked for it.
+    fn unkept(&mut self, what: What) {
+        if let (What::Blob(index), Some(known)) = (what, &mut self.known) {
+            known.queue.push_back(index);
+        }
     }
 
     /// Puts the blobs of requests that ended without their blob back at the front of the
@@ -911,6 +1033,7 @@ impl Content {
             scene_budget: config.scene_budget_bytes,
             request_timeout_ms: u64::from(config.request_timeout_ms).max(1),
             retry_ms: u64::from(config.retry_ms).max(1),
+            recall_wait_ms: u64::from(config.recall_wait_ms),
         };
         Self {
             settings,
@@ -931,6 +1054,8 @@ impl Content {
             bucket: Bucket { credit: Bucket::capacity(settings.upload_bytes_per_s), at_ms: 0 },
             turn: None,
             outputs: VecDeque::new(),
+            store_requests: VecDeque::new(),
+            store_silent: false,
         }
     }
 
@@ -1171,6 +1296,44 @@ impl Content {
         self.visiting.contains(&host) && self.links.get(&host).is_some_and(|link| link.scene == Some(None))
     }
 
+    /// The driver's store says what it keeps of a blob it was asked for with
+    /// [`StoreRequest::Recall`]: its bytes, or `None`. Bytes are checked as a peer's are, and any
+    /// that are not the blob count as `None`. An answer nobody waits for is dropped: the store
+    /// was given up, or the host names another scene by now.
+    pub fn recalled(&mut self, host: PeerKey, hash: &[u8; 32], bytes: Option<Vec<u8>>, now_ms: u64) {
+        // The store works, so whoever else waits for it waits from now.
+        self.store_silent = false;
+        for fetch in self.fetches.values_mut() {
+            fetch.recall_until_ms = now_ms.saturating_add(self.settings.recall_wait_ms).min(fetch.recall_end_ms);
+        }
+        let Some(fetch) = self.fetches.get_mut(&host) else { return };
+        let Some((&what, &blob)) = fetch.recalling.iter().find(|(_, blob)| blob.hash == *hash) else { return };
+        fetch.recalling.remove(&what);
+
+        let mut from = Source::Cache;
+        if let Some(data) = bytes {
+            let values = chunk_values(&data);
+            if data.len() == blob.len as usize && root_from_values(&values, blob.len) == Some(blob.hash) {
+                self.cache.store(blob.hash, data, values);
+                from = Source::Store;
+            } else {
+                self.store_requests.push_back(StoreRequest::Discard { host, blob });
+            }
+        }
+        match (self.cache.get(&blob), what) {
+            (Some(held), What::Manifest) => {
+                let decoded = Manifest::decode(&held.data);
+                return self.manifest_arrived(host, decoded, from, now_ms);
+            }
+            (Some(_), What::Blob(_)) => {
+                self.cache.evict();
+                self.blob_ready(host, what, blob, from);
+            }
+            (None, _) => fetch.unkept(what),
+        }
+        self.ask(host, now_ms);
+    }
+
     // --- the cache ---
 
     /// The bytes of the blob with this name, if the cache holds it whole. Reading a blob does
@@ -1194,12 +1357,23 @@ impl Content {
 
     /// Runs everything due at `now_ms`. Safe to call early or late.
     ///
-    /// Gives up requests that delivered nothing for [`ContentConfig::request_timeout_ms`],
-    /// reports fetches that got nowhere for that long, asks again where
-    /// [`ContentConfig::retry_ms`] has passed, and sends what the upload rate has earned.
+    /// Asks the host for what the driver's store has not answered in time, gives up requests that
+    /// delivered nothing for [`ContentConfig::request_timeout_ms`], reports fetches that got nowhere
+    /// for that long, asks again where [`ContentConfig::retry_ms`] has passed, and sends what the
+    /// upload rate has earned.
     pub fn tick(&mut self, now_ms: u64) {
         let hosts: Vec<PeerKey> = self.fetches.keys().copied().collect();
         for host in hosts {
+            if let Some(fetch) = self.fetches.get_mut(&host)
+                && !fetch.recalling.is_empty()
+                && now_ms >= fetch.recall_until_ms
+            {
+                self.store_silent = true;
+                for what in std::mem::take(&mut fetch.recalling).into_keys() {
+                    fetch.unkept(what);
+                }
+                self.ask(host, now_ms);
+            }
             let asked = self.links.get(&host).is_some_and(|link| !link.asked.is_empty());
             let Some(fetch) = self.fetches.get_mut(&host) else { continue };
             if fetch.working()
@@ -1228,16 +1402,17 @@ impl Content {
 
     /// The next time `tick` has work to do, if any.
     ///
-    /// The earliest of: for each fetch, when its requests have delivered nothing for too long
-    /// or it is due to be reported stalled, and when it asks again; and when the upload rate
-    /// has earned the message whose turn is next. A time that is not in the future means `tick`
-    /// has work now.
+    /// The earliest of: for each fetch, when the driver's store is given up, when its requests have
+    /// delivered nothing for too long or it is due to be reported stalled, and when it asks again;
+    /// and when the upload rate has earned the message whose turn is next. A time that is not in
+    /// the future means `tick` has work now.
     pub fn next_deadline_ms(&self) -> Option<u64> {
         let fetches = self.fetches.iter().flat_map(|(host, fetch)| {
             let asked = self.links.get(host).is_some_and(|link| !link.asked.is_empty());
             let quiet = (fetch.working() && (asked || !fetch.stalled))
                 .then(|| fetch.quiet_since_ms.saturating_add(self.settings.request_timeout_ms));
-            [quiet, fetch.retry_at_ms].into_iter().flatten()
+            let recall = (!fetch.recalling.is_empty()).then_some(fetch.recall_until_ms);
+            [recall, quiet, fetch.retry_at_ms].into_iter().flatten()
         });
         let upload = self.next_turn().map(|(_, cost)| self.bucket.ready_at_ms(self.settings.upload_bytes_per_s, cost));
         fetches.chain(upload).min()
@@ -1246,6 +1421,12 @@ impl Content {
     /// Takes the next output, oldest first.
     pub fn poll_output(&mut self) -> Option<ContentOutput> {
         self.outputs.pop_front()
+    }
+
+    /// Takes the next thing wanted of the driver's store, oldest first. A driver that has none
+    /// ([`ContentConfig::recall_wait_ms`] is 0) need not call it.
+    pub fn poll_store(&mut self) -> Option<StoreRequest> {
+        self.store_requests.pop_front()
     }
 
     // --- internals: links ---
@@ -1403,6 +1584,7 @@ impl Content {
                 // are kept until the new manifest says which of their blobs it still lists.
                 fetch.target = target;
                 fetch.stage = Stage::Manifest;
+                fetch.recalling.clear();
                 // Of a manifest that was never whole nothing is of use now, nor of a blob that
                 // was asked for and nothing came of.
                 let known = fetch.known.as_ref();
@@ -1455,7 +1637,7 @@ impl Content {
     }
 
     /// Begins on the manifest the host named: refuses it by its length, takes it from the cache,
-    /// or asks for it.
+    /// or asks the driver's store or else the host for it.
     fn seek_manifest(&mut self, host: PeerKey, now_ms: u64) {
         let Some(fetch) = self.fetches.get(&host) else { return };
         let target = fetch.target;
@@ -1465,9 +1647,39 @@ impl Content {
         if let Some(held) = self.cache.get(&target) {
             let decoded = Manifest::decode(&held.data);
             self.cache.touch(&target.hash);
-            return self.manifest_arrived(host, decoded, now_ms);
+            return self.manifest_arrived(host, decoded, Source::Cache, now_ms);
+        }
+        if !fetch.partials.contains_key(&target) {
+            self.recall(host, vec![(What::Manifest, target)], now_ms);
         }
         self.ask(host, now_ms);
+    }
+
+    /// Asks the driver's store for these, unless there is none or it does not answer: then they are
+    /// the host's to be asked for.
+    fn recall(&mut self, host: PeerKey, wanted: Vec<(What, BlobRef)>, now_ms: u64) {
+        let Some(fetch) = self.fetches.get_mut(&host) else { return };
+        if self.settings.recall_wait_ms == 0 || self.store_silent {
+            wanted.into_iter().for_each(|(what, _)| fetch.unkept(what));
+        } else if !wanted.is_empty() {
+            let blobs = wanted.iter().map(|(_, blob)| *blob).collect();
+            self.store_requests.push_back(StoreRequest::Recall { host, blobs });
+            fetch.recalling.extend(wanted);
+            let wait = self.settings.recall_wait_ms;
+            fetch.recall_until_ms = now_ms.saturating_add(wait);
+            fetch.recall_end_ms = now_ms.saturating_add(RECALL_WAITS * wait);
+        }
+    }
+
+    /// Tells the driver's store, if there is one, of a blob of the known scene of `host` that is held now.
+    fn tell_store(&mut self, host: PeerKey, blob: BlobRef, from: Source) {
+        if self.settings.recall_wait_ms > 0 {
+            self.store_requests.extend(match from {
+                Source::Host => Some(StoreRequest::Keep { host, blob }),
+                Source::Cache => Some(StoreRequest::Used { host, blob }),
+                Source::Store => None,
+            });
+        }
     }
 
     /// Refuses the scene the host named.
@@ -1485,7 +1697,7 @@ impl Content {
     }
 
     /// The bytes of the manifest the host named are held, and this is what they decode to.
-    fn manifest_arrived(&mut self, host: PeerKey, decoded: Result<Manifest, ManifestError>, now_ms: u64) {
+    fn manifest_arrived(&mut self, host: PeerKey, decoded: Result<Manifest, ManifestError>, from: Source, now_ms: u64) {
         let manifest = match decoded {
             Ok(manifest) => manifest,
             Err(error) => return self.refuse(host, SceneRefusal::Manifest(error)),
@@ -1525,11 +1737,9 @@ impl Content {
                 // that the blobs with chunks are always the ones with requests open.
                 known.queue.push_back(index as u16);
             } else {
-                untouched.push(index as u16);
+                untouched.push((What::Blob(index as u16), *blob));
             }
         }
-        known.queue.extend(untouched);
-
         let scene = known.manifest.clone();
         let complete = known.complete();
         fetch.known = Some(known);
@@ -1538,11 +1748,16 @@ impl Content {
         let progress = fetch.progress();
         let events = [ContentEvent::SceneKnown { host, manifest: name, scene }]
             .into_iter()
-            .chain(ready.into_iter().map(|blob| ContentEvent::BlobReady { host, blob }))
+            .chain(ready.iter().map(|&blob| ContentEvent::BlobReady { host, blob }))
             .chain([ContentEvent::SceneProgress { host, progress }])
             .chain(complete.then_some(ContentEvent::SceneComplete { host }));
         self.outputs.extend(events.map(ContentOutput::Event));
         self.cache.evict();
+        self.tell_store(host, name, from);
+        for blob in ready {
+            self.tell_store(host, blob, Source::Cache);
+        }
+        self.recall(host, untouched, now_ms);
         self.ask(host, now_ms);
     }
 
@@ -1555,7 +1770,9 @@ impl Content {
                 return;
             }
             let (what, blob) = match (fetch.stage, &fetch.known) {
-                (Stage::Manifest, _) if link.asked.is_empty() => (What::Manifest, fetch.target),
+                (Stage::Manifest, _) if link.asked.is_empty() && fetch.recalling.is_empty() => {
+                    (What::Manifest, fetch.target)
+                }
                 (Stage::Blobs, Some(known)) => match known.queue.front() {
                     Some(index) => (What::Blob(*index), known.manifest.blobs[usize::from(*index)]),
                     None => return,
@@ -1568,7 +1785,7 @@ impl Content {
                 if let Some(known) = &mut fetch.known {
                     known.queue.pop_front();
                 }
-                self.blob_ready(host, what, blob);
+                self.blob_ready(host, what, blob, Source::Cache);
                 continue;
             }
 
@@ -1689,12 +1906,12 @@ impl Content {
                     What::Manifest => {
                         let decoded = Manifest::decode(&partial.data);
                         self.cache.store(blob.hash, partial.data, values);
-                        self.manifest_arrived(peer, decoded, now_ms);
+                        self.manifest_arrived(peer, decoded, Source::Host, now_ms);
                     }
                     What::Blob(_) => {
                         self.cache.store(blob.hash, partial.data, values);
                         self.cache.evict();
-                        self.blob_ready(peer, asked.what, blob);
+                        self.blob_ready(peer, asked.what, blob, Source::Host);
                         self.ask(peer, now_ms);
                     }
                 }
@@ -1703,8 +1920,9 @@ impl Content {
         }
     }
 
-    /// A blob of the known scene of `host` is in the cache: the application is told.
-    fn blob_ready(&mut self, host: PeerKey, what: What, blob: BlobRef) {
+    /// A blob of the known scene of `host` is in the cache: the application and the driver's store
+    /// are told.
+    fn blob_ready(&mut self, host: PeerKey, what: What, blob: BlobRef, from: Source) {
         let Some(fetch) = self.fetches.get_mut(&host) else { return };
         let (What::Blob(index), Some(known)) = (what, &mut fetch.known) else { return };
         let Some(done) = known.done.get_mut(usize::from(index)).filter(|done| !**done) else { return };
@@ -1717,5 +1935,6 @@ impl Content {
             .into_iter()
             .chain(complete.then_some(ContentEvent::SceneComplete { host }));
         self.outputs.extend(events.map(ContentOutput::Event));
+        self.tell_store(host, blob, from);
     }
 }

@@ -234,6 +234,303 @@ fn visitor_knowing(config: ContentConfig, blobs: &[&[u8]]) -> (Content, Store, V
 }
 
 // ---------------------------------------------------------------------------------------------
+// The driver's store
+// ---------------------------------------------------------------------------------------------
+
+/// How long the store may say nothing in these tests.
+const WAIT: u64 = 1_000;
+
+fn with_store() -> ContentConfig {
+    ContentConfig { recall_wait_ms: WAIT as u32, ..ContentConfig::default() }
+}
+
+fn wanted(content: &mut Content) -> Vec<StoreRequest> {
+    std::iter::from_fn(|| content.poll_store()).collect()
+}
+
+fn recall(blobs: &[BlobRef]) -> StoreRequest {
+    StoreRequest::Recall { host: key(H), blobs: blobs.to_vec() }
+}
+
+fn keep(blob: BlobRef) -> StoreRequest {
+    StoreRequest::Keep { host: key(H), blob }
+}
+
+/// Answers what `visitor` asks of its driver's store from what `kept` holds, and what it asks of `H`
+/// from what `host` holds, until it asks nothing more. Returns every output and every other request
+/// to the store.
+fn settle(
+    visitor: &mut Content,
+    kept: &BTreeMap<Hash, Vec<u8>>,
+    host: &Store,
+) -> (Vec<ContentOutput>, Vec<StoreRequest>) {
+    let (mut outputs, mut requests) = (Vec::new(), Vec::new());
+    loop {
+        outputs.extend(host.feed(visitor, T));
+        let asked = wanted(visitor);
+        if asked.is_empty() {
+            return (outputs, requests);
+        }
+        for request in asked {
+            match request {
+                StoreRequest::Recall { host, blobs } => {
+                    for blob in blobs {
+                        visitor.recalled(host, &blob.hash, kept.get(&blob.hash).cloned(), T);
+                    }
+                }
+                other => requests.push(other),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_driver_that_names_no_store_is_never_asked_for_it() {
+    let blobs = [blob(1, 10), blob(2, 40_000)];
+    let (store, manifest) = Store::of(&[&blobs[0], &blobs[1]]);
+    let mut visitor = visitor_of(manifest);
+    let outputs = store.feed(&mut visitor, T);
+    assert!(events(&outputs).contains(&ContentEvent::SceneComplete { host: key(H) }));
+    assert_eq!(wanted(&mut visitor), []);
+}
+
+#[test]
+fn the_store_is_asked_before_the_host_and_for_all_the_blobs_at_once() {
+    let blobs = [blob(1, 10), blob(2, 20), blob(3, 30)];
+    let (store, manifest) = Store::of(&[&blobs[0], &blobs[1], &blobs[2]]);
+    let mut visitor = visitor_with(with_store(), Some(manifest));
+    assert_eq!(drain(&mut visitor), [], "the host is asked nothing yet");
+    assert_eq!(wanted(&mut visitor), [recall(&[manifest])]);
+    assert_eq!(visitor.next_deadline_ms(), Some(T + WAIT));
+
+    // Not kept: the host is asked at the same moment.
+    visitor.recalled(key(H), &manifest.hash, None, T);
+    assert_eq!(sent_to(&drain(&mut visitor), H), [get(0, manifest)]);
+    give(&mut visitor, H, chunk(0, 0, &store.0[&manifest.hash]), T);
+    assert_eq!(sent_to(&drain(&mut visitor), H), []);
+    let names: Vec<BlobRef> = blobs.iter().map(|data| name(data)).collect();
+    assert_eq!(wanted(&mut visitor), [keep(manifest), recall(&names)]);
+
+    // Each answer stands for itself: what is not kept is asked of the host while the others wait.
+    visitor.recalled(key(H), &names[1].hash, None, T);
+    assert_eq!(sent_to(&drain(&mut visitor), H), [get(1, names[1])]);
+    visitor.recalled(key(H), &names[2].hash, Some(blobs[2].clone()), T);
+    let ready = ContentEvent::BlobReady { host: key(H), blob: names[2] };
+    assert_eq!(events(&drain(&mut visitor))[0], ready);
+    visitor.recalled(key(H), &names[0].hash, None, T);
+    assert_eq!(sent_to(&drain(&mut visitor), H), [get(2, names[0])]);
+    give(&mut visitor, H, chunk(1, 0, &blobs[1]), T);
+    give(&mut visitor, H, chunk(2, 0, &blobs[0]), T);
+    assert_eq!(events(&drain(&mut visitor)).last(), Some(&ContentEvent::SceneComplete { host: key(H) }));
+    // What came from the store is not given to it again.
+    assert_eq!(wanted(&mut visitor), [keep(names[1]), keep(names[0])]);
+    assert_eq!(visitor.next_deadline_ms(), None);
+}
+
+#[test]
+fn a_returning_visitor_asks_the_host_for_nothing_but_what_changed() {
+    let (one, two, three) = (blob(1, 10), blob(2, 50_000), blob(3, 40_000));
+    let (store, manifest) = Store::of(&[&one, &two]);
+    let old = manifest;
+    let mut first = visitor_with(with_store(), Some(manifest));
+    let (_, keeps) = settle(&mut first, &BTreeMap::new(), &store);
+    assert_eq!(keeps, [keep(manifest), keep(name(&one)), keep(name(&two))]);
+
+    // The next time nothing has changed: not one message goes to the host, and nothing is kept anew.
+    let mut kept = store.0.clone();
+    let mut again = visitor_with(with_store(), Some(manifest));
+    let (outputs, keeps) = settle(&mut again, &kept, &store);
+    assert_eq!((sent(&outputs), keeps), (vec![], vec![]));
+    assert_eq!(events(&outputs).last(), Some(&ContentEvent::SceneComplete { host: key(H) }));
+    assert_eq!(again.blob(&name(&two).hash), Some(two.as_slice()));
+
+    // One file has changed: the manifest and that file are fetched.
+    let (changed, manifest) = Store::of(&[&one, &three]);
+    let mut after = visitor_with(with_store(), Some(manifest));
+    let (outputs, keeps) = settle(&mut after, &kept, &changed);
+    let three = name(&three);
+    assert_eq!(sent(&outputs), [get(0, manifest), get_hashes(1, three), get(2, three)]);
+    assert_eq!(keeps, [keep(manifest), keep(three)]);
+
+    // Within one life of the machine the cache answers, and the store hears that it is in use.
+    kept.clear();
+    again.visit_over(key(H), T);
+    again.visit_started(key(H), T);
+    let (outputs, uses) = settle(&mut again, &kept, &store);
+    assert_eq!(sent(&outputs), []);
+    let used = |blob| StoreRequest::Used { host: key(H), blob };
+    assert_eq!(uses, [used(old), used(name(&one)), used(name(&two))]);
+}
+
+#[test]
+fn only_what_a_host_has_sent_itself_is_kept_for_it() {
+    let (secret, own) = (blob(1, 50_000), blob(2, 10));
+    let (first, shown) = Store::of(&[&secret]);
+    let mut visitor = visitor_with(with_store(), Some(shown));
+    settle(&mut visitor, &BTreeMap::new(), &first);
+
+    // Another host lists a file of the first one's block beside a file of its own. The cache has the first,
+    // so that host is not asked for it; the store must not come to hold it under that host's name, or
+    // the host would go on not being asked after this machine is gone.
+    let (second, listing) = Store::of(&[&secret, &own]);
+    let encoded = second.0[&listing.hash].clone();
+    let other = key(3);
+    visitor.peer_joined(other, T);
+    visitor.visit_started(other, T);
+    visitor.scene_received(other, Some(listing), T);
+    visitor.recalled(other, &listing.hash, None, T);
+    give(&mut visitor, 3, chunk(0, 0, &encoded), T);
+    visitor.recalled(other, &name(&own).hash, None, T);
+    give(&mut visitor, 3, chunk(1, 0, &own), T);
+    assert!(events(&drain(&mut visitor)).contains(&ContentEvent::SceneComplete { host: other }));
+    let asked = |blob| StoreRequest::Recall { host: other, blobs: vec![blob] };
+    let kept = |blob| StoreRequest::Keep { host: other, blob };
+    let used = StoreRequest::Used { host: other, blob: name(&secret) };
+    assert_eq!(
+        wanted(&mut visitor),
+        [asked(listing), kept(listing), used.clone(), asked(name(&own)), kept(name(&own))]
+    );
+
+    // The same where the store was asked first, and the cache came to hold the blob meanwhile.
+    let mut visitor = visitor_with(with_store(), Some(shown));
+    visitor.peer_joined(other, T);
+    visitor.visit_started(other, T);
+    visitor.scene_received(other, Some(listing), T);
+    visitor.recalled(other, &listing.hash, Some(encoded), T);
+    visitor.recalled(other, &name(&own).hash, None, T);
+    drain(&mut visitor);
+    wanted(&mut visitor);
+    visitor.recalled(key(H), &shown.hash, None, T);
+    settle(&mut visitor, &BTreeMap::new(), &first);
+    visitor.recalled(other, &name(&secret).hash, None, T);
+    let requests = wanted(&mut visitor);
+    assert!(requests.contains(&used) && !requests.contains(&kept(name(&secret))), "{requests:?}");
+}
+
+#[test]
+fn bytes_from_the_store_that_are_not_the_blob_are_dropped_and_the_blob_is_fetched() {
+    let (one, two) = (blob(1, 10), blob(2, 50_000));
+    let (store, manifest) = Store::of(&[&one, &two]);
+    let encoded = store.0[&manifest.hash].clone();
+    // Other bytes, one bit, too few, too many and none at all.
+    let mut flipped = two.clone();
+    flipped[40_000] ^= 1;
+    let wrong = [one.clone(), flipped, two[..49_999].to_vec(), [two.as_slice(), &[0]].concat(), vec![]];
+    for bytes in wrong {
+        let mut visitor = visitor_with(with_store(), Some(manifest));
+        let mut kept = store.0.clone();
+        kept.insert(name(&two).hash, bytes);
+        let (outputs, requests) = settle(&mut visitor, &kept, &store);
+        assert_eq!(requests, [StoreRequest::Discard { host: key(H), blob: name(&two) }, keep(name(&two))]);
+        assert_eq!(sent(&outputs), [get_hashes(0, name(&two)), get(1, name(&two))]);
+        assert!(!closes(&outputs, H), "the host did nothing");
+        assert_eq!(visitor.blob(&name(&two).hash), Some(two.as_slice()));
+    }
+    // The same for the manifest.
+    let mut visitor = visitor_with(with_store(), Some(manifest));
+    let kept = BTreeMap::from([(manifest.hash, one.clone())]);
+    let (outputs, requests) = settle(&mut visitor, &kept, &store);
+    assert_eq!(requests[0], StoreRequest::Discard { host: key(H), blob: manifest });
+    assert_eq!(sent(&outputs)[0], get(0, manifest));
+    assert_eq!(visitor.blob(&manifest.hash), Some(encoded.as_slice()));
+    assert!(matches!(events(&outputs)[0], ContentEvent::SceneKnown { .. }));
+}
+
+#[test]
+fn a_store_that_hangs_costs_one_wait_and_is_asked_again_once_it_has_answered() {
+    let (one, two) = (blob(1, 10), blob(2, 20));
+    let (store, manifest) = Store::of(&[&one, &two]);
+    let mut visitor = visitor_with(with_store(), Some(manifest));
+    assert_eq!(wanted(&mut visitor), [recall(&[manifest])]);
+    visitor.tick(T + WAIT - 1);
+    assert_eq!(drain(&mut visitor), []);
+    visitor.tick(T + WAIT);
+    assert_eq!(sent_to(&drain(&mut visitor), H), [get(0, manifest)]);
+
+    // The blobs are asked of the host at once, and so is the block of another host.
+    give(&mut visitor, H, chunk(0, 0, &store.0[&manifest.hash]), T + WAIT);
+    let outputs = drain(&mut visitor);
+    assert_eq!(sent_to(&outputs, H), [get(1, name(&one)), get(2, name(&two))]);
+    assert_eq!(wanted(&mut visitor), [keep(manifest)], "it is still told what to keep");
+    visitor.peer_joined(key(3), T + WAIT);
+    visitor.visit_started(key(3), T + WAIT);
+    let other = name(&blob(9, 90));
+    visitor.scene_received(key(3), Some(other), T + WAIT);
+    assert_eq!(sent_to(&drain(&mut visitor), 3), [get(0, other)]);
+
+    // Its answer comes at last: nobody waits for it any more, and the next block is asked of it.
+    visitor.recalled(key(H), &manifest.hash, Some(store.0[&manifest.hash].clone()), T + 5_000);
+    assert_eq!((drain(&mut visitor), wanted(&mut visitor)), (vec![], vec![]));
+    visitor.scene_received(key(3), Some(name(&blob(8, 80))), T + 5_000);
+    assert_eq!(sent_to(&drain(&mut visitor), 3), [PeerBlob::Cancel { id: 0 }]);
+    assert_eq!(wanted(&mut visitor).len(), 1);
+
+    // As long as it goes on answering somebody, nobody gives it up before the second wait is over.
+    visitor.recalled(key(H), &manifest.hash, None, T + 5_900);
+    visitor.tick(T + 6_000);
+    assert_eq!(drain(&mut visitor), []);
+    assert_eq!(visitor.next_deadline_ms(), Some(T + 6_900));
+}
+
+#[test]
+fn a_store_that_answers_slowly_holds_a_block_back_for_two_waits_at_most() {
+    let blobs: Vec<Vec<u8>> = (1..=9).map(|seed| blob(seed, 10)).collect();
+    let (store, manifest) = Store::of(&blobs.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let mut visitor = visitor_with(with_store(), Some(manifest));
+    visitor.recalled(key(H), &manifest.hash, Some(store.0[&manifest.hash].clone()), T);
+    let answer = |visitor: &mut Content, at: usize, now: u64| {
+        visitor.recalled(key(H), &name(&blobs[at]).hash, Some(blobs[at].clone()), now);
+    };
+    // One blob comes back just before each wait is over.
+    answer(&mut visitor, 0, T + 900);
+    visitor.tick(T + 1_800);
+    answer(&mut visitor, 1, T + 1_800);
+    assert_eq!(sent_to(&drain(&mut visitor), H), []);
+    assert_eq!(visitor.next_deadline_ms(), Some(T + 2 * WAIT));
+    visitor.tick(T + 2 * WAIT);
+    let rest: Vec<PeerBlob> = (2..6).map(|at| get(at as u32 - 2, name(&blobs[at]))).collect();
+    assert_eq!(sent_to(&drain(&mut visitor), H), rest, "the host is asked, four at a time");
+}
+
+#[test]
+fn one_host_cannot_have_the_store_waited_for_in_anothers_name() {
+    let (_, manifest) = Store::of(&[&blob(1, 10)]);
+    let mut visitor = visitor_with(with_store(), Some(manifest));
+    visitor.peer_joined(key(3), T);
+    visitor.visit_started(key(3), T);
+    // The read of `H`'s manifest hangs. The other host names one scene after another, and a driver that
+    // knows without a look that it keeps none of them says so each time.
+    for step in 1..=3 {
+        let now = T + 900 * step;
+        visitor.tick(now.min(T + 2 * WAIT));
+        let other = name(&blob(9, 100 + step as usize));
+        visitor.scene_received(key(3), Some(other), now);
+        visitor.recalled(key(3), &other.hash, None, now);
+    }
+    assert!(blob_messages(&drain(&mut visitor)).contains(&(key(H), get(0, manifest))));
+}
+
+#[test]
+fn what_is_recalled_for_one_scene_is_not_waited_for_in_the_next() {
+    let (one, two) = (blob(1, 10), blob(2, 20));
+    let (store, old) = Store::of(&[&one]);
+    let (_, new) = Store::of(&[&two]);
+    let mut visitor = visitor_with(with_store(), Some(old));
+    visitor.scene_received(key(H), Some(new), T + 10);
+    assert_eq!(wanted(&mut visitor), [recall(&[old]), recall(&[new])]);
+    visitor.recalled(key(H), &old.hash, Some(store.0[&old.hash].clone()), T + 20);
+    assert_eq!((drain(&mut visitor), wanted(&mut visitor)), (vec![], vec![]), "the answer is nobody's");
+    assert_eq!(visitor.cache_len(), 0);
+    visitor.recalled(key(H), &new.hash, None, T + 20);
+    assert_eq!(sent_to(&drain(&mut visitor), H), [get(0, new)]);
+
+    // A visit that ends takes what it waited for along, and there is nothing left to do for it.
+    let mut visitor = visitor_with(with_store(), Some(old));
+    visitor.visit_over(key(H), T);
+    assert_eq!((drain(&mut visitor), visitor.next_deadline_ms()), (vec![], None));
+}
+
+// ---------------------------------------------------------------------------------------------
 // Hosting: the pointer
 // ---------------------------------------------------------------------------------------------
 
@@ -2047,6 +2344,57 @@ struct World {
     closed: Vec<(usize, usize)>,
     /// Every `blob` message sent, with its sender and receiver.
     sent: Vec<(usize, usize, PeerBlob)>,
+    /// The store of each machine's driver. Only a machine that was told of one may use it.
+    disks: Vec<Disk>,
+}
+
+/// A driver's store in the world: it answers late, not at all, or with bytes that are not the
+/// blob, as often as its stream of chances has it.
+struct Disk {
+    rng: Rng,
+    /// Whether the machine was told that there is a store.
+    told: bool,
+    /// What is kept, for each host by name.
+    kept: BTreeMap<(PeerKey, Hash), Vec<u8>>,
+    /// The answers on their way, and when each arrives.
+    answers: Vec<(u64, PeerKey, Hash, Option<Vec<u8>>)>,
+    /// How many blobs it gave back whole, how many answers were wrong bytes, and how many never came.
+    counts: [usize; 3],
+}
+
+impl Disk {
+    fn carry_out(&mut self, request: StoreRequest, machine: &Content, now: u64) {
+        assert!(self.told, "a driver without a store was asked for it: {request:?}");
+        match request {
+            StoreRequest::Keep { host, blob } => {
+                let data = machine.blob(&blob.hash).expect("what is to be kept is held");
+                assert_eq!(name(data), blob);
+                self.kept.insert((host, blob.hash), data.to_vec());
+            }
+            StoreRequest::Used { .. } => {}
+            StoreRequest::Discard { host, blob } => {
+                self.kept.remove(&(host, blob.hash));
+            }
+            StoreRequest::Recall { host, blobs } => {
+                assert!(!blobs.is_empty());
+                for blob in blobs {
+                    let mut bytes = self.kept.get(&(host, blob.hash)).cloned();
+                    if self.rng.chance(20) {
+                        self.counts[2] += 1;
+                        continue;
+                    }
+                    if self.rng.chance(10) && bytes.is_some() {
+                        self.counts[1] += 1;
+                        bytes = Some(b"not the blob".to_vec());
+                    } else if bytes.is_some() {
+                        self.counts[0] += 1;
+                    }
+                    let at = now + [0, 0, 3, 40, 250][self.rng.below(5)];
+                    self.answers.push((at, host, blob.hash, bytes));
+                }
+            }
+        }
+    }
 }
 
 fn wkey(index: usize) -> PeerKey {
@@ -2078,6 +2426,16 @@ impl World {
             events: vec![Vec::new(); configs.len()],
             closed: Vec::new(),
             sent: Vec::new(),
+            disks: (1..)
+                .zip(configs)
+                .map(|(seed, config)| Disk {
+                    rng: Rng(seed),
+                    told: config.recall_wait_ms > 0,
+                    kept: BTreeMap::new(),
+                    answers: Vec::new(),
+                    counts: [0; 3],
+                })
+                .collect(),
         }
     }
 
@@ -2186,6 +2544,29 @@ impl World {
                     if let Some(pipe) = self.pipes.get(&(from, to)) {
                         self.machines[from].blob_backlog(wkey(to), pipe.queued, self.now);
                     }
+                }
+                let (machine, disk) = (&mut self.machines[from], &mut self.disks[from]);
+                while let Some(request) = machine.poll_store() {
+                    busy = true;
+                    if let StoreRequest::Keep { host, blob } = &request {
+                        // Nothing is kept for a host that was not asked for it.
+                        assert!(self.sent.iter().any(|(by, to, message)| {
+                            (*by, wkey(*to)) == (from, *host)
+                                && matches!(message, PeerBlob::Get { blob: asked, .. } if asked == blob)
+                        }));
+                    }
+                    disk.carry_out(request, machine, self.now);
+                }
+                let mut due = Vec::new();
+                disk.answers.retain(|answer| {
+                    if answer.0 <= self.now {
+                        due.push(answer.clone());
+                    }
+                    answer.0 > self.now
+                });
+                for (_, host, hash, bytes) in due {
+                    busy = true;
+                    machine.recalled(host, &hash, bytes, self.now);
                 }
             }
             let now = self.now;
@@ -2321,6 +2702,12 @@ fn assert_bounds(machine: &Content) {
         for (blob, partial) in &fetch.partials {
             assert!(partial.data.len() % C == 0 && partial.data.len() < blob.len as usize);
             assert!(!fetch_done(fetch, blob), "chunks are held of a blob that was reported ready");
+        }
+        // What the store is asked for is asked of nobody else, and is in no queue.
+        let queue = fetch.known.as_ref().map(|known| &known.queue);
+        for (what, blob) in &fetch.recalling {
+            assert!(machine.settings.recall_wait_ms > 0 && !fetch.partials.contains_key(blob));
+            assert!(!matches!(what, What::Blob(index) if queue.is_none_or(|queue| queue.contains(index))));
         }
         let progress = fetch.progress();
         assert!(progress.bytes <= progress.bytes_total && progress.blobs <= progress.blobs_total, "{progress:?}");
@@ -2654,8 +3041,9 @@ const RANDOM_RUNS: u64 = 240;
 /// settle, and every visit that stands on a link that is up must hold exactly its host's scene.
 ///
 /// Returns how often the run saw each of the things it is there to exercise: a `Missing`, a
-/// `Cancel`, a blob asked for from a later chunk, and a fetch reported stalled.
-fn random_run(seed: u64) -> [usize; 4] {
+/// `Cancel`, a blob asked for from a later chunk, a fetch reported stalled, and a driver's store that
+/// gave a blob back, gave back bytes that are not the blob, and did not answer.
+fn random_run(seed: u64) -> [usize; 7] {
     const N: usize = 4;
     let _named_if_it_fails = FailingSeed(seed);
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
@@ -2667,6 +3055,7 @@ fn random_run(seed: u64) -> [usize; 4] {
             cache_budget_bytes: [0, 100_000, 100_000_000][rng.below(3)],
             request_timeout_ms: 3_000,
             retry_ms: 300,
+            recall_wait_ms: [0, 100][rng.below(2)],
             ..ContentConfig::default()
         })
         .collect();
@@ -2783,6 +3172,7 @@ fn random_run(seed: u64) -> [usize; 4] {
     }
     // Every byte anybody was sent was sent to a visitor: the world checks that as it carries.
     assert!(world.sent.iter().any(|(_, _, message)| matches!(message, PeerBlob::Chunk { .. })), "seed {seed}");
+    let disk = |count: usize| world.disks.iter().map(|disk| disk.counts[count]).sum();
     let sent = |pick: fn(&PeerBlob) -> bool| world.sent.iter().filter(|(_, _, message)| pick(message)).count();
     let stalled = world.events.iter().flatten().filter(|event| matches!(event, ContentEvent::SceneStalled { .. }));
     [
@@ -2790,6 +3180,9 @@ fn random_run(seed: u64) -> [usize; 4] {
         sent(|message| matches!(message, PeerBlob::Cancel { .. })),
         sent(|message| matches!(message, PeerBlob::Get { first: 1.., .. })),
         stalled.count(),
+        disk(0),
+        disk(1),
+        disk(2),
     ]
 }
 
@@ -2797,7 +3190,7 @@ fn random_run(seed: u64) -> [usize; 4] {
 fn random_runs_of_joins_leaves_visits_reloads_and_cuts_end_with_every_visitor_holding_its_hosts_scene() {
     // Each run is a world of its own, so the seeds are shared out among threads.
     let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get() as u64);
-    let add = |mut seen: [usize; 4], counts: [usize; 4]| {
+    let add = |mut seen: [usize; 7], counts: [usize; 7]| {
         for (total, count) in seen.iter_mut().zip(counts) {
             *total += count;
         }
@@ -2807,12 +3200,12 @@ fn random_runs_of_joins_leaves_visits_reloads_and_cuts_end_with_every_visitor_ho
         let workers: Vec<_> = (0..threads)
             .map(|worker| {
                 let seeds = (1..=RANDOM_RUNS).filter(move |seed| seed % threads == worker);
-                scope.spawn(move || seeds.map(random_run).fold([0; 4], add))
+                scope.spawn(move || seeds.map(random_run).fold([0; 7], add))
             })
             .collect();
         let counts =
             workers.into_iter().map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
-        counts.fold([0; 4], add)
+        counts.fold([0; 7], add)
     });
     // The runs are worth what they exercise: each of these must have happened in some run.
     assert!(seen.iter().all(|count| *count > 0), "{seen:?}");

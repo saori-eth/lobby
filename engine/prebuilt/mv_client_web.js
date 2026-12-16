@@ -77,6 +77,15 @@ export class ClientOptions {
         wasm.clientoptions_set_max_visits(this.__wbg_ptr, max_visits);
     }
     /**
+     * Says that the page keeps blobs for longer than it lives, and how long it may take to say
+     * what it keeps before the client asks the host (`ContentConfig::recall_wait_ms`). 0, which is
+     * what a tab and a host begin with, says that it keeps none: it is never asked.
+     * @param {number} wait_ms
+     */
+    set recall_wait_ms(wait_ms) {
+        wasm.clientoptions_set_recall_wait_ms(this.__wbg_ptr, wait_ms);
+    }
+    /**
      * The most bytes of blobs the client holds for one block it visits
      * (`ContentConfig::scene_budget_bytes`): a scene whose blobs add up to more is refused.
      * @param {number} bytes
@@ -133,11 +142,18 @@ if (Symbol.dispose) ClientOptions.prototype[Symbol.dispose] = ClientOptions.prot
  * | `scene-refused` | `peer`, `text` | show nothing of the block `peer` hosts, also not what was shown; `text` says why in a sentence |
  * | `scene-stalled` | `peer` | know the host has delivered nothing for a while; what is shown stands and the client goes on by itself |
  * | `scene-gone` | `peer` | remove what was shown of the block `peer` hosts: the visit is over, the link closed, or the host says the block is empty |
+ * | `recall-blobs` | `peer`, `text`, `blobs` | say for each of these blobs what it keeps of it for the owner `text`: [`WebClient::recalled`], with `peer` |
+ * | `keep-blob` | `peer`, `text`, `blobs` | keep this one blob, which the owner `text`'s host has sent: [`WebClient::blob`] gives its bytes |
+ * | `used-blob` | `peer`, `text`, `blobs` | note that this one blob was used if it is kept for the owner `text`, and not keep it if it is not |
+ * | `drop-blob` | `peer`, `text`, `blobs` | drop what it keeps under this one name for the owner `text`: it was not the blob |
  *
  * The `scene-` kinds and `blob-ready` are the events of `mv-content`, in its order: see
  * `ContentEvent` there for what follows what. They come only for a block this client is a
  * visitor of. `scene-stalled` can come before any `scene-known`, when the manifest itself does
  * not arrive; `scene-gone` comes only after a `scene-known` or a `scene-refused`.
+ *
+ * `recall-blobs`, `keep-blob`, `used-blob` and `drop-blob` come only to a page that keeps blobs (see
+ * *Content* in the crate docs). Their `text` is the identity in hex the block of `peer` belongs to.
  *
  * `peer-program` comes only from a peer that is joined and the other end of a visit at that
  * moment: after its `peer-joined` and before its `peer-left`, and after a `visitor-joined` for
@@ -197,6 +213,17 @@ export class Output {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_output_free(ptr, 0);
+    }
+    /**
+     * The names in hex of the blobs, for `recall-blobs`, `keep-blob`, `used-blob` and `drop-blob`. All
+     * but the first have one.
+     * @returns {string[]}
+     */
+    get blobs() {
+        const ret = wasm.output_blobs(this.__wbg_ptr);
+        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
     }
     /**
      * The block's box and visitor cap, for `block-seen`, `block-live` and `block-refused`, as
@@ -902,6 +929,35 @@ export class WebClient {
     poll() {
         const ret = wasm.webclient_poll(this.__wbg_ptr);
         return ret === 0 ? undefined : Output.__wrap(ret);
+    }
+    /**
+     * What the page keeps of a blob that a `recall-blobs` output named, for the owner that output
+     * named: the blob's bytes, or nothing. `peer` is the output's and `blob` the blob's name in hex.
+     * The bytes are checked like those a peer sends, so the page need not have checked them; ones that
+     * are not the blob are followed by a `drop-blob`. It may be called as the output is polled.
+     * Poll the outputs afterwards.
+     * @param {string} peer
+     * @param {string} blob
+     * @param {Uint8Array | number[] | null | undefined} bytes
+     * @param {number} now_ms
+     */
+    recalled(peer, blob, bytes, now_ms) {
+        const val4 = +now_ms;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(peer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(blob, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = isLikeNone(bytes) ? 0 : passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.webclient_recalled(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, val4);
     }
     /**
      * Forget this attempt and its keys.

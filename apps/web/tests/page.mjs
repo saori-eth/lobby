@@ -33,6 +33,18 @@
 //   cache     With `?webgl`: the first approach makes one sandboxed frame, which is gone within a second
 //             of the outside being drawn. The person walks away and back: the outside is drawn again and
 //             no frame is made. Nor is one made after the page is loaded anew.
+//   returns   The files of a block are kept in the browser. Two real hosts serve the same folder, each as its
+//             own owner, and the hosts' own counters say what was sent. The first visit to one is sent every
+//             file. The page loaded anew is sent nothing and asks for nothing. Once the folder has changed while
+//             the page was away, the manifest and the file that changed are sent. The other owner's block is
+//             sent whole, although the same bytes are kept, and so is each again once the browser has become
+//             somebody else and after `?forget`. Before the page is loaded at the other owner's block, the
+//             person walks there, with the files in the page's memory: they are not kept for that owner then.
+//   stores    A browser's store that is not to be had, refuses, never answers, or is full, and one whose bytes
+//             are wrong: the block comes from its host every time, over the one link. Wrong bytes are
+//             replaced, so that the visit after is sent nothing. A visit that brings nothing new costs a full
+//             store nothing of what it has. And what the store holds of one owner and of all of them is
+//             bounded, what was used longest ago going first, also with two tabs.
 //   safemode  With `?safemode` no program runs: no worker, no frame, no mesh, and the panel says why.
 //   hideip    Two pages, one with `?hideip`. They are linked over the node, and that page never makes a
 //             peer connection, also not when direct links are due to be tried again.
@@ -394,7 +406,7 @@ async function openPage(browser, node, { query = '', scale = 1, reducedMotion = 
   await page.waitForFunction(() => window.mv && document.getElementById('hud').textContent.includes('fps'), null, {
     timeout: WAIT_MS,
   });
-  return { page, errors, complaints, context };
+  return { page, errors, complaints, context, href: url.href };
 }
 
 /** Waits until the page's panel says it has one open link and one joined peer. */
@@ -1048,6 +1060,264 @@ async function cache(browser, node) {
   check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
   check(complaints.length === 0, `the page's console has errors: ${complaints.join('; ')}`);
   return `one sandbox frame for the first approach, gone ${gone} ms after the outside (${first.drawn.vertices} vertices) was drawn; away and back: drawn from the cache, no frame made; the page loaded anew: drawn from the store, no frame made`;
+}
+
+/** What the host has sent and been sent on its visitors' channels for content: `counters` of `mv-host status --json`. */
+function contentOf(host) {
+  const { status, stdout, stderr } = host.ask('status', '--json');
+  check(status === 0, `mv-host status ended with ${status}: ${stdout}${stderr}`);
+  const { blobBytesSent, blobBytesReceived, sceneLoads } = JSON.parse(stdout).counters;
+  return { sent: blobBytesSent, received: blobBytesReceived, loads: sceneLoads };
+}
+
+/**
+ * Loads the page anew with its person standing at `at`, beside one block alone, waits until that block's program is
+ * whole, and gives what its host sent for that and was sent, in bytes, how many bytes the manifest has and
+ * how many it has with the files (`all`), and how many links the page made.
+ */
+async function visitAnew({ page, href }, host, at, { forget = false } = {}) {
+  const before = contentOf(host);
+  const url = new URL(href);
+  url.searchParams.set('at', at);
+  if (forget) url.searchParams.set('forget', '');
+  await page.goto('about:blank');
+  await page.goto(url.href);
+  await page.waitForFunction(() => window.mv?.content.list()[0]?.complete, null, { timeout: WAIT_MS }).catch(async () => {
+    throw new Error(`the block did not arrive: ${JSON.stringify(await page.evaluate(() => window.mv?.content.list()))}`);
+  });
+  const { manifest, files, links } = await page.evaluate(() => {
+    const { content, blob } = window.mv;
+    const { scene } = content.list()[0];
+    return { manifest: blob(scene.manifest).length, files: scene.blobs.reduce((sum, name) => sum + blob(name).length, 0), links: window.__connections };
+  });
+  const after = contentOf(host);
+  return { sent: after.sent - before.sent, received: after.received - before.received, all: manifest + files, manifest, links };
+}
+
+/** Waits until the page has written to its store what it keeps, and gives how much that is. */
+const keptIn = ({ page }) => page.evaluate(() => window.mv.keptBlobs.held());
+
+async function returns(browser, node) {
+  const [ours, theirs] = [startHostOf(node, 'sample', '29,29'), startHostOf(node, 'sample', '-40,29')];
+  const [here, there] = ['32,38', '-37,38'];
+  const visitor = await openPage(browser, node, { query: 'at=200,200' });
+  const whole = (how, { sent, all }) => check(sent >= all && sent < all + 1500, `${how}: the host sent ${sent} bytes, and the block has ${all}`);
+  const nothing = (how, { sent, received }) => check(sent === 0 && received === 0, `${how}: the host sent ${sent} bytes and was asked with ${received}`);
+
+  const first = await visitAnew(visitor, ours, here);
+  whole('the first visit', first);
+  const held = await keptIn(visitor);
+  check(held.entries === 7 && held.bytes === first.all + 7 * 256, `after it ${JSON.stringify(held)} are kept`);
+  nothing('the page loaded anew', await visitAnew(visitor, ours, here));
+
+  // From there to another owner's block with the very same files, in one life of the page, whose memory has
+  // them all. Its host never sends one, so none is kept for that owner.
+  const unsent = contentOf(theirs).sent;
+  const walk = (x, z) => visitor.page.evaluate(([x, z]) => window.mv.world.rig.position.set(x, 0, z), [x, z]);
+  await walk(-300, -300);
+  await visitor.page.waitForFunction(() => window.mv.content.list().length === 0, null, { timeout: WAIT_MS });
+  await walk(...there.split(',').map(Number));
+  await visitor.page.waitForFunction(() => window.mv.content.list()[0]?.complete, null, { timeout: WAIT_MS });
+  check(contentOf(theirs).sent === unsent, "the page's memory did not have the files");
+  check((await keptIn(visitor)).entries === 7, 'files are kept for an owner whose host has not sent them');
+
+  // So the page loaded anew there does not tell that host that the visitor knows them: it asks for all.
+  const other = await visitAnew(visitor, theirs, there);
+  whole("another owner's block", other);
+  check((await keptIn(visitor)).entries === 14, 'the two owners do not each have their own');
+  nothing('that block again', await visitAnew(visitor, theirs, there));
+
+  // The folder changes while the page is elsewhere.
+  await visitor.page.goto('about:blank');
+  const file = join(ours.dir, 'floor.js');
+  writeFileSync(file, `${readFileSync(file, 'utf8')}\n// changed\n`);
+  for (const end = Date.now() + WAIT_MS; contentOf(ours).loads < 2; ) {
+    check(Date.now() < end, 'the host does not serve the changed folder');
+    await new Promise((done) => setTimeout(done, 200));
+  }
+  const changed = await visitAnew(visitor, ours, here);
+  const due = changed.manifest + readFileSync(file).length;
+  check(changed.sent >= due && changed.sent < due + 200, `after one file changed the host sent ${changed.sent} bytes, and the manifest and the file have ${due}`);
+  await keptIn(visitor);
+  nothing('the changed block again', await visitAnew(visitor, ours, here));
+
+  // The same browser as somebody else, and then one that is to forget.
+  await visitor.page.evaluate(() => localStorage.removeItem('mv.root-seed'));
+  whole('the browser as somebody else', await visitAnew(visitor, ours, here));
+  check((await keptIn(visitor)).entries === 7, `the store keeps what it kept for somebody else: ${JSON.stringify(await keptIn(visitor))}`);
+  nothing('that person again', await visitAnew(visitor, ours, here));
+  whole('with ?forget', await visitAnew(visitor, ours, here, { forget: true }));
+  check(visitor.errors.length === 0, `the page threw: ${visitor.errors.join('; ')}`);
+  return `of a block of ${first.all} bytes the host sent ${first.sent} at first, 0 to the page loaded anew, and ${changed.sent} after a file of ${readFileSync(file).length} changed; another owner's block with the same files ${other.sent}`;
+}
+
+/** Runs in the page before anything of its own: has IndexedDB fail in the way `how` names. */
+function breakStore(how) {
+  const full = () => {
+    throw new DOMException('the disk is full', 'QuotaExceededError');
+  };
+  const mute = () => new EventTarget();
+  if (how === 'none') Object.defineProperty(window, 'indexedDB', { value: undefined });
+  if (how === 'refused') IDBFactory.prototype.open = () => { throw new DOMException('not here', 'SecurityError'); };
+  if (how === 'never opens') IDBFactory.prototype.open = mute;
+  if (how === 'never lists') IDBObjectStore.prototype.getAll = mute;
+  if (how === 'never reads') IDBObjectStore.prototype.get = mute;
+  if (how === 'full') IDBObjectStore.prototype.put = full;
+}
+
+/** Runs in the page: has every blob the store holds be other bytes than it was. */
+async function spoilStore(how) {
+  const open = indexedDB.open('mv-blobs');
+  const database = await new Promise((done) => (open.onsuccess = () => done(open.result)));
+  const blobs = database.transaction('blobs', 'readwrite').objectStore('blobs');
+  let spoiled = 0;
+  await new Promise((done) => {
+    blobs.transaction.oncomplete = done;
+    blobs.openCursor().onsuccess = ({ target: { result: cursor } }) => {
+      if (!cursor) return;
+      const bytes = new Uint8Array(cursor.value);
+      bytes[bytes.length >> 1] ^= 1;
+      cursor.update({ 'a bit': bytes.buffer, shorter: bytes.buffer.slice(1), empty: new ArrayBuffer(0), 'no bytes': 'a text' }[how]);
+      spoiled += 1;
+      cursor.continue();
+    };
+  });
+  database.close();
+  return spoiled;
+}
+
+async function stores(browser, node) {
+  const host = startHostOf(node, 'sample');
+  const said = [];
+  for (const how of ['none', 'refused', 'never opens', 'never lists', 'never reads', 'full']) {
+    const visitor = await openPage(browser, node, { query: 'at=200,200' });
+    await visitAnew(visitor, host, '32,38');
+    await keptIn(visitor);
+    await visitor.page.addInitScript(breakStore, how);
+    const from = Date.now();
+    const { sent, all, links } = await visitAnew(visitor, host, '32,38', { forget: how === 'full' });
+    said.push(`${how} ${Date.now() - from} ms`);
+    check(sent >= all, `a store that is ${how}: the host sent ${sent} of ${all} bytes`);
+    check(links === 1, `a store that is ${how}: ${links} links were made`);
+    check(visitor.errors.length === 0, `a store that is ${how}: the page threw: ${visitor.errors.join('; ')}`);
+    await visitor.context.close();
+  }
+  const visitor = await openPage(browser, node, { query: 'at=200,200' });
+  await visitAnew(visitor, host, '32,38');
+  for (const how of ['a bit', 'shorter', 'empty', 'no bytes']) {
+    await keptIn(visitor);
+    const spoiled = await visitor.page.evaluate(spoilStore, how);
+    check(spoiled === 7, `${spoiled} blobs were spoiled`);
+    const { sent, all, links } = await visitAnew(visitor, host, '32,38');
+    check(sent >= all && links === 1, `kept bytes that are wrong (${how}): the host sent ${sent} of ${all} bytes over ${links} links`);
+    await keptIn(visitor);
+    const again = await visitAnew(visitor, host, '32,38');
+    check(again.sent === 0, `wrong bytes (${how}) were not replaced: the host sent ${again.sent} once more`);
+  }
+  // A disk without room, and a visit that brings nothing new: what is kept stays.
+  await keptIn(visitor);
+  await visitor.page.addInitScript(breakStore, 'full');
+  for (let visit = 0; visit < 2; visit += 1) {
+    const { sent } = await visitAnew(visitor, host, '32,38');
+    const held = await keptIn(visitor);
+    check(sent === 0 && held.entries === 7, `a full store and nothing new: the host sent ${sent} bytes, and ${held.entries} of 7 blobs are kept`);
+  }
+  check(visitor.errors.length === 0, `the page threw: ${visitor.errors.join('; ')}`);
+  await visitor.context.close();
+
+  // The store by itself, with room for eight blobs of 1000 bytes, of which one owner has two.
+  const file = `/@fs${resolve(root, 'engine/content/kept.ts')}`;
+  const { page, errors } = await openPage(browser, node, { query: 'at=200,200' });
+  const bounds = await page.evaluate(async (file) => {
+    const { createBlobStore } = await import(file);
+    const make = (person, limits = { entries: 8, bytes: 8 * 1256 }) => {
+      const store = createBlobStore({ database: 'mv-test', limits });
+      store.begin(person);
+      return store;
+    };
+    const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+    const keep = async (store, owner, blob, length = 1000) => {
+      store.keep(owner, blob, () => new Uint8Array(length).fill(7));
+      await store.held();
+      await wait(3);
+    };
+    const ask = (store, owner, blobs) => new Promise((done) => {
+      const found = [];
+      let left = blobs.length;
+      store.recall(owner, blobs, (blob, bytes) => {
+        if (bytes?.length === 1000 && bytes[999] === 7) found.push(blob);
+        if ((left -= 1) === 0) done(found.sort().join());
+      });
+    });
+    const out = {};
+    const one = make('ann');
+    await keep(one, 'p', 'a');
+    await keep(one, 'p', 'b');
+    await ask(one, 'p', ['a']);
+    await keep(one, 'p', 'c');
+    out.share = await ask(one, 'p', ['a', 'b', 'c']);
+    await keep(one, 'q', 'large', 2600);
+    out.large = (await one.held()).entries;
+    out.otherOwner = await ask(one, 'q', ['a', 'c']);
+    for (const owner of ['q', 'r', 's']) for (const blob of ['a', 'b']) await keep(one, owner, blob);
+    await keep(one, 't', 'a');
+    out.total = await one.held();
+    out.oldest = await ask(one, 'p', ['a', 'c']);
+    // A second tab sees what the first has kept, and each goes on when the other empties the store.
+    const two = make('ann');
+    out.secondTab = await ask(two, 's', ['a', 'b']);
+    await two.clear();
+    out.cleared = await ask(one, 's', ['a', 'b']);
+    await keep(one, 's', 'a');
+    await keep(two, 's', 'b');
+    out.both = await ask(make('ann'), 's', ['a', 'b']);
+    out.somebodyElse = await ask(make('bob'), 's', ['a', 'b']);
+    out.gone = await ask(make('ann'), 's', ['a', 'b']);
+    const brief = make('ann', { ageMs: 50 });
+    await keep(brief, 's', 'a');
+    await wait(80);
+    out.aged = await ask(make('ann', { ageMs: 50 }), 's', ['a']);
+    // What another owner's host sent is not kept for one whose host only named it.
+    const cat = make('cat');
+    cat.used('p', 'a');
+    out.onlyNamed = (await cat.held()).entries;
+    // The store takes a new blob at the second try. The older half of what is there goes for it, but not `a`,
+    // the oldest, which was recalled for the same visit.
+    for (const [owner, blob] of [['p', 'a'], ['p', 'b'], ['q', 'c'], ['q', 'd'], ['r', 'e']]) await keep(cat, owner, blob);
+    const { put } = IDBObjectStore.prototype;
+    const refuse = (times) => {
+      IDBObjectStore.prototype.put = function () {
+        if ((times -= 1) === 0) IDBObjectStore.prototype.put = put;
+        throw new DOMException('the disk is full', 'QuotaExceededError');
+      };
+    };
+    refuse(1);
+    await ask(cat, 'p', ['a']);
+    await keep(cat, 'r', 'f');
+    out.room = (await Promise.all([['p', ['a', 'b']], ['q', ['c', 'd']], ['r', ['e', 'f']]].map(([owner, blobs]) => ask(cat, owner, blobs)))).join(' ');
+    // For a note that something was used nothing goes, however often it is refused.
+    await cat.held();
+    refuse(Infinity);
+    await ask(cat, 'p', ['a']);
+    out.noted = (await cat.held()).entries;
+    IDBObjectStore.prototype.put = put;
+    // A store that opens later than it is waited for is emptied all the same.
+    const { open } = IDBFactory.prototype;
+    IDBFactory.prototype.open = function (...args) {
+      const late = {};
+      setTimeout(() => (open.apply(this, args).onsuccess = ({ target }) => late.onsuccess(Object.assign(late, { result: target.result }))), 2300);
+      return late;
+    };
+    await createBlobStore({ database: 'mv-test' }).clear();
+    IDBFactory.prototype.open = open;
+    await wait(1000);
+    out.late = (await make('cat').held()).entries;
+    return out;
+  }, file);
+  const expected = { share: 'a,c', large: 2, otherOwner: '', total: { entries: 8, bytes: 8 * 1256 }, oldest: 'c', secondTab: 'a,b', cleared: '', both: 'a,b', somebodyElse: '', gone: '', aged: '', onlyNamed: 0, room: 'a d e,f', noted: 4, late: 0 };
+  for (const [what, is] of Object.entries(expected)) check(JSON.stringify(bounds[what]) === JSON.stringify(is), `${what}: the store says ${JSON.stringify(bounds[what])}, not ${JSON.stringify(is)}`);
+  check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
+  return `the block came from its host with each (${said.join(', ')}, from loading the page), and wrong bytes were replaced; shares, limits, two tabs and another person as they should be`;
 }
 
 async function safemode(browser, node) {
@@ -2425,7 +2695,7 @@ async function world(browser, node) {
   return 'signed in to the one node of the file, to the one of two that is up, and to the one of the address';
 }
 
-const cases = { text, player, fly, arrivals, geometry, reload, cache, safemode, hideip, plate, hidden, steer, endings, through, others, unknown, wall, closed, start, world };
+const cases = { text, player, fly, arrivals, geometry, reload, cache, returns, stores, safemode, hideip, plate, hidden, steer, endings, through, others, unknown, wall, closed, start, world };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

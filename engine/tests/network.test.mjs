@@ -492,6 +492,61 @@ test('a host takes a visitor, serves it the scene of its folder, counts what it 
   assert.equal(served.network.ownScene(), scene, 'the scene stays in force');
 });
 
+test('a world that keeps blobs asks its store before the host, under the identity the host proved, and the host for the rest', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  const hub = new FakeHub();
+  const files = { 'block.json': JSON.stringify({ size: [BOX[2], BOX[4], BOX[3]], files: ['lamp.js', 'main.js'] }), 'lamp.js': '// a lamp', 'main.js': '// the main file' };
+  const served = await host(t, { hub, nodes: [node], files });
+  await until('the folder is in force', () => served.network.ownScene() !== undefined);
+
+  // The store answers what is not kept at once, and what is kept a moment later, as one on a disk does.
+  const kept = new Map();
+  const log = [];
+  const keptBlobs = {
+    begin: (person) => log.push(['begin', person]),
+    recall(owner, blobs, answer) {
+      log.push(['recall', owner, ...blobs]);
+      for (const blob of blobs) {
+        const bytes = kept.get(`${owner}:${blob}`);
+        if (bytes) setTimeout(() => answer(blob, bytes), 5);
+        else answer(blob);
+      }
+    },
+    keep: (owner, blob, bytes) => kept.set(`${owner}:${blob}`, bytes()),
+    used: (owner, blob) => log.push(['used', owner, blob]),
+    drop: (owner, blob) => log.push(['drop', owner, blob, kept.delete(`${owner}:${blob}`)]),
+  };
+  const visit = async (n) => {
+    log.length = 0;
+    const guest = await client(t, { hub, nodes: [node], n, at: INSIDE, options: { keptBlobs } });
+    await until('the guest holds the whole scene', () => heard(guest.log, 'sceneComplete').length === 1);
+    const { blobBytesSent, blobBytesReceived } = guest.network.counters();
+    const [[, scene]] = heard(guest.log, 'sceneKnown');
+    await guest.network.leave();
+    guest.end();
+    return { asked: blobBytesSent, received: blobBytesReceived, scene, person: guest.network.identity };
+  };
+  const owner = served.network.identity;
+  const first = await visit(1);
+  const { manifest, blobs } = first.scene;
+  assert.ok(first.received > files['lamp.js'].length + files['main.js'].length);
+  assert.deepEqual(log, [['begin', first.person], ['recall', owner, manifest], ['recall', owner, ...blobs]]);
+  assert.deepEqual([...kept.keys()].sort(), [manifest, ...blobs].map((blob) => `${owner}:${blob}`).sort());
+  assert.deepEqual(kept.get(`${owner}:${blobs[0]}`), new TextEncoder().encode(files['lamp.js']));
+
+  const second = await visit(2);
+  assert.deepEqual([second.asked, second.received], [0, 0], 'the host is asked for nothing');
+  assert.deepEqual(second.scene, first.scene);
+
+  // Bytes that are not the blob are dropped, and it alone is fetched, over the same link.
+  kept.set(`${owner}:${blobs[0]}`, new TextEncoder().encode('// a lamb'));
+  const third = await visit(3);
+  assert.deepEqual(log.at(-1), ['drop', owner, blobs[0], true]);
+  assert.ok(third.received > 0 && third.received < 60, `${third.received} bytes`);
+  assert.deepEqual(heard(served.log, 'peerLeft').length, 3, 'no link was closed but by a guest that left');
+  assert.deepEqual(kept.get(`${owner}:${blobs[0]}`), new TextEncoder().encode(files['lamp.js']));
+});
+
 test('a folder that stops loading keeps its last good scene in force, and a mended one reaches the visitor', { skip: NO_NODE }, async (t) => {
   const node = await startNode(t);
   const hub = new FakeHub();
