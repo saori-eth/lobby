@@ -198,6 +198,11 @@ export class ClientOutsides extends System {
     return drawn && { host, vertices: drawn.vertices, triangles: drawn.triangles, corner: drawn.site?.min };
   }
 
+  /** Where every building stands that this page knows of, its block nearby or not. */
+  *sites(): Iterable<Site> {
+    for (const { site } of this.#exteriors.values()) if (site) yield site;
+  }
+
   list(): OutsideInfo[] {
     return [...this.#exteriors.keys()].map(host => this.of(host)!);
   }

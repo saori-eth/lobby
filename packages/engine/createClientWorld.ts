@@ -33,6 +33,7 @@ import { ClientPlacing } from './systems/ClientPlacing';
 import { ClientPointer } from './systems/ClientPointer';
 import { ClientPrograms } from './systems/ClientPrograms';
 import { ClientRecovery } from './systems/ClientRecovery';
+import { ClientDunes } from './systems/ClientDunes';
 import { ClientPresence } from './systems/ClientPresence';
 import { ClientRooms } from './systems/ClientRooms';
 import { ClientStage } from './systems/ClientStage';
@@ -110,6 +111,7 @@ export function createClientWorld(): World {
   world.register('content', ClientContent);
   world.register('outsides', ClientOutsides);
   world.register('light', ClientLight);
+  world.register('dunes', ClientDunes);
   world.register('arrival', ClientArrival);
   world.register('ownBlock', ClientOwnBlock);
   world.register('wallet', ClientWallet);

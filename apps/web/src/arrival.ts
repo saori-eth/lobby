@@ -150,8 +150,8 @@ vec3 pavement(vec3 ray) {
     + (lamp(next, street - 9.) + lamp(next, street + 9.)) * (1. - far * step(along, 32.));
   vec3 spill = max(sqrt(${vec3(OPEN)} + ${vec3(LAMP)} * shine) - .2, 0.);
   vec3 pool = spill * (spill * ${POOL[0]} + ${POOL[1]});
-  vec3 stone = (pool * (.75 * steep + .55) + vec3(.014,.021,.034)) * (1. - .6 * through) * (1. - .4 * water) + vec3(.004,.007,.013)
-    + pool * (pow(1. - steep, 4.) * (.9 * water + .25) * ${SHEEN});
+  vec3 stone = (pool * (.75 * steep + .55) + vec3(.014,.021,.034)) * (1. - .6 * through) * (.9 - .18 * water) + vec3(.004,.007,.013)
+    + pool * (pow(1. - steep, 4.) * (.45 * water + .48) * ${SHEEN});
   vec3 glass = stone + above;
   vec3 slab = glass * (1. - .85 * joint) + vec3(.15,.28,.38) * (.72 * rim);
 

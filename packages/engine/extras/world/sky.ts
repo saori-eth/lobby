@@ -4,6 +4,7 @@
 // THE MAP is the half sphere seen from right below it, as a disc: a direction is at its x and z over one plus its y. Nothing on
 // it is stretched, so a star is round wherever it stands, there is no seam, and where to look something up is
 // a division (`skyUV` in ./skyTexture). It has twice as much room for what is low as for what is overhead.
+import { bakeLand } from './land';
 import { bakeWet } from './wet';
 import { MOON } from '../light/lightGrid';
 
@@ -14,6 +15,8 @@ export const SKY_DISC = 0.98;
 const REACH = HALF * SKY_DISC;
 /** What sizes are given in here: pixels of which a full turn has 4096. */
 const PIXEL = 2 * Math.PI / 4096;
+/** How high over the horizon the land goes at most, in radians. */
+const LAND_TOP = 0.2;
 export const HORIZON = [28 / 255, 37 / 255, 54 / 255] as const;
 
 export interface SkyPixels {
@@ -111,10 +114,13 @@ export function bakeSky(): SkyPixels {
   }
 
   // What only goes by the height over the horizon, in 1024 steps of it.
-  const airs = Array.from({ length: 1025 }, (_, k) => {
+  const airs = new Float32Array(1025 * 3);
+  for (let k = 0; k <= 1024; k++) {
     const up = k / 1024, haze = Math.exp(-up * 6), airglow = bell((up - 0.092) * 14);
-    return [4 + 24 * haze + 3 * airglow, 7 + 30 * haze + 6 * airglow, 16 + 38 * haze + 3 * airglow];
-  });
+    airs.set([4 + 24 * haze + 3 * airglow, 7 + 30 * haze + 6 * airglow, 16 + 38 * haze + 3 * airglow], k * 3);
+  }
+  // The grain of the picture is thrown right here, twice from each number.
+  let dice = 1217;
   for (let y = 0; y < SIDE; y++) {
     const v = (y + 0.5 - HALF) / REACH;
     const row = (y >> 1) * stride;
@@ -122,21 +128,31 @@ export function bakeSky(): SkyPixels {
     for (let x = 0; x < SIDE; x++) {
       const u = (x + 0.5 - HALF) / REACH;
       const square = u * u + v * v;
+      // The corners of the map are never looked at.
+      if (square > 1.06) continue;
       const up = Math.abs(1 - square) / (1 + square);
       const a = row + (x >> 1), b = a + (x & 1);
-      const grain = random();
-      const light = 0.78 + grain * 0.38 + (grain > 0.98 ? (grain - 0.98) * 68 : 0);
-      const stars = (band[a] + band[b] + band[a + next] + band[b + next]) * 0.25 * light;
-      const core = (centre[a] + centre[b] + centre[a + next] + centre[b + next]) * 0.25 * light;
-      const dither = random() - 0.5;
-      const air = airs[(up * 1024) | 0];
+      dice = (Math.imul(dice, 1664525) + 1013904223) >>> 0;
+      const dither = (Math.imul(dice, 2654435761) >>> 16) / 65536 - 0.5;
+      const air = ((up * 1024) | 0) * 3;
       // The air around the moon shines, brightly right beside it and a little over a good part of the sky.
       const far = 1 - (2 * u * MOON[0] + 2 * v * MOON[2] + Math.abs(1 - square) * MOON[1]) / (1 + square);
       const glow = 1 / (1 + far * 900) * 46 + 1 / (1 + far * 22) * 17;
       const i = (y * SIDE + x) * 4;
-      pixels[i] = air[0] + 0.69 * stars + 1.12 * core + glow * 0.72 + dither;
-      pixels[i + 1] = air[1] + 0.87 * stars + 0.86 * core + glow * 0.86 + dither;
-      pixels[i + 2] = air[2] + 1.11 * stars + 0.66 * core + glow * 1.08 + dither;
+      let red = airs[air] + glow * 0.72 + dither, green = airs[air + 1] + glow * 0.86 + dither, blue = airs[air + 2] + glow * 1.08 + dither;
+      const near = band[a] + band[b] + band[a + next] + band[b + next];
+      if (near > 0) {
+        const grain = dice / 4294967296;
+        const light = (0.78 + grain * 0.38 + (grain > 0.98 ? (grain - 0.98) * 68 : 0)) * 0.25;
+        const stars = near * light;
+        const core = (centre[a] + centre[b] + centre[a + next] + centre[b + next]) * light;
+        red += 0.69 * stars + 1.12 * core;
+        green += 0.87 * stars + 0.86 * core;
+        blue += 1.11 * stars + 0.66 * core;
+      }
+      pixels[i] = red;
+      pixels[i + 1] = green;
+      pixels[i + 2] = blue;
     }
   }
 
@@ -174,6 +190,8 @@ export function bakeSky(): SkyPixels {
   galaxy(3235, 244, -0.44, 54);
   galaxy(235, 480, 0.73, 27);
 
+  // The stars begin from a number of their own, so that each stays where it is whatever is thrown for before them.
+  seed = 3340947781;
   // Uniform directions on the hemisphere, with a steep falloff in the
   // number of bright stars.
   for (let s = 0; s < 3300; s++) {
@@ -243,6 +261,35 @@ export function bakeSky(): SkyPixels {
       pixels[k + 1] = pixels[k + 1] * (1 - hides) + (shine * 0.9 + 10) * thick;
       pixels[k + 2] = pixels[k + 2] * (1 - hides) + (shine * 1.1 + 19) * thick;
       pixels[k + 3] *= 1 - hides;
+    }
+  }
+
+  // The mountains all around, before everything else. Of the map they take the rim.
+  const { pixels: land, width: columns, height: rows } = bakeLand(REACH, LAND_TOP, HORIZON), inside = Math.tan((Math.PI / 2 - LAND_TOP) / 2);
+  for (let y = 0; y < SIDE; y++) {
+    const v = (y + 0.5 - HALF) / REACH;
+    for (let x = 0; x < SIDE; x++) {
+      const u = (x + 0.5 - HALF) / REACH, square = u * u + v * v;
+      if (square > 1.06) continue;
+      if (square <= inside * inside) {
+        // On to the other side of the rim.
+        if (u < 0) x = Math.max(x, Math.floor(HALF + Math.sqrt(inside * inside - v * v) * REACH - 1.5));
+        continue;
+      }
+      const row = Math.max(0, Math.abs(Math.PI / 2 - 2 * Math.atan(Math.sqrt(square))) * REACH - 0.5), low = Math.floor(row);
+      if (low + 1 >= rows) continue;
+      const column = (Math.atan2(v, u) + 2 * Math.PI) * REACH - 0.5, left = Math.floor(column), s = column - left, t = row - low;
+      const p = (left % columns * rows + low) * 4, q = ((left + 1) % columns * rows + low) * 4;
+      // What each of the four pixels around has to say goes by how much of it there is, so that no black comes in from over a ridge.
+      const a = land[p + 3] * (1 - s) * (1 - t) / 255, b = land[q + 3] * s * (1 - t) / 255, c = land[p + 7] * (1 - s) * t / 255, d = land[q + 7] * s * t / 255;
+      const stays = 1 - a - b - c - d;
+      if (stays >= 1) continue;
+      dice = (Math.imul(dice, 1664525) + 1013904223) >>> 0;
+      const k = (y * SIDE + x) * 4, dither = dice / 4294967296 - 0.5;
+      pixels[k] = pixels[k] * stays + land[p] * a + land[q] * b + land[p + 4] * c + land[q + 4] * d + dither;
+      pixels[k + 1] = pixels[k + 1] * stays + land[p + 1] * a + land[q + 1] * b + land[p + 5] * c + land[q + 5] * d + dither;
+      pixels[k + 2] = pixels[k + 2] * stays + land[p + 2] * a + land[q + 2] * b + land[p + 6] * c + land[q + 6] * d + dither;
+      pixels[k + 3] *= stays;
     }
   }
   return { data: new Uint8Array(pixels.buffer), width: SIDE, height: SIDE, wet: bakeWet() };

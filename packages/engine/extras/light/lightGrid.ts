@@ -53,7 +53,7 @@ export const HAZE_SIDE = 48, HAZE_FULL = 0.5;
  * The haze over a street with nothing in it but the lamps of the avenues, which is the same nearly everywhere and all around: what it adds to
  * a colour at the horizon, and how fast that is gone going up. The street begins with it, and the loading screen has it.
  */
-export const LAMP_HAZE = [25 / 255, 14 / 255, 0.7 / 255] as const, LAMP_HAZE_THIN = 11;
+export const LAMP_HAZE = [14 / 255, 6.8 / 255, 0.2 / 255] as const, LAMP_HAZE_THIN = 11;
 
 /** After how many metres the haze begins to hide what is behind it, over how many more it would hide everything if it went on so, and how much it hides at most. */
 export const HAZE_BEGINS = 30, HAZE_THICK = 1050, HAZE_HIDES = 0.34;

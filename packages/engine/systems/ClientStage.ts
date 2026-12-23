@@ -29,6 +29,7 @@ import { Glows } from '../extras/light/Glows';
 import { Haze } from '../extras/light/Haze';
 import { StreetLight } from '../extras/light/StreetLight';
 import { createSky, makeSky } from '../extras/world/skyTexture';
+import { bakeWet } from '../extras/world/wet';
 import type { WorldOptions } from '../World';
 
 /** What `ClientStage` emits. */
@@ -63,6 +64,11 @@ export class ClientStage extends System<StageEvents> {
   /** The halos and the streaks of its lights, which ./ClientLight picks. */
   readonly glows = new Glows();
 
+  /** The water that stands on the ground (../extras/world/wet). */
+  water!: Uint8Array<ArrayBuffer>;
+  /** The sky's picture (../extras/world/skyTexture), for what mirrors it. */
+  sky!: THREE.DataTexture;
+
   /** The spares of `keep`. It is in no scene, so nothing of it is ever drawn. */
   readonly spares = new THREE.Group();
 
@@ -94,12 +100,12 @@ export class ClientStage extends System<StageEvents> {
     // Only a material that asks for the scene's fog gets it (the avatars' does). The ground, the sky
     // and the blocks fade by themselves.
     scene.fog = new THREE.Fog(new THREE.Color(...HORIZON), fogNear.value, fogFar.value);
-    const sky = makeSky(pixels);
+    const sky = this.sky = makeSky(pixels);
     this.geometry = new StageGeometry(this, facadeMaterial(sky, this.light, this.haze, false), facadeMaterial(sky, this.light, this.haze, true));
     this.keep(...this.geometry.spares());
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.add(createSky(sky, this.haze, { still, reversed: this.world.graphics.renderer?.reversedDepthBuffer === true }));
-    this.#ground = createGround(sky, this.light, this.haze, pixels?.wet, still);
+    this.#ground = createGround(sky, this.light, this.haze, this.water = pixels?.wet ?? bakeWet(), still);
     this.#lamps = createLamps();
     this.add(this.world.graphics.rig);
     this.add(this.#ground.mesh);

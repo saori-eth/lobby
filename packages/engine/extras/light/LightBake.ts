@@ -35,6 +35,8 @@ const PATCH = 3;
 const HAZE = 0.00014, HAZE_FAR = 420, HAZE_HIGH = 17;
 /** How far away the lamps of the avenues count for it. It is that of the ones around that it begins with (`LAMP_HAZE`). */
 const HAZE_POSTS = 520;
+/** How much of their light it takes, so that the night stays blue and black. */
+const POSTS_SHARE = 0.5;
 /** The most it adds to a colour on the screen, and its own colour: it throws more of the blue about. */
 const HAZE_MOST = 0.26, HAZE_TINT = [0.8, 0.95, 1.3] as const;
 const CELL = 7;
@@ -234,7 +236,7 @@ export class LightBaker {
       if (seen * Math.max(lamp.r, lamp.g, lamp.b) > 1e-5) lights.push(dx / far, dy / far, dz / far, far, lamp.r * seen, lamp.g * seen, lamp.b * seen);
     };
     for (const building of this.#buildings.values()) for (const lamp of building.far) add(lamp, 1);
-    for (const post of this.#posts) if (Math.hypot(post.x - x, post.z - z) < HAZE_POSTS) add(post, 1);
+    for (const post of this.#posts) if (Math.hypot(post.x - x, post.z - z) < HAZE_POSTS) add(post, POSTS_SHARE);
     const bytes = new Uint8Array(HAZE_SIDE * HAZE_SIDE * 4), half = HAZE_SIDE / 2, reach = half * SKY_DISC;
     /** What is added in the direction of a place on the map, `u` and `v` from its middle. */
     const glow = (u: number, v: number): number[] => {

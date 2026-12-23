@@ -4,12 +4,12 @@
 // to wall, the open sky, and whether the moon is seen from there. It costs a wall one lookup a pixel, and the ground three flat
 // ones, however many lights and buildings there are, since all of the work is done before, once, off the frame.
 //
-// There is no branch in it: these lines are in the shaders that fill the picture, which have to be short (../block/OutsideMaterial).
+// There is no branch in what the walls read: these lines are in the shaders that fill the picture, which have to be short (../block/OutsideMaterial).
 //
 // Where nothing is known yet, and past the last box, a surface stands in the open: the sky's light and the moon's, which
 // together are what every surface of the street was lit by before there was any of this.
 
-import { abs, clamp, float, int, max, mix, renderGroup, select, texture, texture3D, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { If, abs, clamp, float, int, max, mix, renderGroup, select, texture, texture3D, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { FULL, LAYERS, OPEN, RINGS, TILE } from './lightGrid';
 
@@ -109,8 +109,13 @@ export class StreetLight {
     const within = this.#within(place), spans = RINGS.map(({ cell }) => 1 / (cell * this.tiles * TILE));
     const read = (scale: number | Float, ring: THREE.Node<'int'>) => texture(this.floor, place.mul(scale)).depth(ring).level(float(0)) as unknown as THREE.Node<'vec4'>;
     if (!grain) {
-      const [a, b, c] = spans.map((scale, ring) => read(scale, int(ring)));
-      return full(mix(mix(mix(open(), c, within.z), b, within.y), a, within.x));
+      // Close by the finest box has it all.
+      const [near, ...others] = spans, found = read(near, int(0)).toVar() as THREE.Node<'vec4'>;
+      If(within.x.lessThan(1), () => {
+        const [b, c] = others.map((scale, ring) => read(scale, int(ring + 1)));
+        found.assign(mix(mix(mix(open(), c, within.z), b, within.y), found, within.x));
+      });
+      return full(found);
     }
     const fine = within.x.greaterThan(grain), middle = within.y.greaterThan(grain);
     const box = select(fine, vec2(spans[0], 0), select(middle, vec2(spans[1], 1), vec2(spans[2], 2))).toVar() as THREE.Node<'vec2'>;

@@ -59,6 +59,9 @@ const HALF = (KNOWN - 1) / 2;
 const GROUND_TILES = 49;
 const GROUND_TURN = 0.4;
 
+/** How far apart the lights that run along a curb are, in metres, and how fast they go, in metres a second. */
+const RUN = 64, RUNS = 22;
+
 /** The ground, and what keeps its curbs to the margins of the districts around the camera. */
 export interface Ground {
   mesh: THREE.Mesh;
@@ -158,10 +161,10 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
       // stronger the more it counts, so that a sign or a lamp stands in a pool of its light and the open street stays dark.
       const lit = light.onGround(p, clear ? undefined : coverageGrain());
       const spill = max(lit.rgb.sub(0.2), 0).toVar();
-      const dull = oneMinus(mirror.mul(0.6)).mul(oneMinus(water.mul(0.4)));
+      const dull = oneMinus(mirror.mul(0.6)).mul(oneMinus(water.mul(0.2))).mul(0.9);
       const pool = spill.mul(spill.mul(POOL[0]).add(POOL[1])).toVar();
       // Wet stone throws light on the way it goes: the flatter one looks over a pool of it, the brighter that is.
-      const sheen = flat2.mul(flat2).mul(water.mul(0.9).add(0.25)).mul(SHEEN);
+      const sheen = flat2.mul(flat2).mul(water.mul(0.45).add(0.48)).mul(SHEEN);
       const stone = pool.mul(steep.mul(0.75).add(0.55)).add(vec3(0.014, 0.021, 0.034).mul(lit.a)).mul(dull).add(pool.mul(sheen)).add(vec3(0.004, 0.007, 0.013));
       const color = stone.mul(whole).add(vec3(0.15, 0.28, 0.38).mul(rim.mul(0.72))).toVar();
       // What shines on it by itself: the pins, the curbs and the paint.
@@ -202,11 +205,13 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
       If(abs(curb).lessThan(curbPixel.add(3.2)), () => {
         const neon = glow(curb, 0.14).mul(0.41).add(glow(curb, 0.58).mul(0.13));
         const strip = stroke(curb, curbPixel, 0.019, 12);
+        // Light runs along it, away from each crossing.
+        const ahead = fract(along.div(RUN).sub(time.mul(RUNS / RUN))), run = still ? float(0) : ahead.pow(9).mul(smoothstep(1, 0.93, ahead)).mul(1.8).toVar();
         const second = stroke(curb.sub(0.12), curbPixel, 0.006, 12);
         const inlay = stroke(curb.add(0.16), curbPixel, 0.036, 12)
           .mul(oneMinus(smoothstep(0.23, 0.25, abs(repeat(along, 4))))).mul(near);
-        lines.addAssign(vec3(0.17, 0.69, 0.95).mul(neon.add(second.mul(0.68)))
-          .add(vec3(0.82, 0.97, 1).mul(strip))
+        lines.addAssign(vec3(0.17, 0.69, 0.95).mul(neon.mul(run.mul(4).add(1)).add(second.mul(0.68)))
+          .add(vec3(0.82, 0.97, 1).mul(strip.mul(run.mul(0.4).add(still ? 1 : 0.75)).add(run.mul(neon).mul(0.8))))
           .add(vec3(1, 0.74, 0.4).mul(inlay)));
       });
       If(street.lessThan(breadth.add(0.1)), () => {

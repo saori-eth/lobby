@@ -11,6 +11,9 @@ import { MOON } from '../light/lightGrid';
 import { moonlight } from '../light/StreetLight';
 import type { StreetLight } from '../light/StreetLight';
 
+/** How far over the box of its block something is drawn still, in metres. */
+const EDGE = 0.002;
+
 /** Both sides of an LOD transition must sample the same screen-space mask. */
 export function coverageGrain() {
   return fract(dot(floor(screenCoordinate.xy), vec2(.06711056, .00583715))).mul(52.982).fract();
@@ -56,7 +59,8 @@ export function facadeMaterial(sky: THREE.Texture, light: StreetLight, haze: Haz
     const grain = coverageGrain().toVar();
     if (cut) {
       const low = flat('blockLow', 'vec4'), high = flat('blockHigh', 'vec4');
-      p.lessThan(low.xyz).any().or(p.greaterThan(high.xyz).any()).discard();
+      // A wall may stand right on the edge of its block's box, where the last digit of a number would say which pixels are over it.
+      p.lessThan(low.xyz.sub(EDGE)).any().or(p.greaterThan(high.xyz.add(EDGE)).any()).discard();
       // Complementary masks keep depth writes and avoid transparent sorting.
       grain.lessThan(low.w).or(grain.greaterThanEqual(high.w)).discard();
     }
@@ -102,7 +106,7 @@ export function facadeMaterial(sky: THREE.Texture, light: StreetLight, haze: Haz
       const mirrored = vec3(0).toVar();
       If(tint.w.greaterThan(.5).and(abs(tint.w.sub(3)).greaterThan(.5)), () => {
         const way = reflect(eye.negate(), n).toVar();
-        mirrored.assign(texture(sky, skyUV(vec3(way.x, way.y.abs(), way.z))).level(float(2.65)).rgb);
+        mirrored.assign(texture(sky, skyUV(vec3(way.x, way.y.abs(), way.z))).level(select(tint.w.lessThan(1.5), float(5), float(2.65))).rgb);
       });
       const matte = tint.rgb.mul(shade).add(rim.mul(.23)).add(smoothstep(0, 48, p.y).mul(.035)).toVar();
       const metal = matte.mul(.64).add(mirrored.mul(.62)).add(rim.mul(.75)).toVar();
