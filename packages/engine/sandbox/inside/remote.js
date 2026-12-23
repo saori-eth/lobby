@@ -302,13 +302,15 @@ self.__mv_remote = function (THREE, kit, WIRE, deps) {
     };
     if (image.data && ArrayBuffer.isView(image.data)) {
       const d = image.data;
+      if (t.isDataArrayTexture) base.layers = image.depth;
       let format = null;
       if (t.format === THREE.RGBAFormat && t.type === THREE.UnsignedByteType && (d instanceof Uint8Array || d instanceof Uint8ClampedArray)) format = 'rgba8';
+      else if (t.format === THREE.RGFormat && t.type === THREE.UnsignedByteType && d instanceof Uint8Array) format = 'rg8';
       else if (t.format === THREE.RedFormat && t.type === THREE.UnsignedByteType && d instanceof Uint8Array) format = 'r8';
       else if (t.format === THREE.RGBAFormat && t.type === THREE.HalfFloatType && d instanceof Uint16Array) format = 'rgba16f';
       else if (t.format === THREE.RGBAFormat && t.type === THREE.FloatType && d instanceof Float32Array) format = 'rgba32f';
-      if (format === null) { note('texture-format', 'a data texture that is not RGBA of 8 bits, half floats or floats, or red of 8 bits'); return null; }
-      if (d.length !== w * h * WIRE.TEX_CHANNELS[format]) { note('texture-length', 'a data texture whose data is not width x height x channels long'); return null; }
+      if (format === null) { note('texture-format', 'a data texture that is not RGBA of 8 bits, half floats or floats, or R or RG of 8 bits'); return null; }
+      if (d.length !== w * h * (base.layers ?? 1) * WIRE.TEX_CHANNELS[format]) { note('texture-length', 'a data texture whose data is not width x height x layers x channels long'); return null; }
       // Copied: the program may write into its data again and mark it.
       const data = d instanceof Uint8ClampedArray ? new Uint8Array(d) : d.slice();
       stats.copied += data.byteLength;
@@ -705,19 +707,22 @@ self.__mv_remote = function (THREE, kit, WIRE, deps) {
     const flags = (visible ? OBJ.VISIBLE : 0) | (o.castShadow === true ? OBJ.CAST_SHADOW : 0) | (o.receiveShadow === true ? OBJ.RECEIVE_SHADOW : 0) | (o.frustumCulled === false ? OBJ.NEVER_CULL : 0) | (env ? OBJ.ENV : 0) | (solid ? OBJ.SOLID : 0);
     const belt = solid ? beltOf(o) : null;
     const beltKey = belt === null ? '' : `${belt[0]},${belt[1]},${belt[2]}`;
+    const requested = o.userData?.renderPass ?? 0;
+    const target = requested === 1 || requested === 2 ? requested : 0;
+    if (requested !== target) note('render-pass', 'invalid userData.renderPass, expected 1 or 2. Drawing in the main view.');
     const order = Math.round(clamp(o.renderOrder, -1000, 1000, 0));
     const count = kind === 'inst' ? Math.max(0, Math.min(o.instanceMatrix.count, Math.floor(fin(o.count, 0)))) : 1;
     if (!rec) {
       rec = { id: ids.obj.take(), light: false, slot: takeSlot(), o, instancesFrom: -1 };
       things.set(o, rec);
-    } else if (rec.kind === kind && rec.geom === geom && rec.mat === mat && (rec.flags | OBJ.VISIBLE) === (flags | OBJ.VISIBLE) && rec.order === order && rec.count === count && rec.name === o.name && rec.belt === beltKey) {
+    } else if (rec.kind === kind && rec.geom === geom && rec.mat === mat && (rec.flags | OBJ.VISIBLE) === (flags | OBJ.VISIBLE) && rec.target === target && rec.order === order && rec.count === count && rec.name === o.name && rec.belt === beltKey) {
       if (rec.flags !== flags) { rec.flags = flags; vis.push(rec.slot, visible ? 1 : 0); }
       rec.seen = pass;
       matrix(rec.slot, o.matrixWorld.elements);
       return;
     }
-    rec.seen = pass; rec.kind = kind; rec.geom = geom; rec.mat = mat; rec.flags = flags; rec.order = order; rec.count = count; rec.name = o.name; rec.belt = beltKey;
-    items.push({ k: 'obj', id: rec.id, name: short(o.name), kind, geom, mat, slot: rec.slot, flags, order, count, belt });
+    rec.seen = pass; rec.kind = kind; rec.geom = geom; rec.mat = mat; rec.flags = flags; rec.target = target; rec.order = order; rec.count = count; rec.name = o.name; rec.belt = beltKey;
+    items.push({ k: 'obj', id: rec.id, name: short(o.name), kind, geom, mat, slot: rec.slot, flags, order, ...(target ? {pass:target} : {}), count, belt });
     // The page makes the thing anew: its matrix goes again with it.
     for (let k = 0; k < 16; k++) sent[rec.slot * 16 + k] = NaN;
     matrix(rec.slot, o.matrixWorld.elements);

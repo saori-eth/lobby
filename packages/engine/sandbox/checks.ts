@@ -257,12 +257,12 @@ import type {
 /** What the gate needs of ./ops.ts. */
 export interface Ops {
   OPS: Readonly<Record<string, { r?: 'tex' | 'uni' | 'buf' }>>;
-  checkTable(table: unknown, limits: { nodes: number; nodeCost: number }, alive: (kind: 'tex' | 'uni' | 'buf', id: number) => boolean, use: TableUse): string | null;
+  checkTable(table: unknown, limits: { nodes: number; nodeCost: number; sampledWork?: number }, alive: (kind: 'tex' | 'uni' | 'buf', id: number) => boolean, use: TableUse, array?: (id: number) => boolean): string | null;
   tableTextures(table: NodeTable): number[];
   /** The buffers a checked table reads, and those it reads at another element than its own. Without it there are no compute steps. */
   tableBuffers?(table: NodeTable): { reads: number[]; elsewhere: number[] };
   /** What a checked table costs. With it, the tables of one material are held against `nodeCost` together. */
-  tableCost?(table: NodeTable): number;
+  tableCost?(table: NodeTable, sampled?: { work: number }): number;
   /**
    * The rule a block's outside mesh is held to (`mv_mesh::place`), with the limits of whoever runs
    * this gate: a visitor's at a page (./rule.ts), a host's in a host's check. `bytes` lies over the
@@ -562,7 +562,8 @@ interface Host {
   at: number;
 
   geoms: Map<number, GeomInfo>;
-  texs: Map<number, number>;
+  passes: Map<number, string>;
+  texs: Map<number, { cost: number; layers?: number }>;
   unis: Map<number, UniInfo>;
   /** Storage buffers, as uniforms are held. */
   bufs: Map<number, UniInfo>;
@@ -725,7 +726,7 @@ const MAT_TYPES: readonly MatType[] = ['standard', 'physical', 'basic', 'points'
 const OBJ_KINDS: readonly ObjKind[] = ['mesh', 'inst', 'points', 'line', 'segments', 'sprite'];
 const LIGHT_KINDS: readonly LightKind[] = ['ambient', 'hemisphere', 'directional', 'point', 'spot'];
 const TONES: readonly Tone[] = ['none', 'aces', 'agx', 'neutral', 'reinhard'];
-const FORMATS: readonly TexFormat[] = ['rgba8', 'r8', 'rgba16f', 'rgba32f'];
+const FORMATS: readonly TexFormat[] = ['rgba8', 'r8', 'rg8', 'rgba16f', 'rgba32f'];
 const WRAPS: readonly Wrap[] = ['repeat', 'clamp', 'mirror'];
 const FILTERS: readonly Filter[] = ['nearest', 'linear', 'mip'];
 const UNI_TYPES: readonly UniType[] = ['float', 'vec2', 'vec3', 'vec4'];
@@ -1144,7 +1145,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       report(h, 'material-refused', 0, `the world's sky and final colour read ${what} ${thing}, which was dropped, and are gone with it`);
     }
     if (tex) {
-      h.held.bytes -= h.texs.get(thing) ?? 0;
+      h.held.bytes -= h.texs.get(thing)?.cost ?? 0;
       h.texs.delete(thing);
     } else {
       h.held.bytes -= THING_BYTES + (h.unis.get(thing)?.floats ?? 0) * 4;
@@ -1262,6 +1263,11 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       const thing = id(raw.id, 'a texture\'s id');
       const w = whole(raw.w, 'a texture\'s width', 1, 2 ** 31);
       const height = whole(raw.h, 'a texture\'s height', 1, 2 ** 31);
+      const layers = raw.layers === undefined ? undefined : whole(raw.layers, 'texture layer count', 1, 256);
+      const old = h.texs.get(thing);
+      if (old && old.layers !== layers) throw amiss(thing, 'drop a texture before changing its layer count');
+      if (layers && bitmap) throw amiss(thing, 'a texture array takes typed pixel data');
+      const pixels = w * height * (layers ?? 1);
       const format = oneOf(raw.format, 'a texture\'s format', FORMATS);
       const data = raw.data === null ? null : typed<Uint8Array | Uint16Array | Float32Array>(raw.data, 'a texture\'s data', [Uint8Array, Uint16Array, Float32Array]);
       const wrap = tuple(raw.wrap, 'a texture\'s wrap', 2).map((value) => oneOf(value, 'a texture\'s wrap', WRAPS)) as [Wrap, Wrap];
@@ -1283,16 +1289,16 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
         if (format !== 'rgba8') throw amiss(thing, `texture ${thing}: a bitmap is rgba8`);
       } else if (data) {
         const kind = format === 'rgba16f' ? Uint16Array : format === 'rgba32f' ? Float32Array : Uint8Array;
-        if (!(data instanceof kind) || data.length !== w * height * TEX_CHANNELS[format]) {
-          throw amiss(thing, `texture ${thing}: ${w} x ${height} of ${format} is ${w * height * TEX_CHANNELS[format]} numbers of its kind, and ${data.length} came`);
+        if (!(data instanceof kind) || data.length !== pixels * TEX_CHANNELS[format]) {
+          throw amiss(thing, `texture ${thing}: ${w} x ${height} of ${format} is ${pixels * TEX_CHANNELS[format]} numbers of its kind, and ${data.length} came`);
         }
       }
-      const cost = THING_BYTES + Math.ceil((w * height * TEX_TEXEL_BYTES[format] * 4) / 3);
-      const bytes = h.held.bytes - (h.texs.get(thing) ?? 0) + cost;
+      const cost = THING_BYTES + Math.ceil((pixels * TEX_TEXEL_BYTES[format] * 4) / 3);
+      const bytes = h.held.bytes - (h.texs.get(thing)?.cost ?? 0) + cost;
       if (bytes > h.limits.bytes) throw over(thing, `texture ${thing} of ${cost} bytes would make ${bytes} bytes held, over the limit of ${h.limits.bytes}`);
       h.held.bytes = bytes;
-      h.texs.set(thing, cost);
-      push(h, { k: 'tex', id: thing, w, h: height, format, data: data && tight(data), bitmap, wrap, filter, mips, aniso, srgb, flip, repeat, offset });
+      h.texs.set(thing, { cost, layers });
+      push(h, { k: 'tex', id: thing, w, h: height, ...(layers ? { layers } : {}), format, data: data && tight(data), bitmap, wrap, filter, mips, aniso, srgb, flip, repeat, offset });
     } catch (error) {
       if (bitmap) bitmap.close();
       throw error;
@@ -1339,8 +1345,25 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
   }
 
   /** Checks a node table. Why it is refused, or the textures, uniforms and buffers it reads. */
+  // nodes.ts interns identical calls as one .toVar(). Only share the sampled charge for
+  // direct color/depth swizzles of that result, never across stages or different inputs.
+  function sameFragmentCall(a: NodeTable, b: NodeTable): boolean {
+    const call = a.length - 2;
+    if (call < 0 || a.length !== b.length) return false;
+    for (const t of [a, b]) {
+      if (t[call].o !== 'wgsl' || t[call + 1].o !== 'swizzle' || t[call + 1].a?.[0] !== call) return false;
+    }
+    for (let i = 0; i <= call; i++) {
+      const x = a[i], y = b[i];
+      if (i < call && x.o === 'wgsl') return false;
+      if (x.o !== y.o || x.r !== y.r || x.s !== y.s || x.w !== y.w ||
+          x.a?.join(',') !== y.a?.join(',') || x.v?.join(',') !== y.v?.join(',')) return false;
+    }
+    return true;
+  }
+
   function table(h: Host, value: unknown, use: TableUse): string | { table: NodeTable; texs: number[]; unis: number[]; bufs: number[] } {
-    const why = ops.checkTable(value, { nodes: h.limits.nodes, nodeCost: h.limits.nodeCost }, (kind, thing) => (kind === 'tex' ? h.texs.has(thing) : kind === 'uni' ? h.unis.has(thing) : h.bufs.has(thing)), use);
+    const why = ops.checkTable(value, { nodes: h.limits.nodes, nodeCost: h.limits.nodeCost, sampledWork: h.limits.sampledWork }, (kind, thing) => (kind === 'tex' ? h.texs.has(thing) : kind === 'uni' ? h.unis.has(thing) : h.bufs.has(thing)), use, id => h.texs.get(id)?.layers !== undefined);
     if (why !== null) return cut(String(why));
     const checked = value as NodeTable;
     const unis: number[] = [], bufs: number[] = [];
@@ -1537,6 +1560,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       if (!texs.includes(tex)) texs.push(tex);
     }
     const nodes: Record<string, NodeTable> = {};
+    const sampled = { work: 0 };
     // A material is compiled as one shader: what its tables cost is held against the limit together.
     let cost = 0;
     for (const [key, value] of keyed(raw.nodes, 'a material\'s nodes', (key) => MAT_NODES[type].includes(key), 16)) {
@@ -1546,7 +1570,13 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
         refused = `its ${key} is refused: ${checked}`;
         break;
       }
-      cost += ops.tableCost ? ops.tableCost(checked.table) : 0;
+      const other = key === 'colorNode' ? nodes.depthNode : key === 'depthNode' ? nodes.colorNode : undefined;
+      const charge = other && sameFragmentCall(checked.table, other) ? { work: 0 } : sampled;
+      cost += ops.tableCost ? ops.tableCost(checked.table, charge) : 0;
+      if (sampled.work > h.limits.sampledWork) {
+        refused = `its sampled WGSL calls cost ${sampled.work} together, over the limit of ${h.limits.sampledWork}`;
+        break;
+      }
       if (cost > h.limits.nodeCost) {
         refused = `its node tables cost ${cost} together by ${key}, over the limit of ${h.limits.nodeCost}: use fewer texture reads and noises`;
         break;
@@ -1556,7 +1586,22 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       for (const uni of checked.unis) if (!unis.includes(uni)) unis.push(uni);
       for (const buf of checked.bufs) if (!bufs.includes(buf)) bufs.push(buf);
     }
-    if (!refused && texs.length > h.limits.materialTextures) refused = `it reads ${texs.length} textures, over the limit of ${h.limits.materialTextures}`;
+    // A slot stays allocated through material replacements until the visit ends. Reserve
+    // RGBA8 and depth32 at its largest size before the renderer can allocate either.
+    const passes = new Map<number, string>();
+    let reserved = 0;
+    for (const table of Object.values(nodes)) for (const entry of table) {
+      if (entry.o !== 'passDepth' && entry.o !== 'passColor') continue;
+      const [slot, side] = entry.v!;
+      const key = JSON.stringify([entry.o, entry.v]);
+      const first = h.passes.get(slot) ?? passes.get(slot);
+      if (first && first !== key) refused ??= `conflicting settings for pass ${slot}`;
+      if (!first) reserved += 8 * (side || 2048) ** 2;
+      passes.set(slot, key);
+    }
+    if (reserved + h.held.bytes > h.limits.bytes) refused ??= 'render passes exceed the memory limit';
+    const reads = texs.length + passes.size;
+    if (reads > h.limits.materialTextures) refused ??= `it reads ${reads} textures, over the limit of ${h.limits.materialTextures}`;
 
     const old = h.mats.get(thing);
     if (h.role === 'host') throw over(thing, `material ${thing}: the host's copy of a program draws nothing`);
@@ -1573,6 +1618,8 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       push(h, { k: 'mat', id: thing, name, type, num: {}, colors: { color: [1, 0, 1] }, flags: 0, maps: {}, nodes: {} });
       return;
     }
+    h.held.bytes += reserved;
+    for (const [slot, key] of passes) h.passes.set(slot, key);
     h.mats.set(thing, { type, texs, unis, bufs });
     push(h, { k: 'mat', id: thing, name, type, num, colors, flags, maps, nodes });
   }
@@ -1596,6 +1643,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     let flags = whole(raw.flags, 'an object\'s flags', 0, OBJ_ALL_FLAGS);
     const belted = raw.belt === null ? null : tuple(raw.belt, 'an object\'s belt', 3).map((speed) => number(speed, 'an object\'s belt'));
     const slot = slotFor(h, raw.slot, false, thing);
+    const pass = raw.pass === undefined ? 0 : whole(raw.pass, 'render pass', 1, 2);
     const order = clamp(h, raw.order, -1000, 1000, 0, thing, `object ${thing}'s order`);
     const env = (flags & OBJ.ENV) !== 0;
     const old = h.objs.get(thing);
@@ -1654,7 +1702,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     h.solids += solids - (old ? old.solids : 0);
     h.solidTriangles += solidTriangles - (old ? old.solidTriangles : 0);
     h.objs.set(thing, { slot, geom, mat, kind, count, triangles, env, solids, solidTriangles });
-    push(h, { k: 'obj', id: thing, name, kind, geom, mat, slot, flags, order, count, belt });
+    push(h, { k: 'obj', id: thing, name, kind, geom, mat, slot, flags, order, ...(pass ? {pass} : {}), count, belt });
   }
 
   function takeLight(h: Host, raw: Record<string, unknown>): void {
@@ -2021,7 +2069,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
     const k = record(value, 'an item').k;
     if (typeof k !== 'string' || !own(ITEM_FIELDS, k)) throw breach('an item is of no kind the wire names');
     const kind = k as Item['k'];
-    const raw = fields(value, `a ${kind} item`, ITEM_FIELDS[kind]);
+    const raw = fields(value, `a ${kind} item`, ITEM_FIELDS[kind], kind === 'tex' ? ['layers'] : kind === 'obj' ? ['pass'] : []);
     try {
       TAKE[kind](h, raw);
     } catch (error) {
@@ -2954,7 +3002,7 @@ export function runGate(scope: GateScope, ops: Ops, now: () => number = () => pe
       // Anything but the word `host` is a visitor's sandbox: the role that may do less.
       role: message.start.role === 'host' ? 'host' : 'visitor', size: [sizeX, sizeY, sizeZ], ended: false,
       stamps: new Float64Array(MAX_MESSAGES_A_SECOND).fill(-Infinity), at: 0,
-      geoms: new Map(), texs: new Map(), unis: new Map(), bufs: new Map(), mats: new Map(), objs: new Map(), lights: new Map(), sounds: new Map(),
+      geoms: new Map(), passes: new Map(), texs: new Map(), unis: new Map(), bufs: new Map(), mats: new Map(), objs: new Map(), lights: new Map(), sounds: new Map(),
       voices: new Map(), acts: new Set(), slots: new Map(), held: { bytes: 0, objects: 0, triangles: 0, instances: 0, materials: 0, lights: 0 },
       shadows: 0, envs: 0, world: null, worldTexs: [], worldUnis: [], computeBufs: [], stepsWork: 0, onceTold: { at: -Infinity, since: 0 },
       emitters: new Map(), emitWork: 0, emitTold: { at: -Infinity, since: 0 },

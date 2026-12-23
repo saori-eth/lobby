@@ -125,7 +125,7 @@
 
 export type LimitName =
   | 'bytes' | 'textureSide' | 'lights' | 'shadowLights' | 'shadowSide'
-  | 'nodes' | 'nodeCost' | 'materialTextures' | 'frameBytes' | 'programBytes' | 'voices'
+  | 'nodes' | 'nodeCost' | 'sampledWork' | 'materialTextures' | 'frameBytes' | 'programBytes' | 'voices'
   | 'actions' | 'outsideMs' | 'buffers' | 'computeWork' | 'emitters' | 'solids' | 'solidTriangles';
 
 /**
@@ -135,6 +135,7 @@ export type LimitName =
  * will use smaller numbers; none is measured yet.
  *
  * - `bytes`: attributes, indices, textures (width x height x bytes a texel x 4/3) and sounds held.
+ * - `sampledWork`: separate work allowance for sampled WGSL calls in one surface material.
  * - `nodes`: entries in one node table. `nodeCost`: the sum of the costs of the entries (see ./ops.ts) of
  *   all the tables of one material together, or of one of the world's tables. Both are measured
  *   (apps/web/tests/runtime/nodes.mjs, an RTX 3070): the dearest material these allow was first drawn in about a
@@ -169,6 +170,7 @@ export const LIMITS: Readonly<Record<LimitName, number>> = {
   shadowSide: 2048,
   nodes: 1024,
   nodeCost: 2048,
+  sampledWork: 8192,
   materialTextures: 12,
   frameBytes: 4 * 1024 * 1024,
   programBytes: 64 * 1024 * 1024,
@@ -964,7 +966,7 @@ export type Item =
    * (Uint8Array for rgba8 and r8, Uint16Array for rgba16f, Float32Array for rgba32f). A bitmap's own
    * width and height must equal `w` and `h`. `flip`: the rows are bottom to top (three's flipY).
    */
-  | { k: 'tex'; id: number; w: number; h: number; format: TexFormat;
+  | { k: 'tex'; id: number; w: number; h: number; layers?: number; format: TexFormat;
       data: Uint8Array | Uint16Array | Float32Array | null; bitmap: ImageBitmap | null;
       wrap: [Wrap, Wrap]; filter: [min: Filter, mag: Filter]; mips: boolean; aniso: number; srgb: boolean; flip: boolean;
       repeat: [number, number]; offset: [number, number] }
@@ -1005,7 +1007,7 @@ export type Item =
    * mesh or an instanced one carries anybody, and only that may have `SOLID`.
    */
   | { k: 'obj'; id: number; name: string; kind: ObjKind; geom: number; mat: number; slot: number; flags: number;
-      order: number; count: number; belt: [number, number, number] | null }
+      order: number; pass?: number; count: number; belt: [number, number, number] | null }
   /**
    * A light. Its matrix (by `slot`) is where it stands, turned so that its -Z points where it shines:
    * the page puts a directional or spot light's target one metre along -Z. `ground` is a hemisphere's
@@ -1144,7 +1146,7 @@ export interface Attr {
   inst: boolean;
 }
 
-export type TexFormat = 'rgba8' | 'r8' | 'rgba16f' | 'rgba32f';
+export type TexFormat = 'rgba8' | 'r8' | 'rg8' | 'rgba16f' | 'rgba32f';
 export type Wrap = 'repeat' | 'clamp' | 'mirror';
 export type Filter = 'nearest' | 'linear' | 'mip';
 export type UniType = 'float' | 'vec2' | 'vec3' | 'vec4';
@@ -1153,8 +1155,8 @@ export type ObjKind = 'mesh' | 'inst' | 'points' | 'line' | 'segments' | 'sprite
 export type LightKind = 'ambient' | 'hemisphere' | 'directional' | 'point' | 'spot';
 export type Tone = 'none' | 'aces' | 'agx' | 'neutral' | 'reinhard';
 
-export const TEX_CHANNELS: Readonly<Record<TexFormat, number>> = { rgba8: 4, r8: 1, rgba16f: 4, rgba32f: 4 };
-export const TEX_TEXEL_BYTES: Readonly<Record<TexFormat, number>> = { rgba8: 4, r8: 1, rgba16f: 8, rgba32f: 16 };
+export const TEX_CHANNELS: Readonly<Record<TexFormat, number>> = { rgba8: 4, r8: 1, rg8: 2, rgba16f: 4, rgba32f: 4 };
+export const TEX_TEXEL_BYTES: Readonly<Record<TexFormat, number>> = { rgba8: 4, r8: 1, rg8: 2, rgba16f: 8, rgba32f: 16 };
 export const UNI_SIZE: Readonly<Record<UniType, number>> = { float: 1, vec2: 2, vec3: 3, vec4: 4 };
 export const MAX_UNIFORM_COUNT = 64;
 export const MAX_ANISOTROPY = 8;
@@ -1201,9 +1203,9 @@ export const MAT_MAPS: Readonly<Record<MatType, readonly string[]>> = {
 };
 /** The properties of a material that may be a node table: three's own names. */
 export const MAT_NODES: Readonly<Record<MatType, readonly string[]>> = {
-  standard: ['colorNode', 'opacityNode', 'roughnessNode', 'metalnessNode', 'emissiveNode', 'normalNode', 'positionNode'],
-  physical: ['colorNode', 'opacityNode', 'roughnessNode', 'metalnessNode', 'emissiveNode', 'normalNode', 'positionNode'],
-  basic: ['colorNode', 'opacityNode', 'positionNode'],
+  standard: ['colorNode', 'depthNode', 'opacityNode', 'roughnessNode', 'metalnessNode', 'emissiveNode', 'normalNode', 'positionNode'],
+  physical: ['colorNode', 'depthNode', 'opacityNode', 'roughnessNode', 'metalnessNode', 'emissiveNode', 'normalNode', 'positionNode'],
+  basic: ['colorNode', 'depthNode', 'opacityNode', 'positionNode'],
   points: ['colorNode', 'opacityNode', 'positionNode', 'sizeNode'],
   sprite: ['colorNode', 'opacityNode', 'positionNode', 'scaleNode', 'rotationNode'],
   line: ['colorNode', 'opacityNode', 'positionNode'],

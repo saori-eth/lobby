@@ -87,6 +87,41 @@ function row(scene, count, material = new THREE.MeshBasicMaterial(), geometry = 
 /** What stands elsewhere on the page than the program put it, or is not there. */
 const misplaced = (page) => [...page.objs.values()].filter((obj) => page.at.get(obj.id) !== Number(obj.name)).length;
 
+test('invalid renderPass values warn once and leave the mesh in the main view', () => {
+  for (const bad of [3, '1']) {
+    const { mv, page, sync, logs } = program();
+    const [mesh] = row(mv.scene, 1);
+    mesh.userData.renderPass = 1;
+    sync();
+    mesh.userData.renderPass = bad;
+    sync();
+    sync();
+    assert.deepEqual(page.ended, []);
+    assert.equal([...page.objs.values()][0].pass, undefined);
+    assert.equal(logs.filter(line => line.includes('renderPass')).length, 1);
+  }
+});
+
+test('color and depth share one sampled result but separate inputs exceed the material budget', () => {
+  const { texture, wgslFn } = self.__mv_tsl.exports;
+  const read = wgslFn('fn read(t: texture_2d<f32>) -> vec4f { loop { break; } return textureLoad(t,vec2i(0),0); }');
+  const sample = () => read(texture(new THREE.DataTexture(new Uint8Array(4), 1, 1)));
+  for (const shared of [true, false]) {
+    const { mv, page, sync } = program();
+    const material = new THREE.MeshBasicMaterial();
+    const hit = sample();
+    material.colorNode = hit.rgb;
+    material.depthNode = (shared ? hit : sample()).w;
+    row(mv.scene, 1, material);
+    sync();
+    assert.deepEqual(page.ended, []);
+    if (shared) {
+      assert.deepEqual(page.reports, []);
+      assert.equal(page.mats.size, 1);
+    } else assert.match(JSON.stringify(page.reports), /sampled WGSL calls cost 16384 together, over the limit of 8192/);
+  }
+});
+
 test('a scene of 40,000 things comes whole, over as many makes and states as it takes', () => {
   const { mv, page, logs, remote, sync } = program();
   const count = 40_000;
@@ -180,4 +215,58 @@ test('the gate of a host\'s copy holds nothing of what is drawn', () => {
   assert.deepEqual(page.held, { bytes: 0, objects: 0, triangles: 0, instances: 0, materials: 0, lights: 0 });
   assert.deepEqual([page.objs.size, page.mats.size, page.ended], [0, 0, []]);
   assert.match(page.reports[0].message, /the host's copy of a program draws nothing/);
+});
+
+test('layered RG textures cross the gate, charge each layer and release on removal', () => {
+  function draw(layers) {
+    const { mv, page, sync } = program();
+    const map = new THREE.DataArrayTexture(new Uint8Array(8 * 8 * layers * 2), 8, 8, layers);
+    map.format = THREE.RGFormat;
+    const material = new THREE.MeshBasicMaterial();
+    const { texture, wgslFn } = self.__mv_tsl.exports;
+    material.colorNode = wgslFn('fn layer(t: texture_2d_array<f32>) -> vec4f { return textureLoad(t, vec2i(0), 0, 0); }')(texture(map));
+    const [mesh] = row(mv.scene, 1, material);
+    const sent = sync();
+    const item = sent.flatMap(m => m.items ?? []).find(i => i.k === 'tex');
+    assert.equal(item.layers, layers);
+    assert.equal(item.format, 'rg8');
+    assert.deepEqual([page.reports, page.ended], [[], []]);
+    const used = page.held.bytes;
+    mesh.removeFromParent();
+    sync();
+    assert.equal(page.held.bytes, 0);
+    return used;
+  }
+  assert.equal(draw(6) - draw(3), 512);
+});
+
+test('pass geometry keeps its slot through the gate and can return to the main picture', () => {
+  const { mv, page, sync } = program();
+  const [mesh] = row(mv.scene, 1);
+  mesh.userData.renderPass = 2;
+  sync();
+  assert.equal([...page.objs.values()][0].pass, 2);
+  delete mesh.userData.renderPass;
+  sync();
+  assert.equal([...page.objs.values()][0].pass, undefined);
+  assert.deepEqual([page.reports, page.ended], [[], []]);
+});
+
+test('a visit reserves pass memory once, shares identical requests and rejects conflicting sizes', () => {
+  function draw(side, conflict) {
+    const { mv, page, sync } = program();
+    const { passDepth, wgslFn } = self.__mv_tsl.exports;
+    for (const size of [side, conflict ? side + 1 : side]) {
+      const material = new THREE.MeshBasicMaterial();
+      material.colorNode = wgslFn('fn z(t: texture_depth_2d) -> f32 { return textureLoad(t, vec2i(0), 0); }')(passDepth(1,{size}));
+      row(mv.scene,1,material);
+    }
+    sync();
+    assert.deepEqual(page.ended,[]);
+    if (conflict) assert.match(page.reports[0].message,/conflicting/);
+    else assert.deepEqual(page.reports,[]);
+    return page.held.bytes;
+  }
+  assert.equal(draw(32,false) - draw(16,false), 8 * (32**2 - 16**2));
+  draw(32,true);
 });

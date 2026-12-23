@@ -10,7 +10,7 @@
 // tone mapping and sRGB at its end (./scene.ts), so these are ordinary three materials with nothing
 // of that in them.
 import * as THREE from 'three/webgpu';
-import { uniform, uniformArray } from 'three/tsl';
+import { clamp, uniform, uniformArray } from 'three/tsl';
 import { buildNode, shared, uniformCounts, type Alive, type UniformHandle } from './nodes';
 import { MAT, MAT_COLORS, MAT_MAPS, MAT_NODES, MAT_NUMBERS, UNI_SIZE, type Item } from './wire';
 
@@ -93,9 +93,19 @@ export function buildMaterial(item: Extract<Item, { k: 'mat' }>, alive: Alive): 
   const nodes = shared();
   // Three draws the opaque things in an order of its own: one of them would read a depth that holds some of the others and not the rest.
   if (!material.transparent && Object.values(item.nodes).some((table) => table.some((e) => e.o === 'sceneDepth' || e.o === 'scenePosition'))) throw new Error('a surface that reads sceneDepth or scenePosition must be transparent: set transparent to true');
+  // A prepass may read only earlier slots, even after a material is replaced. A depth pass takes a
+  // material's positionNode alone, so what that one reads is kept apart (./passes).
+  for (const [key, table] of Object.entries(item.nodes)) for (const e of table) {
+    if (e.o !== 'passColor' && e.o !== 'passDepth') continue;
+    material.userData.lastRead = Math.max(material.userData.lastRead ?? 0, e.v![0]);
+    if (key === 'positionNode') material.userData.lastReadByPosition = Math.max(material.userData.lastReadByPosition ?? 0, e.v![0]);
+  }
   for (const key of MAT_NODES[item.type]) {
     if (!Object.hasOwn(item.nodes, key)) continue;
-    try { bag[key] = buildNode(item.nodes[key], alive, 'surface', nodes); } catch (err) { throw new Error(`${key}: ${err instanceof Error ? err.message : String(err)}`); }
+    try {
+      const node = buildNode(item.nodes[key], alive, 'surface', nodes);
+      bag[key] = key === 'depthNode' ? clamp(node as THREE.Node<'float'>, 0, 1) : node;
+    } catch (err) { throw new Error(`${key}: ${err instanceof Error ? err.message : String(err)}`); }
   }
   return material;
 }

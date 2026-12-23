@@ -64,6 +64,7 @@ export interface Alive {
   buf(id: number): BufferHandle | undefined;
   /** The seconds between the picture of the interior that is being drawn and the one before (./scene.ts). */
   deltaTime(): THREE.Node;
+  passTexture(depth: boolean, settings: readonly number[]): THREE.Texture;
   /** The colour of the block's one flat mirror at height y (block frame, facing up), read at its own place on the screen moved by distort (a vec2 node) if given. resolution is 0..1 of the canvas. */
   mirror(y: number, resolution: number, distort: THREE.Node | null): THREE.Node;
   /** In a 'post' table only: the scene's colour before tone mapping, and the glow of a node. */
@@ -116,7 +117,7 @@ function makers(): Record<string, Make> {
     m[name] = (a) => f(...a);
   }
   // three's own node of the same name.
-  for (const name of ['time', 'cameraPosition', 'screenUV', 'positionLocal', 'positionWorld', 'positionView', 'positionViewDirection', 'positionWorldDirection',
+  for (const name of ['time', 'cameraPosition', 'cameraProjectionMatrix', 'cameraViewMatrix', 'screenUV', 'positionLocal', 'positionWorld', 'positionView', 'positionViewDirection', 'positionWorldDirection',
     'normalLocal', 'normalWorld', 'normalView', 'frontFacing', 'instanceIndex', 'vertexIndex']) m[name] = () => T[name] as THREE.Node;
 
   // In a spawn, `instanceIndex` is the slot of the particle it starts, and the four operations of a spawn are what its emit carried.
@@ -177,6 +178,7 @@ function makers(): Record<string, Make> {
   // three writes a discard as a statement, so the page writes the function that holds it: nothing is drawn where the test holds, and the value is the other input.
   m.discard = (a) => T.Fn(() => { T.Discard(a[0]); return a[1] ?? T.float(1); })();
   m.mx_fractal_noise_float = (a, e) => T.mx_fractal_noise_float(a[0], clampTo(Math.floor(e.v![0]), 1, 8), a[1], a[2]);
+  m.passColor = m.passDepth = (_a, e, alive) => T.texture(alive.passTexture(e.o === 'passDepth', e.v!));
   m.mirror = (a, e, alive) => alive.mirror(e.v![0], clampTo(e.v![1], 0, 1), a[0] ?? null);
   m.sceneColor = (_a, _e, alive) => alive.sceneColor();
   m.sceneDepth = (a, _e, alive) => alive.sceneDepth(a[0] ?? null);

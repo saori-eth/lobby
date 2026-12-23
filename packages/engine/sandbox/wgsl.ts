@@ -9,11 +9,11 @@
 //
 // WHAT A TEXT MAY BE. Functions (`fn`) and constants (`const`) and nothing else at the top, in plain
 // ASCII. The first function is the one the entry calls, as in three's `wgslFn`, with the entry's inputs in order; it returns a
-// value of a type three knows (f32, i32, u32, bool, a vector of those, a square matrix of f32), and so
-// does every parameter of it. Inside a function: `let`, `var`, `const`, `if`, `switch`, `loop`, `for`,
+// value of a type three knows (f32, i32, u32, bool, a vector of those, a square matrix of f32). The inputs may also
+// be sampled textures and samplers. Inside a function: `let`, `var`, `const`, `if`, `switch`, `loop`, `for`,
 // `while`, `break`, `continue`, `return`, `discard`, the arithmetic, the types and the functions of
 // the language that `BUILTINS` lists. No attribute (`@`), no `var<...>` of another address space, no
-// texture, no derivative, no pointer, no struct; a member is a swizzle; an array holds at most
+// storage texture, no derivative, no pointer, no struct; a member is a swizzle; an array holds at most
 // `MAX_ARRAY_ELEMENTS` numbers.
 //
 // NAMES. Every name of the author's is written anew with a prefix of the page's (`mv<k>_`), and every
@@ -29,9 +29,9 @@
 // in Chrome 160). So no text the page runs can run for long. WGSL has no recursion, and its only loops
 // are `loop`, `for` and `while`. The page adds a counter to every call (`mv<k>c`, one for each text,
 // set anew when the entry is called): at the top of each function and of each loop's body it adds that
-// stretch's cost (`stretchCost`), and once more than `WGSL_BUDGET` is spent, a loop breaks and a function
+// stretch's cost (`stretchCost`), and once more than the call budget is spent, a loop breaks and a function
 // returns zeros. Between two counts there is only straight code, as long as the text at most. So one
-// call does at most about `WGSL_BUDGET` units of work and then the stretch it is in, whatever the text
+// call does at most about its budget in units of work and then the stretch it is in, whatever the text
 // says. A text that has spent its budget draws wrong and not slowly: its author sees that in a picture.
 // The entry's cost in its table (./ops.ts COST) is what the text can spend: its whole work, at most the
 // budget. A plain counted `for` (`var i = 0; i < 4; i++`, see `countedTurns`) costs its turns times one
@@ -50,7 +50,10 @@ export const MAX_ARRAY_ELEMENTS = 256;
 /** The deepest brackets may nest in a text. */
 export const MAX_NESTING = 64;
 /** The most parameters of the function an entry calls: the most inputs of an entry. */
-export const MAX_WGSL_PARAMS = 8;
+export const MAX_WGSL_PARAMS = 24;
+export const SAMPLED_BUDGET = 8192;
+const READS = new Set(['textureLoad', 'textureSampleLevel']);
+const budget = (fn: Fn): number => fn.params.some(p => p.startsWith('texture_')) ? SAMPLED_BUDGET : WGSL_BUDGET;
 
 /** What a text that passed is: the types of the called function's parameters and of its result, as three names them, and its cost. */
 export interface WgslShape { params: string[]; result: string; cost: number }
@@ -72,13 +75,13 @@ const BUILTINS = new Set(('abs acos acosh asin asinh atan atan2 atanh ceil clamp
   + 'faceForward floor fma fract inverseSqrt ldexp length log log2 max min mix normalize pow radians reflect refract round saturate select '
   + 'sign sin sinh smoothstep sqrt step tan tanh transpose trunc all any countLeadingZeros countOneBits countTrailingZeros extractBits '
   + 'firstLeadingBit firstTrailingBit insertBits reverseBits pack4x8snorm pack4x8unorm pack2x16snorm pack2x16unorm pack2x16float '
-  + 'unpack4x8snorm unpack4x8unorm unpack2x16snorm unpack2x16unorm unpack2x16float bitcast quantizeToF16').split(' '));
+  + 'unpack4x8snorm unpack4x8unorm unpack2x16snorm unpack2x16unorm unpack2x16float bitcast quantizeToF16 textureDimensions textureSampleLevel textureLoad textureNumLevels sampler texture_2d texture_2d_array texture_depth_2d').split(' '));
 /** Names the language has that a text may not use, with why: said rather than written anew, so the author learns it here. */
 const REFUSED: Record<string, string> = {
   struct: 'a struct', alias: 'an alias', override: 'an override', enable: 'an extension', requires: 'an extension', diagnostic: 'a diagnostic',
   ptr: 'a pointer', atomic: 'an atomic', dpdx: 'a derivative', dpdy: 'a derivative', fwidth: 'a derivative', dpdxCoarse: 'a derivative',
   dpdyCoarse: 'a derivative', fwidthCoarse: 'a derivative', dpdxFine: 'a derivative', dpdyFine: 'a derivative', fwidthFine: 'a derivative',
-  textureSample: 'a texture', textureLoad: 'a texture', textureStore: 'a texture', f16: 'a half float',
+  textureSample: 'a texture', textureStore: 'a texture', f16: 'a half float',
 };
 /** The types three takes for a parameter or a result of the called function, as three's WGSL parser names them. */
 const THREE_TYPES = new Set(['f32', 'i32', 'u32', 'bool', 'mat2x2<f32>', 'mat2x2f', 'mat3x3<f32>', 'mat3x3f', 'mat4x4<f32>', 'mat4x4f']);
@@ -219,7 +222,7 @@ function read(text: string): Reading {
       if (s === 'fn') refuse(at.line, 'a function inside a function');
       if (s === 'var' && t[k + 1]?.s === '<') refuse(at.line, 'a `var` of another address space than the function\'s');
       if (s === 'array' && t[k + 1]?.s === '<') { readType(t, k); continue; }
-      if (t[k + 1]?.s === '(' && here) { here.cost += 1; if (!KEYWORDS.has(s) && !TYPES.has(s) && !BUILTINS.has(s) && s !== 'array') here.calls.push(s); }
+      if (t[k + 1]?.s === '(' && here) { here.cost += READS.has(s) ? 16 : 1; if (!KEYWORDS.has(s) && !TYPES.has(s) && !BUILTINS.has(s) && s !== 'array') here.calls.push(s); }
       if ((s === 'loop' || s === 'for' || s === 'while') && here) {
         let open = k + 1;
         while (open < to && t[open].s !== '{') { if (t[open].s === '(' ) open = closing(t, open); open += 1; }
@@ -256,7 +259,10 @@ function read(text: string): Reading {
     for (let k = i + 3; k < close;) {
       declared.add(name(k, 'a parameter'));
       if (t[k + 1]?.s !== ':') refuse(t[k].line, 'a parameter is written name: type');
-      const type = readType(t, k + 2);
+      const kind = t[k + 2]?.s;
+      const type = kind === 'sampler' || kind === 'texture_depth_2d' ? { text: kind, end: k + 3 }
+        : (kind === 'texture_2d' || kind === 'texture_2d_array') && t[k + 3]?.s === '<' && t[k + 4]?.s === 'f32' && t[k + 5]?.s === '>'
+          ? { text: kind + '<f32>', end: k + 6 } : readType(t, k + 2);
       params.push(type.text);
       k = type.end;
       if (t[k]?.s === ',') k += 1;
@@ -379,9 +385,9 @@ export function checkWgsl(text: unknown): string | WgslShape {
     const main = reading.fns[0];
     if (main.result === null || !THREE_TYPES.has(main.result)) return `the first function, \`${main.name}\`, is the one that is called, and it must return one of f32, i32, u32, bool, a vector of those or a square matrix of f32`;
     if (main.params.length > MAX_WGSL_PARAMS) return `the first function, \`${main.name}\`, takes at most ${MAX_WGSL_PARAMS} parameters`;
-    for (const p of main.params) if (!THREE_TYPES.has(p)) return `the first function, \`${main.name}\`, takes \`${p}\`: its parameters are f32, i32, u32, bool, vectors of those or square matrices of f32`;
+    for (const p of main.params) if (!THREE_TYPES.has(p) && p !== 'sampler' && !p.startsWith('texture_')) return `the first function, \`${main.name}\`, takes \`${p}\`: its parameters are f32, i32, u32, bool, vectors of those or square matrices of f32`;
     const work = workOf(reading).get(main.name) ?? Infinity;
-    return { params: main.params, result: main.result, cost: Math.min(WGSL_BUDGET, Math.max(1, work)) };
+    return { params: main.params, result: main.result, cost: Math.min(budget(main), Math.max(1, work)) };
   } catch (error) {
     return error instanceof Refused ? error.message : 'the text could not be read';
   }
@@ -401,9 +407,9 @@ export function rewriteWgsl(text: string, k: number): WgslWritten {
   const after = new Map<number, string>();
   for (const s of stretches) {
     const cost = Math.max(1, s.cost);
-    if (s.loop) after.set(s.open, ` ${counter} += ${cost}u; if (${counter} > ${WGSL_BUDGET}u) { break; }`);
+    if (s.loop) after.set(s.open, ` ${counter} += ${cost}u; if (${counter} > ${budget(main)}u) { break; }`);
     else if (s.fn === main) after.set(s.open, ` ${counter} = ${cost}u;`);
-    else after.set(s.open, ` ${counter} += ${cost}u; if (${counter} > ${WGSL_BUDGET}u) { return${s.fn.result === null ? '' : ` ${zeros(s.fn.result)}`}; }`);
+    else after.set(s.open, ` ${counter} += ${cost}u; if (${counter} > ${budget(main)}u) { return${s.fn.result === null ? '' : ` ${zeros(s.fn.result)}`}; }`);
   }
   const write = (from: number, to: number): string => {
     let out = '';

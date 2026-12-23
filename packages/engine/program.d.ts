@@ -233,7 +233,8 @@
  *   `scaleNode` and `rotationNode` of sprites). Once `positionNode` is set, `positionLocal` read in
  *   the other nodes (also through `varying`) is the place it moved the vertex to, not the
  *   geometry's: take a quad's own corner from `uv()`.
- * - A texture is a `DataTexture` (RGBA of 8 bits, of half floats or of floats, or red of 8 bits)
+ * - A texture is a `DataTexture` (RGBA of 8 bits, of half floats or of floats, or red or RG of 8 bits)
+ *   or DataArrayTexture of the same formats (1 to 256 layers, packed layer by layer)
  *   or a `CanvasTexture` over an `OffscreenCanvas` drawn with a '2d' context. A side is at most
  *   4,096 texels. `getContext` gives '2d' and nothing else: no WebGL and no WebGPU in the sandbox.
  * - Lights are `AmbientLight`, `HemisphereLight`, `DirectionalLight`, `PointLight` and
@@ -999,7 +1000,7 @@
  * These names exist, and importing another fails by its name when the file loads:
  *
  *     float int bool vec2 vec3 vec4 color uniform uniformArray instancedArray attributeArray
- *     time deltaTime cameraPosition screenUV positionLocal positionWorld positionView positionViewDirection
+ *     time deltaTime cameraPosition cameraProjectionMatrix cameraViewMatrix screenUV positionLocal positionWorld positionView positionViewDirection
  *     positionWorldDirection normalLocal normalWorld normalView frontFacing instanceIndex vertexIndex
  *     uv attribute vertexColor varying texture triplanarTexture bumpMap normalMap
  *     add sub mul div min max and or negate abs sign floor ceil round fract sqrt inverseSqrt exp exp2
@@ -1007,7 +1008,7 @@
  *     mod pow distance dot cross reflect refract lessThan greaterThan lessThanEqual greaterThanEqual
  *     equal clamp mix remap select step smoothstep
  *     mx_noise_float mx_worley_noise_float mx_fractal_noise_float
- *     discard mirror sceneColor sceneDepth scenePosition bloom Fn wgslFn wgsl If Loop Break Continue
+ *     passDepth passColor discard mirror sceneColor sceneDepth scenePosition bloom Fn wgslFn wgsl If Loop Break Continue
  *
  * - They are used as in three: `mix(a, b, texture(map, positionWorld.xz).r)`. The arithmetic and
  *   the functions of one value are also methods of every node (`a.mul(b).add(1)`), and so are
@@ -1041,6 +1042,20 @@
  *   (`positionView.z` is the surface's own distance, below 0). In `world.set({ post: { output } })`
  *   they read the whole picture: fog that lies low is made of both. Where nothing is drawn they give
  *   the far end of the view, so ask for what is nearer than that.
+ * - passDepth(slot, options) and passColor(slot, options) make surface inputs for WGSL
+ *   texture_depth_2d (textureLoad) and texture_2d<f32> respectively. Draw meshes with
+ *   userData.renderPass = 1 or 2 into that slot before the main view. Invalid slots warn once and
+ *   fall back to the main view. A pass may read earlier slots only: a mesh whose material reads
+ *   the pass it is drawn into, or a later one, is left out of that pass (the log says so once,
+ *   as `not-mirrored:`). A colour pass uses the scene lights. A depth pass uses
+ *   two-sided geometry and may include the main layer with includeMain:true. Of a material it
+ *   takes the positionNode alone, so what the other nodes read leaves nothing out of it.
+ *   The first read fixes each slot for the visit.
+ *   Options default to the view camera, size 0 (drawing buffer capped at 2048 a side).
+ *   Give size (1..2048), span (square width), eye:[x,y,z], near and far for a square
+ *   orthographic camera looking at the origin. Passes clear and redraw each frame.
+ *   For static orthographic views set once:true. Each slot reserves 8 bytes per pixel
+ *   until the visit ends. Each slot used counts as one texture on the material.
  * - `wgslFn(code, includes)` is three's: a function written in WGSL, called with nodes in the order
  *   of its parameters, or with one object of them by name. The FIRST function of `code` is the
  *   one called; `includes` are other `wgslFn`s and `wgsl(code)`, which holds functions and
@@ -1048,22 +1063,26 @@
  *   ray, a noise of your own. Inside a block only, where it is drawn with WebGPU. What it takes:
  *   at the top only `fn` and `const`; inside a function `let`, `var`, `const`, `if`, `switch`,
  *   `loop`, `for`, `while`, `break`, `continue`, `return`, `discard`, the arithmetic, the
- *   scalar, vector and matrix types and the language's maths. No attribute (`@`), no texture (read
- *   it with `texture()` and pass the value in), no derivative (pass `dFdx(...)` in), no pointer, no
+ *   scalar, vector and matrix types and the language's maths. No attribute (`@`), no storage texture, no derivative (pass `dFdx(...)` in), no pointer, no
  *   struct, no `var<...>`; a member is a swizzle; an array holds at most 256 numbers; plain ASCII;
  *   16,384 characters at most, 32,768 for all the texts of one table. The called function's
- *   parameters and result are f32, i32, u32, bool, vectors of those or square matrices of f32.
+ *   parameters (up to 24) and result are f32, i32, u32, bool, vectors of those or square matrices of f32.
+ *   On a surface, pass texture(map) for each texture_2d<f32>, texture_2d_array<f32> or sampler argument. Read
+ *   with textureLoad or textureSampleLevel (16 units), textureDimensions and textureNumLevels.
+ *   For nearest-only or RGBA32F data use textureLoad. A sampler needs a filtered texture.
+ *   Mesh depthNode writes device depth clamped to [0,1]. Project with cameraProjectionMatrix
+ *   and cameraViewMatrix and divide clip z by w to respect the current depth convention.
  *   Every name you use is one you declare. The page writes your names anew, so the text reaches
  *   nothing of the shader around it.
  *   A text cannot run long: the page counts the work of each call (about one unit for each operator
- *   or call), and once 1,024 units are spent every loop breaks and every function returns zeros, so
- *   a text that does too much draws wrong rather than slowly. It costs its whole work, at most 1,024.
+ *   or call), and once 1,024 units (8,192 with texture inputs) are spent every loop breaks and every function returns zeros, so
+ *   a text that does too much draws wrong rather than slowly. It costs its whole work, up to its budget.
  *   A `for` that counts a whole number from one literal to another, such as
  *   `for (var i = 0; i < 4; i++)` (also `<=`, `>`, `>=`, `!=`, `i--`, `i += n` and `i -= n`, with `n`
  *   a literal too), and never assigns it in its body, costs its turns times the work of one turn,
  *   loops inside loops multiplied. Any other loop (`loop`, `while`, a `for` of another shape or with
  *   a named bound, a `!=` that does not land on its bound, a count that would pass the end of its
- *   type) costs 1,024. A call over 1280 x 720 that spends it all took 1.6 ms on an RTX 3070. A text
+ *   type) costs its budget. A call over 1280 x 720 that spends it all took 1.6 ms on an RTX 3070. A text
  *   the page refuses is reported with its line, as `material-refused`; one the GPU's compiler refuses
  *   leaves the surface plain.
  *   `material.colorNode = wgslFn(`fn glow(p: vec3f, t: f32) -> vec3f { ... }`)(positionWorld, time)`
@@ -1076,7 +1095,7 @@
  *   texture's part rises: bump the computed part yourself, with `dFdx` and `dFdy` of it and of
  *   `positionView`.
  * - One material's nodes may cost at most 2,048 together and one table hold 1,024 entries; a
- *   texture read costs most. A material over the limit is refused (`material-refused`) and the
+ *   sampled WGSL call draws on a separate allowance of 8,192 units per material. Color and depth can read different components of one shared WGSL result for a single charge. A material over the limit is refused (`material-refused`) and the
  *   thing is drawn plain.
  *
  * api/compute
@@ -1228,6 +1247,7 @@
  *     shadowSide          2,048   texels along one side of a shadow map
  *     nodes               1,024   entries of one node table
  *     nodeCost            2,048   of all the tables of one material together
+ *     sampledWork         8,192   for sampled WGSL calls across all tables of one material
  *     materialTextures       12   textures one material reads
  *     frameBytes      4,194,304   of what one frame sends
  *     programBytes   67,108,864   the files together, as above
@@ -1477,7 +1497,7 @@ declare module 'mv' {
   /** The names of the limits the page keeps on one block's program. The LIMITS table above says what each counts. */
   export type LimitName =
     | 'bytes' | 'textureSide' | 'lights' | 'shadowLights' | 'shadowSide'
-    | 'nodes' | 'nodeCost' | 'materialTextures' | 'frameBytes' | 'programBytes' | 'voices'
+    | 'nodes' | 'nodeCost' | 'sampledWork' | 'materialTextures' | 'frameBytes' | 'programBytes' | 'voices'
     | 'actions' | 'outsideMs' | 'buffers' | 'computeWork' | 'emitters' | 'solids' | 'solidTriangles';
 
   /** What `init` is told of the block and of the machine this copy runs on. It is frozen. */

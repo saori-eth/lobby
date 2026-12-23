@@ -138,3 +138,54 @@ test('a loop the page cannot count costs the whole budget, and no text costs mor
   }
   assert.ok(checkWgsl(`fn f(a: f32) -> f32 { var s = a; for (var i = 0; i < 20; i++) ${body} return s; }`).cost < WGSL_BUDGET);
 });
+
+test('surface functions read explicit levels from live textures within the sampled budget', async () => {
+  const { checkTable } = await import('../sandbox/ops.ts');
+  const w = 'fn read(t: texture_2d<f32>, s: sampler) -> vec4f { return textureSampleLevel(t,s,vec2f(0.),0.); }';
+  assert.ok(checkWgsl(w).cost >= 16);
+  const table = [{o:'texture',r:1},{o:'wgsl',w,a:[0,0]}];
+  const check = () => checkTable(table, {nodes:32,nodeCost:2048}, () => true, 'surface');
+  assert.equal(check(), null);
+  table[0] = {o:'positionWorld'};
+  assert.match(check(), /texture\(map\)/);
+  assert.match(checkWgsl(w.replace('texture_2d<f32>', 'texture_storage_2d')), /type/);
+  assert.match(rewriteWgsl(w.replace('return', 'loop { break; } return'), 0).main, /8192u/);
+});
+
+test('sampled work has a separate allowance without lifting the ordinary node limit', async () => {
+  const {checkTable, tableCost} = await import('../sandbox/ops.ts');
+  const w = 'fn read(t: texture_2d<f32>) -> vec4f { loop { break; } return textureLoad(t,vec2i(0),0); }';
+  const table = [{o:'texture',r:1},{o:'wgsl',w,a:[0]}];
+  const check = (nodeCost, sampledWork) => checkTable(table,{nodes:8,nodeCost,sampledWork},()=>true,'surface');
+  assert.match(check(16, 8191), /sampled WGSL/);
+  assert.match(check(15, 8192), /costs more/);
+  assert.equal(check(16, 8192), null);
+  const sampled = {work:0};
+  assert.equal(tableCost(table, sampled),16);
+  assert.equal(tableCost(table, sampled),16);
+  assert.equal(sampled.work,16384);
+});
+
+test('array views require matching WGSL texture dimensions', async () => {
+  const { checkTable } = await import('../sandbox/ops.ts');
+  const w = 'fn layer(t: texture_2d_array<f32>) -> vec4f { return textureLoad(t, vec2i(0), 2, 0); }';
+  const table = [{o:'texture',r:1},{o:'wgsl',w,a:[0]}];
+  const check = layers => checkTable(table, {nodes:32,nodeCost:2048}, () => true, 'surface', () => layers);
+  assert.equal(check(true), null);
+  assert.match(check(false), /dimension/);
+});
+
+test('only bounded depth passes supply a depth view', async () => {
+  const { checkTable } = await import('../sandbox/ops.ts');
+  const w = 'fn depth(t: texture_depth_2d) -> f32 { return textureLoad(t,vec2i(0),0); }';
+  const table = [{o:'passDepth',v:[1,2048,20,1,1,1,0.1,100,1,0]}, {o:'wgsl',w,a:[0]}];
+  const check = () => checkTable(table, {nodes:32,nodeCost:2048}, () => true, 'surface');
+  assert.equal(check(), null);
+  table[0].v[1]++;
+  assert.match(check(), /invalid render pass/);
+  table[0].v[1] = 512;
+  table[0].o = 'passColor';
+  assert.match(check(), /invalid render pass/);
+  table[0].v[8] = 0;
+  assert.match(check(), /texture/);
+});

@@ -107,6 +107,7 @@ interface Buf { b: GpuBuffer; item: BufItem }
 
 const WRAP = { repeat: THREE.RepeatWrapping, clamp: THREE.ClampToEdgeWrapping, mirror: THREE.MirroredRepeatWrapping } as const;
 const FORMAT = {
+  rg8: [THREE.RGFormat, THREE.UnsignedByteType],
   rgba8: [THREE.RGBAFormat, THREE.UnsignedByteType], r8: [THREE.RedFormat, THREE.UnsignedByteType],
   rgba16f: [THREE.RGBAFormat, THREE.HalfFloatType], rgba32f: [THREE.RGBAFormat, THREE.FloatType],
 } as const;
@@ -199,7 +200,10 @@ export function createMirror(deps: MirrorDeps): Mirror {
   function makeTexture(item: TexItem): THREE.Texture {
     let t: THREE.Texture;
     if (item.bitmap) t = new THREE.Texture(item.bitmap);
-    else { const [format, type] = FORMAT[item.format]; t = new THREE.DataTexture(item.data, item.w, item.h, format, type); }
+    else if (item.layers) {
+      t = new THREE.DataArrayTexture(item.data, item.w, item.h, item.layers);
+      [t.format, t.type] = FORMAT[item.format];
+    } else { const [format, type] = FORMAT[item.format]; t = new THREE.DataTexture(item.data, item.w, item.h, format, type); }
     settings(t, item);
     return t;
   }
@@ -213,7 +217,7 @@ export function createMirror(deps: MirrorDeps): Mirror {
 
   function applyTexture(item: TexItem): void {
     const old = texs.get(item.id);
-    if (old && old.item.w === item.w && old.item.h === item.h && old.item.format === item.format && (old.item.bitmap === null) === (item.bitmap === null) && old.item.mips === item.mips) {
+    if (old && old.item.layers === item.layers && old.item.w === item.w && old.item.h === item.h && old.item.format === item.format && (old.item.bitmap === null) === (item.bitmap === null) && old.item.mips === item.mips) {
       // The same kind of picture: written into the texture the materials already read.
       const t = old.t;
       if (item.bitmap) { const before = t.image as unknown; t.image = item.bitmap; if (before instanceof ImageBitmap) before.close(); }
@@ -355,6 +359,7 @@ export function createMirror(deps: MirrorDeps): Mirror {
     o.receiveShadow = (item.flags & OBJ.RECEIVE_SHADOW) !== 0;
     o.frustumCulled = (item.flags & OBJ.NEVER_CULL) === 0;
     o.renderOrder = item.order;
+    o.layers.set(item.pass ?? 0);
     place(o, item.slot, before && !(before as THREE.Light).isLight ? before : undefined);
     ((item.flags & OBJ.ENV) !== 0 ? envRoot : root).add(o);
     objs.set(item.id, { o, item });

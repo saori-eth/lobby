@@ -47,3 +47,5 @@ For a block that uses an injected EVM wallet, check WALLETS in the installed con
 ## References
 
 The [building guide](https://lobby.ws/agent/AGENTS.md) and [program contract](https://lobby.ws/agent/program.d.ts) are also available without a checkout. For an installed host, use the matching local copies.
+
+For custom WebGPU materials, see the shader section of program.d.ts. Pass texture(map) to sampled WGSL inputs, use explicit levels and check the work limit on a phone.
