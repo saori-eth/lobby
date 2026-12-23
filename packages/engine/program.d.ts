@@ -1039,9 +1039,12 @@
  * - passDepth(slot, options) and passColor(slot, options) make surface inputs for WGSL
  *   texture_depth_2d (textureLoad) and texture_2d<f32> respectively. Draw meshes with
  *   userData.renderPass = 1 or 2 into that slot before the main view. Invalid slots warn once and
- *   fall back to the main view. A colour pass uses the scene lights and may
- *   read earlier slots only. A depth pass uses two-sided geometry and may include the
- *   main layer with includeMain:true. The first read fixes each slot for the visit.
+ *   fall back to the main view. A pass may read earlier slots only: a mesh whose material reads
+ *   the pass it is drawn into, or a later one, is left out of that pass (the log says so once,
+ *   as `not-mirrored:`). A colour pass uses the scene lights. A depth pass uses
+ *   two-sided geometry and may include the main layer with includeMain:true. Of a material it
+ *   takes the positionNode alone, so what the other nodes read leaves nothing out of it.
+ *   The first read fixes each slot for the visit.
  *   Options default to the view camera, size 0 (drawing buffer capped at 2048 a side).
  *   Give size (1..2048), span (square width), eye:[x,y,z], near and far for a square
  *   orthographic camera looking at the origin. Passes clear and redraw each frame.

@@ -33,6 +33,13 @@
 //             its picture one a frame, and the first picture inside builds nothing then either.
 //   layouts   one material on twenty-four things whose geometries each have an attribute of another
 //             name, which is twenty-four shaders for each kind of picture: no step builds more than one.
+//   passes    with a depth pass that shows the main view's things too, and a colour pass through the eye in
+//             which a thing shows the mirror: the warm pass builds at most one shader a step, waits for no
+//             pipeline, and becomes warm; the first pictures inside build nothing, and the colour pass holds
+//             what is drawn into it alone. With a floor in that pass that is all mirror, the pass shows a
+//             bright thing where its mirror image lies, and the main view, whose road shows the mirror too,
+//             is the picture it is without passes. A pass of three things that comes while a visitor is
+//             inside and is drawn once holds all three when they have joined, one a picture.
 //   hurry     a program that sends another final colour before every step has it built once, not every
 //             step, and the scene is warm meanwhile; once it leaves the final colour alone the last one
 //             is built, and the pictures inside build nothing. One sent in a hurry a single time is
@@ -216,6 +223,64 @@ try {
     check('later: a mirror that comes after everything else was warmed has every material built for its picture, one a step', without.warm && withRoad.warm && withRoad.mostUnits <= 1 && withRoad.units >= withRoad.of - 1 && withRoad.waited === 0, `before the road ${without.units} units in ${without.steps} steps; with it ${withRoad.units} more units in ${withRoad.steps} steps, the most in one step ${withRoad.mostUnits}, longest step ${withRoad.longestMs} ms`);
     const inside = await late.evaluate(async () => { window.t.enter(); return window.t.frames(3); });
     check('later: the first pictures after that build nothing of the scene', inside.every((f) => f.builds === 0 && f.waited === 0 && f.background === 0), `builds by picture: ${inside.map((f) => f.builds).join(' ')}; call/done ms ${inside.map((f) => `${f.call}/${f.done}`).join('  ')}`);
+    await late.close();
+  }
+
+  // ---------- the passes of a block's materials ----------
+  {
+    /** The settings of a pass that is drawn through the eye, and of one drawn from above. */
+    const VIEW = (slot, once) => [slot, 0, 0, 0, 0, 1, 0.1, 80, 0, once], ABOVE = [1, 256, 20, 5, 8, 5, 0.1, 40, 1, 0];
+    const THINGS = [[[-2, 1.5, 0], [4, 0.1, 0.1]], [[0, 1.5, 0], [0.1, 4, 0.1]], [[2, 1.5, 0], [0.1, 0.1, 4]]];
+    /** Whether the screen shows each of the three things where it is, in its colour. */
+    const held = async (page) => {
+      // three draws the scene once a frame: a view other than the last picture's is there from the next frame on.
+      const px = bytes(await page.evaluate(async () => { await window.t.frames(1, 'screen'); return window.t.shot('screen'); }));
+      const seen = (await page.evaluate((points) => window.t.where('screen', points), THINGS.map(([point]) => point))).map((point) => at(px, point));
+      return { px, ok: seen.every((c, i) => c[i] > c[(i + 1) % 3] + 50 && c[i] > c[(i + 2) % 3] + 50), seen: seen.map((c) => c.join(',')).join('  ') };
+    };
+    /** Adds things to both passes, a floor that is all mirror and one thing that shows it in the colour pass or none, and the two screens that read the passes. */
+    const add = (page, mirrored) => page.evaluate(([things, view, above, mirrored]) => {
+      window.t.add();
+      things.forEach(([point, color], i) => { window.t.addToPass(2, point, color, mirrored && i === 1); window.t.addToPass(1, point, color); });
+      if (mirrored) window.t.addPoolToPass(2);
+      window.t.addScreen(true, above);
+      window.t.addScreen(false, view);
+    }, [THINGS, VIEW(2, 0), ABOVE, mirrored]);
+    for (const mirrored of [false, true]) {
+      const made = await open('mode=runtime'), what = mirrored ? 'passes, one of which shows the mirror' : 'passes';
+      await add(made, mirrored);
+      const got = await made.evaluate(async () => { const warm = await window.t.warm(); window.t.enter(); return { warm, frames: await window.t.frames(4) }; });
+      check(`${what}: what is drawn into them is built one shader a step, in the background, before the scene is warm`, got.warm.warm && got.warm.visible === got.warm.of && got.warm.mostBuilds <= 1 && got.warm.mostUnits <= 1 && got.warm.mostAdmitted <= 1 && got.warm.waited === 0 && got.warm.stateKept,
+        `${got.warm.builds} shaders in ${got.warm.steps} steps, the most in one step ${got.warm.mostBuilds}, ${got.warm.waited} pipelines waited for; longest step ${got.warm.longestMs} ms`);
+      check(`${what}: the first pictures inside build nothing of the scene, for a pass or for the main view`, got.frames.every((f) => f.builds === 0 && f.waited === 0 && f.background === 0) && got.frames[0].others.length <= 3 && got.frames.slice(1).every((f) => f.others.length === 0),
+        `builds by picture: ${got.frames.map((f) => f.builds).join(' ')}; pipelines of other things in the first: ${got.frames[0].others.join(', ') || 'none'}; call/done ms ${got.frames.map((f) => `${f.call}/${f.done}`).join('  ')}`);
+      const whole = await held(made);
+      await save(made, mirrored ? 'passes-mirror' : 'passes');
+      check(`${what}: a colour pass holds the things that are drawn into it alone`, whole.ok, whole.seen);
+      if (mirrored) {
+        // The red box is the one bright thing whose mirror image nothing stands before in this view.
+        const { mirrored: place } = (await made.evaluate(() => window.t.marks('screen'))).red, shown = at(whole.px, place);
+        check(`${what}: the mirror in the pass shows a bright thing where its mirror image lies`, shown[0] > shown[1] + 50 && shown[0] > shown[2] + 50, `the red box ${shown} at ${place}`);
+      }
+      // From here neither screen is seen: the picture is the one the same view gives without passes.
+      const left = bytes(await made.evaluate(async () => { await window.t.frames(1, 'left'); return window.t.shot('left'); }));
+      await save(made, `${mirrored ? 'passes-mirror' : 'passes'}-left`);
+      let most = 0, over = 0;
+      for (let i = 0; i < left.length; i += 4) for (let c = 0; c < 3; c++) { const d = Math.abs(left[i + c] - mine.left[i + c]); if (d > most) most = d; if (d > 3) over += 1; }
+      check(`${what}: the main view is the picture it is without passes`, over <= 0.0001 * left.length * 0.75, `largest difference ${most} of 255, ${over} channel values differ by more than 3`);
+      await made.close();
+    }
+
+    // Drawn once through the eye, it keeps the view it is drawn from: the one it is looked at from.
+    const late = await open('mode=runtime');
+    const joined = await late.evaluate(async ([things, view]) => {
+      window.t.add(); await window.t.warm(); window.t.enter(); await window.t.frames(2, 'screen');
+      for (const [point, color] of things) window.t.addToPass(2, point, color);
+      window.t.addScreen(false, view);
+      return window.t.frames(8, 'screen');
+    }, [THINGS, VIEW(2, 1)]);
+    const all = await held(late);
+    check('passes: one that is drawn once and comes while a visitor is inside holds everything that was to be in it', all.ok && joined.at(-1).visible === joined.at(-1).of, `${all.seen}; still hidden after each picture: ${joined.map((f) => f.of - f.visible).join(' ')}`);
     await late.close();
   }
 

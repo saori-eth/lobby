@@ -135,9 +135,10 @@ const LAST_STEPS_REST = 1000;
  * that the interior holds. A step of work is one that photographed the environment, handed textures
  * over or drew a picture; a step that waited for the driver, or in a tab that gets no frames, is
  * none. One pass through everything takes three steps for each material on one layout (one for each
- * kind of picture) and those for its textures, so this is about four passes and a thousand steps
- * more: a program that changes its lights a few times while its picture is got ready is not restless,
- * and one that changes them every frame is after about twenty seconds of frames.
+ * kind of picture; one more for each pass of the block that shows it) and those for its textures, so
+ * this is about four passes and a thousand steps more: a program that changes its lights a few times
+ * while its picture is got ready is not restless, and one that changes them every frame is after about
+ * twenty seconds of frames.
  */
 const WORK = 1024;
 const WORK_A_LAYOUT = 12;
@@ -148,10 +149,17 @@ const WORK_A_LAYOUT = 12;
  * planar mirror shows it, and the shadow maps of the lights. The shadow maps are one kind, all lights
  * together: lights of one sort share a build, so it is one build, or two where a block's two lights
  * with shadows (LIMITS.shadowLights) are of two sorts, a spot and a sun.
+ *
+ * The passes of a block's materials (./passes) are kinds of their own: they are drawn into another
+ * format, with no shadows, and a depth pass with a material of its own in place of every other. The bit
+ * of the pass in slot n is SHADOWS << n. What the planar mirror shows of the scene to a thing in a colour
+ * pass is one kind for both slots.
  */
 const MAIN = 1;
 const MIRROR = 2;
 const SHADOWS = 4;
+const PASSES = (SHADOWS << 1) | (SHADOWS << 2);
+const PASS_MIRROR = SHADOWS << 3;
 
 /**
  * The most pipelines the page's interiors have the GPU compile in the background at one time. While so
@@ -258,15 +266,16 @@ interface Voice {
   done: boolean;
 }
 
-/** A drawn thing under the mirror's root as the warm pass sees it: its materials, and its layout (`layoutOf`). */
+/** A drawn thing under the mirror's root as the warm pass sees it: its materials, its layout (`layoutOf`), and the kinds of picture it can be in. */
 interface Thing {
   object: THREE.Object3D;
   materials: THREE.Material[];
   layout: string;
+  can: number;
 }
 
-/** The materials in use under the mirror's root: for each, the layouts of the things it is on, and whether one of those things casts a shadow. */
-type Uses = Map<THREE.Material, Map<string, boolean>>;
+/** The materials in use under the mirror's root: for each, the layouts of the things it is on, and the kinds of picture those things can be in. */
+type Uses = Map<THREE.Material, Map<string, number>>;
 
 /** A unit of the warm pass that admitted a material: on which layout, to which kind of picture, and whether the material was in no picture before. */
 interface Unit {
@@ -278,6 +287,9 @@ interface Unit {
 
 const clamp = (value: unknown, low: number, high: number, standard: number): number =>
   typeof value === 'number' && Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : standard;
+
+/** The lowest bit of a number that is set, or 0. */
+const lowest = (bits: number): number => bits & -bits;
 
 /** Turns the depth of a projection around: what was nearest at 1 is nearest at 0, and the other way. */
 function turnDepth({ elements }: THREE.Matrix4, whole = 1): void {
@@ -475,7 +487,46 @@ export function createInteriorScene(
   let reflection: AnyNode = null;
   let mirrorY = 0;
 
-  const passes = createPasses(renderer, scene, eye);
+  const passes = createPasses(renderer, scene, eye, report);
+
+  /**
+   * In a block with passes, has the mirror drawn once for each picture that shows it, however many
+   * surfaces do. three hides the one surface it draws the mirror for, and for any other of another
+   * material that is in the mirror's picture it begins again, from inside that picture. Nothing is seen
+   * there, from behind the mirror, but the inner time spoils the outer: `deepen` keeps one lens, so the
+   * camera that looked at the mirror gets the mirror's back, which cuts off all that stands above it; and
+   * the surfaces are left with the inner picture, which is empty. A pass through the eye leaves the eye
+   * itself so for the main view that follows. Here the inner time is left out: a surface seen in the
+   * mirror shows nothing of the mirror itself, and the outer picture is the one that is shown.
+   *
+   * A block without passes is drawn as it always was: where two materials show the mirror and one of them
+   * is in its picture, both show it empty, and what is drawn after them may be cut off.
+   */
+  function drawnOnce(shown: AnyNode): void {
+    const { reflector: base, value: empty } = shown;
+    const update = base.updateBefore;
+    let within = false;
+    base.updateBefore = (frame: { camera: THREE.Camera }) => {
+      if (!passes.any) return update(frame);
+      if (within) {
+        // Not the picture that is being drawn: the GPU refuses to read what it draws into.
+        shown.value = empty;
+        return;
+      }
+      within = true;
+      // Read now: the frame is one object, and names the mirror's camera once the mirror is drawn.
+      const { camera } = frame;
+      try {
+        // The warm pass has it drawn wherever it is seen from.
+        if (warming) base.forceUpdate = true;
+        return update(frame);
+      } finally {
+        within = false;
+        if (base.hasOutput) shown.value = base.getRenderTarget(base.getVirtualCamera(camera)).texture;
+      }
+    };
+  }
+
   const special: InteriorScene['special'] = {
     passTexture: passes.texture,
     deltaTime: () => delta,
@@ -486,10 +537,14 @@ export function createInteriorScene(
         mirrorY = height;
         reflection = reflector({ resolutionScale: clamp(resolution, 1 / 16, 1, 0.5) });
         deepen(renderer, reflection.reflector);
+        drawnOnce(reflection);
         // three's reflector faces +Z; turned it faces up.
         reflection.target.rotateX(-Math.PI / 2);
         reflection.target.position.y = height;
         scene.add(reflection.target);
+        // three copies the eye for the mirror the first time it is drawn, with the layers the eye has then. Asked
+        // here, the copy sees the main view also when a pass (./passes), which gives the eye others, is first.
+        reflection.reflector.getVirtualCamera(eye);
       } else if (height !== mirrorY) {
         report('limit', 0, `a block has one mirror, and it lies at y = ${mirrorY}: the mirror asked for at y = ${height} shows that one`);
       }
@@ -638,7 +693,8 @@ export function createInteriorScene(
   // three makes what a picture needs in the picture that first draws it. For a material that is its
   // shader, built from the material's nodes on the page's thread (about 20 ms for a lit one, 1 ms for
   // a plain one), and the GPU's pipeline for it, compiled by the driver. Both are made anew for each
-  // kind of picture the material is in: the scene from the eye, the mirror's picture, the shadow maps.
+  // kind of picture the material is in: the scene from the eye, the mirror's picture, the shadow maps,
+  // the passes that the block's materials read (./passes).
   // A visitor who steps into a block of fifty materials would wait seconds for the first picture.
   //
   // And three builds a shader not for a material but for a material on things of one LAYOUT
@@ -646,7 +702,8 @@ export function createInteriorScene(
   // material on three hundred things with attributes of other names is three hundred shaders.
   //
   // So the interior is drawn before anybody steps in: once a frame, into a target of 8 x 8, with this
-  // scene's own pipeline, and a piece at a time. A frame does ONE UNIT of new work, and only if fewer
+  // scene's own pipeline, and a piece at a time. The passes are drawn after it, into another as small:
+  // their own targets are drawn into inside alone. A frame does ONE UNIT of new work, and only if fewer
   // than MOST_COMPILING pipelines are out with the driver. A unit is one of:
   //   - the environment photographed (`photograph`);
   //   - the picture's last steps, when the program sent others and had left them alone for
@@ -660,12 +717,12 @@ export function createInteriorScene(
   //   - one part of the spare person, admitted to one kind of picture likewise (`admitSpare`), once
   //     nothing of the program's is left to admit: what the other people are drawn with.
   // A material the mirror made is hidden (Material.visible, which nothing of the wire sets) until it is
-  // admitted to the main picture with the first of its layouts. After that the same layout is
-  // admitted to the mirror's picture and to the shadow maps, then its other layouts to each kind, one
-  // a frame. `stage` leaves a thing out of every picture of a kind that its material and layout are
-  // not admitted to yet. A unit for a kind of picture that is not drawn (no mirror in sight, no light
-  // with a shadow, a layout on which nothing casts one) waits without holding the interior up, and is
-  // done when that picture comes.
+  // admitted to the main picture with the first of its layouts, or to the pass its thing is drawn into
+  // instead. After that the same layout is admitted to the mirror's picture, to the shadow maps and to
+  // the passes that show it, then its other layouts to each kind, one a frame. `stage` leaves a thing
+  // out of every picture of a kind that its material and layout are not admitted to yet. A unit for a
+  // kind of picture that is not drawn (no mirror in sight, no light with a shadow, a layout on which
+  // nothing casts one) waits without holding the interior up, and is done when that picture comes.
   //
   // The interior is warm when nothing is left to admit, the last steps are those the program last
   // sent (or it goes on sending others in a hurry, see LAST_STEPS_REST), no pipeline is out, a picture
@@ -689,9 +746,10 @@ export function createInteriorScene(
   /** The materials not yet in any picture, in the order they came. */
   const pending: THREE.Material[] = [];
   /**
-   * For each material the mirror made, the kinds of picture (MAIN, MIRROR, SHADOWS) it is admitted to,
-   * by the layout of the things it is on. One with no layout in the main picture yet is hidden
-   * (`Material.visible`) and waits in `pending`, but for one of the environment's (`photograph`).
+   * For each material the mirror made, the kinds of picture (MAIN, MIRROR, SHADOWS and those of the
+   * passes) it is admitted to, by the layout of the things it is on. One with no layout in any picture
+   * yet is hidden (`Material.visible`) and waits in `pending`, but for one of the environment's
+   * (`photograph`).
    */
   const shown = new Map<THREE.Material, Map<string, number>>();
   /** The layouts of geometries, each found once: a geometry's attributes are set when it is made. */
@@ -743,20 +801,24 @@ export function createInteriorScene(
    * Before three draws a picture of the scene inside a warm picture: notes which kind it is, and hides
    * the things whose material is not yet admitted to that kind on their layout. three calls this for
    * every picture, also for the mirror's and for each shadow map, which it draws from inside the main
-   * one; `unstage` shows them again when that picture is done. The things are hidden and no material
-   * is touched: three hides one itself (the one that reads the mirror, while the mirror's picture is
-   * drawn). The mirror hangs every thing under the root itself, so a hidden thing hides no other.
-   * Outside a warm picture it does nothing.
+   * one, and for each pass; `unstage` shows them again when that picture is done. The things are hidden
+   * and no material is touched: three hides one itself (the one that reads the mirror, while the
+   * mirror's picture is drawn). The mirror hangs every thing under the root itself, so a hidden thing
+   * hides no other. Outside a warm picture it does nothing.
    */
   function stage(camera: THREE.Camera): void {
     if (!warming) return;
-    // The shadow maps are drawn with a material of three's in place of every other; the main picture is drawn through `eye`.
-    const kind = scene.overrideMaterial !== null ? SHADOWS : camera === eye ? MAIN : MIRROR;
+    // A pass says itself that it is drawn: it may be drawn through `eye` too, and with a material in place of
+    // every other. Else the shadow maps are what is drawn with such a material of three's, and the main picture
+    // what is drawn through `eye`.
+    const into = passes.drawing;
+    const kind = into !== null ? (camera === into.camera ? SHADOWS << into.slot : PASS_MIRROR) : scene.overrideMaterial !== null ? SHADOWS : camera === eye ? MAIN : MIRROR;
     drew |= kind;
     for (const [part, kinds] of spares) part.visible = (kinds & kind) !== 0;
     const mine: THREE.Object3D[] = [];
-    for (const { object, materials, layout } of things) {
-      if (!object.visible) continue;
+    for (const { object, materials, layout, can } of things) {
+      // One that this picture never shows is left as it is: the mirror's picture may be drawn from inside this one, and show it.
+      if (!object.visible || (can & kind) === 0) continue;
       let admitted = true;
       for (const material of materials) {
         // A material that is not the mirror's is in every picture.
@@ -856,7 +918,7 @@ export function createInteriorScene(
 
   /**
    * What is under the mirror's root: the things that are drawn; the materials in use, each with the
-   * layouts of the things it is on and whether one of those things casts a shadow; and a number that
+   * layouts of the things it is on and the kinds of picture those things can be in; and a number that
    * changes when the tree does.
    */
   function tree(): { found: Thing[]; uses: Uses; shape: string } {
@@ -868,13 +930,17 @@ export function createInteriorScene(
       const materials = materialsOf(object);
       if (materials.length === 0) return;
       const layout = layoutOf(object);
-      found.push({ object, materials, layout });
+      // A thing drawn into a pass alone is in no other picture and casts no shadow. While nothing reads that
+      // pass it is in no picture at all, and counts as in the main one, where it makes no work.
+      const main = object.layers.isEnabled(0) ? MAIN | MIRROR | (object.castShadow ? SHADOWS : 0) : 0;
+      const can = (main | (passes.slotsOf(object) * SHADOWS) || MAIN) | PASS_MIRROR;
+      found.push({ object, materials, layout, can });
       count += 1;
       sum = (Math.imul(sum, 31) + object.id * 7 + ((object as THREE.Mesh).geometry?.id ?? 0) * 3) | 0;
       for (const material of materials) {
         let on = uses.get(material);
         if (!on) uses.set(material, (on = new Map()));
-        on.set(layout, on.get(layout) === true || object.castShadow);
+        on.set(layout, (on.get(layout) ?? 0) | can);
         sum = (sum + material.id) | 0;
       }
     });
@@ -899,22 +965,26 @@ export function createInteriorScene(
    * to the GPU and took the frame's share: nothing is admitted with them), or null (no unit can be
    * done now).
    *
-   * A material already in the main picture comes first: each of its layouts goes to the main picture,
-   * then to the other kinds of picture that the last warm picture drew and that the layout is in.
-   * Then the next material in no picture yet: its textures go to the GPU, until UPLOAD_MS have passed
-   * or TEXELS_A_FRAME texels went, and once all are there it joins the main picture with the first of
-   * its layouts. `inside` admits to the main picture only, and with it on every layout and to every
-   * kind at once, since nothing is staged there; the other kinds are noted by the warm pass after `leave`.
+   * A material already in a picture comes first: each of its layouts goes to the main picture, then to
+   * the passes and to the other kinds of picture that the last warm picture drew, of those that the
+   * layout can be in. Then the next material in no picture yet: its textures go to the GPU, until
+   * UPLOAD_MS have passed or TEXELS_A_FRAME texels went, and once all are there it joins the main
+   * picture with the first of its layouts, or the first pass if that layout is in the passes alone.
+   * `inside` admits to the main picture only, and with it on every layout and to every kind at once,
+   * since nothing is staged there; the other kinds are noted by the warm pass after `leave`.
    */
   function admit(uses: Uses, inside: boolean): Unit | 'textures' | null {
     if (!inside) {
+      // The main picture and the passes there are (`uses` names no other) are drawn in every step, the mirror's
+      // and the shadow maps only where something has three draw them.
+      const drawn = MAIN | PASSES | seen;
       for (const [material, on] of uses) {
         const kinds = shown.get(material);
         // Not the mirror's, or in no picture yet: that one waits its turn below.
         if (!kinds || !material.visible) continue;
-        for (const [layout, casts] of on) {
+        for (const [layout, can] of on) {
           const has = kinds.get(layout) ?? 0;
-          const kind = (has & MAIN) === 0 ? MAIN : (seen & MIRROR) !== 0 && (has & MIRROR) === 0 ? MIRROR : (seen & SHADOWS) !== 0 && (has & SHADOWS) === 0 && casts ? SHADOWS : 0;
+          const kind = lowest(can & drawn & ~has);
           if (kind === 0) continue;
           kinds.set(layout, has | kind);
           return { material, layout, kind, first: false };
@@ -943,16 +1013,21 @@ export function createInteriorScene(
     if (texels > TEXELS_A_FRAME || (texels > 0 && performance.now() - began >= UPLOAD_MS)) return 'textures';
     pending.splice(pending.indexOf(next), 1);
     next.visible = true;
-    const [first, ...others] = uses.get(next)!.keys();
-    const kinds = new Map([[first, MAIN]]);
-    if (inside) for (const layout of others) kinds.set(layout, MAIN);
+    const [[first, can], ...others] = uses.get(next)!;
+    const kind = inside ? MAIN : lowest(can);
+    const kinds = new Map([[first, kind]]);
+    if (inside) for (const [layout] of others) kinds.set(layout, MAIN);
     shown.set(next, kinds);
-    return { material: next, layout: first, kind: MAIN, first: true };
+    return { material: next, layout: first, kind, first: true };
   }
 
-  /** Admits the next part of the spare person to a kind of picture, and says which: to the main picture first, then to the mirror's if the last warm picture drew one. Null when none is left. */
+  /**
+   * Admits the next part of the spare person to a kind of picture, and says which: to the main picture
+   * first, then to the mirror's if the last warm picture drew one, and to the passes that show what is in
+   * the main view as well. Null when none is left.
+   */
   function admitSpare(): { part: THREE.Object3D; kind: number } | null {
-    for (const kind of [MAIN, seen & MIRROR]) {
+    for (const kind of [MAIN, seen & MIRROR, ...passes.includes().map((slot) => SHADOWS << slot), seen & PASS_MIRROR]) {
       for (const [part, kinds] of spares) {
         if ((kinds & kind) === kind) continue;
         spares.set(part, kinds | kind);
@@ -1014,7 +1089,7 @@ export function createInteriorScene(
     for (const [material, on] of uses) {
       held += on.size;
       const kinds = shown.get(material);
-      if (counting && kinds) for (const layout of on.keys()) admitted += (kinds.get(layout) ?? 0) & MAIN;
+      if (counting && kinds) for (const layout of on.keys()) admitted += (kinds.get(layout) ?? 0) === 0 ? 0 : 1;
     }
     if (counting) {
       for (const kinds of spares.values()) admitted += kinds & MAIN;
@@ -1074,7 +1149,10 @@ export function createInteriorScene(
       renderer.shadowMap.type = THREE.PCFShadowMap;
       renderer.setRenderTarget(small);
       sight(camera);
-      if (inBackground(renderer, () => pipeline.render())) onPipelines?.();
+      if (inBackground(renderer, () => {
+        pipeline.render();
+        if (passes.any && (drew & MAIN) !== 0) passes.warm();
+      })) onPipelines?.();
     } finally {
       warming = false;
       things = [];
@@ -1338,7 +1416,14 @@ export function createInteriorScene(
       rebuilt = false;
       photograph();
       buildOutput();
-      if (pending.length > 0) admit(tree().uses, true);
+      // Whether something is still to join the picture: a material that waits its turn, or a pipeline that
+      // the warm pass asked for and that is not back.
+      let late = compiling > 0;
+      if (pending.length > 0) {
+        const { uses } = tree();
+        admit(uses, true);
+        late ||= pending.some((material) => uses.has(material));
+      }
       const now = performance.now();
       // Move by a large odd stride so the grain doesn't slide across the screen between frames.
       grainSeed.value = (grainSeed.value + 0x9e3779b9) >>> 0;
@@ -1354,7 +1439,7 @@ export function createInteriorScene(
       // A step that keeps one picture's speckles off the last one's, as long as the edges are smoothed over time.
       shadowTurn.value = world.antialias ? (shadowTurn.value + 5.588238) % 357.647232 : 0;
       sight(camera);
-      passes.draw();
+      passes.draw(!late);
       pipeline.render();
     },
 

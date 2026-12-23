@@ -9,7 +9,7 @@
 //
 // What the test drives is on `window.t`.
 import * as THREE from 'three/webgpu';
-import { cameraPosition, clamp, cos, dot, float, hash, floor, length, mix, normalView, pass, positionViewDirection, positionWorld, pow, reflector, screenUV, sin, smoothstep, vec2, vec3 } from 'three/tsl';
+import { cameraPosition, clamp, cos, dot, float, hash, floor, ivec2, length, mix, normalView, pass, positionLocal, positionViewDirection, positionWorld, pow, reflector, screenUV, sin, smoothstep, texture, textureLoad, vec2, vec3 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 
 const query = new URLSearchParams(location.search);
@@ -17,7 +17,7 @@ const mode = query.get('mode') ?? 'runtime';
 const WIDTH = 640, HEIGHT = 360;
 const MIRROR_Y = 0.004;
 /** [eye, looks at, vertical field of view]. */
-const VIEWS = { front: [[4.5, 1.62, 7], [0, 1.2, -1], 58], left: [[-6, 2.4, 3], [1, 0.8, -2], 60], low: [[1.5, 0.5, 5], [0.5, 1.5, -3], 50], high: [[0, 6, 6], [0, 0, -1], 55] };
+const VIEWS = { front: [[4.5, 1.62, 7], [0, 1.2, -1], 58], left: [[-6, 2.4, 3], [1, 0.8, -2], 60], low: [[1.5, 0.5, 5], [0.5, 1.5, -3], 50], high: [[0, 6, 6], [0, 0, -1], 55], screen: [[0, 1.5, 8], [0, 1.5, 0], 50] };
 const BACKGROUND = new THREE.Color(0x04060b), FOG = new THREE.Color(0x070a11), ENV_BACKGROUND = new THREE.Color(0x05070c);
 /** The red lamp box and the blue ball: bright, plain, and looked for in the mirror. */
 const RED = [2, 2.5, -3], BLUE = [-3, 1.5, -2];
@@ -314,6 +314,27 @@ if (mode === 'plain') {
       }
       fresh.push(material); made.materials.push(material);
     },
+    /** A thing with a material of its own, both in what it does to its points and in its colour, that is drawn into the pass of `slot` alone. With `mirrored` it shows the mirror too. */
+    addToPass(slot, [x, y, z], color, mirrored = false) {
+      const material = new THREE.MeshBasicNodeMaterial(), own = 10 * slot + x + made.materials.length;
+      material.positionNode = positionLocal.mul(sin(positionLocal.y.mul(own)).mul(0.05).add(1));
+      material.colorNode = vec3(...color).mul(sin(positionWorld.y.mul(own)).mul(0.1).add(0.9));
+      if (mirrored) material.colorNode = material.colorNode.add(scene.special.mirror(MIRROR_Y, 0.5, null).rgb.mul(0.05));
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), material); mesh.position.set(x, y, z); mesh.layers.set(slot); mesh.castShadow = mesh.receiveShadow = true; mirror.root.add(mesh); fresh.push(material); made.materials.push(material);
+    },
+    /** A floor in the pass of `slot` that is all mirror. */
+    addPoolToPass(slot) {
+      const material = new THREE.MeshBasicNodeMaterial(); material.colorNode = scene.special.mirror(MIRROR_Y, 0.5, null).rgb;
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), material); mesh.rotation.x = -Math.PI / 2; mesh.position.y = MIRROR_Y; mesh.layers.set(slot); mirror.root.add(mesh); fresh.push(material); made.materials.push(material);
+    },
+    /** Before all else in the view called 'screen', what a colour pass drawn through the eye holds there; for a depth pass, one number of it. `settings` are those of the scene's `passTexture`. */
+    addScreen(depth, settings) {
+      const held = scene.special.passTexture(depth, settings), material = new THREE.MeshBasicNodeMaterial();
+      material.colorNode = depth ? vec3(textureLoad(held, ivec2(4, 4)).x) : texture(held, screenUV).rgb;
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(depth ? 0.1 : 8, depth ? 0.1 : 5), material); mesh.position.set(0, 1.5, 5); mirror.root.add(mesh); fresh.push(material); made.materials.push(material);
+    },
+    /** Where points of the scene are on the canvas from a view. */
+    where(name, points) { place(camera, name); return points.map((point) => onCanvas(camera, point).itself); },
     /** A new thing whose one material reads three textures of `side` x `side` texels. */
     addTextured(side, x) { const tex = () => { const t = new THREE.DataTexture(new Uint8Array(side * side * 4).fill(180), side, side); t.needsUpdate = true; return t; }; const material = new THREE.MeshStandardNodeMaterial({ map: tex(), roughnessMap: tex(), emissiveMap: tex() }); const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material); mesh.position.set(x, 1, 3); mirror.root.add(mesh); fresh.push(material); made.materials.push(material); },
     /** Somebody comes inside at [x, z], turned by `yaw`, in the colours of `identity`, and has stood there for a while. The program knows them or does not. */
