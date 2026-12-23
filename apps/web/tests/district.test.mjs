@@ -63,8 +63,8 @@ test('both modes use the frustum and full detail draws more triangles at a dista
     const {drawn} = stage.geometry.stats;
     assert.equal(drawn,expected);
     // Half of what is drawn is the reflection in the ground.
-    return stage.scene.children.filter(o => o.isInstancedMesh).reduce((sum,{geometry,count}) =>
-      sum + count * geometry.index.count/2/3,0);
+    return stage.scene.children.filter(o => o.geometry?.attributes.blockLow && o.visible).reduce((sum,{geometry}) =>
+      sum + geometry.instanceCount * geometry.index.count/2/3,0);
   };
   const total = plots.reduce((n,plot) => n+plot.triangles,0);
   for (const aspect of [16/9,1504/1402,390/844]) {

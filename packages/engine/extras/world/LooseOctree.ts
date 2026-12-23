@@ -8,6 +8,8 @@ import { Box3, Vector3, type Frustum, type Ray } from 'three';
 const MIN_WIDTH = 4;
 const BUCKET = 16;
 const AXES = ['x', 'y', 'z'] as const;
+/** The eight children counted from the one an eye is in or nearest to: none stands before one that comes earlier. */
+const OUTWARD = [0, 1, 2, 4, 3, 5, 6, 7];
 
 /** A stage handle keeps one of these per instance, independent of its slot in a draw buffer. */
 export interface SpatialHandle {
@@ -20,12 +22,15 @@ interface Entry<T> {
   box: Box3;
   width: number;
   cell?: Cell<T>;
+  /** Where it is among the entries of its cell. */
+  at: number;
 }
 
 class Cell<T> {
   readonly box: Box3;
-  readonly entries = new Set<Entry<T>>();
-  readonly children: (Cell<T> | undefined)[] = [];
+  readonly entries: Entry<T>[] = [];
+  /** All eight from the start: an array with holes is slow to look into. */
+  readonly children: (Cell<T> | undefined)[] = new Array<Cell<T> | undefined>(8).fill(undefined);
   parent?: Cell<T>;
   slot = 0;
   split = false;
@@ -59,6 +64,19 @@ class Cell<T> {
     );
   }
 
+  add(entry: Entry<T>): void {
+    entry.cell = this;
+    entry.at = this.entries.push(entry) - 1;
+  }
+
+  /** The last one takes its place. */
+  delete({ at }: Entry<T>): void {
+    const last = this.entries.pop()!;
+    if (at === this.entries.length) return;
+    this.entries[at] = last;
+    last.at = at;
+  }
+
   attach(slot: number, child: Cell<T>): void {
     this.split = true;
     this.children[slot] = child;
@@ -86,7 +104,7 @@ export class LooseOctree<T> {
 
   /** Copies the box. The caller can reuse it as soon as this returns. */
   insert(item: T, bounds: Box3): SpatialHandle {
-    const entry: Entry<T> = { item, box: bounds.clone(), width: extent(bounds) };
+    const entry: Entry<T> = { item, box: bounds.clone(), width: extent(bounds), at: 0 };
     this.#place(entry);
     this.#size++;
     return {
@@ -136,27 +154,28 @@ export class LooseOctree<T> {
       }
       cell = child;
     }
-    cell.entries.add(entry);
-    entry.cell = cell;
-    if (!cell.split && cell.entries.size > BUCKET && cell.width > MIN_WIDTH) {
+    cell.add(entry);
+    if (!cell.split && cell.entries.length > BUCKET && cell.width > MIN_WIDTH) {
       cell.split = true;
-      for (const existing of cell.entries) {
+      // From the last to the first, since the last one takes the place of what goes.
+      for (let i = cell.entries.length - 1; i >= 0; i--) {
+        const existing = cell.entries[i];
         // A moving item can still fit in the loose fringe of this cell.
         if (existing.width > cell.width / 2 || !cell.includesCenter(existing.box)) continue;
-        cell.entries.delete(existing);
+        cell.delete(existing);
         this.#put(cell, existing);
       }
     }
   }
 
   #detach(cell: Cell<T>, entry: Entry<T>): void {
-    cell.entries.delete(entry);
-    while (cell.parent && !cell.entries.size && !cell.children.some(Boolean)) {
+    cell.delete(entry);
+    while (cell.parent && !cell.entries.length && !cell.children.some(Boolean)) {
       cell.parent.children[cell.slot] = undefined;
       cell = cell.parent;
     }
     // Drop empty ancestors after the last distant item goes away.
-    while (this.#root && !this.#root.entries.size) {
+    while (this.#root && !this.#root.entries.length) {
       const children = this.#root.children.filter(Boolean);
       if (children.length > 1) break;
       this.#root = children[0];
@@ -170,26 +189,45 @@ export class LooseOctree<T> {
     for (const child of cell.children) if (child) this.#query(child, overlaps, visit);
   }
 
-  /** Visit every item whose own bounds pass the camera's plane tests. */
-  visible(frustum: Frustum, visit: (item: T) => void): void {
-    if (this.#root) this.#visible(this.#root, frustum, visit, false);
+  /** Visit every item whose own bounds pass the camera's plane tests, those near `eye` before those behind them: as well as whole cells can be told apart. */
+  visible(frustum: Frustum, eye: Vector3, visit: (item: T) => void): void {
+    if (!this.#root) return;
+    const planes = this.#planes;
+    frustum.planes.forEach(({ normal: { x, y, z }, constant }, i) => planes.set([x, y, z, constant, Math.abs(x) + Math.abs(y) + Math.abs(z)], i * 5));
+    this.#visible(this.#root, eye, visit, (1 << frustum.planes.length) - 1);
   }
 
-  #visible(cell: Cell<T>, frustum: Frustum, visit: (item: T) => void, inside: boolean): void {
-    if (!inside) {
-      // Project the loose cube onto each plane normal. A wholly visible
-      // subtree needs no more plane tests, even for individual instances.
-      inside = true;
-      for (const plane of frustum.planes) {
-        const { x, y, z } = plane.normal;
-        const reach = cell.width * (Math.abs(x) + Math.abs(y) + Math.abs(z));
-        const distance = plane.distanceToPoint(cell.center);
-        if (distance < -reach) return;
-        if (distance < reach) inside = false;
-      }
+  /** The planes of the query that is under way: normal, constant and how far a cube of half a width of 1 reaches along the normal. */
+  readonly #planes = new Float64Array(6 * 5);
+
+  /** `cut` has a bit for each plane that may go through the cell. What is in it is wholly on the right side of the others. */
+  #visible(cell: Cell<T>, eye: Vector3, visit: (item: T) => void, cut: number): void {
+    const planes = this.#planes, { entries, center, children, width } = cell;
+    for (let i = 0, at = 0; cut >> i; i++, at += 5) {
+      if (!(cut >> i & 1)) continue;
+      const distance = planes[at] * center.x + planes[at + 1] * center.y + planes[at + 2] * center.z + planes[at + 3];
+      const reach = width * planes[at + 4];
+      if (distance < -reach) return;
+      if (distance >= reach) cut &= ~(1 << i);
     }
-    for (const entry of cell.entries) if (inside || frustum.intersectsBox(entry.box)) visit(entry.item);
-    for (const child of cell.children) if (child) this.#visible(child, frustum, visit, inside);
+    for (let i = 0; i < entries.length; i++) if (!cut || this.#reaches(entries[i].box, cut)) visit(entries[i].item);
+    if (!cell.split) return;
+    const near = Number(eye.x >= center.x) | Number(eye.y >= center.y) << 1 | Number(eye.z >= center.z) << 2;
+    for (let i = 0; i < 8; i++) {
+      const child = children[near ^ OUTWARD[i]];
+      if (child) this.#visible(child, eye, visit, cut);
+    }
+  }
+
+  /** Whether some of a box is on the right side of each of the planes in `cut`. */
+  #reaches({ min, max }: Box3, cut: number): boolean {
+    const planes = this.#planes;
+    for (let i = 0, at = 0; cut >> i; i++, at += 5) {
+      if (!(cut >> i & 1)) continue;
+      const x = planes[at], y = planes[at + 1], z = planes[at + 2];
+      if (x * (x > 0 ? max.x : min.x) + y * (y > 0 ? max.y : min.y) + z * (z > 0 ? max.z : min.z) + planes[at + 3] < 0) return false;
+    }
+    return true;
   }
 
   /** Broad phase for a unit ray. Visit candidates in tree order, with the

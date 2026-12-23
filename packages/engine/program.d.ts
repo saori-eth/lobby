@@ -194,6 +194,12 @@
  * chooses tessellation and may simplify the drawing at a distance. Put the character of
  * a place in its largest shapes. Give the inside its own geometry and materials.
  *
+ * The street lights the drawing by itself, at night, from the same solids: the moon and its
+ * shadows, and the light of what shines. Emissive shapes and lit windows throw their colour on
+ * the ground, on the walls beside them and on the neighbours, and are mirrored where the ground is wet.
+ * A sign over the door lights the doorway. So draw the lamp or the sign, and not the light around
+ * it. Large pale walls take the light best. There is nothing to call or to set.
+ *
  * Coordinates and dimensions round to the nearest 1/256 metre. Leave a little space at
  * the edges. For a box resting exactly on the floor, use a height in steps of 1/128 metre
  * and half that for its centre. A failed drawing call spoils the drawing even if caught.

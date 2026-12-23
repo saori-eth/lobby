@@ -25,6 +25,9 @@ import type { Lamps } from '../extras/world/lamps';
 import { HORIZON, type SkyPixels } from '../extras/world/sky';
 import { VIEW_DISTANCE } from '../extras/world/viewDistance';
 import { FOG_BEGINS, FOG_WHOLE, fogFar, fogNear } from '../extras/world/fog';
+import { Glows } from '../extras/light/Glows';
+import { Haze } from '../extras/light/Haze';
+import { StreetLight } from '../extras/light/StreetLight';
 import { createSky, makeSky } from '../extras/world/skyTexture';
 import type { WorldOptions } from '../World';
 
@@ -50,6 +53,15 @@ export class ClientStage extends System<StageEvents> {
 
   /** Individual bounds, shared templates and visible batches, owned by this scene. */
   geometry!: StageGeometry;
+
+  /** The light of the street, which ./ClientLight keeps around the camera. */
+  readonly light = new StreetLight();
+
+  /** The haze that its lights glow in from afar, which ./ClientLight has worked out. */
+  readonly haze = new Haze();
+
+  /** The halos and the streaks of its lights, which ./ClientLight picks. */
+  readonly glows = new Glows();
 
   /** The spares of `keep`. It is in no scene, so nothing of it is ever drawn. */
   readonly spares = new THREE.Group();
@@ -83,15 +95,17 @@ export class ClientStage extends System<StageEvents> {
     // and the blocks fade by themselves.
     scene.fog = new THREE.Fog(new THREE.Color(...HORIZON), fogNear.value, fogFar.value);
     const sky = makeSky(pixels);
-    this.geometry = new StageGeometry(this, facadeMaterial(sky));
-    this.keep(this.geometry.spare());
+    this.geometry = new StageGeometry(this, facadeMaterial(sky, this.light, this.haze, false), facadeMaterial(sky, this.light, this.haze, true));
+    this.keep(...this.geometry.spares());
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    this.add(createSky(sky, { still, reversed: this.world.graphics.renderer?.reversedDepthBuffer === true }));
-    this.#ground = createGround(sky);
+    this.add(createSky(sky, this.haze, { still, reversed: this.world.graphics.renderer?.reversedDepthBuffer === true }));
+    this.#ground = createGround(sky, this.light, this.haze, pixels?.wet, still);
     this.#lamps = createLamps();
     this.add(this.world.graphics.rig);
     this.add(this.#ground.mesh);
     this.add(this.#lamps.mesh);
+    this.add(this.glows.halos);
+    this.add(this.glows.streaks);
   }
 
   postLateUpdate(delta: number): void {
@@ -109,8 +123,9 @@ export class ClientStage extends System<StageEvents> {
     fog.near = fogNear.value;
     fog.far = fogFar.value;
     view.updateMatrixWorld();
-    this.#ground.mirrors = this.geometry.mirrors = this.#lamps.mirrors = this.world.graphics.mirrors ?? true;
+    this.#ground.mirrors = this.geometry.mirrors = this.#lamps.mirrors = this.glows.streaks.visible = this.world.graphics.mirrors ?? true;
     const changed = this.world.outsides.prepare(view, height, delta, auto);
+    if (changed) this.world.light?.redrawn();
     this.geometry.update(view, changed);
     return changed;
   }
@@ -177,7 +192,7 @@ export class ClientStage extends System<StageEvents> {
     // Its curbs keep to the margins of the districts around, which an area may have changed.
     const areas = this.world.network?.areas() ?? [];
     this.#ground.follow(rig.position.x, rig.position.z, areas);
-    this.#lamps.follow(rig.position.x, rig.position.z, areas);
+    if (this.#lamps.follow(rig.position.x, rig.position.z, areas)) this.world.light?.posts(this.#lamps.places());
     this.scene.updateMatrixWorld();
   }
 

@@ -58,12 +58,17 @@ export class Exterior extends Entity {
     for (const layer of this.#layers) {
       for (const handle of layer.handles) handle.move(this.#origin, this.bounds);
     }
+    this.world.light?.touch(this);
   }
+
+  /** The solids of a level, if it is there. */
+  drawing(level: Level): readonly Shape[] | undefined { return this.#layers[level].shapes; }
 
   shapes(level: Level, shapes: Shape[]): void {
     this.clear(level);
     const layer = this.#layers[level];
     layer.shapes = shapes;
+    this.world.light?.touch(this);
   }
 
   /** Unused levels cost only their descriptions. Both levels are in the
@@ -87,6 +92,7 @@ export class Exterior extends Entity {
     layer.handles.length = 0;
     layer.shapes = undefined;
     if (layer.start !== layer.end) this.#level = undefined;
+    this.world.light?.touch(this);
     if (level !== 2) return;
     this.closeDetail = undefined;
     this.description = undefined;

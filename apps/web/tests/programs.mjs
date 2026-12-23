@@ -855,7 +855,7 @@ async function instances() {
           direction:graphics.view.position.clone().set(0,0,-1),
         })?.host;
         return {backend:graphics.backend, left:pick(-1),right:pick(1),beyond:pick(4),
-          draws:stage.scene.children.filter(o => o.isInstancedMesh && o.visible).map(o => o.count)};
+          draws:stage.scene.children.filter(o => o.geometry?.attributes.blockLow && o.visible).map(o => o.geometry.instanceCount)};
       },[left,right]);
       check(seen.left === (left ? 'left' : undefined) && seen.right === (right ? 'right' : undefined) &&
         !seen.beyond && seen.draws.join() === (left || right ? String(Number(left)+Number(right)) : ''), JSON.stringify(seen));

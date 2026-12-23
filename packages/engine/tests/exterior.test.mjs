@@ -6,6 +6,9 @@ import './resolve-ts.mjs';
 const { ClientStage } = await import('../systems/ClientStage.ts');
 const { ClientOutsides } = await import('../systems/ClientOutsides.ts');
 const { StageGeometry } = await import('../extras/block/ClientStageGeometry.ts');
+const { ShapeGeometry } = await import('../extras/block/ClientShapeGeometry.ts');
+const { MIRRORED } = await import('../extras/block/ClientShapeGeometry.ts');
+const { fogNear } = await import('../extras/world/fog.ts');
 const { Exterior } = await import('../entities/Exterior.ts');
 const point = (x,y,z) => new T.Vector3(x,y,z);
 const box = (x = 0, y = 1, z = 0, side = 2) => ({kind:0,finish:0,colour:0x123456,values:[x,y,z,side,side,side]});
@@ -31,13 +34,13 @@ test('a batch has individual bounds and picks follow the host after movement, re
   view.updateMatrixWorld();
   geometry.update(view,false);
   assert.equal(stage.scene.children.length,1);
-  assert.equal(stage.scene.children[0].count,2);
+  assert.equal(stage.scene.children[0].geometry.instanceCount,2);
   assert.deepEqual(stage.raycast(ray()),{host:'one',instance:9,distance:4,point:point(0,1,-4)});
   assert.equal(stage.raycast(ray(),5).host,'two');
   assert.equal(stage.raycast(ray(),0,3.99),undefined);
   a.move(point(10,0,-5),clip);
   geometry.update(view,false);
-  assert.equal(stage.scene.children[0].count,1);
+  assert.equal(stage.scene.children[0].geometry.instanceCount,1);
   assert.equal(stage.raycast(ray()).instance,12);
   assert.equal(stage.raycast(ray(10)).instance,9);
   a.remove();
@@ -57,7 +60,7 @@ test('the same box clips instance pixels and exact hits, including rays inside t
   view.updateMatrixWorld();
   geometry.update(view,false);
   const attrs = stage.scene.children[0].geometry.attributes;
-  assert.deepEqual([...attrs.blockHigh.array],[.5,4,-5,1]);
+  assert.deepEqual(['getX','getY','getZ','getW'].map((of) => attrs.blockHigh[of](0)),[.5,4,-5,1]);
   // The nearest front face is at -4, nearer than the box permits.
   assert.equal(stage.raycast(ray()),undefined);
   const wider = clip.clone();
@@ -116,7 +119,9 @@ test('a fade has complementary coverage, reverses in flight and releases inactiv
   assert.equal(geometry.size,1);
   choose(290,.095);
   assert.equal(geometry.size,2);
-  const attrs = stage.scene.children[0].geometry.attributes;
+  // What stood whole so far is cut from here on, by the material for that.
+  const [attrs, ...others] = stage.scene.children.filter(({visible}) => visible).map(({geometry}) => geometry.attributes);
+  assert.equal(others.length,0);
   assert.deepEqual([attrs.blockLow.getW(0),attrs.blockHigh.getW(0),attrs.blockLow.getW(1),attrs.blockHigh.getW(1)],[0,.5,.5,1]);
   choose(100,.048);
   assert.equal(geometry.size,3);
@@ -130,6 +135,184 @@ test('a fade has complementary coverage, reverses in flight and releases inactiv
   exterior.destroy();
   geometry.update(view,false);
   assert.equal(stage.scene.children.length,0);
+});
+
+test('what is neither faded, nor out of its box, nor in the fog or at the end of the mirror stands whole', () => {
+  const view = new T.PerspectiveCamera(60,1,.05,2000);
+  view.position.y = 1;
+  view.updateMatrixWorld();
+  const whole = new T.MeshBasicMaterial(), cut = new T.MeshBasicMaterial(), scene = new T.Group();
+  const geometry = new StageGeometry(scene,whole,cut);
+  const drawn = () => scene.children.filter(({visible}) => visible).map(({material,geometry}) => [material === whole ? 'whole' : 'cut',geometry.instanceCount]).sort();
+  const put = (z,{high = 4,coverage = {start:0,end:1}} = {}) => geometry.instance(`${z} ${high}`,0,box(),point(0,0,z),new T.Box3(point(-2,0,z-2),point(2,high,z+2)),true,coverage);
+  const seen = () => { geometry.update(view,false); return drawn(); };
+  const near = put(-10);
+  assert.deepEqual(seen(),[['whole',1]]);
+  const handles = [put(-20,{high:1.5})];
+  assert.deepEqual(seen(),[['cut',1],['whole',1]],'the box cuts its top off');
+  const fading = {start:0,end:.5};
+  handles.push(put(-30,{coverage:fading}));
+  assert.deepEqual(seen(),[['cut',2],['whole',1]]);
+  fading.end = 1;
+  geometry.update(view,true);
+  assert.deepEqual(drawn(),[['cut',1],['whole',2]]);
+  handles.push(put(-fogNear.value));
+  assert.deepEqual(seen(),[['cut',2],['whole',2]],'the fog begins within it');
+  handles.push(put(-MIRRORED));
+  assert.deepEqual(seen(),[['cut',3],['whole',2]],'the mirror ends within it');
+  geometry.mirrors = false;
+  assert.deepEqual(seen(),[['cut',2],['whole',3]]);
+  // Of anything but boxes all is drawn as if it were cut as soon as one of it is.
+  const ball = (z,high) => geometry.instance(`ball ${z}`,0,{...box(),kind:3,values:[0,1,0,1,1,1]},point(3,0,z),new T.Box3(point(1,0,z-2),point(5,high,z+2)),true,coverage);
+  const balls = [ball(-12,4)];
+  assert.deepEqual(seen(),[['cut',2],['whole',1],['whole',3]]);
+  balls.push(ball(-16,1.5));
+  assert.deepEqual(seen(),[['cut',2],['cut',2],['whole',3]]);
+  for (const handle of balls) handle.remove();
+  assert.deepEqual(seen(),[['cut',2],['whole',3]]);
+  // The fog comes nearer without the camera going anywhere.
+  const before = fogNear.value;
+  fogNear.value = 9;
+  assert.deepEqual(seen(),[['cut',5]]);
+  fogNear.value = before;
+  for (const handle of [near,...handles]) handle.remove();
+  geometry.update(view,false);
+  assert.equal(scene.children.length,0);
+});
+
+test('drums of every taper are one draw, whose corners and normals come out as those that picking goes by', () => {
+  const {stage,geometry,view} = page();
+  const clip = new T.Box3(point(-50,0,-50),point(50,40,50)), templates = new ShapeGeometry();
+  const drums = [[1,1],[2,.5],[.3,1.7],[1,.99]].map(([low,high],i) => ({...box(),kind:2,values:[i*2-3,0,0,i*2-3,3,.5,low,high]}));
+  for (const drum of drums) geometry.instance('one',0,drum,point(0,0,-20),clip,true,coverage);
+  view.updateMatrixWorld();
+  geometry.update(view,false);
+  const [mesh, ...others] = stage.scene.children;
+  assert.equal(others.length,0);
+  assert.equal(mesh.geometry.instanceCount,drums.length);
+  for (const drum of drums) {
+    const { geometry:exact, drawn, taper:[base,top] } = templates.place(drum,point(0,0,0),true);
+    const at = new T.Vector3(), to = new T.Vector3();
+    for (let i = 0; i < exact.attributes.position.count; i++) {
+      at.fromBufferAttribute(drawn.attributes.position,i);
+      const wide = base+(top-base)*(at.y+.5);
+      assert.ok(at.set(at.x*wide,at.y,at.z*wide).distanceTo(to.fromBufferAttribute(exact.attributes.position,i)) < 1e-6);
+      at.fromBufferAttribute(drawn.attributes.normal,i);
+      at.y += (at.x*at.x+at.z*at.z)*(base-top);
+      assert.ok(at.normalize().distanceTo(to.fromBufferAttribute(exact.attributes.normal,i)) < 1e-6);
+    }
+  }
+  // One that ends in a point has fewer triangles, and a template of its own.
+  geometry.instance('one',0,{...drums[0],values:[0,0,0,0,3,0,1,0]},point(0,0,-20),clip,true,coverage);
+  geometry.update(view,false);
+  assert.equal(stage.scene.children.length,2);
+});
+
+test('on a walk nothing in view is missing, though it is looked for now and then alone, and at rest nothing else is drawn', () => {
+  const {stage,geometry,view} = page();
+  view.aspect = 16/9; view.updateProjectionMatrix();
+  geometry.mirrors = true;
+  const whole = new T.Box3(point(-1e4,-1e4,-1e4),point(1e4,1e4,1e4)), boxes = [];
+  const put = (x,y,z) => {
+    const there = new T.Box3(point(x-1,y-1,z-1),point(x+1,y+1,z+1));
+    there.handle = geometry.instance('one',boxes.length,box(x,y,z),point(0,0,0),whole,true,{start:0,end:1});
+    boxes.push(there);
+  };
+  for (let x=-150;x<=150;x+=12) for (let z=-150;z<=150;z+=12) for (const y of [1,9]) put(x,y,z);
+  /** What is drawn of them, by where it stands. */
+  const drawn = () => new Set(stage.scene.children.filter((mesh) => mesh.visible).flatMap((mesh) => {
+    const {rowX,rowY,rowZ} = mesh.geometry.attributes;
+    return Array.from({length:mesh.geometry.instanceCount},(_,i) => [rowX.getW(i),rowY.getW(i),rowZ.getW(i)].join());
+  }));
+  const frustum = new T.Frustum(), turned = new T.Frustum(), clip = new T.Matrix4(), sizes = [];
+  const wanted = () => {
+    clip.multiplyMatrices(view.projectionMatrix,view.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(clip,view.coordinateSystem,view.reversedDepth);
+    turned.copy(frustum);
+    for (const plane of turned.planes) plane.normal.y *= -1;
+    const near = (b) => Math.hypot(b.distanceToPoint(point(view.position.x,b.min.y,view.position.z)),view.position.y) < MIRRORED;
+    const down = view.matrixWorld.elements[9] > 0.02;
+    return boxes.filter((b) => frustum.intersectsBox(b) || (down && near(b) && turned.intersectsBox(b))).map((b) => b.getCenter(point()).toArray().join());
+  };
+  let [heading,pitch] = [0,0], seed = 7;
+  const random = () => (seed = (Math.imul(seed,1664525)+1013904223)>>>0)/2**32;
+  view.rotation.order = 'YXZ';
+  let [turn,nod,speed] = [0,0,0];
+  const frames = 1500;
+  for (let i=0;i<frames;i++) {
+    // A walk, a run or standing, turning slowly or fast, for a second at a time.
+    if (i%60===0) [turn,nod,speed] = [(random()-.5)*(random()<.3?.12:.02),(random()-.5)*.01,[0,.1,.2,1][Math.floor(random()*4)]];
+    heading += turn;
+    pitch = T.MathUtils.clamp(pitch+nod,-1.2,1.2);
+    view.rotation.set(pitch,heading,0);
+    view.position.x = T.MathUtils.clamp(view.position.x-Math.sin(heading)*speed,-140,140);
+    view.position.z = T.MathUtils.clamp(view.position.z-Math.cos(heading)*speed,-140,140);
+    view.position.y = 1.7+Math.abs(Math.sin(i/200))*20;
+    view.updateMatrixWorld();
+    // All the while some come and others go, and a few do both at once.
+    if (i%2) {
+      const [gone] = boxes.splice(Math.floor(random()*boxes.length),1), {x,y,z} = gone.getCenter(point());
+      gone.handle.remove();
+      put(x+(random()<.5?0:3),y,z);
+      if (i%6===1) boxes.pop().handle.remove();
+    }
+    geometry.update(view,false);
+    const there = drawn(), missing = wanted().filter((at) => !there.has(at));
+    assert.deepEqual(missing,[],`picture ${i}`);
+    const all = new Set(boxes.map((b) => b.getCenter(point()).toArray().join()));
+    assert.ok([...there].every((at) => all.has(at)),`picture ${i} has what is gone`);
+    sizes.push(there.size);
+  }
+  assert.ok(geometry.stats.searches < frames/3,`${geometry.stats.searches} of ${frames}`);
+  // At rest it is what the camera sees and no more, and is not looked for again.
+  geometry.update(view,false);
+  const {searches} = geometry.stats, rest = drawn(), exact = new Set(wanted());
+  assert.ok([...rest].every((at) => exact.has(at)) || rest.size <= exact.size*1.05,`${rest.size} and ${exact.size}`);
+  geometry.update(view,false);
+  assert.equal(geometry.stats.searches,searches);
+});
+
+test('the renderer is told to let go of every mesh that is taken away, when a building goes and when its buffer changes', () => {
+  const {stage,geometry,view} = page();
+  const clip = new T.Box3(point(-20,0,-40),point(20,4,0)), met = new Set(), gone = [];
+  const look = () => {
+    view.updateMatrixWorld();
+    geometry.update(view,false);
+    for (const mesh of stage.scene.children) if (!met.has(mesh)) {
+      met.add(mesh);
+      mesh.addEventListener('dispose', () => gone.push(mesh));
+    }
+  };
+  const handles = [];
+  for (let i=0;i<9;i++) {
+    handles.push(geometry.instance('one',i,box(i-4),point(0,0,-10),clip,true,coverage));
+    look();
+  }
+  for (const handle of handles) handle.remove();
+  look();
+  assert.equal(stage.scene.children.length,0);
+  assert.ok(met.size>2);
+  assert.deepEqual(new Set(gone),met);
+});
+
+test('what is nearer is drawn first, from whichever end the street is seen', () => {
+  const view = new T.PerspectiveCamera(60,1,.05,2000);
+  view.position.y = 1;
+  const scene = new T.Group(), geometry = new StageGeometry(scene,new T.MeshBasicMaterial());
+  const clip = new T.Box3(point(-400,0,-400),point(400,40,400));
+  const put = (z,shape) => geometry.instance('one',0,shape,point(0,0,z),clip,true,{start:0,end:1});
+  const ball = {...box(),kind:3,values:[0,1,0,1,1,1]};
+  for (let i = 0; i < 20; i++) { put(-200-i,ball); put(200+i,box()); }
+  const look = (z,turn) => {
+    view.position.z = z;
+    view.rotation.y = turn;
+    view.updateMatrixWorld();
+    geometry.update(view,false);
+    return scene.children.filter(({visible}) => visible).sort((a,b) => a.renderOrder-b.renderOrder).map((mesh) => mesh.geometry.attributes.rowZ.getW(0) < 0 ? 'balls' : 'boxes');
+  };
+  assert.deepEqual(look(-300,Math.PI),['balls','boxes']);
+  assert.deepEqual(look(300,0),['boxes','balls']);
+  assert.ok(scene.children.every(({renderOrder}) => renderOrder < 0),'before everything else that is solid');
 });
 
 function placed() {

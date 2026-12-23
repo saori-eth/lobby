@@ -274,6 +274,11 @@ try {
       const there = await page.waitForFunction((want) => (window.check.state === 'entered') === want, within, { timeout: 10_000 }).then(() => true, () => false);
       const from = await page.evaluate(() => window.check.stats().frames);
       await page.waitForFunction((n) => window.check.stats().frames >= n + 20, from, { timeout: 15_000 }).catch(() => {});
+      // The street's light comes from workers, near the eye first, and is let in over a moment.
+      if (!within) {
+        await page.waitForFunction(() => window.check.lit !== false, null, { timeout: 30_000 }).catch(() => {});
+        await sleep(1000);
+      }
       // Then as long as asked, in the page's own time and with frames drawn all along, for a timer alone
       // would also run on while the page draws nothing.
       let settled = '';

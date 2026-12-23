@@ -1,5 +1,5 @@
-// The lamps of the avenues: a slim post every 32 m on both curbs, where the ground has its pools of light
-// (./ground). All of them are one draw call, their reflections in the ground among it.
+// The lamps of the avenues: a slim post every 32 m on both curbs. They shine on the ground and the buildings with the
+// rest of the street's light (../../systems/ClientLight). All of them are one draw call, their reflections in the ground among it.
 
 import { Fn, attribute, cameraPosition, float, max, mix, oneMinus, positionGeometry, positionWorld, select, smoothstep, step, uniform, varying, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
@@ -10,7 +10,7 @@ import { fogged } from './fog';
 import { PAVEMENT } from './ground';
 import { HORIZON } from './sky';
 
-/** The lamps stand this far apart along an avenue, in metres. The pools of light in ./ground are as far apart. */
+/** The lamps stand this far apart along an avenue, in metres. */
 export const LAMP_SPACING = 32;
 
 /**
@@ -19,6 +19,12 @@ export const LAMP_SPACING = 32;
  */
 const REACH = 240;
 const PLAIN_REACH = 110;
+
+/**
+ * How far off a lamp may shine on what the light of the street is baked for, in metres: on the corner of the widest box
+ * (../light/lightGrid), which goes 576 m each way, from as far beyond it as light goes, once the camera has gone a `STEP`.
+ */
+const LIT = 960;
 
 /** How far the camera goes before the lamps around it are picked anew, in metres. */
 const STEP = 32;
@@ -31,8 +37,10 @@ export interface Lamps {
   mesh: THREE.Mesh;
   /** Whether the ground mirrors them (`ClientGraphics.mirrors`). */
   mirrors: boolean;
-  /** Has the lamps around the place `x`, `z` stand on the curbs that `areas` give. Cheap until the camera has gone some way. */
-  follow(x: number, z: number, areas: readonly AreaGround[]): void;
+  /** Has the lamps around the place `x`, `z` stand on the curbs that `areas` give, and says whether they were picked anew. Cheap until the camera has gone some way. */
+  follow(x: number, z: number, areas: readonly AreaGround[]): boolean;
+  /** Where the lamps stand that shine on the street around the camera, seen or not: x and z in turn. */
+  places(): number[];
 }
 
 /** Where the lamps within `reach` of `x`, `z` stand: x and z in turn, in metres. */
@@ -115,10 +123,11 @@ export function createLamps(): Lamps {
       geometry.setDrawRange(0, on ? Infinity : geometry.index!.count / 2);
       from = undefined;
     },
+    places: () => (from ? lampsAround(from[0], from[1], by, LIT) : []),
     follow(x, z, areas) {
-      if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+      if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
       const same = by === areas || (by?.length === 0 && areas.length === 0);
-      if (from && same && Math.hypot(x - from[0], z - from[1]) < STEP) return;
+      if (from && same && Math.hypot(x - from[0], z - from[1]) < STEP) return false;
       from = [x, z];
       by = areas;
       const found = lampsAround(x, z, areas, reach.value + STEP);
@@ -132,6 +141,7 @@ export function createLamps(): Lamps {
       places.needsUpdate = true;
       geometry.instanceCount = found.length / 2;
       mesh.visible = found.length > 0;
+      return true;
     },
   };
 }

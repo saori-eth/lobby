@@ -23,6 +23,7 @@ import { ClientEntry } from './systems/ClientEntry';
 import { ClientHud } from './systems/ClientHud';
 import { ClientInteriors } from './systems/ClientInteriors';
 import { Network } from './systems/Network';
+import { ClientLight } from './systems/ClientLight';
 import { ClientMounts } from './systems/ClientMounts';
 import { ClientOutsides } from './systems/ClientOutsides';
 import { ClientOwnBlock } from './systems/ClientOwnBlock';
@@ -108,6 +109,7 @@ export function createClientWorld(): World {
   world.register('voice', ClientVoice);
   world.register('content', ClientContent);
   world.register('outsides', ClientOutsides);
+  world.register('light', ClientLight);
   world.register('arrival', ClientArrival);
   world.register('ownBlock', ClientOwnBlock);
   world.register('wallet', ClientWallet);

@@ -861,11 +861,12 @@ function seenOutside(page) {
     const low = [Infinity, Infinity, Infinity];
     const high = [-Infinity, -Infinity, -Infinity];
     if (mesh) for (const batch of stage.scene.children) {
-      if (!batch.isInstancedMesh || !batch.geometry.attributes.blockLow) continue;
+      const { rowX, rowY, rowZ, blockLow } = batch.geometry?.attributes ?? {};
+      if (!blockLow || !batch.visible) continue;
       const matrix = batch.matrix.clone();
       const bounds = batch.geometry.boundingBox.clone();
-      for (let i=0; i<batch.count; i++) {
-        batch.getMatrixAt(i, matrix);
+      for (let i=0; i<batch.geometry.instanceCount; i++) {
+        matrix.set(...[rowX, rowY, rowZ].flatMap((row) => [row.getX(i), row.getY(i), row.getZ(i), row.getW(i)]), 0, 0, 0, 1);
         bounds.copy(batch.geometry.boundingBox).applyMatrix4(matrix);
         for (const [axis, key] of ['x','y','z'].entries()) {
           const origin = block.min[key] ?? 0;
@@ -1000,6 +1001,11 @@ async function geometry(browser, node) {
     world.rig.position.set(0, 0, 0);
     player.body.velocity.set(0, 0, 0);
     for (const element of document.querySelectorAll('#hud, #messages, #speakers, header')) element.style.visibility = 'hidden';
+    // A block shines and throws a shadow on what is around it, which its box does not cut off. Without that light only the mesh is left.
+    const { engine } = window.mv;
+    engine.light.destroy();
+    stage.light.reach.value.setScalar(0);
+    stage.glows.pick(world.rig.position, [], []);
   }, seen.host);
   const made = (wide) => page.evaluate(([other, wide]) => {
     const { entities, outsides } = window.mv;

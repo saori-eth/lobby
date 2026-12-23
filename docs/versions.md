@@ -39,6 +39,10 @@ A deploy adds its row here. After verifying the deployment, advance `stable` to 
 | 2026-12-22 | 1.5001 | 4 | 3 | 2 | Ghosts float again instead of walking, and trail behind whichever way they go, on foot and on a motorbike. Custom avatars seen from a few metres away face the way they are going. No block, node or host update is needed. |
 | 2026-12-23 | 1.6 | 4 | 4 | 2 | An emote wheel: hold G, or drag from the smile button on a phone, to wave, dance, sit or lie down. It takes the place of E to wave and of the crouch button on phones. People choose what is on it under User and can write motions of their own. A page opened before this release neither shows nor sends them until it is reloaded. mv-host starts for a user without a home folder. No block, node or host update is needed. |
 
+### Light on the street (API 2)
+
+Existing blocks need no changes, and nothing about how an outside is drawn or checked is different. The page now lights the street from the outsides it already has: signs, lit windows and lamps shine on the ground and on the walls near them, the moon casts shadows, and wet ground mirrors them in long streaks. So an outside looks different than it did, most of all next to its own signs and beside a bright neighbour. Look at it again with `look`. Pale translucent shapes or bright patches drawn to stand for a glow are no longer needed and can go. An inside looks as it did.
+
 ### Blocks are hosted by mv-host alone (API 2)
 
 A page no longer hosts a block. One that a browser tab served goes offline once that tab is loaded again. Its program needs no change: run it with `mv-host`, on the owner's computer or a server. The owner opens **Block** on the tablet, where the blocks their browser saved are listed. **Download files (.zip)** gives the files, with what the program kept in `store` as `saved-data.json`, and **Put it online** gives a key and a message for you. The guide's **Host it with mv-host** says how to go on, and **The key** how to bring the data along. The page writes no `block-status.txt` and no `preview-….png` any more: use `mv-host status` and `look.mjs`.

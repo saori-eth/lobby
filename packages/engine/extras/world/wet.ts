@@ -1,0 +1,45 @@
+// Where water stands on the ground of the street after the rain, and the mist over it (./ground). It is baked with the sky (./sky), off the page's own
+// thread, so that the loading screen (apps/web/src/arrival.ts) has the same puddles as the street that it passes into. No three.js here.
+
+/** After how many metres the water repeats, and how many pixels its map has along each side. */
+export const WET = 37, WET_SIDE = 256;
+
+/** What the stone gives back of the light on it: so much of its square, and so much of it. The less of the second, the darker it is from one lamp to the next. */
+export const POOL = [1.15, 0.13] as const;
+
+/** How much light the wet stone throws on towards who looks over it flatly. */
+export const SHEEN = 0.9;
+
+/**
+ * The mist that lies on the ground, whose drifts are the water's map drawn larger: how high it is and after how many metres it repeats, how
+ * much of what is behind a metre of it it hides where it is thickest, how much of the light around it shows, and how far it drifts in a second, in repeats.
+ */
+export const MIST_HIGH = 0.7, MIST_WIDE = 100, MIST_THICK = 0.05, MIST_LIGHT = 0.8, WIND = [0.0021, 0.0013] as const;
+
+/** How much of what the mist hides of the stone it hides of the lines on it: they shine, and people go by them. */
+export const MIST_LINES = 0.4;
+
+/** How wet the ground is, from 0 to 255: smooth noise of several scales that goes on across its edges. */
+export function bakeWet(): Uint8Array<ArrayBuffer> {
+  const side = WET_SIDE, field = new Float32Array(side * side);
+  let seed = 41;
+  const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const from = new Int32Array(side), next = new Int32Array(side), share = new Float32Array(side);
+  for (const [n, strength] of [[5, 1], [11, 0.6], [23, 0.36], [47, 0.2], [97, 0.1]]) {
+    const lattice = Float32Array.from({ length: n * n }, () => random() * 2 - 1);
+    for (let i = 0; i < side; i++) {
+      const at = i * n / side, t = at % 1;
+      from[i] = Math.floor(at);
+      next[i] = (from[i] + 1) % n;
+      share[i] = t * t * (3 - 2 * t);
+    }
+    for (let y = 0; y < side; y++) {
+      const a = from[y] * n, b = next[y] * n, t = share[y];
+      for (let x = 0; x < side; x++) {
+        const i = from[x], k = next[x], s = share[x];
+        field[y * side + x] += strength * ((lattice[a + i] * (1 - s) + lattice[a + k] * s) * (1 - t) + (lattice[b + i] * (1 - s) + lattice[b + k] * s) * t);
+      }
+    }
+  }
+  return Uint8Array.from(field, (n) => 255 * Math.min(1, Math.max(0, n * 1.5 + 0.5)));
+}

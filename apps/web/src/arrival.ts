@@ -2,7 +2,9 @@
 import './trusted'; // first: the page's Trusted Types policy
 import { DISTRICT_SIZE, GROUND_SIZE } from 'mv-engine/extras/world/grid';
 import { parseStart, type Start } from 'mv-engine/extras/world/parseStart';
-import { HORIZON } from 'mv-engine/extras/world/sky';
+import { HORIZON, SKY_DISC } from 'mv-engine/extras/world/sky';
+import { HAZE_BEGINS, HAZE_HIDES, HAZE_THICK, LAMP, LAMP_HAZE, LAMP_HAZE_THIN, LAMP_HEIGHT, OPEN } from 'mv-engine/extras/light/lightGrid';
+import { MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_THICK, MIST_WIDE, POOL, SHEEN, WET, WET_SIDE, WIND } from 'mv-engine/extras/world/wet';
 import { sky } from './sky';
 import { FOG_BEGINS, FOG_WHOLE, savedViewDistance } from 'mv-engine/extras/world/viewDistance';
 
@@ -11,6 +13,8 @@ const DISTANCE = (() => {
   const read = (key: string) => { try { return localStorage.getItem('lobby.' + key); } catch { return null; } };
   return savedViewDistance(read('distance'), read('quality'));
 })();
+
+const vec3 = (of: readonly number[]) => `vec3(${of.join(', ')})`;
 
 const vertex = `#version 300 es
 precision highp float;
@@ -63,17 +67,22 @@ void main() {
 
 const fragment = `#version 300 es
 precision highp float;
-uniform highp sampler2D sky;
+uniform highp sampler2D sky, wet;
 uniform float t, front, detail;
 uniform vec2 ground;
 in vec3 direction;
 in vec2 point;
 flat in float light;
 out vec4 color;
-const vec3 horizon = vec3(${HORIZON.join(', ')});
+const vec3 horizon = ${vec3(HORIZON)};
 
 vec2 skyUV(vec3 ray) {
-  return vec2(atan(ray.z, ray.x) / 6.28318530718 + .5, asin(clamp(ray.y, -1., 1.)) * .63661977237);
+  return ray.xz / (1. + abs(ray.y)) * ${SKY_DISC / 2} + .5;
+}
+
+// What the lamps of the avenues light up of the haze (mv-engine/extras/light/Haze).
+vec3 glow(float up) {
+  return ${vec3(LAMP_HAZE.map((n) => Number(n.toFixed(5))))} * exp(-${LAMP_HAZE_THIN}. * up);
 }
 
 // The same atmosphere without the stars while their texture is being baked.
@@ -86,7 +95,7 @@ vec3 starlight(vec3 ray) {
   vec4 stars = texture(sky, skyUV(ray));
   float pulse = .17 * sin(dot(ray, vec3(91,147,61)) + t * 3.6)
               + .11 * sin(dot(ray, vec3(-167,83,42)) - t * 5.2);
-  return mix(haze(max(0., ray.y)), stars.rgb + stars.a * (t < 0. ? 0. : pulse), detail);
+  return mix(haze(max(0., ray.y)), stars.rgb + stars.a * (t < 0. ? 0. : pulse), detail) + glow(max(0., ray.y));
 }
 
 // createGround in packages/engine/extras/world/ground.ts, in display colours and metres.
@@ -109,41 +118,66 @@ float grid(vec2 d, vec2 pixel, float radius) {
   return max(stroke(d.x, pixel.x, radius, 4.), stroke(d.y, pixel.y, radius, 4.));
 }
 
+// The light of a lamp that is so many metres off along and across, as mv-engine/extras/light/LightBake counts it in the open.
+float lamp(float along, float across) {
+  float square = along * along + across * across + ${(LAMP_HEIGHT ** 2).toFixed(2)}, left = max(0., 1. - square / 4900.);
+  return (${(LAMP_HEIGHT * 0.85).toFixed(3)} / sqrt(square) + .15) * left * left / (12.566 * (square + .185));
+}
+
 vec3 pavement(vec3 ray) {
   float dist = length(direction);
   float close = 1. - smoothstep(14., 68., dist);
   vec3 mirror = textureLod(sky, skyUV(ray * vec3(1,-1,1)), 2.6).rgb;
-  float through = .2 + .66 * pow(1. - clamp(-ray.y, 0., 1.), 5.);
-  vec3 glass = vec3(.007,.012,.022) + through * mix(haze(max(0., -ray.y)), mirror, detail);
+  // Evenly wet until the water has been baked, which is with the stars.
+  float water = mix(.5, texture(wet, point / ${WET.toFixed(1)}).r, detail);
+  float steep = clamp(-ray.y, 0., 1.);
+  float through = min(.94, (.65 + .8 * water) * (.2 + .66 * pow(1. - steep, 5.)));
+  vec3 above = through * (mix(haze(max(0., -ray.y)), mirror, detail) + glow(max(0., -ray.y)));
 
   vec2 pixel = fwidth(point);
   vec2 corner = abs(repeatAt(point + 2., 4.));
   float joint = grid(corner, pixel, .017);
   float rim = grid(repeatAt(point + 2.033, 4.), pixel, .007);
   float pins = grid(corner, pixel, .012) * (1. - smoothstep(.085, .2, max(corner.x, corner.y))) * close;
-  vec3 slab = glass * (1. - .85 * joint) + vec3(.15,.28,.38) * (.72 * rim);
 
   // The avenues between the districts, with their curb 9 m from the middle.
   vec2 road = abs(repeatAt(point, ${DISTRICT_SIZE.toFixed(1)}));
-  float street = min(road.x, road.y);
+  float street = min(road.x, road.y), along = max(road.x, road.y);
+  // Their lamps, every 32 m on both sides but none in the crossing, and what the stone under the glass gives back of
+  // them, of the sky and of the moon. The two nearest along the avenue are enough.
+  float beside = repeatAt(along, 32.), next = beside - sign(beside) * 32., far = step(16., along);
+  float shine = (lamp(beside, street - 9.) + lamp(beside, street + 9.)) * far
+    + (lamp(next, street - 9.) + lamp(next, street + 9.)) * (1. - far * step(along, 32.));
+  vec3 spill = max(sqrt(${vec3(OPEN)} + ${vec3(LAMP)} * shine) - .2, 0.);
+  vec3 pool = spill * (spill * ${POOL[0]} + ${POOL[1]});
+  vec3 stone = (pool * (.75 * steep + .55) + vec3(.014,.021,.034)) * (1. - .6 * through) * (1. - .4 * water) + vec3(.004,.007,.013)
+    + pool * (pow(1. - steep, 4.) * (.9 * water + .25) * ${SHEEN});
+  vec3 glass = stone + above;
+  vec3 slab = glass * (1. - .85 * joint) + vec3(.15,.28,.38) * (.72 * rim);
+
   float curb = min(street - 9., (road.x + road.y - 20.7) * .70710678);
   float width = max(fwidth(curb), .0001);
-  float spill = .41 * exp(-abs(curb) / .14) + .13 * exp(-abs(curb) / .58);
+  float neon = .41 * exp(-abs(curb) / .14) + .13 * exp(-abs(curb) / .58);
   float strip = stroke(curb, width, .019, 12.);
   float second = stroke(curb - .12, width, .006, 12.);
-  float along = max(road.x, road.y);
   float inlay = stroke(curb + .16, width, .036, 12.)
     * (1. - smoothstep(.23, .25, abs(fract(along / 4. + .5) - .5) * 4.)) * close;
   float middle = stroke(street, max(pixel.x, pixel.y), .09, 12.) * step(abs(repeatAt(along, 12.)), 3.) * step(12., along);
-  float pool = exp(-(pow(repeatAt(along, 32.), 2.) + pow(street - 9., 2.)) / 46.);
-  vec3 lamps = vec3(1,.62,.3) * mix(.32 * pool, .13, smoothstep(120., 700., dist))
-    * (1. - smoothstep(9., 16., street));
-  vec3 lit = slab + vec3(.17,.69,.95) * (spill + .68 * second)
-    + vec3(.82,.97,1) * (strip + .66 * pins) + vec3(1,.74,.4) * (inlay + .8 * middle) + lamps;
+  vec3 lines = vec3(.17,.69,.95) * (neon + .68 * second)
+    + vec3(.82,.97,1) * (strip + .66 * pins) + vec3(1,.74,.4) * (inlay + .8 * middle);
 
   float settled = smoothstep(0., 18., front - min(145., length(point - ground)));
   float power = light > 0. ? light : mix(.24, 1., settled);
-  return mix(mix(glass, lit, power), horizon, smoothstep(${(FOG_BEGINS * DISTANCE).toFixed(1)}, ${(FOG_WHOLE * DISTANCE).toFixed(1)}, length(direction.xz)));
+  // The street's fog, the ground paling towards the horizon from high up, and the haze before it.
+  float away = length(direction.xz);
+  float fog = max(smoothstep(${(FOG_BEGINS * DISTANCE).toFixed(1)}, ${(FOG_WHOLE * DISTANCE).toFixed(1)}, away),
+    smoothstep(.25, 1., dist / ${(FOG_WHOLE * DISTANCE).toFixed(1)}) * smoothstep(.03, .12, -ray.y) * .8);
+  fog = max(fog, clamp((away - ${HAZE_BEGINS}.) / ${HAZE_THICK}., 0., ${HAZE_HIDES}));
+  // The mist on the ground, evenly thick until there is the map that has its drifts.
+  float drift = mix(.5, texture(wet, point / ${MIST_WIDE.toFixed(1)} + vec2(${WIND.join(', ')}) * max(t, 0.)).r, detail);
+  float mist = 1. - exp(-${MIST_THICK} * min(${MIST_HIGH} / max(steep, .004), 60.) * smoothstep(.24, .07, steep) * (drift * drift + .12));
+  vec3 seen = mix(mix(glass, slab, power), pool * ${MIST_LIGHT} + (horizon + glow(0.)) * .6, mist) + lines * power * (1. - ${MIST_LINES} * mist);
+  return mix(seen, horizon + glow(0.), fog);
 }
 
 void main() {
@@ -184,9 +218,12 @@ function draw(canvas: HTMLCanvasElement) {
   const initial = startingCamera(start);
   const texture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  const water = gl.createTexture();
+  gl.uniform1i(uniform('wet'), 1);
   gl.enable(gl.DEPTH_TEST);
   gl.depthFunc(gl.LEQUAL);
   let radius = 16, last = performance.now(), starsAt = Infinity;
@@ -232,8 +269,14 @@ function draw(canvas: HTMLCanvasElement) {
   };
   frame();
   if (still) window.addEventListener('resize', frame);
-  void sky.then(({ data, width, height }) => {
+  void sky.then(({ data, width, height, wet }) => {
     if (finished) return;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, water);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, WET_SIDE, WET_SIDE, 0, gl.RED, gl.UNSIGNED_BYTE, wet);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.activeTexture(gl.TEXTURE0);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
     gl.generateMipmap(gl.TEXTURE_2D);
     starsAt = still ? -Infinity : performance.now();
@@ -248,6 +291,7 @@ function draw(canvas: HTMLCanvasElement) {
     release() {
       window.removeEventListener('resize', frame);
       gl.deleteTexture(texture);
+      gl.deleteTexture(water);
       gl.deleteProgram(program);
       canvas.width = canvas.height = 1;
     },

@@ -93,12 +93,12 @@ test('clusters entirely inside or outside the view skip individual plane tests',
   frustum.intersectsBox = bounds => { tested++; return intersects(bounds); };
   for (let i = 0; i < 100; i++) tree.insert(i, box(i % 10, Math.floor(i / 10), -500));
   const seen = new Set();
-  tree.visible(frustum, item => seen.add(item));
+  tree.visible(frustum, camera.position, item => seen.add(item));
   assert.equal(seen.size, 100);
   camera.rotation.y = Math.PI;
   camera.updateMatrixWorld();
   frustum.setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-  tree.visible(frustum, () => assert.fail('cluster is behind the camera'));
+  tree.visible(frustum, camera.position, () => assert.fail('cluster is behind the camera'));
   assert.equal(tested, 0);
 });
 
@@ -142,10 +142,29 @@ test('10,000 instances match a full scan as the camera turns and items move or d
       if (bounds.containsPoint(start) || (ray.intersectBox(bounds, hit) && hit.distanceTo(ray.origin) <= far &&
           hit.distanceTo(ray.origin) >= near)) picked.add(id);
     }
-    tree.visible(frustum, id => assert.ok(visible.delete(id), 'unexpected or duplicate visible instance'));
+    tree.visible(frustum, camera.position, id => assert.ok(visible.delete(id), 'unexpected or duplicate visible instance'));
     assert.equal(visible.size, 0);
     tree.raycast(ray, near, far, id => assert.ok(picked.delete(id), 'unexpected or duplicate ray candidate'));
     assert.equal(picked.size, 0);
     assert.equal(tree.size, items.size);
+  }
+});
+
+test('what is in one cell of the tree is visited before what is in a cell behind it', () => {
+  const tree = new LooseOctree();
+  // Far apart and small, so that each is alone in its cell.
+  for (let i = 0; i < 400; i++) tree.insert(i, box((i % 20) * 40 - 400, 0, Math.floor(i / 20) * 40 - 400, 1));
+  const camera = new PerspectiveCamera(70, 1, 0.05, 1950);
+  for (const [x, z, turn] of [[-390, -390, Math.PI], [5, 5, 0.4], [390, 100, 2]]) {
+    camera.position.set(x, 0, z);
+    camera.rotation.y = turn;
+    camera.updateMatrixWorld();
+    const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const order = [];
+    tree.visible(frustum, camera.position, (i) => order.push([(i % 20) * 40 - 400 - x, Math.floor(i / 20) * 40 - 400 - z]));
+    assert.ok(order.length > 40);
+    // One hides another only if it is nearer along both axes, on the same side of the eye.
+    const hides = ([ax, az], [bx, bz]) => ax * bx > 0 && az * bz > 0 && Math.abs(ax) + 80 < Math.abs(bx) && Math.abs(az) + 80 < Math.abs(bz);
+    for (const [k, late] of order.entries()) for (const early of order.slice(0, k)) assert.ok(!hides(late, early), `${late} came after ${early}`);
   }
 });

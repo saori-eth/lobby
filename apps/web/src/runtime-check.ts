@@ -46,6 +46,7 @@ import { Fn, abs, cameraPosition, fract, fwidth, min, oneMinus, positionWorld, s
 import * as THREE from 'three/webgpu';
 import { suit } from 'mv-engine/systems/ClientGraphics';
 import type { Interior, InteriorHost, InteriorState } from 'mv-engine/systems/ClientInteriors';
+import { ClientLight } from 'mv-engine/systems/ClientLight';
 import { ClientOutsides } from 'mv-engine/systems/ClientOutsides';
 import { ClientStage } from 'mv-engine/systems/ClientStage';
 import { NoInside, heldFor, sandboxedProgram, type Outside } from 'mv-engine/sandbox/program';
@@ -194,15 +195,17 @@ function createGround(): THREE.Mesh {
 /** Where the middle of the block stands in the street, along x and z: the middle of a cell, since the ground's roads run along the edges. */
 const PLOT = 32;
 
-/** The street, with one block in it: the world's own stage and its keeper of outsides, in a world that holds nothing else. */
-function makeStreet([x, y, z]: Vec, host: string): { stage: ClientStage; rig: THREE.Group; outsides: ClientOutsides } {
+/** The street, with one block in it: the world's own stage, its light and its keeper of outsides, in a world that holds nothing else. `view` is what it is looked at with. */
+function makeStreet([x, y, z]: Vec, host: string, renderer: THREE.WebGPURenderer, view: THREE.PerspectiveCamera): { stage: ClientStage; rig: THREE.Group; outsides: ClientOutsides; light: ClientLight } {
   const rig = new THREE.Group();
   const blocks = new Map([[host, { min: { x: PLOT - x / 2, z: PLOT - z / 2 }, size: { x, y, z } }]]);
-  const world = { graphics: { rig }, entities: { blocks } } as unknown as World;
+  const world = { graphics: { rig, renderer, view }, entities: { blocks }, interiors: {} } as unknown as World;
   const stage = (world.stage = new ClientStage(world));
   const outsides = (world.outsides = new ClientOutsides(world));
+  const light = (world.light = new ClientLight(world));
   stage.init();
-  return { stage, rig, outsides };
+  light.start();
+  return { stage, rig, outsides, light };
 }
 
 /** What an interior may change on the renderer between `enter` and `leave`, read so that it can be compared after. */
@@ -256,13 +259,14 @@ async function main(): Promise<void> {
   edges.position.y = size[1] / 2;
   outside.add(edges);
 
-  const street = query.has('street') ? makeStreet(size, HOST) : undefined;
-  /** What came of the block's `outside`, once it is known and if it was asked for. */
-  let seen: Outside | undefined;
-
   // The eye. It has no parent: its place is its place in the box's frame.
   const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 2000);
   suit(camera, renderer);
+
+  const street = query.has('street') ? makeStreet(size, HOST, renderer, camera) : undefined;
+  /** What came of the block's `outside`, once it is known and if it was asked for. */
+  let seen: Outside | undefined;
+
   const eye = { x: 0, y: HEAD, z: 0, yaw: 0, pitch: 0 };
   /** Where `walkTo` sends the eye, level and at a visitor's pace, and how fast; null while it stands. */
   let heading: { x: number; z: number; speed: number } | null = null;
@@ -546,6 +550,7 @@ async function main(): Promise<void> {
       camera.position.z += PLOT;
       street.rig.position.copy(camera.position);
       street.stage.postUpdate();
+      street.light.update(delta);
       street.stage.prepare(camera, window.innerHeight, delta);
       return void renderer.render(street.stage.scene, camera);
     }
@@ -606,6 +611,10 @@ async function main(): Promise<void> {
       /** True once the program is known to have no inside. */
       get empty() {
         return empty;
+      },
+      /** Whether the street's light is worked out for where the eye is. */
+      get lit() {
+        return !street || street.light.settled;
       },
       setEye,
       setView,

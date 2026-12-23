@@ -1,8 +1,8 @@
 import * as T from 'three/webgpu';
 import type { Shape } from './ExteriorShapes';
 
-/** How far from the camera the ground mirrors buildings, in metres along the ground. In a dense city the ones behind
- * would cost more than they show. */
+/** How far from the camera the ground mirrors buildings, in metres: along the ground, and up to the camera. In a dense city the ones
+ * behind would cost more than they show, and who looks down from high up sees next to nothing of any. */
 export const MIRRORED = 90;
 
 /**
@@ -11,20 +11,18 @@ export const MIRRORED = 90;
  * under the ground, which ./OutsideMaterial turns over. Turned over, a triangle runs the other way round, so the
  * hanging ones are listed backwards. Picking goes by the template alone.
  */
-export function reflected(template: T.BufferGeometry): T.BufferGeometry {
+export function reflected(template: T.BufferGeometry): T.InstancedBufferGeometry {
   const { position, normal } = template.attributes;
-  const count = position.count;
-  const twice = (values: ArrayLike<number>) => {
-    const both = new Float32Array(values.length * 2);
-    both.set(values);
-    both.set(values, values.length);
-    return both;
-  };
-  const geometry = new T.BufferGeometry();
+  const count = position.count, corner = new T.InterleavedBuffer(new Float32Array(count * 2 * 7), 7);
+  for (let i = 0; i < count * 2; i++) {
+    const k = i % count;
+    corner.array.set([position.getX(k), position.getY(k), position.getZ(k), normal.getX(k), normal.getY(k), normal.getZ(k), i < count ? 1 : -1], i * 7);
+  }
+  const geometry = new T.InstancedBufferGeometry();
   geometry.name = template.name;
-  geometry.setAttribute('position', new T.BufferAttribute(twice(position.array), 3));
-  geometry.setAttribute('normal', new T.BufferAttribute(twice(normal.array), 3));
-  geometry.setAttribute('side', new T.BufferAttribute(new Float32Array(count * 2).fill(1).fill(-1, count), 1));
+  geometry.setAttribute('position', new T.InterleavedBufferAttribute(corner, 3, 0));
+  geometry.setAttribute('normal', new T.InterleavedBufferAttribute(corner, 3, 3));
+  geometry.setAttribute('side', new T.InterleavedBufferAttribute(corner, 1, 6));
   const corners = template.index?.array ?? Array.from({ length: count }, (_, i) => i);
   const index: number[] = Array.from(corners);
   for (let i = 0; i < corners.length; i += 3) index.push(corners[i] + count, corners[i + 2] + count, corners[i + 1] + count);
@@ -49,10 +47,16 @@ export class ShapeGeometry {
     return geometry;
   }
 
-  /** Checked shapes only. The basis for beams is part of the bounds rule in Rust. */
+  /**
+   * Checked shapes only. The basis for beams is part of the bounds rule in Rust. `geometry` is the very shape before `matrix`, which
+   * picking goes by, and `drawn` the template it is drawn from: all drums with as many sides are drawn from one, whose
+   * lower and upper end ./OutsideMaterial makes as wide as `taper` says, so that they are one draw call. One that ends in a
+   * point has fewer triangles and stays its own.
+   */
   place({kind, values: v}: Shape, origin: T.Vector3, full: boolean) {
     const matrix = new T.Matrix4();
-    let geometry: T.BufferGeometry;
+    let geometry: T.BufferGeometry, drawn: T.BufferGeometry | undefined;
+    let taper: readonly [base: number, top: number] = [1, 1];
     const sides = full ? 16 : 8;
     const box = () => this.template('box', () => new T.BoxGeometry());
     if (kind === 4) {
@@ -81,6 +85,10 @@ export class ShapeGeometry {
         const base = v[6] / radius, top = v[7] / radius;
         geometry = this.template(['drum', sides, top, base].join('/'),
           () => new T.CylinderGeometry(top, base, 1, sides));
+        if (base && top) {
+          drawn = this.template('drum/' + sides, () => new T.CylinderGeometry(1, 1, 1, sides));
+          taper = [base, top];
+        }
         matrix.scale(new T.Vector3(radius, length, radius));
       }
     } else {
@@ -90,7 +98,7 @@ export class ShapeGeometry {
     matrix.elements[12] += origin.x;
     matrix.elements[13] += origin.y;
     matrix.elements[14] += origin.z;
-    return { geometry, matrix };
+    return { geometry, matrix, drawn: drawn ?? geometry, taper };
   }
 
   release(geometry: T.BufferGeometry): void {

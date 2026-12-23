@@ -1,14 +1,27 @@
-// A dark-site night sky. Bake the upper hemisphere once in display colours.
-// Alpha carries just the light of the point stars for scintillation in ../../systems/ClientStage.ts.
-const WIDTH = 4096;
-const HEIGHT = WIDTH / 4;
-const RAD = 2 * Math.PI / WIDTH;
+// A dark-site night sky with the moon that lights the street. Bake the upper hemisphere once in display colours.
+// Alpha carries just the light of the point stars for scintillation in ./skyTexture.ts.
+//
+// THE MAP is the half sphere seen from right below it, as a disc: a direction is at its x and z over one plus its y. Nothing on
+// it is stretched, so a star is round wherever it stands, there is no seam, and where to look something up is
+// a division (`skyUV` in ./skyTexture). It has twice as much room for what is low as for what is overhead.
+import { bakeWet } from './wet';
+import { MOON } from '../light/lightGrid';
+
+const SIDE = 2048;
+const HALF = SIDE / 2;
+/** The disc ends this far before the edge of the map, so that what is read across the horizon is there. Past the horizon the sky is turned over. */
+export const SKY_DISC = 0.98;
+const REACH = HALF * SKY_DISC;
+/** What sizes are given in here: pixels of which a full turn has 4096. */
+const PIXEL = 2 * Math.PI / 4096;
 export const HORIZON = [28 / 255, 37 / 255, 54 / 255] as const;
 
 export interface SkyPixels {
   data: Uint8Array<ArrayBuffer>;
   width: number;
   height: number;
+  /** The water on the ground, which is baked along with it (./wet). */
+  wet: Uint8Array<ArrayBuffer>;
 }
 
 // The loading screen can bake this in a worker before the engine has arrived.
@@ -47,69 +60,97 @@ function clouds(random: () => number) {
   return (x: number, y: number) => field[(Math.floor(y) & 511) * size + (Math.floor(x) & 511)];
 }
 
+/** The moon's radius, six times the real one: it is looked at through a wide lens. */
+const MOON_RADIUS = 0.028;
+
 export function bakeSky(): SkyPixels {
   let seed = 117;
   const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
   const noise = clouds(random);
-  const pixels = new Uint8ClampedArray(WIDTH * HEIGHT * 4);
+  const pixels = new Uint8ClampedArray(SIDE * SIDE * 4);
 
   // Tilt the galactic plane into a great circle. 'across' is zero along
   // the band. Work on the sphere so neither the seam nor zenith is visible.
   // Resolve diffuse light at half resolution. Grain and point stars are
   // added at full resolution after the more expensive dust calculations.
-  const stride = WIDTH / 2;
-  const band = new Float32Array(stride * (HEIGHT / 2 + 1));
+  const stride = SIDE / 2 + 1;
+  const band = new Float32Array(stride * stride);
   const centre = new Float32Array(band.length);
   const tilt = 0.91;
   const cosTilt = Math.cos(tilt), sinTilt = Math.sin(tilt);
-  const east = Float32Array.from({ length: WIDTH }, (_, x) => Math.sin((x - 733) * RAD));
-  const north = Float32Array.from({ length: WIDTH }, (_, x) => Math.cos((x - 733) * RAD));
-  for (let y = 0; y < HEIGHT; y += 2) {
-    const up = Math.sin(y * RAD), radius = Math.cos(y * RAD);
-    const fade = smoothstep(up, 0, 0.18);
-    for (let x = 0; x < WIDTH; x += 2) {
-      const across = up * cosTilt - east[x] * radius * sinTilt;
+  // The way the band runs over the horizon.
+  const turn = (733 - 2048) * PIXEL, cosTurn = Math.cos(turn), sinTurn = Math.sin(turn);
+  for (let j = 0; j < stride; j++) {
+    const v = (j * 2 + 0.5 - HALF) / REACH;
+    for (let i = 0; i < stride; i++) {
+      const u = (i * 2 + 0.5 - HALF) / REACH;
+      const square = u * u + v * v;
+      if (square > 1.06) continue;
+      const up = Math.abs(1 - square) / (1 + square), x = 2 * u / (1 + square), z = 2 * v / (1 + square);
+      const east = z * cosTurn - x * sinTurn, north = x * cosTurn + z * sinTurn;
+      const across = up * cosTilt - east * sinTilt;
       if (Math.abs(across) > 0.56) continue;
+      const fade = smoothstep(up, 0, 0.18);
       // Put the longitude discontinuity under the horizon, halfway around
       // the great circle from its highest point.
-      const along = Math.PI / 2 - Math.atan2(radius * north[x], radius * east[x] * cosTilt + up * sinTilt);
-      const u = along * 390, v = across * 650;
-      const cloud = noise(u, v);
-      const knot = noise(v * 1.7 + 46, u * 2.1);
+      const along = Math.PI / 2 - Math.atan2(north, east * cosTilt + up * sinTilt);
+      const s = along * 390, t = across * 650;
+      const cloud = noise(s, t);
+      const knot = noise(t * 1.7 + 46, s * 2.1);
       const core = bell((along - 0.39) * 2.72);
       // Branching dark lanes break up the brighter inner Milky Way.
-      const warp = across + 0.053 * noise(u * 0.76, v * 0.57 + 217) + 0.016 * knot;
+      const warp = across + 0.053 * noise(s * 0.76, t * 0.57 + 217) + 0.016 * knot;
       const dust = bell((warp - 0.014) * 26) + 0.72 * bell((warp + 0.068 + cloud * 0.044) * 49);
       const transmission = 1 - clamp(dust * (0.75 + 0.36 * knot)) * 0.92;
       const density = Math.max(0, 0.86 + 0.48 * cloud + 0.23 * knot);
       const light = fade * transmission * density;
-      const i = (y * stride + x) / 2;
-      band[i] = light * (bell(across * 5.1) * 15 + bell(warp * 11) * 23);
-      centre[i] = light * core * (bell((across + 0.025) * 6) * 45 + bell(warp * 15) * 43);
+      const at = j * stride + i;
+      band[at] = light * (bell(across * 5.1) * 15 + bell(warp * 11) * 23);
+      centre[at] = light * core * (bell((across + 0.025) * 6) * 45 + bell(warp * 15) * 43);
     }
   }
 
-  function sample(field: Float32Array, a: number, b: number, row: number) {
-    return (field[a] + field[b] + field[a + row] + field[b + row]) * 0.25;
-  }
-  for (let y = 0; y < HEIGHT; y++) {
-    const up = Math.sin(y * RAD);
-    const haze = Math.exp(-up * 6);
-    const airglow = bell((up - 0.092) * 14);
+  // What only goes by the height over the horizon, in 1024 steps of it.
+  const airs = Array.from({ length: 1025 }, (_, k) => {
+    const up = k / 1024, haze = Math.exp(-up * 6), airglow = bell((up - 0.092) * 14);
+    return [4 + 24 * haze + 3 * airglow, 7 + 30 * haze + 6 * airglow, 16 + 38 * haze + 3 * airglow];
+  });
+  for (let y = 0; y < SIDE; y++) {
+    const v = (y + 0.5 - HALF) / REACH;
     const row = (y >> 1) * stride;
     const next = (y & 1) * stride;
-    for (let x = 0; x < WIDTH; x++) {
-      const a = row + (x >> 1);
-      const b = row + (((x + 1) >> 1) % stride);
+    for (let x = 0; x < SIDE; x++) {
+      const u = (x + 0.5 - HALF) / REACH;
+      const square = u * u + v * v;
+      const up = Math.abs(1 - square) / (1 + square);
+      const a = row + (x >> 1), b = a + (x & 1);
       const grain = random();
       const light = 0.78 + grain * 0.38 + (grain > 0.98 ? (grain - 0.98) * 68 : 0);
-      const stars = sample(band, a, b, next) * light;
-      const core = sample(centre, a, b, next) * light;
+      const stars = (band[a] + band[b] + band[a + next] + band[b + next]) * 0.25 * light;
+      const core = (centre[a] + centre[b] + centre[a + next] + centre[b + next]) * 0.25 * light;
       const dither = random() - 0.5;
-      const i = (y * WIDTH + x) * 4;
-      pixels[i] = 4 + 24 * haze + 3 * airglow + 0.69 * stars + 1.12 * core + dither;
-      pixels[i + 1] = 7 + 30 * haze + 6 * airglow + 0.87 * stars + 0.86 * core + dither;
-      pixels[i + 2] = 16 + 38 * haze + 3 * airglow + 1.11 * stars + 0.66 * core + dither;
+      const air = airs[(up * 1024) | 0];
+      // The air around the moon shines, brightly right beside it and a little over a good part of the sky.
+      const far = 1 - (2 * u * MOON[0] + 2 * v * MOON[2] + Math.abs(1 - square) * MOON[1]) / (1 + square);
+      const glow = 1 / (1 + far * 900) * 46 + 1 / (1 + far * 22) * 17;
+      const i = (y * SIDE + x) * 4;
+      pixels[i] = air[0] + 0.69 * stars + 1.12 * core + glow * 0.72 + dither;
+      pixels[i + 1] = air[1] + 0.87 * stars + 0.86 * core + glow * 0.86 + dither;
+      pixels[i + 2] = air[2] + 1.11 * stars + 0.66 * core + glow * 1.08 + dither;
+    }
+  }
+
+  /** The pixels within `radius` of a direction, each with how far it is from there along the horizon and up, in radians. */
+  function around(dx: number, dy: number, dz: number, radius: number, put: (k: number, along: number, up: number) => void) {
+    const flat = Math.hypot(dx, dz) || 1e-9, out = flat / (1 + dy);
+    const [ux, uz] = [dx / flat, dz / flat];
+    const [cx, cy] = [HALF + ux * out * REACH, HALF + uz * out * REACH];
+    const scale = REACH / (1 + dy), range = Math.ceil(radius * scale) + 1;
+    for (let y = Math.max(0, Math.floor(cy) - range); y <= Math.min(SIDE - 1, cy + range); y++) {
+      for (let x = Math.max(0, Math.floor(cx) - range); x <= Math.min(SIDE - 1, cx + range); x++) {
+        const px = (x + 0.5 - cx) / scale, py = (y + 0.5 - cy) / scale;
+        put((y * SIDE + x) * 4, py * ux - px * uz, -(px * ux + py * uz));
+      }
     }
   }
 
@@ -117,46 +158,92 @@ export function bakeSky(): SkyPixels {
   // a few degrees, closer to a dark-sky smudge than a telescopic view.
   function galaxy(x: number, y: number, angle: number, size: number) {
     const sin = Math.sin(angle), cos = Math.cos(angle);
-    for (let j = -size; j <= size; j++) {
-      for (let i = -size; i <= size; i++) {
-        const a = (i * cos + j * sin) / size;
-        const b = (j * cos - i * sin) / size;
-        const r = Math.sqrt(a * a + 8 * b * b);
-        const disc = bell(2.3 * r) * (26 + 9 * noise(i * 5, j * 9));
-        const nucleus = 59 * bell(9 * r) + 86 * bell(21 * r);
-        const k = ((y + j) * WIDTH + x + i) * 4;
-        pixels[k] += disc + nucleus;
-        pixels[k + 1] += disc * 1.1 + nucleus * 0.92;
-        pixels[k + 2] += disc * 1.34 + nucleus * 0.73;
-      }
-    }
+    const [turned, height] = [(x - 2048) * PIXEL, y * PIXEL];
+    around(Math.cos(turned) * Math.cos(height), Math.sin(height), Math.sin(turned) * Math.cos(height), size * PIXEL, (k, along, up) => {
+      const i = along / PIXEL, j = up / PIXEL;
+      const a = (i * cos + j * sin) / size;
+      const b = (j * cos - i * sin) / size;
+      const r = Math.sqrt(a * a + 8 * b * b);
+      const disc = bell(2.3 * r) * (26 + 9 * noise(i * 5 + 512, j * 9 + 512));
+      const nucleus = 59 * bell(9 * r) + 86 * bell(21 * r);
+      pixels[k] += disc + nucleus;
+      pixels[k + 1] += disc * 1.1 + nucleus * 0.92;
+      pixels[k + 2] += disc * 1.34 + nucleus * 0.73;
+    });
   }
   galaxy(3235, 244, -0.44, 54);
   galaxy(235, 480, 0.73, 27);
 
   // Uniform directions on the hemisphere, with a steep falloff in the
-  // number of bright stars. Correct their width for equirectangular stretch.
+  // number of bright stars.
   for (let s = 0; s < 3300; s++) {
-    const x = random() * WIDTH, up = random();
-    const y = Math.asin(up) / RAD;
-    const scale = Math.max(0.025, Math.sqrt(1 - up * up));
+    const turned = random() * 2 * Math.PI, up = random(), flat = Math.sqrt(1 - up * up);
     const magnitude = random() ** 5;
-    const power = (63 + 225 * magnitude) * smoothstep(up, 0.018, 0.23);
-    const width = 0.52 + magnitude * 0.58;
+    const x = Math.cos(turned) * flat, z = Math.sin(turned) * flat;
+    const beside = clamp((1 - x * MOON[0] - up * MOON[1] - z * MOON[2]) * 60);
+    const power = (63 + 225 * magnitude) * smoothstep(up, 0.018, 0.23) * beside;
+    // No smaller than a pixel of the map, which has fewer of them overhead.
+    const width = Math.max(0.52 + magnitude * 0.58, 0.55 * (1 + up) / REACH / PIXEL);
     const warmth = random();
     const range = magnitude > 0.6 ? 7 : 3;
-    for (let j = Math.max(0, Math.floor(y - range)); j < Math.min(HEIGHT, y + range); j++) {
-      for (let i = Math.floor(x - range / scale); i < x + range / scale; i++) {
-        const dx = (i - x) * scale, dy = j - y;
-        const d2 = dx * dx + dy * dy;
-        const light = power * (Math.exp(-d2 / (width * width)) + 0.1 * magnitude * Math.exp(-d2 / 11));
-        const k = (j * WIDTH + (i & (WIDTH - 1))) * 4;
-        pixels[k] += light * (0.72 + 0.32 * warmth);
-        pixels[k + 1] += light * 0.93;
-        pixels[k + 2] += light * (1.09 - 0.29 * warmth);
-        pixels[k + 3] = light;
-      }
+    if (power < 1) continue;
+    around(x, up, z, range * PIXEL, (k, along, over) => {
+      const d2 = (along * along + over * over) / (PIXEL * PIXEL);
+      const light = power * (Math.exp(-d2 / (width * width)) + 0.1 * magnitude * Math.exp(-d2 / 11));
+      if (light < 0.5) return;
+      pixels[k] += light * (0.72 + 0.32 * warmth);
+      pixels[k + 1] += light * 0.93;
+      pixels[k + 2] += light * (1.09 - 0.29 * warmth);
+      pixels[k + 3] = light;
+    });
+  }
+
+  // The moon, a few days short of full: the seas on it, and its dark side turned away to the lower left.
+  around(...MOON, MOON_RADIUS * 1.3, (k, along, up) => {
+    const x = along / MOON_RADIUS, y = up / MOON_RADIUS, r2 = x * x + y * y;
+    const disc = clamp((1 - Math.sqrt(r2)) * MOON_RADIUS * REACH / (1 + MOON[1]) + 0.5);
+    if (!disc) return;
+    const ball = Math.sqrt(Math.max(0, 1 - r2));
+    const lit = smoothstep(x * 0.62 + y * 0.3 + ball * 0.72, -0.12, 0.34);
+    const seas = smoothstep(noise(x * 34 + 90, y * 34 + 300) + 0.45 * noise(x * 90 + 7, y * 90 + 60), -0.1, 0.75);
+    const light = lit * (0.86 + 0.14 * ball) * (1 - 0.3 * seas);
+    for (const [c, full] of [[0, 247], [1, 249], [2, 255]]) pixels[k + c] += (Math.max(full * light, pixels[k + c] * 0.9) - pixels[k + c]) * disc;
+    pixels[k + 3] = 0;
+  });
+
+  // Thin clouds on the moon's side of the sky, in a layer that is seen from below: long and flat low down, open overhead. They
+  // shine where the moon is behind them and cover the stars.
+  const veil = new Float32Array(stride * stride);
+  for (let j = 0; j < stride; j++) {
+    const v = (j * 2 + 0.5 - HALF) / REACH;
+    for (let i = 0; i < stride; i++) {
+      const u = (i * 2 + 0.5 - HALF) / REACH, square = u * u + v * v;
+      if (square > 0.96) continue;
+      const up = (1 - square) / (1 + square), x = 2 * u / (1 + square), z = 2 * v / (1 + square);
+      const near = x * MOON[0] + up * MOON[1] + z * MOON[2];
+      if (near < 0.1) continue;
+      const [a, b] = [x / (up + 0.08), z / (up + 0.08)];
+      const bank = noise(a * 71 + b * 40 + 300, b * 83 - a * 44 + 120);
+      const wisp = noise(a * 236 - b * 130 + 40, (b * 170 + a * 320) * 0.9 + 77);
+      veil[j * stride + i] = smoothstep(bank * 0.8 + wisp * 0.42 + near * 0.55, 0.42, 1.55) * smoothstep(up, 0.03, 0.3) * smoothstep(near, 0.1, 0.6);
     }
   }
-  return { data: new Uint8Array(pixels.buffer), width: WIDTH, height: HEIGHT };
+  for (let y = 0; y < SIDE; y++) {
+    const v = (y + 0.5 - HALF) / REACH, row = (y >> 1) * stride, next = (y & 1) * stride;
+    for (let x = 0; x < SIDE; x++) {
+      const a = row + (x >> 1), b = a + (x & 1);
+      const thick = (veil[a] + veil[b] + veil[a + next] + veil[b + next]) * 0.25;
+      if (thick <= 0) continue;
+      const u = (x + 0.5 - HALF) / REACH, square = u * u + v * v;
+      const far = 1 - (2 * u * MOON[0] + 2 * v * MOON[2] + (1 - square) * MOON[1]) / (1 + square);
+      // Thin cloud right before the moon shines most, thick cloud less.
+      const shine = (120 / (1 + far * 26) + 110 / (1 + far * 420)) * (1 - 0.5 * thick);
+      const k = (y * SIDE + x) * 4, hides = thick * 0.72;
+      pixels[k] = pixels[k] * (1 - hides) + (shine * 0.8 + 6) * thick;
+      pixels[k + 1] = pixels[k + 1] * (1 - hides) + (shine * 0.9 + 10) * thick;
+      pixels[k + 2] = pixels[k + 2] * (1 - hides) + (shine * 1.1 + 19) * thick;
+      pixels[k + 3] *= 1 - hides;
+    }
+  }
+  return { data: new Uint8Array(pixels.buffer), width: SIDE, height: SIDE, wet: bakeWet() };
 }

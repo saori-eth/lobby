@@ -5,7 +5,7 @@
 // street. Buildings do not merely grey out in it: `dissolving` takes them apart, cell by cell, with a lit seam, so
 // it is plain what is being let go of.
 
-import { If, abs, cameraPosition, float, floor, fract, fwidth, max, min, mix, positionWorld, select, sin, smoothstep, time, uniform, vec3 } from 'three/tsl';
+import { If, abs, cameraPosition, float, floor, fract, fwidth, max, min, mix, positionWorld, renderGroup, select, sin, smoothstep, time, uniform, vec3 } from 'three/tsl';
 import type * as THREE from 'three/webgpu';
 
 import { FOG_BEGINS, FOG_WHOLE } from './viewDistance';
@@ -13,8 +13,8 @@ import { FOG_BEGINS, FOG_WHOLE } from './viewDistance';
 export { FOG_BEGINS, FOG_WHOLE };
 
 /** Where the fog begins and where it is whole, in metres. ../../systems/ClientStage sets both before each picture. */
-export const fogNear = uniform(FOG_BEGINS * 1024);
-export const fogFar = uniform(FOG_WHOLE * 1024);
+export const fogNear = uniform(FOG_BEGINS * 1024).setGroup(renderGroup);
+export const fogFar = uniform(FOG_WHOLE * 1024).setGroup(renderGroup);
 
 /** How far across the ground the eye is from the surface being drawn, in metres. */
 export function groundDistance(): THREE.Node<'float'> {

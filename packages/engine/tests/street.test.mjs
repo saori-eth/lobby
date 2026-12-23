@@ -9,6 +9,10 @@ const { reflected } = await import('../extras/block/ClientShapeGeometry.ts');
 const { StageGeometry } = await import('../extras/block/ClientStageGeometry.ts');
 const { createLamps, lampsAround } = await import('../extras/world/lamps.ts');
 const { ClientGraphics } = await import('../systems/ClientGraphics.ts');
+const { REACH, RINGS, TILE } = await import('../extras/light/lightGrid.ts');
+const { StreetLight } = await import('../extras/light/StreetLight.ts');
+
+const pairs = (list) => list.flatMap((v, i) => (i % 2 ? [] : [[v, list[i + 1]]]));
 
 test('a shape is drawn with its reflection, whose triangles face outwards once turned over', () => {
   for (const template of [new T.BoxGeometry(), new T.CylinderGeometry(1, .5, 1, 8), new T.BoxGeometry().toNonIndexed()]) {
@@ -27,6 +31,10 @@ test('a shape is drawn with its reflection, whose triangles face outwards once t
   }
 });
 
+const count = (mesh) => mesh.geometry.instanceCount;
+/** What is written of the instances: of each, the rows of its matrix first. */
+const written = (mesh) => mesh.geometry.attributes.rowX.data;
+
 function street() {
   const meshes = new Set();
   const geometry = new StageGeometry({ add: (o) => meshes.add(o), remove: (o) => meshes.delete(o) }, new T.MeshBasicMaterial());
@@ -34,11 +42,14 @@ function street() {
   view.position.y = 2;
   const put = (x, y, z) => geometry.instance(`${x},${y},${z}`, 0, { kind: 0, finish: 0, colour: 0, values: [0, 0, 0, 1, 1, 1] },
     new T.Vector3(x, y, z), new T.Box3(new T.Vector3(-500, 0, -500), new T.Vector3(500, 100, 500)), true, { start: 0, end: 1 });
-  const look = (pitch, yaw = 0) => {
+  const look = (pitch, yaw = 0, height = 2) => {
+    view.position.y = height;
     view.rotation.set(pitch, yaw, 0, 'YXZ');
     view.updateMatrixWorld();
     geometry.update(view, false);
-    return [...meshes][0];
+    const drawn = [...meshes].filter(({ visible }) => visible);
+    assert.ok(drawn.length <= 1);
+    return drawn[0];
   };
   return { geometry, put, look };
 }
@@ -47,42 +58,63 @@ test('looking down, what the ground mirrors from above the picture is drawn, and
   const { geometry, put, look } = street();
   put(0, 1, -20);
   put(0, 20, -20);
-  assert.equal(look(-.5).count, 2, 'the high one shows in the ground alone');
+  assert.equal(count(look(-.5)), 2, 'the high one shows in the ground alone');
   put(0, 80, -80);
-  assert.equal(look(-.5).count, 3);
+  assert.equal(count(look(-.5)), 3);
   put(0, 95, -95);
-  assert.equal(look(-.5).count, 3, 'too far off for the ground to mirror');
+  assert.equal(count(look(-.5)), 3, 'too far off for the ground to mirror');
   geometry.mirrors = false;
   const mesh = look(-.5);
-  assert.equal(mesh.count, 1);
+  assert.equal(count(mesh), 1);
   assert.equal(mesh.geometry.drawRange.count, mesh.geometry.index.count / 2);
   geometry.mirrors = true;
-  assert.equal(look(-.5).count, 3);
-  assert.equal(mesh.geometry.drawRange.count, Infinity);
+  const mirrored = look(-.5);
+  assert.equal(count(mirrored), 3);
+  assert.equal(mirrored.geometry.drawRange.count, Infinity);
+});
+
+test('from high up the ground mirrors nothing, and the reflections are not drawn', () => {
+  const { put, look } = street();
+  put(0, 1, -20);
+  const half = ({ geometry }) => geometry.drawRange.count === geometry.index.count / 2;
+  assert.ok(!half(look(-.5)));
+  assert.ok(!half(look(-1.2, 0, 60)));
+  assert.ok(half(look(-1.3, 0, 95)));
+  assert.ok(!half(look(-.5)));
 });
 
 test('the camera alone writes nothing anew while the same instances are in view', () => {
   const { put, look } = street();
   const handle = put(0, 1, -20);
   put(60, 1, 0);
-  const { version } = look(0).instanceMatrix;
-  assert.equal(look(.01).instanceMatrix.version, version);
+  const { version } = written(look(0));
+  assert.equal(written(look(.01)).version, version);
   handle.move(new T.Vector3(1, 1, -20), new T.Box3(new T.Vector3(-500, 0, -500), new T.Vector3(500, 100, 500)));
-  const moved = look(.01).instanceMatrix;
+  const moved = written(look(.01));
   assert.ok(moved.version > version);
-  assert.equal(moved.array[12], 1);
+  assert.equal(moved.array[3], 1);
   // Another one in the same place of the buffer.
-  const other = look(0, -Math.PI / 2).instanceMatrix;
-  assert.equal(other.array[12], 60);
+  const other = written(look(0, -Math.PI / 2));
+  assert.equal(other.array[3], 60);
 });
 
 test('lamps stand on both curbs every 32 m, off the crossings, and by the margin of an area', () => {
-  const pairs = (list) => list.flatMap((v, i) => (i % 2 ? [] : [[v, list[i + 1]]]));
   const open = pairs(lampsAround(0, 0, [], 60));
   assert.deepEqual(open.filter(([x, z]) => Math.abs(x) === 9).map(String).sort(), ['-9,-32', '-9,32', '9,-32', '9,32']);
   assert.equal(open.length, 8);
   assert.equal(new Set(open.map(String)).size, open.length);
   assert.ok(pairs(lampsAround(1000, -700, [], 240)).every(([x, z]) => Math.hypot(x - 1000, z + 700) <= 240));
+});
+
+test('the lamps that are told around the camera are all that shine on the light of the street', () => {
+  const lamps = createLamps();
+  lamps.follow(300, -500, []);
+  // As far as the camera goes before they are picked anew, and the widest box in the worst place about it.
+  const [x, z] = [300 + 22, -500 + 22], { cell } = RINGS.at(-1), out = (new StreetLight().tiles / 2 + 0.5) * cell * TILE + REACH;
+  const told = new Set(pairs(lamps.places()).map(String));
+  const count = pairs(lampsAround(x, z, [], 2000)).filter(([px, pz]) => Math.max(Math.abs(px - x), Math.abs(pz - z)) <= out);
+  assert.ok(count.length > 400);
+  assert.ok(count.every((place) => told.has(String(place))));
 });
 
 test('the lamps are picked anew only when the camera has gone some way or the mirror changes', () => {

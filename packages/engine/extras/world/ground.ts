@@ -1,13 +1,15 @@
-// The ground of the outside world: dark glass, a slab of it every four metres, and avenues between the districts with a lit
-// curb on both sides, a broken line along the middle and pools of light under the lamps (./lamps).
+// The ground of the outside world: dark stone after rain, a slab of it every four metres, and avenues between the districts
+// with a lit curb on both sides and a broken line along the middle. What shines on it is the light of the street
+// (../light/StreetLight): pools of it under the lamps and before the signs, and the shadows that buildings have of the moon.
 //
-// THE MIRROR. The glass is drawn last of what is solid, and lets what is under it through: the lower half of the sky,
-// which is the upper half turned over (../../systems/ClientStage), and the buildings and lamps hanging under the
-// ground. So the street is mirrored without being drawn a second time. The flatter one looks, the more
-// comes through, as with real glass, up to the horizon, where the ground passes into the sky.
+// THE MIRROR. The ground is as smooth as glass where water stands, and duller between. It is drawn last of what is
+// solid, and lets what is under it through: the lower half of the sky, which is the upper half turned over
+// (../../systems/ClientStage), and the buildings and lamps hanging under the ground. So the street is mirrored without
+// being drawn a second time. The flatter one looks, the more comes through, as with real water, up to the horizon, where
+// the ground passes into the haze (../light/Haze).
 //
 // Where the buildings are not mirrored (`ClientGraphics.mirrors`), nothing but the sky would come through. There the
-// glass is solid and looks the sky up by itself, which gives the same picture for less.
+// ground is solid and looks the sky up by itself, which gives the same picture for less.
 //
 // Where the world hands districts to areas with a margin of their own (./WorldList), the curb on each side of an
 // avenue keeps to the margin of the district on that side. The ground knows the margins of the districts around
@@ -16,15 +18,18 @@
 
 import {
   Fn, If, abs, cameraPosition, exp, float, floor, fract, fwidth, max, min, mix, oneMinus,
-  positionWorld, smoothstep, step, texture, uniform, vec2, vec3, vec4,
+  positionWorld, smoothstep, step, texture, time, uniform, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { BLOCK_MARGIN_M, rulesOf } from '../block/BlockPlace';
 import type { AreaGround } from '../block/BlockPlace';
+import { coverageGrain } from '../block/OutsideMaterial';
 import { DISTRICT_SIZE, GROUND_SIZE } from './grid';
-import { HORIZON } from './sky';
 import { fogFar, fogged } from './fog';
 import { skyUV } from './skyTexture';
+import { MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_THICK, MIST_WIDE, POOL, SHEEN, WET, WET_SIDE, WIND, bakeWet } from './wet';
+import type { Haze } from '../light/Haze';
+import type { StreetLight } from '../light/StreetLight';
 
 /** How wide the pavement in front of a block is, in metres: the curb is that much short of the district's margin. */
 export const PAVEMENT = 3;
@@ -83,8 +88,19 @@ function glow(distance: THREE.Node<'float'>, width: number) {
   return exp(abs(distance).mul(-1 / width));
 }
 
-/** Slabs of dark glass, four metres wide, that mirror the street, and the avenues between the districts of 256 m. */
-export function createGround(sky: THREE.Texture): Ground {
+/** The water on the ground (./wet) for the graphics card. */
+function wetness(data: Uint8Array<ArrayBuffer>): THREE.DataTexture {
+  const map = new THREE.DataTexture(data, WET_SIDE, WET_SIDE, THREE.RedFormat, THREE.UnsignedByteType);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.magFilter = THREE.LinearFilter;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.generateMipmaps = true;
+  map.needsUpdate = true;
+  return map;
+}
+
+/** Slabs of dark, wet stone, four metres wide, that mirror the street, and the avenues between the districts of 256 m. `still` keeps the mist from drifting. */
+export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze, water = bakeWet(), still = false): Ground {
   // How far the curb is from the middle of the avenue in each district known, in whole metres, the row of the
   // districts with the lowest z first; and the numbers of the district in the first column of the first row.
   const curbs = new Uint8Array(KNOWN * KNOWN).fill(CURB);
@@ -92,6 +108,7 @@ export function createGround(sky: THREE.Texture): Ground {
   known.minFilter = known.magFilter = THREE.NearestFilter;
   known.generateMipmaps = false;
   known.needsUpdate = true;
+  const wet = wetness(water);
   const first = uniform(new THREE.Vector2(-HALF, -HALF));
   // 1 where the texture says anything but the curb of open ground. It is not read otherwise.
   const varied = uniform(0);
@@ -108,6 +125,9 @@ export function createGround(sky: THREE.Texture): Ground {
       material.blendSrc = THREE.OneFactor;
       material.blendDst = THREE.OneMinusSrcAlphaFactor;
     }
+    // What the ground ends in, worked out at the corners of its tiles: it changes little from one to the next where any of it is seen.
+    const across = positionWorld.xz.sub(cameraPosition.xz);
+    const horizon = varying(haze.horizon(across, across.length())) as THREE.Node<'vec3'>;
     material.fragmentNode = Fn(() => {
       const p = positionWorld.xz;
       const ray = positionWorld.sub(cameraPosition);
@@ -118,17 +138,34 @@ export function createGround(sky: THREE.Texture): Ground {
       const steep = cameraPosition.y.div(max(distance, 0.01)).clamp(0, 1);
       const flat = oneMinus(steep);
       const flat2 = flat.mul(flat);
-      const mirror = flat2.mul(flat2).mul(flat).mul(0.66).add(0.2);
+      // It has rained: water stands in the hollows of the stone, and what is dry between them mirrors less and is paler.
+      const water = texture(wet, p.div(WET)).r.toVar();
+      const mirror = flat2.mul(flat2).mul(flat).mul(0.66).add(0.2).mul(water.mul(0.8).add(0.65)).min(0.94).toVar();
 
-      // A slab's joints stand two metres off the middle of the streets. The lit rim is on one side of each.
-      const grid = (radius: number, shift: number) => max(
-        stroke(repeat(p.x.add(shift), 4), pixel.x, radius, 4),
-        stroke(repeat(p.y.add(shift), 4), pixel.y, radius, 4),
-      );
-      const joint = grid(0.017, 2);
-      const rim = grid(0.007, 2.033);
+      // A slab's joints stand two metres off the middle of the streets. The lit rim is on one side of each. These are strokes as
+      // below, along both ways at once.
+      const seam = fract(p.div(4)).sub(0.5).mul(4).toVar();
+      const reach = max(pixel.mul(0.5), 0.0001).toVar(), faint = oneMinus(smoothstep(0.96, 2.4, pixel)).toVar();
+      const grid = (from: THREE.Node<'vec2'>, radius: number) => {
+        const width = max(reach, radius);
+        const both = width.add(reach).sub(abs(from)).div(reach.mul(2)).clamp(0, 1).mul(vec2(radius).div(width)).mul(faint);
+        return max(both.x, both.y);
+      };
+      const joint = grid(seam, 0.017);
+      const rim = grid(seam.add(0.033), 0.007);
       const whole = oneMinus(joint.mul(0.85));
-      const color = vec3(0.007, 0.012, 0.022).mul(whole).add(vec3(0.15, 0.28, 0.38).mul(rim.mul(0.72))).toVar();
+      // The light on it (../light/StreetLight): the moon's, and as much of the rest as is more than the sky gives everywhere, the
+      // stronger the more it counts, so that a sign or a lamp stands in a pool of its light and the open street stays dark.
+      const lit = light.onGround(p, clear ? undefined : coverageGrain());
+      const spill = max(lit.rgb.sub(0.2), 0).toVar();
+      const dull = oneMinus(mirror.mul(0.6)).mul(oneMinus(water.mul(0.4)));
+      const pool = spill.mul(spill.mul(POOL[0]).add(POOL[1])).toVar();
+      // Wet stone throws light on the way it goes: the flatter one looks over a pool of it, the brighter that is.
+      const sheen = flat2.mul(flat2).mul(water.mul(0.9).add(0.25)).mul(SHEEN);
+      const stone = pool.mul(steep.mul(0.75).add(0.55)).add(vec3(0.014, 0.021, 0.034).mul(lit.a)).mul(dull).add(pool.mul(sheen)).add(vec3(0.004, 0.007, 0.013));
+      const color = stone.mul(whole).add(vec3(0.15, 0.28, 0.38).mul(rim.mul(0.72))).toVar();
+      // What shines on it by itself: the pins, the curbs and the paint.
+      const lines = vec3(0).toVar();
 
       // How far this district's curb is from the middle of its avenues: as the texture has it, or that of open
       // ground beyond the districts it knows, and everywhere in a world without areas.
@@ -155,19 +192,24 @@ export function createGround(sky: THREE.Texture): Ground {
       const length = mix(pixel.x, pixel.y, alongZ).toVar();
 
       // Between the slabs near the eye: a pin where four of them meet.
-      If(near.greaterThan(0), () => {
-        const corner = max(abs(repeat(p.x.add(2), 4)), abs(repeat(p.y.add(2), 4)));
-        const pins = grid(0.012, 2).mul(oneMinus(smoothstep(0.085, 0.2, corner))).mul(near);
-        color.addAssign(vec3(0.82, 0.97, 1).mul(pins.mul(0.66)));
+      const corner = max(abs(seam.x), abs(seam.y));
+      If(near.greaterThan(0).and(corner.lessThan(0.2)), () => {
+        const pins = grid(seam, 0.012).mul(oneMinus(smoothstep(0.085, 0.2, corner))).mul(near);
+        lines.addAssign(vec3(0.82, 0.97, 1).mul(pins.mul(0.66)));
       });
 
-      // The avenue, as far as its paint, its curb and the light of its lamps reach. The rest of a district has none of it.
-      If(street.lessThan(off.add(7)).or(curb.lessThan(curbPixel.add(4))), () => {
-        const spill = glow(curb, 0.14).mul(0.41).add(glow(curb, 0.58).mul(0.13));
+      // The curb and the light it gives, as far as that reaches: most of the ground has none of it.
+      If(abs(curb).lessThan(curbPixel.add(3.2)), () => {
+        const neon = glow(curb, 0.14).mul(0.41).add(glow(curb, 0.58).mul(0.13));
         const strip = stroke(curb, curbPixel, 0.019, 12);
         const second = stroke(curb.sub(0.12), curbPixel, 0.006, 12);
         const inlay = stroke(curb.add(0.16), curbPixel, 0.036, 12)
           .mul(oneMinus(smoothstep(0.23, 0.25, abs(repeat(along, 4))))).mul(near);
+        lines.addAssign(vec3(0.17, 0.69, 0.95).mul(neon.add(second.mul(0.68)))
+          .add(vec3(0.82, 0.97, 1).mul(strip))
+          .add(vec3(1, 0.74, 0.4).mul(inlay)));
+      });
+      If(street.lessThan(breadth.add(0.1)), () => {
         // A broken line along the middle of an avenue, 6 m of it in every 12, which ends before a crossing.
         // Looking down the road, one pixel spans far more metres along a dash than across it. Filter the two
         // directions separately, averaging paint and gap when a whole repeat fits in a pixel.
@@ -177,30 +219,25 @@ export function createGround(sky: THREE.Texture): Ground {
         const middle = stroke(street, breadth, 0.09, 12)
           .mul(mix(dash, float(0.5), smoothstep(6, 12, length)))
           .mul(smoothstep(start.sub(half), start.add(half), along));
-        color.addAssign(vec3(0.17, 0.69, 0.95).mul(spill.add(second.mul(0.68)))
-          .add(vec3(0.82, 0.97, 1).mul(strip))
-          .add(vec3(1, 0.74, 0.4).mul(inlay.add(middle.mul(0.8)))));
-        // The light of the lamps on both sides, every 32 m (./lamps): pools of it close by, and from afar a road that is lit.
-        // They go by the curb of the district across the avenue too, half and half in its middle, so that
-        // two districts of different margins have no edge of light between them.
-        const lit = off.toVar();
-        If(varied.greaterThan(0), () => {
-          const local = p.sub(floor(p.div(DISTRICT_SIZE)).mul(DISTRICT_SIZE));
-          const across = step(DISTRICT_SIZE / 2, local).mul(2).sub(1);
-          const neighbour = cell.add(mix(vec2(0, across.y), vec2(across.x, 0), alongZ));
-          lit.assign(mix(off.add(curbOf(neighbour)).mul(0.5), off, smoothstep(0, off, street)));
-        });
-        const beside = repeat(along, 32), aside = street.sub(lit);
-        const pool = exp(beside.mul(beside).add(aside.mul(aside)).mul(-1 / 46));
-        color.addAssign(vec3(1, 0.62, 0.3).mul(mix(pool.mul(0.32), float(0.13), smoothstep(120, 700, distance)))
-          .mul(oneMinus(smoothstep(lit, lit.add(7), street))));
+        lines.addAssign(vec3(1, 0.74, 0.4).mul(middle.mul(0.8)));
       });
       // From high up the far ground pales towards the horizon, long before the fog itself.
       const air = smoothstep(0.25, 1, distance.div(fogFar)).mul(smoothstep(0.03, 0.12, steep)).mul(0.8);
-      const fog = max(fogged(), air);
-      if (clear) return vec4(mix(color, vec3(...HORIZON), fog), oneMinus(mirror.mul(whole).mul(oneMinus(fog))));
-      const light = texture(sky, skyUV(ray.normalize().mul(vec3(1, -1, 1)))).level(float(2.6)).rgb;
-      return vec4(mix(color.add(light.mul(mirror).mul(whole)), vec3(...HORIZON), fog), 1);
+      const away = ray.xz.length().toVar();
+      const fog = max(max(fogged(away), air), haze.before(away)).toVar();
+      // A thin mist lies on the ground and drifts. One looks through the more of it the flatter one looks, and it has the light that is there.
+      // From above there is next to none. Where the ground is solid it lies on the water, which has been looked up already.
+      const mist = float(0).toVar();
+      If(steep.lessThan(0.24), () => {
+        const drift = clear ? texture(wet, p.div(MIST_WIDE).add(vec2(...WIND).mul(still ? 0 : time))).level(distance.div(40).min(5)).r : water;
+        const through = min(float(MIST_HIGH).div(max(steep, 0.004)), 60).mul(smoothstep(0.24, 0.07, steep));
+        mist.assign(oneMinus(exp(through.mul(drift.mul(drift).add(0.12)).mul(-MIST_THICK))));
+        color.assign(mix(color, pool.mul(MIST_LIGHT).add(horizon.mul(0.6)), mist));
+      });
+      color.addAssign(lines.mul(oneMinus(mist.mul(MIST_LINES))));
+      if (clear) return vec4(mix(color, horizon, fog), oneMinus(mirror.mul(whole).mul(oneMinus(fog)).mul(oneMinus(mist))));
+      const above = texture(sky, skyUV(ray.normalize().mul(vec3(1, -1, 1)))).level(float(2.6)).rgb.add(haze.above(horizon, steep));
+      return vec4(mix(color.add(above.mul(mirror).mul(whole).mul(oneMinus(mist))), horizon, fog), 1);
     })();
     return material;
   };
