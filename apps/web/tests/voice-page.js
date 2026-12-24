@@ -19,8 +19,9 @@ world.hud = { volume(set) {
   document.getElementById('volume').disabled = false;
   document.getElementById('volume').oninput = event => set(event.target.valueAsNumber / 100);
 } };
-const person = { drawn: () => ({ head: { position: { x: 1, y: 0, z: 0 } } }) };
+const person = { drawn: () => ({ position: { x: 1, y: 0, z: 0 }, head: { position: { x: 1, y: 0, z: 0 } } }) };
 world.entities = { people: { get: () => person }, player: { drive: { head: { position: { x: 0, y: 0, z: 0 } } } } };
+world.interiors = { drawn: undefined };
 world.graphics = { view: new PerspectiveCamera(70, 1, .05, 100) };
 world.graphics.view.position.z = 6;
 world.graphics.view.updateMatrixWorld();

@@ -45,6 +45,7 @@ import { ClientWallet } from 'mv-engine/systems/ClientWallet';
 import { decode, encode } from 'mv-engine/extras/program/ProgramFrames';
 import type { Frame } from 'mv-engine/extras/program/ProgramFrames';
 import { readSection, writeSection } from 'mv-engine/extras/program/ProgramSection';
+import { land } from 'mv-engine/extras/world/relief';
 // @ts-expect-error: a module of the engine's tests, written without types.
 import { FakeNetwork } from 'mv-engine/tests/fakes.mjs';
 import initClient, { packProgram } from 'mv-engine/wasm/mv_client_web';
@@ -308,6 +309,9 @@ const stage = {
   frames,
   channel,
   sample: (): Record<string, string> => ({ ...SAMPLE }),
+
+  /** Whether all of the street's land is there: what is far off comes in over the first seconds. */
+  landed: (): boolean => land.settled,
 
   /** A node lists the block `host` hosts: its corner on the ground and its box. */
   list(host: string, owner: string, corner: [number, number], size: [number, number, number]): void {

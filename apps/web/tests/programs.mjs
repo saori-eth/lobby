@@ -144,6 +144,9 @@ async function until(stage, what, is, host = HOST) {
   throw new Error(`${what} was waited for in vain; the page has: ${JSON.stringify({ ...last, content: undefined })}`);
 }
 
+/** Waits until the street's land is there, before pictures of it are compared: what is far off comes in over the first seconds. */
+const landed = ({ page }) => page.waitForFunction(() => window.stage.landed(), null, { timeout: WAIT_MS });
+
 const drawnFrom = (from, counts) => (s) => s.program?.outside === 'drawn' && s.program.from === from && (!counts || s.program.vertices === counts.vertices);
 const bare = (state) => (s) => s.program?.outside === state && !s.outside && !s.drawn;
 
@@ -813,6 +816,7 @@ async function cut() {
     return page.screenshot({ scale: 'css' });
   };
   await boxed(6);
+  await landed(stage);
   const whole = await picture();
   await shown(false);
   const wholeWithout = await picture();
@@ -862,6 +866,7 @@ async function instances() {
       return {image:await page.screenshot({scale:'css'}),backend:seen.backend};
     };
     await change(false,false);
+    await landed(stage);
     await page.waitForTimeout(500);
     const empty = await change(false,false);
     const both = await change(true,true);
