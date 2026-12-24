@@ -4,7 +4,7 @@ import { DISTRICT_SIZE, GROUND_SIZE } from 'mv-engine/extras/world/grid';
 import { parseStart, type Start } from 'mv-engine/extras/world/parseStart';
 import { HORIZON, SKY_DISC } from 'mv-engine/extras/world/sky';
 import { HAZE_BEGINS, HAZE_HIDES, HAZE_THICK, LAMP, LAMP_HAZE, LAMP_HAZE_THIN, LAMP_HEIGHT, OPEN } from 'mv-engine/extras/light/lightGrid';
-import { BLUR, BLURS, MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from 'mv-engine/extras/world/wet';
+import { BLUR, BLURS, MIST_FLAT, MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from 'mv-engine/extras/world/wet';
 import { sky } from './sky';
 import { FOG_BEGINS, FOG_WHOLE, savedViewDistance } from 'mv-engine/extras/world/viewDistance';
 
@@ -175,7 +175,7 @@ vec3 pavement(vec3 ray) {
   fog = max(fog, clamp((away - ${HAZE_BEGINS}.) / ${HAZE_THICK}., 0., ${HAZE_HIDES}));
   // The mist on the ground, evenly thick until there is the map that has its drifts.
   float drift = mix(.5, texture(wet, point / ${MIST_WIDE.toFixed(1)} + vec2(${WIND.join(', ')}) * max(t, 0.)).r, detail);
-  float mist = 1. - exp(-${MIST_THICK} * min(${MIST_HIGH} / max(steep, .004), 60.) * smoothstep(.24, .07, steep) * (drift * drift + .12));
+  float mist = 1. - exp(-${MIST_THICK} * min(${MIST_HIGH} / max(steep, .004), 60.) * smoothstep(${MIST_FLAT.join(', ')}, steep) * (drift * drift + .12));
   vec3 seen = mix(mix(glass, slab, power), pool * ${MIST_LIGHT} + (horizon + glow(0.)) * ${MIST_SKY}, mist) + lines * power * (1. - ${MIST_LINES} * mist);
   return mix(seen, horizon + glow(0.), fog);
 }

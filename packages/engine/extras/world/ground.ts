@@ -27,7 +27,7 @@ import { coverageGrain } from '../block/OutsideMaterial';
 import { DISTRICT_SIZE, GROUND_SIZE } from './grid';
 import { fogFar, fogged } from './fog';
 import { blurred, paint, skyUV, unpainted } from './skyTexture';
-import { MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from './wet';
+import { MIST_FLAT, MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from './wet';
 import type { Haze } from '../light/Haze';
 import type { StreetLight } from '../light/StreetLight';
 
@@ -231,9 +231,9 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
       // A thin mist lies on the ground and drifts. One looks through the more of it the flatter one looks, and it has the light that is there.
       // From above there is next to none. Where the ground is solid it lies on the water, which has been looked up already.
       const mist = float(0).toVar();
-      If(steep.lessThan(0.24), () => {
+      If(steep.lessThan(MIST_FLAT[0]), () => {
         const drift = clear ? texture(wet, p.div(MIST_WIDE).add(vec2(...WIND).mul(still ? 0 : time))).level(distance.div(40).min(5)).r : water;
-        const through = min(float(MIST_HIGH).div(max(steep, 0.004)), 60).mul(smoothstep(0.24, 0.07, steep));
+        const through = min(float(MIST_HIGH).div(max(steep, 0.004)), 60).mul(smoothstep(MIST_FLAT[0], MIST_FLAT[1], steep));
         mist.assign(oneMinus(exp(through.mul(drift.mul(drift).add(0.12)).mul(-MIST_THICK))));
         color.assign(mix(color, pool.mul(MIST_LIGHT).add(horizon.mul(MIST_SKY)), mist));
       });

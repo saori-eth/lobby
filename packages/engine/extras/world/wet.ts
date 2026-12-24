@@ -26,6 +26,12 @@ export const SHEEN = 0.9;
  */
 export const MIST_HIGH = 0.7, MIST_WIDE = 100, MIST_THICK = 0.035, MIST_LIGHT = 0.8, MIST_SKY = 0.25, WIND = [0.0021, 0.0013] as const;
 
+/**
+ * Between which ways of looking at the ground the mist comes in, 1 being straight down and 0 along it: for one who stands there it begins 14 m
+ * away. Right around one the glass is clear.
+ */
+export const MIST_FLAT = [0.12, 0.04] as const;
+
 /** How much of what the mist hides of the stone it hides of the lines on it: they shine, and people go by them. */
 export const MIST_LINES = 0.4;
 
