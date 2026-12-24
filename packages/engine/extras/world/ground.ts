@@ -10,7 +10,8 @@
 // avenues still show on it (`onto` in ./fog).
 //
 // Where the buildings are not mirrored (`ClientGraphics.mirrors`), nothing but the sky would come through. There the
-// ground is solid and looks the sky up by itself, which gives the same picture for less.
+// ground is solid and looks the sky up by itself, which gives the same picture for less. The ground that is far off is
+// always so: nothing hangs under it that far away, and most of it is the land on the horizon.
 //
 // Where the world hands districts to areas with a margin of their own (./WorldList), the curb on each side of an
 // avenue keeps to the margin of the district on that side. The ground knows the margins of the districts around
@@ -64,6 +65,8 @@ const HALF = (KNOWN - 1) / 2;
  * out blank. So all of it is a millimetre or so off the whole metres.
  */
 const PIECE = 16, FINEST = 1, ENDS = [48, 96, 192, 640, 3000, 7000], WIDEST = 64;
+/** Pieces with meshes up to this wide are the near ones, and mirror what hangs under them. The others are so far off that there is nothing but the sky for them to mirror (`FAR`). */
+const NEAR = 8;
 const OFF = [2.0013, 2.0017] as const;
 /**
  * It stays as it was laid until the eye has gone so many metres or turned so far, as the sine of that, and so it is laid for a little more than is seen. Nobody sees a piece give way that
@@ -80,6 +83,12 @@ const SEEN = 3600;
 
 /** The hills around a place are looked at for what they hide of the mirrored sky as far from the eye as this, in metres. Beyond, what is painted of the horizon is all there is. */
 const HIDES = 700;
+
+/**
+ * When the ground is drawn: before everything else that is seen through, the lowest of the panels (../panels/PanelMesh) among it; or, when it is solid,
+ * after the buildings and before the sky (./skyTexture), which then is not drawn under it. The part that is far off always is, and has a material of its own.
+ */
+const CLEAR = -10, SOLID = 0.5, FAR = 0.6;
 
 /** Within so much of the edge of the hills in the mirror, as the rise over the length of a look, that edge is worked out for each pixel. */
 const CLOSE = 0.045;
@@ -126,13 +135,41 @@ function glow(distance: THREE.Node<'float'>, width: number) {
   return exp(abs(distance).mul(-1 / width));
 }
 
-/** The pieces that the sheet is laid of. Each says where its first corner is and how wide its meshes are (`pieces`). */
-class Sheet {
+/** Pieces of the sheet that are drawn in one call. Each says where its first corner is and how wide its meshes are. */
+class Pieces {
   readonly geometry = new THREE.InstancedBufferGeometry();
+  #all = new THREE.InstancedBufferAttribute(new Float32Array(3 * 256), 3).setUsage(THREE.DynamicDrawUsage);
+  count = 0;
+
+  constructor(corners: THREE.BufferAttribute, index: THREE.BufferAttribute) {
+    this.geometry.setAttribute('position', corners);
+    this.geometry.setIndex(index);
+    this.geometry.setAttribute('piece', this.#all);
+  }
+
+  take(x: number, z: number, mesh: number): void {
+    if (this.count === this.#all.count) {
+      const more = new Float32Array(this.#all.array.length * 2);
+      more.set(this.#all.array);
+      this.#all = new THREE.InstancedBufferAttribute(more, 3).setUsage(THREE.DynamicDrawUsage);
+      this.geometry.setAttribute('piece', this.#all);
+    }
+    this.#all.setXYZ(this.count++, x, z, mesh);
+  }
+
+  done(): void {
+    this.#all.needsUpdate = true;
+    this.geometry.instanceCount = this.count;
+  }
+}
+
+/** The sheet, and how it is laid (`pieces`). */
+class Sheet {
+  readonly near: Pieces;
+  readonly far: Pieces;
   /** Where the sheet has its middle: always a multiple of the widest piece, so that a corner is the same number of meshes from it as from the middle of the world. */
   readonly middle = new THREE.Vector3();
-  #pieces = new THREE.InstancedBufferAttribute(new Float32Array(3 * 256), 3).setUsage(THREE.DynamicDrawUsage);
-  #count = 0;
+  #laid = false;
   readonly #seen = new THREE.Frustum();
   readonly #clip = new THREE.Matrix4();
   /** How the camera stood and what it was like when the sheet was laid, and how high the eye was over 0. */
@@ -151,16 +188,16 @@ class Sheet {
       const a = k * row + i;
       index.push(a, a + row, a + 1, a + 1, a + row, a + row + 1);
     }
-    this.geometry.setAttribute('position', new THREE.Float32BufferAttribute(corners, 3));
-    this.geometry.setIndex(index);
-    this.geometry.setAttribute('piece', this.#pieces);
+    const of = [new THREE.Float32BufferAttribute(corners, 3), new THREE.Uint16BufferAttribute(index, 1)] as const;
+    this.near = new Pieces(...of);
+    this.far = new Pieces(...of);
   }
 
   /** Lays it as `view` sees it. */
   lay(view: THREE.PerspectiveCamera): void {
     const eye = this.#eye.setFromMatrixPosition(view.matrixWorld), wide = WIDEST * PIECE, reach = GROUND_SIZE / 2, under = land.under.value;
     if (!Number.isFinite(eye.x + eye.y + eye.z)) return;
-    if (this.#count && land.version === this.#version && this.#lens.equals(view.projectionMatrix) && this.#stays(view.matrixWorld, eye.y + under)) return;
+    if (this.#laid && land.version === this.#version && this.#lens.equals(view.projectionMatrix) && this.#stays(view.matrixWorld, eye.y + under)) return;
     this.#version = land.version;
     this.#stood.copy(view.matrixWorld);
     this.#lens.copy(view.projectionMatrix);
@@ -169,14 +206,15 @@ class Sheet {
     this.#seen.setFromProjectionMatrix(this.#clip, view.coordinateSystem, view.reversedDepth);
     this.middle.set(Math.round(eye.x / wide) * wide + OFF[0], 0, Math.round(eye.z / wide) * wide + OFF[1]);
     this.#seen.planes.forEach(({ normal, constant }, n) => this.#sides.set([normal.x, normal.z, constant + normal.x * this.middle.x + normal.z * this.middle.z - normal.y * under, normal.y], n * 4));
-    this.#count = 0;
+    this.#laid = true;
+    this.near.count = this.far.count = 0;
     // Outwards from the piece that the eye is over, ring by ring, and of each piece the nearest quarter first.
     const x = Math.floor((eye.x - this.middle.x) / wide), z = Math.floor((eye.z - this.middle.z) / wide), around = Math.ceil(reach / wide);
     for (let ring = 0; ring <= around; ring++) for (let k = -ring; k <= ring; k++) for (let i = -ring; i <= ring; i += Math.abs(k) === ring || !ring ? 1 : 2 * ring) {
       if (this.#away((x + i) * wide, (z + k) * wide, wide) < reach) this.#choose((x + i) * wide, (z + k) * wide, WIDEST, 0, 0);
     }
-    this.#pieces.needsUpdate = true;
-    this.geometry.instanceCount = this.#count;
+    this.near.done();
+    this.far.done();
   }
 
   /** Whether the camera stands and looks nearly as it did when the sheet was laid. */
@@ -207,22 +245,12 @@ class Sheet {
       const a = sides[n], b = sides[n + 1], up = sides[n + 3];
       if (a * (x + half) + b * (z + half) + sides[n + 2] + (Math.abs(a) + Math.abs(b)) * half + up * (up > 0 ? high : low) + more < 0) return;
     }
-    if (mesh <= FINEST || this.#away(x, z, side) >= endsAt(mesh / 2)) return this.#take(x, z, mesh);
+    if (mesh <= FINEST || this.#away(x, z, side) >= endsAt(mesh / 2)) return (mesh <= NEAR ? this.near : this.far).take(x, z, mesh);
     const i = this.#eye.x - this.middle.x > x + half ? half : 0, k = this.#eye.z - this.middle.z > z + half ? half : 0;
     this.#choose(x + i, z + k, mesh / 2, low, high);
     this.#choose(x + half - i, z + k, mesh / 2, low, high);
     this.#choose(x + i, z + half - k, mesh / 2, low, high);
     this.#choose(x + half - i, z + half - k, mesh / 2, low, high);
-  }
-
-  #take(x: number, z: number, mesh: number): void {
-    if (this.#count === this.#pieces.count) {
-      const more = new Float32Array(this.#pieces.array.length * 2);
-      more.set(this.#pieces.array);
-      this.#pieces = new THREE.InstancedBufferAttribute(more, 3).setUsage(THREE.DynamicDrawUsage);
-      this.geometry.setAttribute('piece', this.#pieces);
-    }
-    this.#pieces.setXYZ(this.#count++, x, z, mesh);
   }
 }
 
@@ -302,8 +330,8 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
       return most;
     })()) as THREE.Node<'float'>;
     material.fragmentNode = Fn(() => {
-      // Rock mirrors nothing, and neither does what goes over into the sky.
-      rocks(land.country(place)).greaterThanEqual(1).or(seen.length().greaterThan(GONE[0])).discard();
+      // Rock mirrors nothing.
+      rocks(land.country(place)).greaterThanEqual(1).discard();
       const on = thrown(normalize(seen), upright(land.lie(place).toVar()).toVar() as unknown as THREE.Node<'vec3'>).toVar();
       const rise = on.y.div(max(on.xz.length(), 0.01)).toVar();
       const heaven = ranges.before(texture(sky, skyUV(on)).bias(blurred(on.y).add(0.6)).rgb as THREE.Node<'vec3'>, on as unknown as THREE.Node<'vec3'>).add(glow);
@@ -317,8 +345,9 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
     return material;
   };
 
-  const make = (clear: boolean) => {
-    const material = laid(new THREE.NodeMaterial());
+  /** The stone: `CLEAR` it lets through what hangs under it, `SOLID` it mirrors the sky by itself, and so it does `FAR` off, where nothing but that is mirrored, with as many looks as it needs. */
+  const make = (kind: typeof CLEAR | typeof SOLID | typeof FAR) => {
+    const clear = kind === CLEAR, material = laid(new THREE.NodeMaterial());
     material.fog = false;
     if (clear) letThrough(material);
     // What the ground ends in, worked out at its corners: it changes little from one to the next where any of it is seen.
@@ -356,7 +385,7 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
       const whole = oneMinus(joint.mul(0.85));
       // The light on it (../light/StreetLight): the moon's, and as much of the rest as is more than the sky gives everywhere, the
       // stronger the more it counts, so that a sign or a lamp stands in a pool of its light and the open street stays dark.
-      const lit = light.onGround(p, clear ? undefined : coverageGrain());
+      const lit = light.onGround(p, kind === SOLID ? coverageGrain() : undefined);
       const spill = max(lit.rgb.sub(0.2), 0).toVar();
       const dull = oneMinus(mirror.mul(0.6)).mul(oneMinus(water.mul(0.2))).mul(0.9);
       const most = max(max(spill.r, spill.g), spill.b).toVar();
@@ -479,27 +508,28 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
         color.assign(mix(color, mix(rock, mix(horizon, rock, left), fogged(away)), rocky));
         through.mulAssign(oneMinus(rocky));
       });
-      // At the very end it goes over into the sky.
-      const here = smoothstep(GONE[1], GONE[0], distance).toVar();
-      if (clear) return vec4(color.add(distant).mul(here), oneMinus(through).mul(here));
-      here.lessThan(coverageGrain()).discard();
-      const on = thrown(way, n).toVar();
-      const above = ranges.before(texture(sky, skyUV(on)).level(blurred(on.y)).rgb as THREE.Node<'vec3'>, on as unknown as THREE.Node<'vec3'>).add(haze.above(horizon, on.y));
-      return vec4(color.add(above.mul(through)).add(distant), 1);
+      if (clear) return vec4(color.add(distant), oneMinus(through));
+      const on = thrown(way, n).toVar(), at = texture(sky, skyUV(on));
+      const above = ranges.before((kind === FAR ? at.bias(blurred(on.y).add(0.6)) : at.level(blurred(on.y))).rgb as THREE.Node<'vec3'>, on as unknown as THREE.Node<'vec3'>).add(haze.above(horizon, on.y));
+      const all = color.add(above.mul(through)).add(distant).toVar();
+      // At the very end it goes over into the sky, which comes after it and is not drawn where it is.
+      if (kind === FAR) If(distance.greaterThan(GONE[0]), () => {
+        const behind = vec3(way.x, way.y.abs(), way.z).toVar() as unknown as THREE.Node<'vec3'>;
+        all.assign(mix(all, texture(sky, skyUV(behind)).level(float(0)).rgb.add(haze.above(horizon, behind.y as THREE.Node<'float'>)), smoothstep(GONE[0], GONE[1], distance)));
+      });
+      return vec4(all, 1);
     })();
     return material;
   };
   let mirrors = true;
-  const glass: { clear?: THREE.NodeMaterial; solid?: THREE.NodeMaterial } = { clear: make(true) };
-  const mesh = new THREE.Mesh(sheet.geometry, glass.clear), mirror = new THREE.Mesh(sheet.geometry, glaze());
-  mesh.add(mirror);
-  mesh.frustumCulled = mirror.frustumCulled = false;
-  // Before everything else that is seen through, the lowest of the panels (../panels/PanelMesh) among it. When it is
-  // solid it comes after the buildings and before the sky (./skyTexture), which then is not drawn under it.
-  const CLEAR = -10, SOLID = 0.5;
+  const stone: { [kind: number]: THREE.NodeMaterial } = { [CLEAR]: make(CLEAR) };
+  const mesh = new THREE.Mesh(sheet.near.geometry, stone[CLEAR]), mirror = new THREE.Mesh(sheet.near.geometry, glaze()), rest = new THREE.Mesh(sheet.far.geometry, make(FAR));
+  mesh.add(mirror, rest);
+  mesh.frustumCulled = mirror.frustumCulled = rest.frustumCulled = false;
   mesh.renderOrder = CLEAR;
   // Before the streaks of the lights (../light/Glows), which come upon it.
   mirror.renderOrder = CLEAR - 2;
+  rest.renderOrder = SOLID;
   return {
     mesh,
     under(view) {
@@ -512,8 +542,8 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
     set mirrors(on) {
       if (on === mirrors) return;
       mirrors = mirror.visible = on;
-      mesh.material = on ? (glass.clear ??= make(true)) : (glass.solid ??= make(false));
-      mesh.renderOrder = on ? CLEAR : SOLID;
+      const kind = mesh.renderOrder = on ? CLEAR : SOLID;
+      mesh.material = stone[kind] ??= make(kind);
     },
     follow(x, z, areas) {
       const [middleX, middleZ] = [Math.floor(x / DISTRICT_SIZE), Math.floor(z / DISTRICT_SIZE)];

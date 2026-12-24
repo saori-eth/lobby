@@ -160,9 +160,11 @@ test('buildings are mirrored by themselves with WebGPU and a mouse alone, and as
 
 test('the ground is laid wherever one looks, once, and stays as it is while one hardly moves', () => {
   land.become(raiseCountry());
-  const still = new T.Texture(), ground = createGround(still, new Ranges(), new StreetLight(), new Haze()), view = new T.PerspectiveCamera(70, 16 / 9, 0.05, 10_000), { geometry } = ground.mesh;
+  const still = new T.Texture(), ground = createGround(still, new Ranges(), new StreetLight(), new Haze()), view = new T.PerspectiveCamera(70, 16 / 9, 0.05, 10_000);
+  // What is near and mirrors, and what is far off, each drawn in one call.
+  const parts = [ground.mesh, ground.mesh.children.at(-1)].map((mesh) => mesh.geometry);
   let dice = 7, met = 0, most = 0;
-  const random = () => (dice = Math.imul(dice, 48271) >>> 0) / 2 ** 32, laid = () => geometry.attributes.piece.version + geometry.attributes.piece.count * 1000;
+  const random = () => (dice = Math.imul(dice, 48271) >>> 0) / 2 ** 32, laid = () => parts.reduce((sum, { attributes: { piece } }) => sum + piece.version + piece.count * 1000, 0);
   for (const [x, up, z] of [[0, 1.7, 0], [700, 1.7, 460], [600, 78, 300], [-2700, 1.7, -640], [-3300, 30, -600], [-1700, 600, -300]]) for (let n = 0; n < 8; n++) {
     view.position.set(x, up, z);
     view.rotation.set((random() - 0.6) * 0.9, n * 0.8, 0, 'YXZ');
@@ -178,8 +180,8 @@ test('the ground is laid wherever one looks, once, and stays as it is while one 
     view.updateMatrixWorld();
     ground.under(view);
     assert.equal(laid(), version, 'it is laid anew at once');
-    most = Math.max(most, geometry.instanceCount);
-    const pieces = geometry.attributes.piece.array.subarray(0, geometry.instanceCount * 3), { x: mx, z: mz } = ground.mesh.position;
+    const pieces = parts.flatMap(({ attributes, instanceCount }) => [...attributes.piece.array.subarray(0, instanceCount * 3)]), { x: mx, z: mz } = ground.mesh.position;
+    most = Math.max(most, pieces.length / 3);
     for (let ray = 0; ray < 60; ray++) {
       const way = new T.Vector3(random() * 1.98 - 0.99, random() * 1.98 - 0.99, 0.5).unproject(view).sub(view.position).normalize(), at = new T.Vector3();
       let far = 0.5;
