@@ -170,8 +170,13 @@ try {
       }
       out.push({ outline: both / either, apart: apart / both, drawn: drawn.canvas.toDataURL(), plain: plain.canvas.toDataURL() });
     }
+    // The picture of all of them, as the tablet shows it, has some air over their head and under their feet.
+    const rows = ((data) => Array.from({ length: size }, (_, y) => data.subarray(y * size * 4, (y + 1) * size * 4).some((n, i) => i % 4 === 3 && n > 127)))((await sculpts.picture(avatars.worn, 0, size)).getContext('2d').getImageData(0, 0, size, size).data);
+    window.air = [rows.indexOf(true), size - 1 - rows.lastIndexOf(true)].map((n) => n / size);
     return out;
   });
+  const air = await one.evaluate(() => window.air);
+  check(air.every((part) => part > 0.01 && part < 0.12), `the picture of all of them has ${air.map((part) => (part * 100).toFixed(1)).join('% over them and ')}% under them`);
   for (const [i, { outline, apart, drawn, plain }] of same.entries()) {
     console.log(`view ${i}: outline ${(outline * 100).toFixed(1)}% the same, colours ${apart.toFixed(1)} of 255 apart`);
     if (shots) for (const [name, data] of [['drawn', drawn], ['plain', plain]]) writeFileSync(join(shots, `view-${i}-${name}.png`), Buffer.from(data.split(',')[1], 'base64'));

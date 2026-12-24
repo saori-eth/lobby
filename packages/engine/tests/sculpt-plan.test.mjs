@@ -24,6 +24,20 @@ model.colour(new Uint8Array(STILL * STILL * 4).fill(200));
 const design = { body: 'humanoid', scale: new THREE.Vector3().setScalar(frame.scale), legless: false, bytes: bytes.length, code: 'sculpt:test', geometry: model.geometry, triangles: model.triangles, sculpt: model };
 const at = (list, i) => new THREE.Vector3().fromArray(list, i * 3);
 
+test('somebody is as tall as they are drawn, whatever legs they have', () => {
+  for (const legs of [{}, { hip: [90, 760, 0], knee: [100, 430, 0] }]) {
+    const short = packSculpt({ ...made, joints: { ...joints, ...legs }, paint: strokesOf(paint, groupNames(made.parts)) }), one = new SculptModel(short, planFile(short).mesh);
+    const { place, bones, much } = one.mesh, turned = posed(one.frame, () => {});
+    let high = 0;
+    for (let i = 0; i < place.length / 3; i++) {
+      const drawn = new THREE.Vector3();
+      for (let k = 0; k < 4; k++) if (much[i * 4 + k]) drawn.addScaledVector(at(place, i).applyMatrix4(turned[bones[i * 4 + k]]), much[i * 4 + k] / 255);
+      high = Math.max(high, drawn.y * one.frame.scale);
+    }
+    assert.ok(Math.abs(one.tall - high) < 0.01, `${one.tall} m, and drawn ${high} m high at a scale of ${one.frame.scale}`);
+  }
+});
+
 test('the picture has a place of its own for every triangle', () => {
   assert.equal(mesh.index.length, sculpt.index.length);
   assert.ok(mesh.spot.every((n) => n >= 0 && n <= 1));
