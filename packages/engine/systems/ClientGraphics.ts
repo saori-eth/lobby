@@ -319,17 +319,17 @@ export class ClientGraphics extends System<GraphicsEvents> {
   /** Warm the skyline or take the photograph. Draw synchronously because
    * compileAsync can rebind an offscreen target after we restore the player's view. */
   photographStreet(camera: THREE.PerspectiveCamera, target: THREE.RenderTarget, preload = false) {
-    const { renderer, view, world: { stage } } = this;
+    const { renderer, world: { stage } } = this;
     suit(camera, renderer);
     camera.updateMatrixWorld();
     const previous = renderer.getRenderTarget();
     try {
-      stage.geometry.update(camera, false);
+      stage.turnTo(camera, target.height);
       renderer.setRenderTarget(target);
       renderer.render(stage.scene, camera);
     } finally {
       renderer.setRenderTarget(previous);
-      stage.geometry.update(view, false);
+      stage.turnTo();
     }
     if (!preload) return renderer.readRenderTargetPixelsAsync(target, 0, 0, target.width, target.height);
   }

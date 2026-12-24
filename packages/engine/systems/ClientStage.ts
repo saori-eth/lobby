@@ -80,6 +80,9 @@ export class ClientStage extends System<StageEvents> {
   /** The ground, which `postUpdate` keeps under the rig. */
   #ground!: Ground;
 
+  /** How many pixels high the page is. */
+  #height = 1;
+
   /** The lamps along the avenues around the rig. */
   #lamps!: Lamps;
 
@@ -153,7 +156,7 @@ export class ClientStage extends System<StageEvents> {
     fog.far = fogFar.value;
     view.updateMatrixWorld();
     land.follow(view.position, () => this.world.outsides.places(), this.world.network?.areas() ?? [], delta, this.world.graphics.rig?.position);
-    this.#ground.under(view, height);
+    this.#ground.under(view, this.#height = height);
     trimSky(this.#sky, view.position.y + land.under.value);
     this.#lookAround(view.position);
     this.#ground.mirrors = this.geometry.mirrors = this.#lamps.mirrors = this.glows.streaks.visible = this.world.graphics.mirrors ?? true;
@@ -161,6 +164,13 @@ export class ClientStage extends System<StageEvents> {
     if (changed) this.world.light?.redrawn();
     this.geometry.update(view, changed);
     return changed;
+  }
+
+  /** Has the street be there for `camera`, which takes a picture `height` pixels high apart from the page's, and without one for the page's own again. */
+  turnTo(camera?: THREE.PerspectiveCamera, height = this.#height): void {
+    const view = camera ?? this.world.graphics.view;
+    this.#ground?.under(view, height, !!camera);
+    this.geometry.update(view, false);
   }
 
   /** Has the horizon that is mirrored be that from where the eye is by now, or rather from where its own mirror image is, as far under the ground. */

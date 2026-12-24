@@ -3,6 +3,7 @@ import { screenUV, texture, vec4 } from 'three/tsl';
 import { CSS3DObject, CSS3DRenderer } from 'three/addons/renderers/CSS3DRenderer.js';
 import type { World } from '../World';
 import { DISTRICT_SIZE } from '../extras/world/grid';
+import { land } from '../extras/world/relief';
 import { identityTint } from '../extras/world/tint';
 import { ControlPriorities } from '../extras/world/ControlPriorities';
 import type { ControlBinding } from '../systems/ClientControls';
@@ -63,7 +64,8 @@ export class HeldTablet {
   }
 
   // Frame the four corners at the nearest avenue crossing, with sky above
-  // the buildings for the clock. All three crops use the same exposure.
+  // the buildings for the clock, from over whatever hill is on the way there.
+  // All three crops use the same exposure.
   async #photograph(opening?: number): Promise<void> {
     const { graphics } = this.world;
     if (!graphics.mirrors || graphics.covered || graphics.backend !== 'webgpu') return;
@@ -71,11 +73,14 @@ export class HeldTablet {
     const camera = this.#skyline;
     // The opened portrait display crops more from the sides than its cover.
     camera.fov = innerHeight >= innerWidth ? 70 : 60;
+    camera.far = graphics.view.far;
     const x = Math.round(rig.position.x / DISTRICT_SIZE) * DISTRICT_SIZE;
     const z = Math.round(rig.position.z / DISTRICT_SIZE) * DISTRICT_SIZE;
     const distance = Math.min(108, graphics.viewDistance * .55);
-    camera.position.set(x - distance, distance * .31, z + distance * .14);
-    camera.lookAt(x, distance * .36, z);
+    let over = -Infinity;
+    for (let way = 0; way <= 1; way += 1 / 8) over = Math.max(over, land.rise(x - distance * way, z + distance * .14 * way));
+    camera.position.set(x - distance, over + distance * .31, z + distance * .14);
+    camera.lookAt(x, over + distance * .36, z);
     if (opening !== undefined) this.#face.element.classList.add('skyline');
     const { width, height } = this.#photo;
     const pixels = await graphics.photographStreet(camera, this.#photo, opening === undefined);

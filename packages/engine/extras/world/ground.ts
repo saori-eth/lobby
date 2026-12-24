@@ -126,8 +126,8 @@ export interface Ground {
   mesh: THREE.Mesh;
   /** Whether it lets through what hangs under it, or is solid and mirrors the sky alone. */
   mirrors: boolean;
-  /** Has it lie around the eye of this camera, as far as that sees it, in a page `height` pixels high. */
-  under(view: THREE.PerspectiveCamera, height: number): void;
+  /** Has it lie around the eye of this camera, as far as that sees it, in a picture `height` pixels high. `apart` is a camera that is not the page's, for one picture. */
+  under(view: THREE.PerspectiveCamera, height: number, apart?: boolean): void;
   /** Has this water stand on it (./wet). Until then it is dry. */
   rain(water: Uint8Array<ArrayBuffer>): void;
   /** Has the curbs go by `areas` around the place `x`, `z`. Cheap while neither the district there nor the areas change. */
@@ -205,6 +205,8 @@ class Sheet {
   #hangs = 0;
   /** Whether the eye is in or over the city. */
   #inside = false;
+  /** Whether it lies for another camera than the page's. */
+  #apart = false;
   /** How much nearer than `ENDS` the meshes far off give way to wider ones. */
   readonly nearer = uniform(1);
 
@@ -221,13 +223,13 @@ class Sheet {
     this.far = new Pieces(...of);
   }
 
-  /** Lays it as `view` sees it in a page `height` pixels high. */
-  lay(view: THREE.PerspectiveCamera, height: number): void {
+  /** Lays it as `view` sees it in a picture `height` pixels high. What nearer land hides is known for the page's own camera alone, not for one `apart`. */
+  lay(view: THREE.PerspectiveCamera, height: number, apart = false): void {
     const eye = this.#eye.setFromMatrixPosition(view.matrixWorld), wide = WIDEST * PIECE, reach = GROUND_SIZE / 2, under = land.under.value;
     if (!Number.isFinite(eye.x + eye.y + eye.z)) return;
     const hangs = Math.min(HANGS[1], Math.max(HANGS[0], fogFar.value));
     const nearer = Math.min(1, Math.max(CLOSEST, height / 2 * view.projectionMatrix.elements[5] / PIXELS));
-    if (this.#laid && nearer === this.nearer.value && hangs === this.#hangs && land.version === this.#version && this.#lens.equals(view.projectionMatrix) && this.#stays(view.matrixWorld, eye.y + under)) return;
+    if (this.#laid && apart === this.#apart && nearer === this.nearer.value && hangs === this.#hangs && land.version === this.#version && this.#lens.equals(view.projectionMatrix) && this.#stays(view.matrixWorld, eye.y + under)) return;
     this.#hangs = hangs;
     this.#version = land.version;
     this.#stood.copy(view.matrixWorld);
@@ -239,7 +241,8 @@ class Sheet {
     this.middle.set(Math.round(eye.x / wide) * wide + OFF[0], 0, Math.round(eye.z / wide) * wide + OFF[1]);
     this.#seen.planes.forEach(({ normal, constant }, n) => this.#sides.set([normal.x, normal.z, constant + normal.x * this.middle.x + normal.z * this.middle.z - normal.y * under, normal.y], n * 4));
     this.#laid = true;
-    land.watch(eye);
+    this.#apart = apart;
+    if (!apart) land.watch(eye);
     this.#inside = inCity(eye.x, eye.z, 0);
     this.city.count = this.near.count = this.far.count = 0;
     // Outwards from the piece that the eye is over, ring by ring, and of each piece the nearest quarter first.
@@ -289,7 +292,7 @@ class Sheet {
     const away = this.#away(x, z, side), city = side <= PLAIN && inCity(x + this.middle.x, z + this.middle.z, side);
     if (city || mesh <= FINEST || away >= this.#ends(mesh / 2)) {
       if (away < this.#hangs) (city && this.#inside ? this.city : this.near).take(x, z, mesh, city);
-      else if (!land.hidden(x + this.middle.x, z + this.middle.z, side)) this.far.take(x, z, mesh, city);
+      else if (this.#apart || !land.hidden(x + this.middle.x, z + this.middle.z, side)) this.far.take(x, z, mesh, city);
       return;
     }
     const i = this.#eye.x - this.middle.x > x + half ? half : 0, k = this.#eye.z - this.middle.z > z + half ? half : 0;
@@ -638,8 +641,8 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
   mesh.add(city.mesh, far);
   return {
     mesh,
-    under(view, height) {
-      sheet.lay(view, height);
+    under(view, height, apart) {
+      sheet.lay(view, height, apart);
       mesh.position.copy(sheet.middle);
       middle.value.set(sheet.middle.x, sheet.middle.z);
     },

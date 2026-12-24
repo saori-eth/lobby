@@ -204,6 +204,42 @@ test('the ground is laid wherever one looks, once, and stays as it is while one 
   assert.ok(met > 1000 && most < 700, `${met} looks, ${most} pieces`);
 });
 
+test('a photo from elsewhere has all the ground that it shows, and the page then has its own again', () => {
+  land.become(raiseCountry());
+  const ground = createGround(new T.Texture(), new Ranges(), new StreetLight(), new Haze()), view = new T.PerspectiveCamera(60, 16 / 9, 0.05, 10_000), photo = new T.PerspectiveCamera(60, 4 / 3, 0.45, 10_000), parts = partsOf(ground);
+  const pieces = () => parts.map(({ attributes: { piece: { array } }, instanceCount }) => [...array.subarray(0, instanceCount * 4)]);
+  let met = 0, behind = 0;
+  // In a valley, where nearer land hides much of what is seen from high above it.
+  for (const [x, z] of [[3190, -650], [3440, 1900], [-3776, 1170]]) for (let n = 0; n < 4; n++) {
+    view.position.set(x, 1.7, z);
+    view.rotation.set(0, n * 1.57, 0, 'YXZ');
+    view.updateMatrixWorld();
+    do { land.follow(view.position, () => [], [], 0.1); ground.under(view, 1080); } while (!land.settled);
+    view.position.x += 4;
+    view.updateMatrixWorld();
+    ground.under(view, 1080);
+    const own = pieces();
+    photo.position.set(x - 100, land.rise(x - 100, z + 15) + 150, z + 15);
+    photo.rotation.set(-0.2, n * 1.57 + 2, 0, 'YXZ');
+    photo.updateMatrixWorld();
+    ground.under(photo, 384, true);
+    const laid = pieces().flat(), { x: mx, z: mz } = ground.mesh.position;
+    const over = (all, at) => { let count = 0; for (let i = 0; i < all.length; i += 4) count += Number(at.x - mx >= all[i] && at.x - mx < all[i] + all[i + 2] * 16 && at.z - mz >= all[i + 1] && at.z - mz < all[i + 1] + all[i + 2] * 16); return count; };
+    for (let i = 0; i < 12; i++) for (let k = 0; k < 9; k++) {
+      const way = new T.Vector3(i / 6 - 0.92, k / 4.5 - 0.9, 0.5).unproject(photo).sub(photo.position).normalize(), at = new T.Vector3();
+      let far = 0.5;
+      while (far < 7000 && at.copy(photo.position).addScaledVector(way, far).y > land.rise(at.x, at.z)) far += Math.max(0.2, far * 0.004);
+      if (far >= 7000) continue;
+      met++;
+      assert.equal(over(laid, at), 1, `${at.x}, ${at.z}`);
+      behind += Number(!over(own.flat(), at));
+    }
+    ground.under(view, 1080);
+    assert.deepEqual(pieces(), own);
+  }
+  assert.ok(met > 400 && behind > 100, `${met} places, ${behind} that the page has no ground at`);
+});
+
 test('the land far off is cut the wider the fewer pixels the page has, and near by as ever', () => {
   land.become(raiseCountry());
   const ground = createGround(new T.Texture(), new Ranges(), new StreetLight(), new Haze()), view = new T.PerspectiveCamera(70, 16 / 9, 0.05, 10_000), parts = partsOf(ground);
