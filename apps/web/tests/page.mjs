@@ -3437,14 +3437,14 @@ async function bakes(browser, node) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   opened.push(context);
   const page = await context.newPage();
-  // The mountains' worker has nowhere to put them, and throws.
+  // The worker of the country has nobody to hand it to, and throws.
   await page.addInitScript(() => {
     const post = Worker.prototype.postMessage;
     window.failed = 0;
     Worker.prototype.postMessage = function (message, transfer) {
-      if (!message?.mountains) return post.call(this, message, transfer);
+      if (!message?.start) return post.call(this, message, transfer);
       this.addEventListener('error', () => { window.failed += 1; });
-      return post.call(this, { mountains: true });
+      return post.call(this, { start: message.start });
     };
   });
   const url = new URL(webUrl);

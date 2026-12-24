@@ -44,11 +44,14 @@ export interface Lamps {
   places(): number[];
 }
 
-/** Where the lamps within `reach` of `x`, `z` stand: x and z in turn, in metres. */
-export function lampsAround(x: number, z: number, areas: readonly AreaGround[] = [], reach = REACH): number[] {
+/** How much of an avenue there is at a place along it (`Relief.lies`). */
+type Lies = (alongZ: boolean, line: number, along: number) => number;
+
+/** Where the lamps within `reach` of `x`, `z` stand: x and z in turn, in metres. There are none where the avenue that they would stand at has ended. */
+export function lampsAround(x: number, z: number, areas: readonly AreaGround[] = [], reach = REACH, lies: Lies = () => 1): number[] {
   const places: number[] = [];
-  const put = (px: number, pz: number) => {
-    if (Math.hypot(px - x, pz - z) <= reach) places.push(px, pz);
+  const put = (alongZ: boolean, line: number, px: number, pz: number) => {
+    if (Math.hypot(px - x, pz - z) <= reach && lies(alongZ, line, alongZ ? pz : px) > 0.6) places.push(px, pz);
   };
   const first = (at: number) => Math.floor((at - reach) / DISTRICT_SIZE);
   const last = (at: number) => Math.floor((at + reach) / DISTRICT_SIZE);
@@ -60,9 +63,9 @@ export function lampsAround(x: number, z: number, areas: readonly AreaGround[] =
       const [lowX, lowZ] = [i * DISTRICT_SIZE, k * DISTRICT_SIZE];
       for (let along = LAMP_SPACING; along < DISTRICT_SIZE; along += LAMP_SPACING) {
         if (along <= curb || along >= DISTRICT_SIZE - curb) continue;
-        for (const across of [curb, DISTRICT_SIZE - curb]) {
-          put(lowX + across, lowZ + along);
-          put(lowX + along, lowZ + across);
+        for (const [far, across] of [curb, DISTRICT_SIZE - curb].entries()) {
+          put(true, i + far, lowX + across, lowZ + along);
+          put(false, k + far, lowX + along, lowZ + across);
         }
       }
     }
@@ -100,8 +103,9 @@ export function createLamps(): Lamps {
   // Never thinner than the picture can show: a post far away would come and go from pixel to pixel.
   const wide = max(1, at.sub(cameraPosition.xz).length().div(110));
   material.positionNode = positionGeometry.mul(vec3(wide, tall, wide)).add(vec3(at.x, 0, at.y));
-  raised(material, at as THREE.Node<'vec2'>, false);
-  const shown = varying(land.shows(at as THREE.Node<'vec2'>, positionGeometry.y.abs(), land.up(at as THREE.Node<'vec2'>, false))) as THREE.Node<'float'>;
+  const up = land.up(at as THREE.Node<'vec2'>, false);
+  raised(material, up);
+  const shown = varying(land.shows(at as THREE.Node<'vec2'>, positionGeometry.y.abs(), up)) as THREE.Node<'float'>;
   const height = varying(positionGeometry.y.abs().div(HEIGHT)) as THREE.Node<'float'>;
   material.fragmentNode = Fn(() => {
     const light = step(float(0.7), height);
@@ -115,6 +119,8 @@ export function createLamps(): Lamps {
 
   let from: [number, number] | undefined;
   let by: readonly AreaGround[] | undefined;
+  let version = NaN;
+  const lies: Lies = (alongZ, line, along) => land.lies(alongZ, line, along);
   let places = new THREE.InstancedBufferAttribute(new Float32Array(0), 2);
   return {
     mesh,
@@ -126,14 +132,15 @@ export function createLamps(): Lamps {
       geometry.setDrawRange(0, on ? Infinity : geometry.index!.count / 2);
       from = undefined;
     },
-    places: () => (from ? lampsAround(from[0], from[1], by, LIT) : []),
+    places: () => (from ? lampsAround(from[0], from[1], by, LIT, lies) : []),
     follow(x, z, areas) {
       if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
       const same = by === areas || (by?.length === 0 && areas.length === 0);
-      if (from && same && Math.hypot(x - from[0], z - from[1]) < STEP) return false;
+      if (from && same && version === land.version && Math.hypot(x - from[0], z - from[1]) < STEP) return false;
       from = [x, z];
       by = areas;
-      const found = lampsAround(x, z, areas, reach.value + STEP);
+      version = land.version;
+      const found = lampsAround(x, z, areas, reach.value + STEP, lies);
       if (found.length > places.array.length) {
         // Room for as many as there are anywhere on open ground, so that this is done once.
         if (places.array.length) geometry.dispose();

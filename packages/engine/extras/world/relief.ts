@@ -2,26 +2,28 @@
 //
 // THE WORLD IS FLAT AND IS DRAWN BENT. Whoever walks, whatever falls, the claims, the light that is baked, the lines on the ground and what
 // goes over the network know nothing but a plain at y = 0. Only where the corners of what stands on the street are put on the screen is each of
-// them raised by as much as the land is higher there than under the camera (`raised`). `positionWorld` stays that of the plain, so every
+// them raised by as much as the land is higher there than under the eye (`raised`). `positionWorld` stays that of the plain, so every
 // material goes on as it did: the pools of light, the haze, the water, the lines and the mirror all go up and down with the land, and what hangs
 // under the ground as a reflection (./ground) still meets what it is the reflection of.
 //
-// THE LAND is the same for everybody, since it is worked out from where it is (`wild`). Around a building it is level and at 0, so nothing
-// stands askew and no pavement ends in a step. The blocks known to the page are therefore all that it takes besides. It is kept in
-// a square texture around the camera whose places always have the same pixel, by their remainder, so that nothing moves when the camera
-// does, and is written tile by tile: one that comes into reach at the far side at once, and one where a block has come or gone by and by.
+// THE LAND is the country (./land), which is the same for everybody: the city is level, hills lie around it, and mountains behind those. What people build is cut into
+// it, and goes by how high the land is by and large (`Country.broad`), so that it never has to be dug in deeply:
 //
-// THE AVENUES are built into it, as roads are. One is level from side to side, and along it goes up and down by grades of its own, which are
-// longer and gentler than the hills (`avenue`): it runs in a cutting where the land is higher and on an embankment where that is lower, with a bank
-// on either side (`BANK`). Two of them cross on one level plate. They come down to 0 well before a block.
+// - A BLOCK stands on level ground, as high as the land by and large is at its middle, or as the avenue that it stands at. That hangs on nothing but where the block is, so
+//   nobody who builds beside it ever moves it, and everybody sees it as high. Around it a bank goes up or down to the land.
+// - THE AVENUES are level from side to side, and run through the hills in cuttings and on embankments. Two of them cross on one level plate. Where the mountains begin they
+//   end, but for those around a district with a block in it (`lies`).
 //
-// Along the street the land sinks back to the plain where the fog is whole, so the horizon and the mountains stay where they are.
+// All of that is kept in a square texture around the eye whose places always have the same pixel, by their remainder, so that nothing moves when the eye does. It is written
+// tile by tile: one that comes into reach at the far side at once, and one where a block has come or gone by and by. Farther off the land is the bare country, which is one texture for all of it.
 
-import { Fn, bitAnd, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, float, floor, int, ivec2, max, mix, modelViewProjection, modelWorldMatrix, positionWorld, renderGroup, select, smoothstep, texture, textureLoad, uniform, userData, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, If, bitAnd, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, float, floor, fract, int, ivec2, max, mix, modelViewProjection, modelWorldMatrix, positionWorld, renderGroup, select, smoothstep, texture, textureLoad, uniform, userData, vec2, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { rulesAt } from '../block/BlockPlace';
 import type { AreaGround } from '../block/BlockPlace';
 import { DISTRICT_SIZE } from './grid';
+import { BROAD, BROAD_CELL, CELL as WIDE, CELLS, CITY, LOOK, RANGE, RANGES, SPAN as COUNTRY, spread } from './land';
+import type { Country } from './land';
 
 type Float = THREE.Node<'float'>;
 type Vec2 = THREE.Node<'vec2'>;
@@ -29,73 +31,41 @@ type Vec2 = THREE.Node<'vec2'>;
 /** How many places the texture has along each side, how many metres it is from one to the next, and how many of them are a side of a tile. */
 const SIDE = 512, CELL = 4, TILE = 16;
 const SPAN = SIDE * CELL, TILES = SIDE / TILE, TILE_M = TILE * CELL;
+/** How many districts there are along each side of the country, after which it comes again. */
+const DISTRICTS = COUNTRY / DISTRICT_SIZE;
 
-/**
- * How the land keeps down around a block, in metres: how far off that ends, for how many metres it is quite level, and over how many it gets as steep
- * as `rise` says, which is how much higher or lower it may be for each metre it is farther off. The second is for the avenues, which take longer.
- */
-interface Kept { ends: number; level: number; eases: number; rise: number }
-const FIELD: Kept = { ends: 170, level: 5, eases: 14, rise: 0.17 }, STREET: Kept = { ends: 430, level: 48, eases: 20, rise: 0.05 };
-
-/** Who arrives stands on level ground: so many metres of it. */
-const START = 24;
+/** So far around a block the ground is level, in metres: every place of the texture that has a say in what is under it, and its pavement. */
+const LEVEL = 4.5;
+/** How steep the bank around a block is at most, as the rise over the length, after how many metres it is half as steep as that, and how far off the block has nothing to say any more. */
+const BANK = 0.5, EASES = 6, REACH = 200;
 
 /** From the middle of an avenue to the foot of its banks, in metres: the pavement ends 12 m from it, and the texture has a place there. In an area with wider margins it is as much more. */
 const PLATE = 14;
+/** So far from the middle of a crossing the avenues are level, and for what part of the way between two of them they get steeper. */
+const CROSSING = 24, BENDS = 0.18;
+/** How steep an avenue may get for it to be there without a block, as the rise over the length, and over how many metres it ends. */
+export const STEEPEST = 0.15;
+const ENDS = 110;
+/** A block whose edge is so near to the middle of an avenue, in metres, stands as high as that is, and one that is farther than the other has nothing to do with it. */
+const DOOR = [16, 60] as const;
 
-/** How steep a bank is, as the rise over the length, and so far from the middle of a crossing the avenues are level. */
-const BANK = 0.5, CROSSING = 24;
-const GRADED = DISTRICT_SIZE - 2 * CROSSING;
-
-/** How high the crossings are on average and how much higher or lower they may be, in metres, and how steep an avenue is at most where it does not come down to a block. */
-const CROSSINGS = 6.5, SPREAD = 4;
-export const STEEPEST = 0.06;
-
-/** How far out the land sinks back to the plain at most, in metres: before the texture repeats. */
-const SINKS = [560, 960] as const;
-
-/** How many tiles are worked out in a frame, as long as there is no land to be seen and then; and with so many to come the land begins anew: somebody has gone far off at once. */
-const TILES_AT_ONCE = [12, 1] as const, ANEW = TILES * 8;
+/** From where to where the land around the eye goes over into the bare country, in metres. */
+const BARE = [840, 900] as const;
 
 /** How fast land that has changed becomes what it is to be, a second, and how often the blocks are looked through, in seconds. */
 const SETTLES = 2.2, LOOKS = 0.25;
 
-/** How long the land takes to rise out of the plain once somebody has arrived, in seconds. */
-const RISES = 5;
+/** The rocks and gullies of the mountains near the eye are the country once more, so many times as small, and so much of it. */
+const FINER = 3.1, ROUGH = 0.3;
 
-/** How high up the eye no longer rides with the land: at this many metres most of it is left to the land. */
-const RIDES = 40;
+/** From how many metres up somebody goes by the land as it is more and more by and large, and how much of their height stays between them and the ground at least. */
+const RIDES = [2, 9] as const, CLEAR = 0.25;
 
 /** Where a block stands. */
 export interface Site { min: { x: number; z: number }; size: { x: number; z: number } }
 
-interface Tile { tx: number; tz: number; old: boolean; settling: boolean; goal: Float32Array }
-
-/** Ways to go, evenly all around: x and z in turn. */
-const WAYS = Float64Array.from({ length: 2048 }, (_, n) => (n & 1 ? Math.sin : Math.cos)((n >> 1) / 1024 * 2 * Math.PI));
-
-/** Smooth noise around 0, at most about 0.8 either way, without a direction of its own. `n` says which. */
-function noise(x: number, z: number, n: number): number {
-  const i = Math.floor(x), k = Math.floor(z), u = x - i, v = z - k;
-  const corner = (a: number, b: number) => {
-    let h = Math.imul(i + a, 374761393) + Math.imul(k + b, 668265263) + Math.imul(n, 2147483647) | 0;
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    h = (h ^ h >>> 16) >>> 22 << 1;
-    return WAYS[h] * (u - a) + WAYS[h + 1] * (v - b);
-  };
-  const s = u * u * u * (u * (u * 6 - 15) + 10), t = v * v * v * (v * (v * 6 - 15) + 10);
-  const a = corner(0, 0), b = corner(1, 0), c = corner(0, 1), d = corner(1, 1);
-  return a + (b - a) * s + (c - a) * t + (a - b - c + d) * s * t;
-}
-
-/** How high the open land is at a place, in metres. */
-export function wild(x: number, z: number): number {
-  // Long backs, laid askew to the avenues, with hollows between them. Nothing smaller: the land is a mirror, and what it shows would be torn.
-  const along = x * 0.82 + z * 0.57, across = z * 0.82 - x * 0.57;
-  const long = noise(along / 640, across / 350, 1), middle = noise(along / 280, across / 175, 2);
-  const back = 1 - Math.sqrt(middle * middle + 0.03) * 2;
-  return 4 + long * 26 + back * 9 * (0.7 + long);
-}
+/** `goal` is how high the land is to be at each of its places, `lies` how much of an avenue there is, from 0 to 1, and `built` whether it is under a building, which nobody sees. */
+interface Tile { tx: number; tz: number; old: boolean; goal: Float32Array; lies: Float32Array; built: Uint8Array }
 
 const smooth = (from: number, to: number, at: number) => {
   const t = Math.min(1, Math.max(0, (at - from) / (to - from)));
@@ -103,138 +73,125 @@ const smooth = (from: number, to: number, at: number) => {
 };
 
 /** `high`, but no farther from 0 than `most`. Well within that it is left as it is. */
-const held = (high: number, most: number) => (most > 0 ? high / Math.sqrt(Math.sqrt(1 + (high / most) ** 4)) : 0);
+const held = (high: number, most: number) => {
+  if (!(most > 0)) return 0;
+  const part = high / most, square = part * part;
+  return high / Math.sqrt(Math.sqrt(1 + square * square));
+};
 
-/** How far from 0 the land may be at a place, by the blocks around it. */
-function kept(x: number, z: number, sites: readonly Site[], { ends, level, eases, rise }: Kept): number {
-  let all = 0;
-  const count = (away: number) => {
-    const off = Math.max(0, away - level);
-    // The nearest counts nearly alone, however many there are.
-    if (away < ends) all += off ? ((off + eases) * (1 - (off / (ends - level)) ** 2) / (rise * off * off)) ** 6 : Infinity;
-  };
-  const far = (dx: number, dz: number) => Math.sqrt(dx * dx + dz * dz);
-  count(Math.max(0, far(x, z) - START) + level);
-  for (const { min, size } of sites) count(far(Math.max(min.x - x, 0, x - min.x - size.x), Math.max(min.z - z, 0, z - min.z - size.z)));
-  return all ** (-1 / 6);
-}
+/** The greater of two numbers, without a bend where they meet: from where they are `near` each other it is a little more than either. */
+const greater = (a: number, b: number, near: number) => Math.max(a, b) + Math.max(0, near - Math.abs(a - b)) ** 2 / (4 * near);
 
-/** What `of` gives for two numbers of the grid, which is worked out once. */
-function once(of: (a: number, b: number) => number): (a: number, b: number) => number {
-  const known = new Map<string, number>();
-  return (a, b) => {
-    const key = `${a},${b}`;
-    let is = known.get(key);
-    if (is === undefined) {
-      if (known.size > 4000) known.clear();
-      known.set(key, (is = of(a, b)));
-    }
-    return is;
-  };
-}
-
-/** How high two avenues cross, as the land around is on average. */
-const crossing = once((i, k) => {
-  let sum = 0;
-  for (const a of [-45, 0, 45]) for (const b of [-45, 0, 45]) sum += wild(i * DISTRICT_SIZE + a, k * DISTRICT_SIZE + b);
-  return CROSSINGS + SPREAD * Math.tanh((sum / 9 - CROSSINGS) / SPREAD);
-});
-
-/** How much higher or lower an avenue is halfway between two crossings than they are on average: as the land is there, as far as it does not get too steep. */
-const [halfwayX, halfwayZ] = [false, true].map((alongZ) => once((line, part) => {
-  const [from, to] = alongZ ? [crossing(line, part), crossing(line, part + 1)] : [crossing(part, line), crossing(part + 1, line)];
-  let sum = 0;
-  for (const off of [-30, 0, 30]) {
-    const [across, along] = [line * DISTRICT_SIZE, (part + 0.5) * DISTRICT_SIZE + off];
-    sum += alongZ ? wild(across, along) : wild(along, across);
-  }
-  return held(sum / 3 - (from + to) / 2, (STEEPEST * GRADED - 1.5 * Math.abs(to - from)) / Math.PI);
-}));
-
-/** How high the avenue is that runs along z, or else along x, as the `line`th of its kind, so far along it. */
-export function avenue(alongZ: boolean, line: number, along: number, sites: readonly Site[]): number {
-  const part = Math.floor(along / DISTRICT_SIZE), gone = Math.min(1, Math.max(0, (along - part * DISTRICT_SIZE - CROSSING) / GRADED));
-  const [from, to] = alongZ ? [crossing(line, part), crossing(line, part + 1)] : [crossing(part, line), crossing(part + 1, line)];
-  const open = from + (to - from) * smooth(0, 1, gone) + (alongZ ? halfwayZ : halfwayX)(line, part) * Math.sin(Math.PI * gone) ** 2;
-  // What a block does to it is asked for the middle of the crossing on all of that, and from there on ever closer to the place itself.
-  const half = 2 * Math.min(gone, 1 - gone), off = DISTRICT_SIZE / 2 * 1.15 * half * half / (half + 0.15);
-  const [across, place] = [line * DISTRICT_SIZE, gone < 0.5 ? part * DISTRICT_SIZE + off : (part + 1) * DISTRICT_SIZE - off];
-  return held(open, alongZ ? kept(across, place, sites, STREET) : kept(place, across, sites, STREET));
-}
+/** How far a place is outside a block, in metres along x or along z, whichever is more. */
+const outside = (x: number, z: number, { min, size }: Site) => Math.max(min.x - x, x - min.x - size.x, min.z - z, z - min.z - size.z, 0);
 
 /** How far the plate of an avenue reaches where the blocks keep `margin` metres from it: to the next place of the texture. */
 const plate = (margin: number) => Math.max(PLATE, Math.min(CROSSING - 2, Math.ceil((margin - 2) / CELL) * CELL + 2));
 
-/** How high the land is at a place among blocks. `areas` say how wide the avenues are, and `graded` how high the two nearest of them are there, along z and along x. */
-export function landAmong(x: number, z: number, sites: readonly Site[], areas: readonly AreaGround[] = [], graded?: readonly [number, number]): number {
-  const [i, k] = [Math.round(x / DISTRICT_SIZE), Math.round(z / DISTRICT_SIZE)];
-  const [alongZ, alongX] = graded ?? [avenue(true, i, z, sites), avenue(false, k, x, sites)];
-  const wide = plate(areas.length ? rulesAt(x, z, areas).margin : 0);
-  const [offX, offZ] = [Math.abs(x - i * DISTRICT_SIZE) - wide, Math.abs(z - k * DISTRICT_SIZE) - wide];
-  const banked = (high: number, road: number, off: number) => road + held(high - road, BANK * off);
-  const open = held(wild(x, z), kept(x, z, sites, FIELD));
-  // The nearer of the two has the last word, so it is what it is to be to the very edge.
-  return offX < offZ ? banked(banked(open, alongX, offZ), alongZ, offX) : banked(banked(open, alongZ, offX), alongX, offZ);
-}
+/** What `range` gives, which is asked for some hundred squares a picture. */
+const RANGED: [low: number, high: number] = [0, 0], FLAT = [0, 0] as const;
+
+/** What the four places of the texture in a cell of the country take of the cells before it, of it and after it (`spread`), and how much steeper that makes them. */
+const SHARES = Array.from({ length: WIDE / CELL }, (_, n) => { const s = (n + 0.5) * CELL / WIDE; return { of: [(1 - s) * (1 - s) / 2, 0.5 + s - s * s, s * s / 2], steep: [(s - 1) / WIDE, (1 - 2 * s) / WIDE, s / WIDE] }; });
 
 export class Relief {
   readonly #now = new Float32Array(SIDE * SIDE);
+  readonly #lies = new Float32Array(SIDE * SIDE);
   readonly #shown = new Uint16Array(SIDE * SIDE * 4);
   /**
-   * The land twice: how high it is to the millimetre, for what lies before one's feet; and to a centimetre or two, which a graphics card reads for less, with how steep it is
-   * along x and z. That is read for every pixel of the mirror, so what is seen in it stays where it is while the corners of the ground come and go.
+   * The land around the eye twice: how high it is to the millimetre, for what lies before one's feet; and to a centimetre or two, over `#base`, which a graphics card reads for less, with
+   * how steep it is along x and z, and how much of an avenue is there. That is read for every pixel of the mirror, so what is seen in it stays where it is while the corners of the ground come and go.
    */
   readonly #fine = new THREE.DataTexture(this.#now, SIDE, SIDE, THREE.RedFormat, THREE.FloatType);
   readonly #rough = new THREE.DataTexture(this.#shown, SIDE, SIDE, THREE.RGBAFormat, THREE.HalfFloatType);
-  /** How much of the land there is, from 0 to 1, how high it is under the camera, and from where to where it sinks back to the plain. */
-  readonly amount = uniform(0).setGroup(renderGroup);
+  /** The bare country (`Country.shown`). */
+  readonly #wide = new THREE.DataTexture(null, 1, 1, THREE.RGBAFormat, THREE.HalfFloatType);
+  /**
+   * Which avenues there are, for all of the country, so that from a mountain one sees where they go: for each district whether the one on its side along z runs beside it, and the one along x.
+   * First by the land alone (`#grades`), and then with the districts that have a block. The plain has all of them.
+   */
+  readonly #grades = new Uint8Array(DISTRICTS * DISTRICTS * 2).fill(255);
+  readonly #run = new Uint8Array(DISTRICTS * DISTRICTS * 2).fill(255);
+  readonly #far = new THREE.DataTexture(this.#run, DISTRICTS, DISTRICTS, THREE.RGFormat, THREE.UnsignedByteType);
+  /** How high the land is under the eye, 1 once there is land, and how high the numbers of `#rough` are to be counted from. */
   readonly under = uniform(0).setGroup(renderGroup);
-  readonly #sinks = uniform(new THREE.Vector2(...SINKS)).setGroup(renderGroup);
+  readonly amount = uniform(0).setGroup(renderGroup);
+  readonly #base = uniform(0).setGroup(renderGroup);
   readonly #eye = new THREE.Vector3();
-  readonly #tiles: Tile[] = Array.from({ length: TILES * TILES }, () => ({ tx: NaN, tz: NaN, old: true, settling: false, goal: new Float32Array(TILE * TILE) }));
+  readonly #tiles: Tile[] = Array.from({ length: TILES * TILES }, () => ({ tx: NaN, tz: NaN, old: true, goal: new Float32Array(TILE * TILE), lies: new Float32Array(TILE * TILE), built: new Uint8Array(TILE * TILE) }));
   /** The tiles that are to be worked out, and those on the way to what they are to be. */
   readonly #due = new Set<Tile>();
   readonly #settling = new Set<Tile>();
   /** Which of the two textures the graphics card is still to get, 1 for the fine one and 2 for the other, and which of them is next. */
   #owed = 0;
   #next = 1;
+  #country?: Country;
+  /** The districts with a block in them, by their numbers. */
+  #districts = new Set<string>();
   #sites = new Map<string, Site>();
+  #pads = new Map<string, number>();
   #areas: readonly AreaGround[] = [];
   #at = '';
-  #risen = 0;
   #looked = Infinity;
+  /** Goes up whenever a block may stand higher or lower than before, or an avenue has come or gone. */
+  version = 0;
 
   constructor() {
     this.#rough.wrapS = this.#rough.wrapT = THREE.RepeatWrapping;
     this.#rough.magFilter = this.#rough.minFilter = THREE.LinearFilter;
     this.#fine.magFilter = this.#fine.minFilter = THREE.NearestFilter;
+    this.#wide.wrapS = this.#wide.wrapT = THREE.RepeatWrapping;
+    this.#wide.magFilter = THREE.LinearFilter;
+    this.#wide.minFilter = THREE.LinearMipmapLinearFilter;
+    this.#wide.generateMipmaps = true;
+    this.#far.wrapS = this.#far.wrapT = THREE.RepeatWrapping;
+    this.#far.magFilter = this.#far.minFilter = THREE.NearestFilter;
+    this.#far.needsUpdate = true;
     this.#rough.generateMipmaps = this.#fine.generateMipmaps = false;
   }
 
+  /** Has the land be this country. Until then it is a plain. */
+  become(country: Country): void {
+    this.#country = country;
+    this.#wide.image = { data: country.shown as unknown as Uint8Array<ArrayBuffer>, width: CELLS, height: CELLS };
+    this.#wide.needsUpdate = true;
+    for (let k = 0; k < DISTRICTS; k++) for (let i = 0; i < DISTRICTS; i++) for (const alongZ of [true, false]) this.#grades[(k * DISTRICTS + i) * 2 + Number(!alongZ)] = 255 * Number(this.#gentle(alongZ, alongZ ? i : k, alongZ ? k : i));
+    this.#map();
+    this.#pads.clear();
+    this.#at = '';
+    for (const tile of this.#tiles) tile.tx = NaN;
+    this.version++;
+  }
+
   /** Whether all of it is there as it is to stay. */
-  get settled(): boolean { return this.#risen === 1 && !this.#due.size && !this.#settling.size; }
+  get settled(): boolean { return !!this.#country && !this.#due.size && !this.#settling.size; }
 
   /** Whether it is as it was in the last picture: that, or still the plain. */
-  get still(): boolean { return !this.#risen || this.settled; }
+  get still(): boolean { return !this.#country || this.settled; }
 
-  /** Keeps the land around the eye. `sites` are the blocks there are, by their names, `areas` say how wide the avenues are, `fog` is where the fog is whole, and until `there` it is the plain that the loading screen shows. */
-  follow(eye: THREE.Vector3, sites: () => Iterable<readonly [string, Site]>, areas: readonly AreaGround[], fog: number, delta: number, there = true): void {
+  /**
+   * Keeps the land around the eye. `sites` are the blocks there are, by their names, and `areas` say how wide the avenues are. The eye goes up and down with the land under `whom` it goes along with, `y`
+   * being how high their feet are over it, so that they stay where they are in the picture.
+   */
+  follow(eye: THREE.Vector3, sites: () => Iterable<readonly [string, Site]>, areas: readonly AreaGround[], delta: number, whom: { x: number; y: number; z: number } = eye): void {
     this.#eye.copy(eye);
-    if (this.#risen < 1 && there && (this.#risen > 0 || (!this.#due.size && this.#at))) {
-      this.#risen = Math.min(1, this.#risen + delta / RISES);
-      this.amount.value = smooth(0, 1, this.#risen);
+    if (!this.#country || !Number.isFinite(eye.x + eye.y + eye.z)) return;
+    const before = this.version;
+    if (areas !== this.#areas) {
+      if (areas.length || this.#areas.length) {
+        for (const tile of this.#tiles) if (tile.old) this.#due.add(tile);
+        this.#pads.clear();
+        this.version++;
+      }
+      this.#areas = areas;
     }
-    this.#sinks.value.set(Math.min(fog, SINKS[0]), Math.min(fog + 500, SINKS[1]));
-    if ((this.#looked += delta) >= LOOKS) {
+    if ((this.#looked += delta) >= LOOKS || before !== this.version) {
       this.#looked = 0;
       this.#look(sites());
     }
-    if (areas !== this.#areas) {
-      if (areas.length || this.#areas.length) for (const tile of this.#tiles) if (tile.old) this.#due.add(tile);
-      this.#areas = areas;
-    }
     const [tx, tz] = [eye.x, eye.z].map((n) => Math.floor(n / TILE_M)), here = `${tx},${tz}`;
-    if (here !== this.#at && Number.isFinite(tx + tz)) {
+    let anew = 0;
+    if (here !== this.#at) {
       this.#at = here;
       const first = [tx, tz].map((n) => n - TILES / 2);
       for (let k = 0; k < TILES; k++) for (let i = 0; i < TILES; i++) {
@@ -243,18 +200,18 @@ export class Relief {
         [tile.tx, tile.tz, tile.old] = [x, z, false];
         this.#settling.delete(tile);
         this.#due.add(tile);
+        anew++;
       }
-      if (this.#due.size > ANEW) this.amount.value = this.#risen = 0;
     }
-    let changed = false, left: number = TILES_AT_ONCE[this.#risen ? 1 : 0];
+    // Who comes from far off, or has just arrived, has none of it: then it is all worked out at once, which takes a twentieth of a second. Else what comes into reach is so far off that nobody sees it yet.
+    let changed = false, left = anew > TILES * 8 ? Infinity : 1;
     for (const tile of this.#due) {
       if (!left--) break;
       this.#due.delete(tile);
       this.#work(tile);
-      if (tile.old && this.#risen) this.#settling.add(tile);
-      else this.#pass(tile, 1);
+      if (tile.old) this.#settling.add(tile);
+      this.#pass(tile, tile.old ? 0 : 1);
       tile.old = true;
-      // What has come into reach is so far off that nobody sees it yet, so all of it goes to the graphics card together.
       changed = !this.#due.size;
     }
     if (this.#settling.size) {
@@ -265,40 +222,167 @@ export class Relief {
       }
       changed = true;
     }
+    const under = this.#carried(eye, whom);
+    if (Math.abs(under - this.#base.value) > 48) {
+      this.#base.value = Math.round(under / 16) * 16;
+      for (let at = 0; at < this.#now.length; at++) this.#shown[at * 4] = THREE.DataUtils.toHalfFloat(this.#now[at] - this.#base.value);
+      // What it counts from is another now, so it cannot wait for its turn.
+      this.#rough.needsUpdate = changed = true;
+    }
     // One of the two textures a picture: both together are 3 MB, and nobody sees that one of them is a picture behind.
     if (changed) this.#owed = 3;
-    const sent = this.#owed === 3 ? this.#next : this.#owed;
+    const sent = this.amount.value ? (this.#owed === 3 ? this.#next : this.#owed) : this.#owed;
     if (sent & 1) this.#fine.needsUpdate = true;
     if (sent & 2) this.#rough.needsUpdate = true;
-    if (sent) this.#next = 3 - sent;
+    if (sent) this.#next = sent === 3 ? 1 : 3 - sent;
     this.#owed &= ~sent;
-    // The eye goes over the land as `slope` does. By the straight stretches between the places it would jolt at each of them.
-    this.under.value = this.#round(eye.x, eye.z) * Math.exp(-Math.max(0, eye.y) / RIDES);
+    this.under.value = under;
+    this.amount.value = 1;
   }
 
-  /** How much higher or lower than on the plain any block is drawn at most, in metres: they stand at 0, and the eye may not. */
-  get most(): number { return Math.abs(this.under.value); }
+  /** How high the eye goes with the land. */
+  #carried(eye: THREE.Vector3, whom: { x: number; y: number; z: number }): number {
+    // By the straight stretches between the places of the texture the eye would jolt at each of them.
+    const of = this.ride(whom.x, whom.z, whom.y, true), here = this.#round(eye.x, eye.z);
+    // Behind somebody who comes down a slope the land is higher than under them.
+    return greater(of, here - Math.max(0, eye.y) * (1 - CLEAR), 0.3);
+  }
 
   /** How high the land is at a place, in metres. */
   at(x: number, z: number): number {
+    if (!this.#country) return 0;
+    if (Math.max(Math.abs(x - this.#eye.x), Math.abs(z - this.#eye.z)) > BARE[1]) return spread(this.#country.high, CELLS, WIDE, x, z);
     const u = x / CELL - 0.5, v = z / CELL - 0.5, i = Math.floor(u), k = Math.floor(v), s = u - i, t = v - k;
     const of = (a: number, b: number) => this.#now[(k + b & SIDE - 1) * SIDE + (i + a & SIDE - 1)];
-    return ((of(0, 0) * (1 - s) + of(1, 0) * s) * (1 - t) + (of(0, 1) * (1 - s) + of(1, 1) * s) * t) * this.amount.value;
+    return (of(0, 0) * (1 - s) + of(1, 0) * s) * (1 - t) + (of(0, 1) * (1 - s) + of(1, 1) * s) * t;
   }
 
   /** The same without a bend from one place of the texture to the next. */
   #round(x: number, z: number): number {
+    if (Math.max(Math.abs(x - this.#eye.x), Math.abs(z - this.#eye.z)) > BARE[1]) return this.at(x, z);
     const i = Math.floor(x / CELL), k = Math.floor(z / CELL), weights = (part: number) => [0.5 * (0.5 - part) ** 2, 0.75 - part * part, 0.5 * (0.5 + part) ** 2];
     const [across, along] = [weights(x / CELL - i - 0.5), weights(z / CELL - k - 0.5)];
     let high = 0;
     along.forEach((v, b) => across.forEach((w, a) => (high += v * w * this.#now[(k + b - 1 & SIDE - 1) * SIDE + (i + a - 1 & SIDE - 1)])));
-    return high * this.amount.value;
+    return high;
   }
 
-  /** How much higher or lower than on the plain something at a place is drawn, in metres. */
-  rise(x: number, z: number): number {
-    const { x: from, y: to } = this.#sinks.value;
-    return (this.at(x, z) - this.under.value) * (1 - smooth(from, to, Math.hypot(x - this.#eye.x, z - this.#eye.z)));
+  /**
+   * How high the land is for somebody who is so many metres `up` over it. On foot that is just as it is. The higher one flies the more by and large one goes by it, so that a flight is calm,
+   * and never into the ground. Beside a building one goes by what that stands on, wherever one is.
+   */
+  ride(x: number, z: number, up: number, round = false): number {
+    const own = round ? this.#round(x, z) : this.at(x, z), flies = smooth(RIDES[0], RIDES[1], up);
+    if (!flies || !this.#country) return own;
+    const { high, broad } = this.#country, level = Math.min(1, Math.max(0, Math.log2(up / 12) / 2.5));
+    const calm = spread(high, CELLS, WIDE, x, z) * (1 - level) + spread(broad, BROAD, BROAD_CELL, x, z) * level;
+    let by = 0;
+    for (const site of this.#sites.values()) by = Math.max(by, 1 - smooth(4, 40, outside(x, z, site)));
+    return own + (greater(calm, own - up * (1 - CLEAR), up * 0.2) - own) * flies * (1 - by);
+  }
+
+  /** How much higher or lower than on the plain something is drawn that is `up` metres over the land at a place, in metres. */
+  rise(x: number, z: number, up = 0): number { return this.ride(x, z, up) - this.under.value; }
+
+  /** How high a block stands, in metres. */
+  stands({ min, size }: Site): number {
+    if (!this.#country) return 0;
+    const key = `${min.x},${min.z},${size.x},${size.z}`;
+    let is = this.#pads.get(key);
+    if (is === undefined) {
+      const [x, z] = [min.x + size.x / 2, min.z + size.z / 2], broad = this.#broad(x, z);
+      const door = (at: number, half: number) => 1 - smooth(DOOR[0], DOOR[1], Math.abs(at - Math.round(at / DISTRICT_SIZE) * DISTRICT_SIZE) - half);
+      const [byZ, byX] = [door(x, size.x / 2), door(z, size.z / 2)];
+      is = broad + byZ * (1 - byX / 2) * (this.avenue(true, Math.round(x / DISTRICT_SIZE), z) - broad) + byX * (1 - byZ / 2) * (this.avenue(false, Math.round(z / DISTRICT_SIZE), x) - broad);
+      if (this.#pads.size > 4000) this.#pads.clear();
+      this.#pads.set(key, is);
+    }
+    return is;
+  }
+
+  /** How much higher or lower than under the eye a block within `reach` metres of a place stands at most. */
+  apart(x: number, z: number, reach: number): number {
+    let most = 0;
+    for (const site of this.#sites.values()) if (outside(x, z, site) < reach) most = Math.max(most, Math.abs(this.stands(site) - this.under.value));
+    return most;
+  }
+
+  /** How high the land is by and large. In the city that is 0. */
+  #broad(x: number, z: number): number {
+    const out = Math.max(Math.abs(x), Math.abs(z)) - CITY;
+    return this.#country && out > 0 ? spread(this.#country.broad, BROAD, BROAD_CELL, x, z) * smooth(0, 200, out) : 0;
+  }
+
+  /** How high the avenue is that runs along z, or else along x, as the `line`th of its kind, so far along it: as the land is there by and large, but level at every crossing. */
+  avenue(alongZ: boolean, line: number, along: number): number {
+    const part = Math.floor(along / DISTRICT_SIZE), gone = Math.min(1, Math.max(0, (along - part * DISTRICT_SIZE - CROSSING) / (DISTRICT_SIZE - 2 * CROSSING)));
+    // It gets steeper over the first of the way and less so over the last, and in between it goes on evenly.
+    const eased = gone < BENDS ? gone * gone / (2 * BENDS) : gone > 1 - BENDS ? 1 - BENDS - (1 - gone) ** 2 / (2 * BENDS) : gone - BENDS / 2;
+    const at = (part + eased / (1 - BENDS)) * DISTRICT_SIZE, across = line * DISTRICT_SIZE;
+    return alongZ ? this.#broad(across, at) : this.#broad(at, across);
+  }
+
+  /** How much of that avenue there is so far along it, from 0 to 1. It runs through the city and the hills, and around every district with a block in it, but does not go up the mountains. */
+  lies(alongZ: boolean, line: number, along: number): number {
+    const part = Math.floor(along / DISTRICT_SIZE), on = along - part * DISTRICT_SIZE;
+    if (this.#runs(alongZ, line, part)) return 1;
+    const before = this.#runs(alongZ, line, part - 1) || this.#crosses(alongZ, line, part), after = this.#runs(alongZ, line, part + 1) || this.#crosses(alongZ, line, part + 1);
+    return Math.max(before ? 1 - smooth(CROSSING, ENDS, on) : 0, after ? 1 - smooth(CROSSING, ENDS, DISTRICT_SIZE - on) : 0);
+  }
+
+  /** Whether one of the avenues across runs up to that crossing. */
+  #crosses(alongZ: boolean, line: number, part: number): boolean { return this.#runs(!alongZ, part, line) || this.#runs(!alongZ, part, line - 1); }
+
+  /** Whether an avenue runs from one crossing to the next. */
+  #runs(alongZ: boolean, line: number, part: number): boolean {
+    for (const side of [line - 1, line]) if (this.#districts.has(alongZ ? `${side},${part}` : `${part},${side}`)) return true;
+    const [i, k] = alongZ ? [line, part] : [part, line];
+    return this.#grades[((k & DISTRICTS - 1) * DISTRICTS + (i & DISTRICTS - 1)) * 2 + Number(!alongZ)] > 0;
+  }
+
+  /** Whether the land is level enough for that. */
+  #gentle(alongZ: boolean, line: number, part: number): boolean {
+    // The country comes again, and each time as it is around the middle of the world.
+    [line, part] = [line, part].map((n) => (n + DISTRICTS / 2 & DISTRICTS - 1) - DISTRICTS / 2);
+    let from = this.avenue(alongZ, line, part * DISTRICT_SIZE);
+    for (let n = 1; n <= 8; n++) {
+      const to = this.avenue(alongZ, line, (part + n / 8) * DISTRICT_SIZE);
+      if (Math.abs(to - from) > STEEPEST * DISTRICT_SIZE / 8 || Math.abs(to) > LOOK.high[0]) return false;
+      from = to;
+    }
+    return true;
+  }
+
+  /** Has the graphics card know which avenues there are. */
+  #map(): void {
+    this.#run.set(this.#grades);
+    for (const key of this.#districts) {
+      const [i, k] = key.split(',').map(Number), at = (x: number, z: number) => ((z & DISTRICTS - 1) * DISTRICTS + (x & DISTRICTS - 1)) * 2;
+      this.#run[at(i, k)] = this.#run[at(i + 1, k)] = this.#run[at(i, k) + 1] = this.#run[at(i, k + 1) + 1] = 255;
+    }
+    this.#far.needsUpdate = true;
+  }
+
+  /** How low and how high the land gets in a square with sides of `side` metres that begins at `x`, `z`, in metres and with what is cut into it. */
+  range(x: number, z: number, side: number): readonly [number, number] {
+    if (!this.#country) return FLAT;
+    let from = 0, wide = RANGE, across = COUNTRY / RANGE;
+    for (let n = 1; n < RANGES && wide < side; n++) {
+      from += across * across * 2;
+      wide *= 2;
+      across /= 2;
+    }
+    // A piece of the ground may begin a little beside a square, so all that it reaches into count.
+    let low = Infinity, high = -Infinity;
+    const { ranges } = this.#country;
+    for (let k = Math.floor(z / wide), kk = Math.floor((z + side) / wide); k <= kk; k++) for (let i = Math.floor(x / wide), ii = Math.floor((x + side) / wide); i <= ii; i++) {
+      const at = from + ((k + across / 2 & across - 1) * across + (i + across / 2 & across - 1)) * 2;
+      if (ranges[at] < low) low = ranges[at];
+      if (ranges[at + 1] > high) high = ranges[at + 1];
+    }
+    RANGED[0] = low - 14;
+    RANGED[1] = high + 14;
+    return RANGED;
   }
 
   /** Has `way`, a look from `eye`, be the one that meets the same place on the plain as it does on the land as it is drawn. One that meets no land stays as it is. */
@@ -306,7 +390,7 @@ export class Relief {
     if (!this.amount.value) return way;
     const over = (far: number) => eye.y + way.y * far - this.rise(eye.x + way.x * far, eye.z + way.z * far);
     let near = 0, far = 1;
-    while (over(far) > 0) if ((near = far, far = far * 1.15 + 1) > SINKS[1]) return way;
+    while (over(far) > 0) if ((near = far, far = far * 1.15 + 1) > 4000) return way;
     for (let i = 0; i < 16; i++) {
       const middle = (near + far) / 2;
       if (over(middle) > 0) near = middle;
@@ -315,35 +399,79 @@ export class Relief {
     return way.set(way.x * far, -eye.y, way.z * far).normalize();
   }
 
-  /** How high the land is at a place, for a material: to the millimetre if it is `fine`. */
-  high(place: Vec2, fine = true): Float {
-    if (!fine) return texture(this.#rough, place.div(SPAN)).level(float(0)).r.mul(this.amount) as Float;
-    const at = place.div(CELL).sub(0.5).toVar(), cell = floor(at).toVar(), part = at.sub(cell).toVar();
+  /** How high the land is at a place around the eye, to a centimetre or two. */
+  #near(place: Vec2): Float { return texture(this.#rough, place.div(SPAN)).level(float(0)).r.add(this.#base) as Float; }
+
+  /** The number of the texture's place nearest to one of the world's, and what stands there. */
+  #load(cell: Vec2, a = 0, b = 0): Float {
     const wrapped = (n: Float, by: number) => bitAnd(int(n).add(by), int(SIDE - 1));
-    const of = (a: number, b: number) => textureLoad(this.#fine, ivec2(wrapped(cell.x as Float, a), wrapped(cell.y as Float, b))).r;
-    return mix(mix(of(0, 0), of(1, 0), part.x), mix(of(0, 1), of(1, 1), part.x), part.y).mul(this.amount) as Float;
+    return textureLoad(this.#fine, ivec2(wrapped(cell.x as Float, a), wrapped(cell.y as Float, b))).r as Float;
   }
 
-  /** How much of the land is left there, before it sinks back to the plain. */
-  left(place: Vec2): Float { return smoothstep(this.#sinks.x, this.#sinks.y, place.sub(cameraPosition.xz).length()).oneMinus() as Float; }
+  /** How much of the land around the eye there is at a place, before it goes over into the bare country. */
+  left(place: Vec2): Float {
+    const away = place.sub(cameraPosition.xz).abs();
+    return smoothstep(BARE[0], BARE[1], max(away.x, away.y)).oneMinus() as Float;
+  }
 
-  /** How much higher or lower than on the plain something at a place is drawn. */
-  up(place: Vec2, fine = true): Float { return this.high(place, fine).sub(this.under).mul(this.left(place)) as Float; }
-
-  /**
-   * How steep the land is along x and z. It goes over from one place of the texture to the next without a bend (a quadratic spline, by four looks between the places):
-   * the mirror shows even a slight one, as a wave that runs over the hills while one moves.
-   */
-  slope(place: Vec2): Vec2 {
-    const at = place.div(CELL).toVar(), cell = floor(at).toVar(), part = at.sub(cell).sub(0.5).toVar();
-    // Of the three places that count along each way, two at a time are read as one.
+  /** What one of the two textures has at a place, `at` being the place in its pixels: it goes over from one pixel to the next without a bend (`spread`), by four looks between them. */
+  #spread(map: THREE.Texture, side: number, at: Vec2): THREE.Node<'vec4'> {
+    const cell = floor(at).toVar(), part = at.sub(cell).sub(0.5).toVar();
+    // Of the three that count along each way, two at a time are read as one.
     const least = part.negate().add(0.5).pow(2).mul(0.5), most = part.add(0.5).pow(2).mul(0.5), middle = least.add(most).oneMinus();
     const low = least.add(middle.mul(0.5)).toVar(), high = low.oneMinus().toVar();
     const before = cell.sub(0.5).add(middle.mul(0.5).div(low)).toVar(), after = cell.add(0.5).add(most.div(high)).toVar();
-    const look = (x: Float, z: Float) => texture(this.#rough, vec2(x, z).div(SIDE)).level(float(0)).yz;
+    const look = (x: Float, z: Float) => texture(map, vec2(x, z).div(side)).level(float(0));
     const [x0, x1, z0, z1] = [before.x, after.x, before.y, after.y] as Float[];
-    return mix(mix(look(x0, z0), look(x1, z0), high.x), mix(look(x0, z1), look(x1, z1), high.x), high.y).mul(this.amount).mul(this.left(place)) as Vec2;
+    return mix(mix(look(x0, z0), look(x1, z0), high.x), mix(look(x0, z1), look(x1, z1), high.x), high.y) as THREE.Node<'vec4'>;
   }
+
+  /** The bare country at a place, as `Country.shown` has it. */
+  #bare(place: Vec2): THREE.Node<'vec4'> { return this.#spread(this.#wide, CELLS, place.div(WIDE).add(CELLS / 2) as Vec2); }
+
+  /** How much higher or lower than on the plain something at a place is drawn: to the millimetre if it is `fine`, and else only around the eye. */
+  up(place: Vec2, fine = true): Float {
+    if (!fine) return this.#near(place).sub(this.under).mul(this.amount) as Float;
+    return Fn(() => {
+      const left = this.left(place).toVar(), high = float(0).toVar();
+      If(left.greaterThan(0), () => {
+        const at = place.div(CELL).sub(0.5).toVar(), cell = floor(at).toVar() as unknown as Vec2, part = at.sub(cell).toVar();
+        high.assign(mix(mix(this.#load(cell), this.#load(cell, 1, 0), part.x), mix(this.#load(cell, 0, 1), this.#load(cell, 1, 1), part.x), part.y).mul(left));
+      });
+      If(left.lessThan(1), () => { high.addAssign(this.#bare(place).r.mul(left.oneMinus())); });
+      return high.sub(this.under).mul(this.amount);
+    })() as Float;
+  }
+
+  /** The same for a block, by its middle: under it the land is level. */
+  below(middle: Vec2): Float { return this.#load(floor(middle.div(CELL)) as unknown as Vec2).sub(this.under).mul(this.amount) as Float; }
+
+  /** How the land lies at a place: how steep it is along x and z, and how much of an avenue there is. The mirror shows even a slight bend of it, as a wave that runs over the hills while one moves. */
+  lie(place: Vec2): THREE.Node<'vec3'> {
+    return Fn(() => {
+      const left = this.left(place).toVar(), is = vec3(0).toVar();
+      If(left.greaterThan(0), () => { is.assign(this.#spread(this.#rough, SIDE, place.div(CELL) as Vec2).yzw.mul(left)); });
+      If(left.lessThan(1), () => { is.addAssign(vec3(this.#bare(place).yz.mul(left.oneMinus()), 0)); });
+      return mix(vec3(0, 0, 1), is, this.amount);
+    })() as THREE.Node<'vec3'>;
+  }
+
+  /** How much of an avenue there is at a place beside one, `lies` being what is known of that around the eye (`lie`). */
+  runs(place: Vec2, lies: Float): Float {
+    return Fn(() => {
+      const left = this.left(place).toVar(), is = lies.toVar();
+      If(left.lessThan(1), () => {
+        const [x, z] = [place.x, place.y].map((n) => n.div(DISTRICT_SIZE).toVar()), alongZ = fract(x.add(0.5)).sub(0.5).abs().lessThan(fract(z.add(0.5)).sub(0.5).abs());
+        const at = select(alongZ, vec2(x.round(), z.floor()), vec2(x.floor(), z.round()));
+        const there = texture(this.#far, at.add(0.5).div(DISTRICTS) as Vec2).level(float(0));
+        is.assign(mix(select(alongZ, there.r, there.g), lies, left));
+      });
+      return is;
+    })() as Float;
+  }
+
+  /** What there is of the country at a place (`Country.shown`), on average over so many metres around it. */
+  country(place: Vec2, breadth?: Float): THREE.Node<'vec4'> { return texture(this.#wide, place.div(COUNTRY).add(0.5)).level(breadth ? max(breadth.div(WIDE), 1).log2() : float(0)) as THREE.Node<'vec4'>; }
 
   /**
    * How much of a place `high` over a building's floor, 0 to 1, the land shows as a mirror, if the floor is raised by `base` and the land were a plain there: that
@@ -377,16 +505,17 @@ export class Relief {
     })() as Float;
   }
 
-  /** How much higher or lower than on the plain something is drawn that stands on land this `high`, at `place`. */
-  over(high: Float, place: Vec2): Float { return high.sub(this.under).mul(this.left(place)) as Float; }
+  /** How much higher or lower than on the plain something is drawn that stands on land this `high`. */
+  over(high: Float): Float { return high.sub(this.under).mul(this.amount) as Float; }
 
   #tile(tx: number, tz: number): Tile { return this.#tiles[(tz & TILES - 1) * TILES + (tx & TILES - 1)]; }
 
-  /** Marks the land around whatever block has come, gone or moved. */
+  /** Marks the land around whatever block has come, gone or moved, and around the districts that have got their first block or lost their last. */
   #look(sites: Iterable<readonly [string, Site]>): void {
-    const before = this.#sites, now = this.#sites = new Map<string, Site>(), other: Site[] = [];
+    const before = this.#sites, now = this.#sites = new Map<string, Site>(), other: Site[] = [], districts = new Set<string>();
     for (const [id, { min, size }] of sites) {
       const was = before.get(id);
+      districts.add(`${Math.floor((min.x + size.x / 2) / DISTRICT_SIZE)},${Math.floor((min.z + size.z / 2) / DISTRICT_SIZE)}`);
       if (was && was.min.x === min.x && was.min.z === min.z && was.size.x === size.x && was.size.z === size.z) now.set(id, was);
       else {
         const site = { min: { x: min.x, z: min.z }, size: { x: size.x, z: size.z } };
@@ -396,34 +525,100 @@ export class Relief {
       }
     }
     for (const [id, was] of before) if (!now.has(id)) other.push(was);
-    for (const { min, size } of other) {
-      const [x0, x1, z0, z1] = [min.x - STREET.ends, min.x + size.x + STREET.ends, min.z - STREET.ends, min.z + size.z + STREET.ends].map((n) => Math.floor(n / TILE_M));
-      if (!(x1 - x0 < TILES && z1 - z0 < TILES)) continue;
+    const mark = ({ min, size }: Site, around: number) => {
+      const [x0, x1, z0, z1] = [min.x - around, min.x + size.x + around, min.z - around, min.z + size.z + around].map((n) => Math.floor(n / TILE_M));
+      if (!(x1 - x0 < TILES && z1 - z0 < TILES)) return;
       for (let tz = z0; tz <= z1; tz++) for (let tx = x0; tx <= x1; tx++) {
         const tile = this.#tile(tx, tz);
         if (tile.tx === tx && tile.tz === tz) this.#due.add(tile);
       }
+    };
+    for (const site of other) mark(site, REACH);
+    const of = this.#districts;
+    this.#districts = districts;
+    const version = this.version;
+    for (const key of new Set([...of, ...districts])) {
+      if (of.has(key) && districts.has(key)) continue;
+      this.version++;
+      const [x, z] = key.split(',').map((n) => Number(n) * DISTRICT_SIZE);
+      mark({ min: { x, z }, size: { x: DISTRICT_SIZE, z: DISTRICT_SIZE } }, ENDS + 60);
     }
+    if (this.version !== version) this.#map();
   }
 
   /** Works out what a tile is to be. */
-  #work({ tx, tz, goal }: Tile): void {
-    const [x0, z0] = [tx * TILE_M, tz * TILE_M], places = Array.from({ length: TILE }, (_, n) => (n + 0.5) * CELL);
-    const within = (ends: number) => [...this.#sites.values()].filter(({ min, size }) => min.x - ends < x0 + TILE_M && min.x + size.x + ends > x0 && min.z - ends < z0 + TILE_M && min.z + size.z + ends > z0);
-    const near = within(FIELD.ends), far = within(STREET.ends + CROSSING * 2);
+  #work({ tx, tz, goal, lies, built }: Tile): void {
+    const { high, broad } = this.#country!, x0 = tx * TILE_M, z0 = tz * TILE_M, mask = CELLS - 1, cells = TILE_M / WIDE;
+    // The country goes over from cell to cell as `spread` has it, first along x for each row of cells and then along z.
+    const [ci, ck] = [x0, z0].map((n) => n / WIDE + CELLS / 2), row = ROW, steep = STEEP, many = WIDE / CELL;
+    for (let r = 0; r < cells + 2; r++) {
+      const at = (ck + r - 1 & mask) * CELLS;
+      for (let i = 0; i < TILE; i++) {
+        const { of, steep: d } = SHARES[i % many], n = ci + Math.floor(i / many), [a, b, c] = [high[at + (n - 1 & mask)], high[at + (n & mask)], high[at + (n + 1 & mask)]];
+        row[r * TILE + i] = a * of[0] + b * of[1] + c * of[2];
+        steep[r * TILE + i] = a * d[0] + b * d[1] + c * d[2];
+      }
+    }
+    const near: Site[] = [];
+    for (const site of this.#sites.values()) if (site.min.x - REACH < x0 + TILE_M && site.min.x + site.size.x + REACH > x0 && site.min.z - REACH < z0 + TILE_M && site.min.z + site.size.z + REACH > z0) near.push(site);
+    const stands = near.map((site) => this.stands(site));
     // The two avenues nearest to a tile are the same for all of it, and are as high for a whole row or column of it.
-    const alongZ = places.map((n) => avenue(true, Math.round((x0 + CELL) / DISTRICT_SIZE), z0 + n, far)), alongX = places.map((n) => avenue(false, Math.round((z0 + CELL) / DISTRICT_SIZE), x0 + n, far));
-    for (let k = 0; k < TILE; k++) for (let i = 0; i < TILE; i++) goal[k * TILE + i] = landAmong(x0 + places[i], z0 + places[k], near, this.#areas, [alongZ[k], alongX[i]]);
+    const [lineZ, lineX] = [Math.round((x0 + TILE_M / 2) / DISTRICT_SIZE), Math.round((z0 + TILE_M / 2) / DISTRICT_SIZE)];
+    for (let n = 0; n < TILE; n++) {
+      const [alongZ, alongX] = [z0 + (n + 0.5) * CELL, x0 + (n + 0.5) * CELL];
+      ROADS[n] = (LIES[n] = this.lies(true, lineZ, alongZ)) && this.avenue(true, lineZ, alongZ);
+      ROADS[TILE + n] = (LIES[TILE + n] = this.lies(false, lineX, alongX)) && this.avenue(false, lineX, alongX);
+    }
+    for (let k = 0; k < TILE; k++) for (let i = 0; i < TILE; i++) {
+      const x = x0 + (i + 0.5) * CELL, z = z0 + (k + 0.5) * CELL, at = k * TILE + i, { of, steep: d } = SHARES[k % many], r = Math.floor(k / many) * TILE + i;
+      let is = row[r] * of[0] + row[r + TILE] * of[1] + row[r + 2 * TILE] * of[2];
+      const alongX = steep[r] * of[0] + steep[r + TILE] * of[1] + steep[r + 2 * TILE] * of[2], alongZ = row[r] * d[0] + row[r + TILE] * d[1] + row[r + 2 * TILE] * d[2];
+      const rocky = Math.max(smooth(LOOK.steep[0], LOOK.steep[1], Math.sqrt(alongX * alongX + alongZ * alongZ)), smooth(LOOK.high[0], LOOK.high[1], is));
+      if (rocky) is += rocky * ROUGH * (spread(high, CELLS, WIDE, x * FINER, z * FINER) - spread(broad, BROAD, BROAD_CELL, x * FINER, z * FINER)) / FINER;
+      // The avenues, of which the nearer has the last word, so that it is what it is to be to the very edge.
+      const wide = plate(this.#areas.length ? rulesAt(x, z, this.#areas).margin : 0);
+      const offX = Math.abs(x - lineZ * DISTRICT_SIZE) - wide, offZ = Math.abs(z - lineX * DISTRICT_SIZE) - wide;
+      const banked = (n: number, off: number) => { if (LIES[n]) is = ROADS[n] + held(is - ROADS[n], BANK * Math.max(0, off) + (1 / LIES[n] - 1) * 30); };
+      if (offX < offZ) {
+        banked(TILE + i, offZ);
+        banked(k, offX);
+      } else {
+        banked(k, offX);
+        banked(TILE + i, offZ);
+      }
+      lies[at] = offX < offZ ? LIES[k] : LIES[TILE + i];
+      built[at] = 0;
+      if (near.length) {
+        // Each block has it as high as itself right beside it, and between two of them it goes over from the one to the other.
+        let sum = is / (REACH * REACH), all = 1 / (REACH * REACH);
+        for (let n = 0; n < near.length; n++) {
+          const off = outside(x, z, near[n]) - LEVEL;
+          if (off <= 0) {
+            sum = stands[n];
+            all = 1;
+            built[at] = 1;
+            break;
+          }
+          if (off >= REACH) continue;
+          const left = 1 - (off / REACH) ** 2, share = left * left / (off * off);
+          sum += share * (stands[n] + held(is - stands[n], BANK * off * off / (off + EASES)));
+          all += share;
+        }
+        is = sum / all;
+      }
+      goal[at] = is;
+    }
   }
 
-  /** Has a tile come so much of the way that is left to what it is to be, and says how much was left at most. */
-  #pass({ tx, tz, goal }: Tile, share: number): number {
-    const [i0, k0] = [(tx & TILES - 1) * TILE, (tz & TILES - 1) * TILE], now = this.#now, shown = this.#shown;
+  /** Has a tile come so much of the way that is left to what it is to be, and says how much was left at most. What is under a building is so at once: that stands there already. */
+  #pass({ tx, tz, goal, lies, built }: Tile, share: number): number {
+    const [i0, k0] = [(tx & TILES - 1) * TILE, (tz & TILES - 1) * TILE], now = this.#now, shown = this.#shown, base = this.#base.value;
     let most = 0;
     for (let k = 0; k < TILE; k++) for (let i = 0; i < TILE; i++) {
-      const at = (k0 + k) * SIDE + i0 + i, left = goal[k * TILE + i] - now[at];
-      most = Math.max(most, Math.abs(left));
-      shown[at * 4] = THREE.DataUtils.toHalfFloat(now[at] += left * share);
+      const at = (k0 + k) * SIDE + i0 + i, of = k * TILE + i, left = goal[of] - now[at], fades = lies[of] - this.#lies[at], by = built[of] ? 1 : share;
+      if (by < 1) most = Math.max(most, Math.abs(left), Math.abs(fades));
+      shown[at * 4] = THREE.DataUtils.toHalfFloat((now[at] += left * by) - base);
+      shown[at * 4 + 3] = THREE.DataUtils.toHalfFloat(this.#lies[at] += fades * by);
     }
     // The places next to it are as steep as what is beside them.
     for (let k = -1; k <= TILE; k++) for (let i = -1; i <= TILE; i++) {
@@ -435,6 +630,9 @@ export class Relief {
   }
 }
 
+/** What `#work` goes by, for each row of cells and for each place along the two avenues, those along z first. */
+const ROW = new Float64Array((TILE_M / WIDE + 2) * TILE), STEEP = new Float64Array(ROW.length), ROADS = new Float64Array(2 * TILE), LIES = new Float64Array(2 * TILE);
+
 /** The land of the page. It is one, as the fog is (./fog): whatever is drawn on the street stands on it. */
 export const land = new Relief();
 
@@ -443,9 +641,9 @@ export function lift(up: Float): THREE.Node<'vec4'> {
   return cameraProjectionMatrix.mul(vec4(cameraViewMatrix.mul(vec4(0, up, 0, 0)).xyz, 0)) as THREE.Node<'vec4'>;
 }
 
-/** Has what a material draws be raised with the land. What lies on the ground goes by the place of each corner, and all of a thing that stands on it by one, `foot`. */
-export function raised<M extends THREE.NodeMaterial>(material: M, foot: Vec2 = positionWorld.xz as Vec2, fine = true): M {
-  material.vertexNode = (modelViewProjection as unknown as THREE.Node<'vec4'>).add(lift(land.up(foot, fine))) as THREE.Node<'vec4'>;
+/** Has what a material draws be raised with the land. What lies on the ground goes by the place of each corner, and all of a thing that stands on it by one: `by` is by how much. */
+export function raised<M extends THREE.NodeMaterial>(material: M, by: Float = land.up(positionWorld.xz as Vec2)): M {
+  material.vertexNode = (modelViewProjection as unknown as THREE.Node<'vec4'>).add(lift(by)) as THREE.Node<'vec4'>;
   return material;
 }
 
@@ -453,10 +651,7 @@ export function raised<M extends THREE.NodeMaterial>(material: M, foot: Vec2 = p
  * The same for what somebody is drawn with, who is rigid, and so has every corner of theirs raised by one and the same: by how high the land is that they stand on, which the page has
  * worked out (../avatar/Avatar). It is in the `userData` of each of their meshes as `stands`, or in what an instance is drawn by.
  */
-export function standing<M extends THREE.NodeMaterial>(material: M, high: Float = stands(), place: Vec2 = footing): M {
-  material.vertexNode = (modelViewProjection as unknown as THREE.Node<'vec4'>).add(lift(land.over(high, place))) as THREE.Node<'vec4'>;
-  return material;
-}
+export function standing<M extends THREE.NodeMaterial>(material: M, high: Float = stands()): M { return raised(material, land.over(high)); }
 export const stands = (): Float => userData('stands', 'float') as unknown as Float;
 
 /** Where the middle of what is drawn stands, for `raised`: that of a thing with a matrix of its own. */

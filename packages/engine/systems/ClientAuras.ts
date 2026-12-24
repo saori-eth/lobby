@@ -72,7 +72,7 @@ function material() {
   const base = bounds.xy.add(bounds.zw.mul(corner.xy));
   const place = positionGeometry.add(vec3(base.x, 0, base.y));
   surface.positionNode = place;
-  raised(surface, bounds.xy as T.Node<'vec2'>);
+  raised(surface, land.below(bounds.xy.add(bounds.zw.div(2)) as T.Node<'vec2'>));
   // It says how far a block is with loading, which matters to whoever is about to walk in. From farther off the
   // building is the thing to see.
   const near = varying(mix(1, .3, smoothstep(5, 18, place.sub(cameraPosition).length())));

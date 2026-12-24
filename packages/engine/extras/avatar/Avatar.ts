@@ -17,7 +17,7 @@ import { Ghost, GHOST_SCALE } from './AvatarGhost';
 import { FloatMotion } from './AvatarFloat';
 import { reach, setWorldQuaternion } from './AvatarIK';
 import { Locomotion } from './AvatarLocomotion';
-import { AURA_HEAD, materials } from './AvatarMaterial';
+import { AURA_HEAD, contactGeometry, materials } from './AvatarMaterial';
 import { rearOf, type Mount } from './Mount';
 import { land } from '../world/relief';
 import { Pose } from './AvatarPose';
@@ -201,7 +201,7 @@ export class Avatar {
     this.object.add(this.rig.bones.hips);
     this.rig.root = this.object;
 
-    this.contact = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.4).rotateX(-Math.PI / 2), materials.street.contact);
+    this.contact = new THREE.Mesh(contactGeometry(), materials.street.contact);
     const scale = this.ghost ? GHOST_SCALE : 1;
     this.contact.scale.setScalar(scale);
     this.contact.userData.tint = glowTint;
@@ -357,7 +357,7 @@ export class Avatar {
   private bring(position: THREE.Vector3): void {
     this.object.position.copy(position).addScaledVector(this.saddle, this.up);
     this.mount?.object.position.copy(position);
-    this.stands = land.at(position.x, position.z);
+    this.stands = land.ride(position.x, position.z, position.y);
   }
 
   /** Whether its own meshes draw it: not a ghost on the street that the crowd draws (`crowded`). */
@@ -481,7 +481,7 @@ export class Avatar {
     this.up = THREE.MathUtils.damp(this.up, mount ? 1 : 0, 11, delta);
     if (Math.abs(Number(!!mount) - this.up) < 0.002) this.up = Number(!!mount);
     upright.setFromAxisAngle(UP, this.yaw);
-    let stands = land.at(input.position.x, input.position.z);
+    let stands = land.ride(input.position.x, input.position.z, input.position.y);
     if (mount) {
       step.subVectors(input.head.position, input.position);
       mount.rear = rearOf(mount.design, step.x * Math.sin(headYaw) + step.z * Math.cos(headYaw));

@@ -185,7 +185,7 @@ function spriteMaterial(now: THREE.Node<'float'>): THREE.NodeMaterial {
     const round = at.add(right.mul(corner.x).add(up.mul(corner.y)).mul(size)).add(view.mul(select(how.x.greaterThan(LIGHT - 0.5), 0.12, 0)));
     return select(oneMinus(age.div(life)).greaterThan(0), select(spark, long, round), vec3(0, -9, 0));
   })();
-  raised(material, start.xz as THREE.Node<'vec2'>);
+  raised(material, land.up(start.xz as THREE.Node<'vec2'>));
   const p = varying(corner) as THREE.Node<'vec2'>;
   const clear = varying(oneMinus(fogged(start.xz.sub(cameraPosition.xz).length()))) as THREE.Node<'float'>;
   material.fragmentNode = Fn(() => {

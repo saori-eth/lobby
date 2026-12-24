@@ -35,6 +35,8 @@ interface Entry {
   /** Whether it sticks out of its box, which cuts it off. */
   out: boolean;
   source: { shape: Shape; batch: Batch; geometry: T.BufferGeometry; taper: readonly [base: number, top: number] };
+  /** How high its block stands. */
+  stands: number;
   /** Whether it has been taken away. */
   gone?: boolean;
   /** The search that last found it in view. */
@@ -72,6 +74,9 @@ interface Owner {
 
 /** Whether two lists hold the same instances in the same order. */
 const same = (a: readonly Entry[], b: readonly Entry[]) => a.length === b.length && a.every((entry, i) => entry === b[i]);
+
+/** How high a block stands, by its box. */
+const standsAt = ({ min, max }: T.Box3): number => land.stands({ min, size: { x: max.x - min.x, z: max.z - min.z } });
 
 /** How far a shape may be out of its box by rounding, in metres, and still count as within it. */
 const SLACK = 0.002;
@@ -117,8 +122,14 @@ export class StageGeometry {
   readonly #from = new T.Vector3();
   #wide = false;
   #around = 0;
-  /** By how much the land raised the buildings at most then, with some room (../world/relief). */
-  #raised = 0;
+  /**
+   * THE BLOCKS STAND AS HIGH AS THE LAND HAS THEM (../world/relief), and what is looked for in here is looked for as it stands: `#view` is the camera as high over the middle of the world as
+   * it is drawn, and all that is in the tree is there as high as its block. `#over` is how high the camera is over the ground, `#version` which land that was, and `#places` puts each instance anew.
+   */
+  readonly #view = new T.PerspectiveCamera();
+  readonly #places = new Set<() => void>();
+  #over = 0;
+  #version = 0;
   #down = false;
   /** For how many updates the camera has been moving. */
   #moving = 0;
@@ -174,7 +185,7 @@ export class StageGeometry {
     }
     batch.references++;
     this.#picked.set(geometry, (this.#picked.get(geometry) ?? 0) + 1);
-    return this.#track({ host, instance, clip: box.clone(), matrix, coverage, out: false, source: { batch, shape, geometry, taper }, seen: 0 }, origin);
+    return this.#track({ host, instance, clip: box.clone(), matrix, coverage, out: false, source: { batch, shape, geometry, taper }, seen: 0, stands: 0 }, origin);
   }
 
   #track(entry: Entry, origin: T.Vector3): StageHandle {
@@ -185,6 +196,7 @@ export class StageGeometry {
     const move = (next: T.Vector3, box: T.Box3) => {
       if (removed) return;
       this.#dirty = true;
+      at.copy(next);
       place(next, box);
     };
     const place = (next: T.Vector3, box: T.Box3) => {
@@ -193,6 +205,8 @@ export class StageGeometry {
       const bounds = source.geometry.boundingBox!.clone().applyMatrix4(matrix);
       entry.out = !clip.containsBox(this.#shrunk.copy(bounds).expandByScalar(-SLACK));
       bounds.intersect(clip);
+      entry.stands = standsAt(clip);
+      if (!bounds.isEmpty()) bounds.translate(this.#corner.set(0, entry.stands, 0));
       if (bounds.isEmpty()) {
         spatial?.remove();
         spatial = undefined;
@@ -200,6 +214,8 @@ export class StageGeometry {
       else spatial = this.#tree.insert(entry, bounds);
     };
     place(origin, clip);
+    const at = origin.clone(), again = () => place(at, clip);
+    this.#places.add(again);
     this.#came.push(entry);
     return {
       move,
@@ -207,6 +223,7 @@ export class StageGeometry {
         if (removed) return;
         removed = true;
         spatial?.remove();
+        this.#places.delete(again);
         this.#gone = entry.gone = true;
         source.batch.references--;
         this.#picked.set(source.geometry, this.#picked.get(source.geometry)! - 1);
@@ -215,21 +232,23 @@ export class StageGeometry {
   }
 
   /** Exact triangle test after the broad phase. A clipped front face must not
-   * hide a later valid intersection. Pick the dominant level during a fade. */
+   * hide a later valid intersection. Pick the dominant level during a fade. The ray is one as it is drawn, and
+   * what it meets is a place on the plain. */
   raycast(ray: T.Ray, near = 0, far = Infinity): StageHit | undefined {
-    const caster = new T.Raycaster(ray.origin, ray.direction.clone().normalize(), near, far);
+    const caster = new T.Raycaster(ray.origin.clone().setY(ray.origin.y + land.under.value), ray.direction.clone().normalize(), near, far);
     const hits: T.Intersection[] = [];
     let best: StageHit | undefined;
     let probe: T.Mesh | undefined;
-    this.#tree.raycast(caster.ray, near, far, ({ host, instance, source, clip, coverage, matrix }, enter) => {
+    this.#tree.raycast(caster.ray, near, far, ({ host, instance, source, clip, coverage, matrix, stands }, enter) => {
       if (enter > caster.far || coverage.start > .5 || coverage.end <= .5) return;
       const { geometry } = source;
       probe ??= new T.Mesh(geometry, this.#materials[0]);
       probe.geometry = geometry;
-      probe.matrixWorld.copy(matrix);
+      probe.matrixWorld.copy(matrix).elements[13] += stands;
       hits.length = 0;
       probe.raycast(caster, hits);
       for (const { point, distance } of hits) {
+        point.y -= stands;
         if (distance > caster.far || !clip.containsPoint(point)) continue;
         best = { host, instance, point, distance };
         caster.far = distance;
@@ -239,10 +258,22 @@ export class StageGeometry {
   }
 
   /** One pass after the camera and exterior levels settle, before either scene is drawn. */
-  update(camera: T.PerspectiveCamera, changed: boolean): void {
+  update(seen: T.PerspectiveCamera, changed: boolean): void {
+    if (this.#version !== land.version) {
+      this.#version = land.version;
+      this.#dirty = true;
+      for (const place of this.#places) place();
+    }
+    const camera = this.#view, under = land.under.value;
+    camera.matrixWorld.copy(seen.matrixWorld).elements[13] += under;
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+    camera.projectionMatrix.copy(seen.projectionMatrix);
+    [camera.far, camera.coordinateSystem] = [seen.far, seen.coordinateSystem];
+    (camera as unknown as { _reversedDepth: boolean })._reversedDepth = seen.reversedDepth;
     this.#clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     const eye = this.#eye.setFromMatrixPosition(camera.matrixWorld);
-    const mirrored = this.mirrors && eye.y < MIRRORED;
+    this.#over = eye.y - under;
+    const mirrored = this.mirrors && this.#over < MIRRORED;
     if (mirrored !== this.#mirrored) {
       this.#mirrored = mirrored;
       this.#dirty = true;
@@ -252,7 +283,7 @@ export class StageGeometry {
     this.#last.copy(this.#clip);
     const looksDown = camera.matrixWorld.elements[9];
     // Once the camera stands still, what is just out of view is left out again.
-    const holds = land.most <= this.#raised && (this.#wide ? this.#moving > 0 && (looksDown <= 0.02 || this.#down) && this.#covers(camera, eye) : !this.#moving);
+    const holds = (this.#wide ? this.#moving > 0 && (looksDown <= 0.02 || this.#down) && this.#covers(camera, eye) : !this.#moving);
     const others = this.#dirty || this.#gone || this.#came.length > 0;
     if (holds && !others && !changed && this.#fog === fogNear.value) return;
     this.#fog = fogNear.value;
@@ -332,8 +363,6 @@ export class StageGeometry {
     if (this.#wide) this.#clip.premultiply(WIDENED);
     this.#frustum.setFromProjectionMatrix(this.#clip.multiply(camera.matrixWorldInverse), camera.coordinateSystem, camera.reversedDepth);
     // The far plane swings out by more than that as the camera turns, and nothing is as far as it.
-    this.#raised = land.most && land.most + 0.5;
-    for (const plane of this.#frustum.planes) plane.constant += this.#raised * Math.abs(plane.normal.y);
     if (this.#wide) this.#frustum.planes.forEach((plane, i) => { plane.constant += i === FAR ? camera.far / 2 : around; });
     found.length = 0;
     const find = (entry: Entry) => {
@@ -346,8 +375,12 @@ export class StageGeometry {
     // turned over at the ground, as far as the ground mirrors.
     this.#down = this.#mirrored && m[9] > (this.#wide ? -0.05 : 0.02);
     if (!this.#down) return;
+    // Each block is turned over at the ground that it stands on, which may be higher or lower than that under the eye.
+    const ground = eye.y - this.#over, apart = land.apart(eye.x, eye.z, MIRRORED + around);
     for (const [i, plane] of this.#frustum.planes.entries()) {
-      this.#below.planes[i].copy(plane).normal.y *= -1;
+      const { normal, constant } = this.#below.planes[i].copy(plane);
+      this.#below.planes[i].constant = constant + 2 * (normal.y * ground + Math.abs(normal.y) * apart);
+      normal.y *= -1;
     }
     this.#below.planes[FAR].setComponents(m[8], 0, m[10], (MIRRORED + around) * Math.hypot(m[8], m[10]) - m[8] * m[12] - m[10] * m[14]);
     this.#tree.visible(this.#below, eye, find);
@@ -364,7 +397,7 @@ export class StageGeometry {
     for (const entry of this.#came) {
       if (entry.gone) continue;
       const bounds = this.#shrunk.copy(entry.source.geometry.boundingBox!).applyMatrix4(entry.matrix).intersect(entry.clip);
-      if (!bounds.isEmpty() && (this.#frustum.intersectsBox(bounds) || (this.#down && this.#below.intersectsBox(bounds)))) found.push(entry);
+      if (!bounds.isEmpty() && bounds.translate(this.#corner.set(0, entry.stands, 0)) && (this.#frustum.intersectsBox(bounds) || (this.#down && this.#below.intersectsBox(bounds)))) found.push(entry);
     }
   }
 
@@ -385,7 +418,7 @@ export class StageGeometry {
     const eye = this.#from, around = this.#around;
     const near = Math.hypot(Math.max(min.x - eye.x, 0, eye.x - max.x), Math.max(min.z - eye.z, 0, eye.z - max.z));
     const far = Math.hypot(Math.max(max.x - eye.x, eye.x - min.x), Math.max(max.z - eye.z, eye.z - min.z));
-    return far + around > fogNear.value || (this.#mirrored && Math.hypot(near, eye.y) - around <= MIRRORED && Math.hypot(far, eye.y) + around >= MIRRORED);
+    return far + around > fogNear.value || (this.#mirrored && Math.hypot(near, this.#over) - around <= MIRRORED && Math.hypot(far, this.#over) + around >= MIRRORED);
   }
 
   #discard(part: Part): void {

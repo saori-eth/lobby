@@ -1,11 +1,11 @@
 // Paint while the world module is in flight. Keep three.js out of this entry.
 import './trusted'; // first: the page's Trusted Types policy
 import { DISTRICT_SIZE, GROUND_SIZE } from 'mv-engine/extras/world/grid';
-import { parseStart, type Start } from 'mv-engine/extras/world/parseStart';
+import type { Start } from 'mv-engine/extras/world/parseStart';
 import { HORIZON, SKY_DISC } from 'mv-engine/extras/world/sky';
 import { HAZE_BEGINS, HAZE_HIDES, HAZE_THICK, LAMP, LAMP_HAZE, LAMP_HAZE_THIN, LAMP_HEIGHT, OPEN } from 'mv-engine/extras/light/lightGrid';
 import { BLUR, BLURS, MIST_FLAT, MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from 'mv-engine/extras/world/wet';
-import { sky } from './sky';
+import { sky, start } from './sky';
 import { FOG_BEGINS, FOG_WHOLE, savedViewDistance } from 'mv-engine/extras/world/viewDistance';
 
 /** The view distance the world will start with, so the ground fades into the fog where it will (mv-engine/extras/world/fog). */
@@ -215,7 +215,6 @@ function draw(canvas: HTMLCanvasElement) {
   const uniform = (key: string) => gl.getUniformLocation(program, key);
   const t = uniform('t'), detail = uniform('detail'), front = uniform('front');
   const camera = uniform('camera'), lens = uniform('lens'), ground = uniform('ground');
-  const start = parseStart(new URLSearchParams(location.search).get('at')) ?? { x: 0, z: 0, yaw: 0 };
   const initial = startingCamera(start);
   const texture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -270,7 +269,7 @@ function draw(canvas: HTMLCanvasElement) {
   };
   frame();
   if (still) window.addEventListener('resize', frame);
-  void sky.then(({ data, width, height, wet }) => {
+  void sky.then(({ opening, width, height, wet }) => {
     if (finished) return;
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, water);
@@ -278,7 +277,7 @@ function draw(canvas: HTMLCanvasElement) {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, WET_SIDE, WET_SIDE, 0, gl.RED, gl.UNSIGNED_BYTE, wet);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.activeTexture(gl.TEXTURE0);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, opening);
     gl.generateMipmap(gl.TEXTURE_2D);
     starsAt = still ? -Infinity : performance.now();
     if (still) frame();

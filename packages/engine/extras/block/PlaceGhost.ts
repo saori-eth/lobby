@@ -8,7 +8,7 @@ import { Fn, abs, float, fract, fwidth, max, min, oneMinus, positionLocal, smoot
 import * as THREE from 'three/webgpu';
 import { BLOCK_MARGIN_M, DISTRICT_SIZE_M, districtOf } from './BlockPlace';
 import { MOST_SIDE_M } from './PlaceBox';
-import { footing, raised } from '../world/relief';
+import { footing, land, raised } from '../world/relief';
 import type { Floor, Point } from './PlaceBox';
 
 /** The colour of the box, and that of the ground a block may have. */
@@ -42,13 +42,13 @@ function outline(share: number): THREE.BufferGeometry {
 function sheer(color: number, opacity: number, lies = false): THREE.MeshBasicNodeMaterial {
   const material = new THREE.MeshBasicNodeMaterial({ color, opacity, transparent: true, depthWrite: false, side: THREE.DoubleSide });
   material.fog = false;
-  return lies ? raised(material) : raised(material, footing);
+  return lies ? raised(material) : raised(material, land.below(footing));
 }
 
 function line(color: number, opacity = 1, lies = false): THREE.LineBasicNodeMaterial {
   const material = new THREE.LineBasicNodeMaterial({ color, opacity, transparent: opacity < 1 });
   material.fog = false;
-  return lies ? raised(material) : raised(material, footing);
+  return lies ? raised(material) : raised(material, land.below(footing));
 }
 
 /** The box somebody is placing, to be put into the scene and shown with `show`. */

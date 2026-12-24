@@ -1,14 +1,14 @@
 // The spirit has light inside it. Keep the currents in bind space so they
 // travel with the skin, including when the wearer turns or bends a joint.
 import {
-  Fn, abs, attribute, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, dot, exp, float, fract, fwidth, mix, modelViewMatrix,
+  Fn, abs, attribute, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, dot, exp, float, fract, fwidth, max, mix, modelViewMatrix,
   normalWorld, oneMinus, positionGeometry, positionLocal, positionWorld, pow,
   select, sin, smoothstep, step, time, userData, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { surface } from '../world/surface';
 import { display } from '../world/display';
-import { footing, land, lift, raised, standing, stands } from '../world/relief';
+import { land, lift, raised, standing, stands } from '../world/relief';
 import { blendsLight, ground, over } from './AvatarInside';
 import { SPIRIT } from './AvatarWriter';
 
@@ -134,7 +134,7 @@ function auraMaterial(inside: boolean, from: AuraSource = ownAura): THREE.NodeMa
     auraAway.assign(center.z.add(axis.z.mul(y)).negate());
     const corner = cameraProjectionMatrix.mul(center.add(vec4(axis.mul(y), 0))
       .add(vec4(right.mul(positionGeometry.x.mul(scale)), 0, 0)));
-    return inside ? corner : corner.add(lift(land.over(from.stands(), from === ownAura ? footing : attribute('crowdAura0', 'vec4').xz as THREE.Node<'vec2'>)));
+    return inside ? corner : corner.add(lift(land.over(from.stands())));
   })();
   material.fragmentNode = Fn(() => {
     const tint = from.tint();
@@ -152,7 +152,13 @@ function auraMaterial(inside: boolean, from: AuraSource = ownAura): THREE.NodeMa
   return material;
 }
 
-// One translucent quad per avatar. The dark centre anchors the feet, and the
+/** How much nearer to the eye than it lies a shadow counts, in metres, so that the ground, which is laid of flat pieces, never covers it where the land bends. */
+const NEARER = 0.04;
+
+/** What a shadow is drawn on: in pieces, each corner of which lies on the land. */
+export const contactGeometry = (): THREE.PlaneGeometry => new THREE.PlaneGeometry(1.4, 1.4, 4, 4).rotateX(-Math.PI / 2) as THREE.PlaneGeometry;
+
+// One translucent patch per avatar. The dark centre anchors the feet, and the
 // wider pool picks up the avatar's colour even on the unlit parts of the grid.
 function contactMaterial(inside: boolean, crowd = false): THREE.NodeMaterial {
   const material = new THREE.NodeMaterial();
@@ -163,7 +169,11 @@ function contactMaterial(inside: boolean, crowd = false): THREE.NodeMaterial {
     const at = attribute('crowdContact0', 'vec4');
     material.positionNode = positionGeometry.mul(at.w).add(at.xyz);
   }
-  if (!inside) raised(material);
+  if (!inside) {
+    // What is nearer along the same look is at the same place of the screen, and only its depth is another.
+    const on = raised(material).vertexNode as THREE.Node<'vec4'>;
+    material.vertexNode = on.add(vec4(0, 0, cameraProjectionMatrix.mul(vec4(0, 0, 0, 1)).z.mul(float(NEARER).div(max(on.w, NEARER * 2))), 0));
+  }
   material.fragmentNode = Fn(() => {
     const color = crowd ? attribute('crowdContact1', 'vec4').xyz : userData('tint', 'color') as unknown as Color;
     const p = crowd ? positionGeometry.xz : positionLocal.xz;

@@ -19,7 +19,7 @@
 
 import {
   Fn, If, abs, attribute, cameraPosition, exp, float, floor, fract, fwidth, max, min, mix, normalize, oneMinus,
-  positionGeometry, positionWorld, smoothstep, step, texture, time, uniform, varying, vec2, vec3, vec4,
+  positionGeometry, positionWorld, select, smoothstep, step, texture, time, uniform, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { BLOCK_MARGIN_M, rulesOf } from '../block/BlockPlace';
@@ -29,6 +29,8 @@ import { DISTRICT_SIZE, GROUND_SIZE } from './grid';
 import { ending, fogFar, fogged, mirroring, onto } from './fog';
 import { land, raised, seenAt } from './relief';
 import { blurred, letThrough, paint, skyUV, unpainted } from './skyTexture';
+import type { Ranges } from './skyTexture';
+import { FILL, LOOK, LOW, RANGE, RUGGED } from './land';
 import { MIST_FLAT, MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from './wet';
 import type { Haze } from '../light/Haze';
 import type { StreetLight } from '../light/StreetLight';
@@ -51,7 +53,7 @@ const HALF = (KNOWN - 1) / 2;
 
 /**
  * THE SHEET is laid out of square pieces of `PIECE` by `PIECE` meshes, which are the smaller the nearer they are: `FINEST` metres a mesh around the eye, and
- * twice as much each time the eye is `KEEPS` of its meshes away. Every corner of it stands at a place of the world and stays there while one moves, and
+ * twice as much from each of the distances `ENDS` on. Far off they are as small as the land has shapes, or a mountain would have straight edges before the sky. Every corner of it stands at a place of the world and stays there while one moves, and
  * from 4 m on those are the places that the land is known at (./relief). A sheet that went along with the eye would cut each hill somewhere else in every picture, and
  * the edge of it before the sky would run like a wave.
  *
@@ -61,11 +63,23 @@ const HALF = (KNOWN - 1) / 2;
  * A corner that is exactly beside or below the eye of somebody who looks level leaves the graphics card nothing to go by, and what is around it comes
  * out blank. So all of it is a millimetre or so off the whole metres.
  */
-const PIECE = 16, FINEST = 1, KEEPS = 48, WIDEST = 128;
+const PIECE = 16, FINEST = 1, ENDS = [48, 96, 192, 640, 3000, 7000], WIDEST = 64;
 const OFF = [2.0013, 2.0017] as const;
+/**
+ * It stays as it was laid until the eye has gone so many metres or turned so far, as the sine of that, and so it is laid for a little more than is seen. Nobody sees a piece give way that
+ * much late: by then all of its corners have gone over (`cornerOf`).
+ */
+const STAYS = 2, TURNS = 0.045;
+/** How far away meshes this wide give way to those twice as wide. */
+const endsAt = (mesh: number) => ENDS[Math.log2(mesh / FINEST)] ?? Infinity;
 
-/** No land is so far above or below the eye's own, in metres: what is out of the picture by more is not drawn. */
-const HILLS = 45;
+/** The land goes over into the sky between these distances, in metres, before the sheet ends. */
+const GONE = [7600, 8900] as const;
+/** How far off the avenues are still seen from high above, in metres. */
+const SEEN = 3600;
+
+/** The hills around a place are looked at for what they hide of the mirrored sky as far from the eye as this, in metres. Beyond, what is painted of the horizon is all there is. */
+const HIDES = 700;
 
 /** Within so much of the edge of the hills in the mirror, as the rise over the length of a look, that edge is worked out for each pixel. */
 const CLOSE = 0.045;
@@ -118,10 +132,14 @@ class Sheet {
   #count = 0;
   readonly #seen = new THREE.Frustum();
   readonly #clip = new THREE.Matrix4();
-  readonly #laid = new THREE.Matrix4();
+  /** How the camera stood and what it was like when the sheet was laid, and how high the eye was over 0. */
+  readonly #stood = new THREE.Matrix4();
+  readonly #lens = new THREE.Matrix4();
+  #high = NaN;
   readonly #eye = new THREE.Vector3();
-  /** The sides of what is seen, as the numbers of their planes, from the middle of the sheet, with the hills taken off. */
-  readonly #sides = new Float64Array(6 * 3);
+  /** The sides of what is seen, as the numbers of their planes, from the middle of the sheet and as high as the land is counted. */
+  readonly #sides = new Float64Array(6 * 4);
+  #version = NaN;
 
   constructor() {
     const corners: number[] = [], index: number[] = [], row = PIECE + 1;
@@ -137,23 +155,37 @@ class Sheet {
 
   /** Lays it as `view` sees it. */
   lay(view: THREE.PerspectiveCamera): void {
-    const eye = this.#eye.setFromMatrixPosition(view.matrixWorld), wide = WIDEST * PIECE, reach = GROUND_SIZE / 2 * Math.max(1, eye.y / 240);
+    const eye = this.#eye.setFromMatrixPosition(view.matrixWorld), wide = WIDEST * PIECE, reach = GROUND_SIZE / 2, under = land.under.value;
     if (!Number.isFinite(eye.x + eye.y + eye.z)) return;
+    if (this.#count && land.version === this.#version && this.#lens.equals(view.projectionMatrix) && this.#stays(view.matrixWorld, eye.y + under)) return;
+    this.#version = land.version;
+    this.#stood.copy(view.matrixWorld);
+    this.#lens.copy(view.projectionMatrix);
+    this.#high = eye.y + under;
     this.#clip.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse);
-    // Who stands still sees the pieces that there are.
-    if (this.#count && this.#clip.equals(this.#laid)) return;
-    this.#laid.copy(this.#clip);
     this.#seen.setFromProjectionMatrix(this.#clip, view.coordinateSystem, view.reversedDepth);
     this.middle.set(Math.round(eye.x / wide) * wide + OFF[0], 0, Math.round(eye.z / wide) * wide + OFF[1]);
-    this.#seen.planes.forEach(({ normal, constant }, n) => this.#sides.set([normal.x, normal.z, constant + normal.x * this.middle.x + normal.z * this.middle.z + Math.abs(normal.y) * HILLS], n * 3));
+    this.#seen.planes.forEach(({ normal, constant }, n) => this.#sides.set([normal.x, normal.z, constant + normal.x * this.middle.x + normal.z * this.middle.z - normal.y * under, normal.y], n * 4));
     this.#count = 0;
     // Outwards from the piece that the eye is over, ring by ring, and of each piece the nearest quarter first.
     const x = Math.floor((eye.x - this.middle.x) / wide), z = Math.floor((eye.z - this.middle.z) / wide), around = Math.ceil(reach / wide);
     for (let ring = 0; ring <= around; ring++) for (let k = -ring; k <= ring; k++) for (let i = -ring; i <= ring; i += Math.abs(k) === ring || !ring ? 1 : 2 * ring) {
-      if (this.#away((x + i) * wide, (z + k) * wide, wide) < reach) this.#choose((x + i) * wide, (z + k) * wide, WIDEST);
+      if (this.#away((x + i) * wide, (z + k) * wide, wide) < reach) this.#choose((x + i) * wide, (z + k) * wide, WIDEST, 0, 0);
     }
     this.#pieces.needsUpdate = true;
     this.geometry.instanceCount = this.#count;
+  }
+
+  /** Whether the camera stands and looks nearly as it did when the sheet was laid. */
+  #stays({ elements: now }: THREE.Matrix4, high: number): boolean {
+    const was = this.#stood.elements, dx = now[12] - was[12], dy = high - this.#high, dz = now[14] - was[14];
+    if (dx * dx + dy * dy + dz * dz > STAYS * STAYS) return false;
+    // Two of its axes, up and ahead. The third turns with them.
+    for (const n of [4, 8]) {
+      const x = now[n] - was[n], y = now[n + 1] - was[n + 1], z = now[n + 2] - was[n + 2];
+      if (x * x + y * y + z * z > TURNS * TURNS) return false;
+    }
+    return true;
   }
 
   /** How far the eye is from the nearest place of a square, as `cornerOf` has it: straight through the air. */
@@ -163,18 +195,21 @@ class Sheet {
   }
 
   /** Takes a square with meshes this wide, or the four quarters of it if some of it is so near that they are to be finer. */
-  #choose(x: number, z: number, mesh: number): void {
+  #choose(x: number, z: number, mesh: number, low: number, high: number): void {
     const side = mesh * PIECE, half = side / 2, sides = this.#sides;
-    for (let n = 0; n < 18; n += 3) {
-      const a = sides[n], b = sides[n + 1];
-      if (a * (x + half) + b * (z + half) + sides[n + 2] + (Math.abs(a) + Math.abs(b)) * half < 0) return;
+    // How low and how high the land gets in it. In a small one that is as in the one that it is a quarter of.
+    if (side >= RANGE) [low, high] = land.range(x + this.middle.x, z + this.middle.z, side);
+    const more = STAYS + TURNS * 1.5 * (Math.abs(x + half + this.middle.x - this.#eye.x) + Math.abs(z + half + this.middle.z - this.#eye.z) + Math.abs(this.#eye.y) + half);
+    for (let n = 0; n < 24; n += 4) {
+      const a = sides[n], b = sides[n + 1], up = sides[n + 3];
+      if (a * (x + half) + b * (z + half) + sides[n + 2] + (Math.abs(a) + Math.abs(b)) * half + up * (up > 0 ? high : low) + more < 0) return;
     }
-    if (mesh <= FINEST || this.#away(x, z, side) >= KEEPS * mesh / 2) return this.#take(x, z, mesh);
+    if (mesh <= FINEST || this.#away(x, z, side) >= endsAt(mesh / 2)) return this.#take(x, z, mesh);
     const i = this.#eye.x - this.middle.x > x + half ? half : 0, k = this.#eye.z - this.middle.z > z + half ? half : 0;
-    this.#choose(x + i, z + k, mesh / 2);
-    this.#choose(x + half - i, z + k, mesh / 2);
-    this.#choose(x + i, z + half - k, mesh / 2);
-    this.#choose(x + half - i, z + half - k, mesh / 2);
+    this.#choose(x + i, z + k, mesh / 2, low, high);
+    this.#choose(x + half - i, z + k, mesh / 2, low, high);
+    this.#choose(x + i, z + half - k, mesh / 2, low, high);
+    this.#choose(x + half - i, z + half - k, mesh / 2, low, high);
   }
 
   #take(x: number, z: number, mesh: number): void {
@@ -191,17 +226,18 @@ class Sheet {
 /** Where a corner of a piece is, from the middle of the sheet. One that the next wider meshes do not have goes over to its neighbour as those come nearer, and then the same once more. */
 function cornerOf(middle: THREE.Node<'vec2'>): THREE.Node<'vec2'> {
   const piece = attribute('piece', 'vec3');
+  const ends = (mesh: THREE.Node<'float'>) => ENDS.reduceRight<THREE.Node<'float'>>((wider, at, n) => select(mesh.lessThan(FINEST * 2 ** n * 1.5), float(at), wider), float(1e9)) as THREE.Node<'float'>;
   const over = (at: THREE.Node<'vec2'>, mesh: THREE.Node<'float'>) => {
     const away = vec3(at.x.add(middle.x).sub(cameraPosition.x), cameraPosition.y, at.y.add(middle.y).sub(cameraPosition.z)).length();
     const odd = fract(at.div(mesh).mul(0.5).add(0.25)).sub(0.25).mul(2).round();
-    return at.sub(odd.mul(mesh).mul(smoothstep(0.7, 0.95, away.div(mesh.mul(KEEPS)))));
+    return at.sub(odd.mul(mesh).mul(smoothstep(0.7, 0.95, away.div(ends(mesh)))));
   };
   const own = over(piece.xy.add(positionGeometry.xz.mul(piece.z)) as THREE.Node<'vec2'>, piece.z as THREE.Node<'float'>).toVar();
   return over(own as unknown as THREE.Node<'vec2'>, piece.z.mul(2) as THREE.Node<'float'>) as THREE.Node<'vec2'>;
 }
 
-/** Slabs of dark, wet stone, four metres wide, that mirror the street, and the avenues between the districts of 256 m. `still` keeps the mist from drifting, and the camera sees no farther than `far` metres. */
-export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze, { still = false, far = 2000 } = {}): Ground {
+/** Slabs of dark, wet stone, four metres wide, that mirror the street, and the avenues between the districts of 256 m. `still` keeps the mist from drifting. */
+export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLight, haze: Haze, { still = false } = {}): Ground {
   // How far the curb is from the middle of the avenue in each district known, in whole metres, the row of the
   // districts with the lowest z first; and the numbers of the district in the first column of the first row.
   const curbs = new Uint8Array(KNOWN * KNOWN).fill(CURB);
@@ -227,10 +263,11 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
   // How the land lies. How high is worked out at the corners, and how steep for each pixel.
   const place = positionWorld.xz as THREE.Node<'vec2'>, across = place.sub(cameraPosition.xz);
   const up = land.up(place), seen = varying(seenAt(up)) as THREE.Node<'vec3'>;
-  const upright = () => {
-    const slope = land.slope(place).toVar();
-    return normalize(vec3(slope.x.negate(), 1, slope.y.negate()));
-  };
+  const upright = (lies: THREE.Node<'vec3'>) => normalize(vec3(lies.x.negate(), 1, lies.y.negate()));
+  /** How high the land is, over 0. */
+  const tall = seen.y.add(cameraPosition.y).add(land.under);
+  /** How much of a place is rock, and no longer glass, by what the bare country has there: on what is steep, and high up. */
+  const rocks = (bare: THREE.Node<'vec4'>) => max(smoothstep(LOOK.steep[0], LOOK.steep[1], bare.yz.length()), smoothstep(LOOK.high[0], LOOK.high[1], bare.r)) as THREE.Node<'float'>;
   /** The way that a look which goes `way` is thrown on by the land, whose upright is `n`. It does not go into the land again. */
   const thrown = (way: THREE.Node<'vec3'>, n: THREE.Node<'vec3'>) => {
     const on = way.sub(n.mul(way.dot(n).mul(2)));
@@ -252,15 +289,21 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
     material.blendDst = THREE.OneMinusDstAlphaFactor;
     material.blendSrcAlpha = material.blendDstAlpha = THREE.ZeroFactor;
     // The haze changes slowly from place to place, so it is looked up at the corners.
-    const goes = thrown(normalize(seenAt(up)), upright());
+    const goes = thrown(normalize(seenAt(up)), upright(land.lie(place)));
     const glow = varying(haze.at(skyUV(goes))) as THREE.Node<'vec3'>, horizon = varying(haze.horizon(goes.xz, goes.xz.length())) as THREE.Node<'vec3'>;
     // The hills stand in it too, as high as they stand before the sky from here: black, with the haze at their feet. Close to where they end that is asked for each
     // pixel, since between two corners there may be the foot of a bank.
-    const crest = varying(land.crest(place, up, normalize(goes.xz) as THREE.Node<'vec2'>)) as THREE.Node<'float'>;
+    const crest = varying(Fn(() => {
+      const most = float(-1).toVar();
+      If(across.length().lessThan(HIDES), () => { most.assign(land.crest(place, up, normalize(goes.xz) as THREE.Node<'vec2'>)); });
+      return most;
+    })()) as THREE.Node<'float'>;
     material.fragmentNode = Fn(() => {
-      const on = thrown(normalize(seen), upright().toVar()).toVar();
+      // Rock mirrors nothing, and neither does what goes over into the sky.
+      rocks(land.country(place)).greaterThanEqual(1).or(seen.length().greaterThan(GONE[0])).discard();
+      const on = thrown(normalize(seen), upright(land.lie(place).toVar()).toVar() as unknown as THREE.Node<'vec3'>).toVar();
       const rise = on.y.div(max(on.xz.length(), 0.01)).toVar();
-      const heaven = texture(sky, skyUV(on)).bias(blurred(on.y).add(0.6)).rgb.add(glow);
+      const heaven = ranges.before(texture(sky, skyUV(on)).bias(blurred(on.y).add(0.6)).rgb as THREE.Node<'vec3'>, on as unknown as THREE.Node<'vec3'>).add(glow);
       const hill = horizon.mul(rise.mul(-9).exp().mul(0.55).add(0.12));
       const ends = crest.toVar();
       If(rise.sub(crest).abs().lessThan(CLOSE), () => {
@@ -284,7 +327,10 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
       const pixel = fwidth(p).toVar();
       const near = oneMinus(smoothstep(14, 68, distance));
       // 1 straight down and 0 along the ground, for one who looks at the land as it lies here, and against the horizon.
-      const n = upright().toVar(), way = ray.div(max(distance, 0.01)).toVar();
+      const bare = land.country(place).toVar() as unknown as THREE.Node<'vec4'>, rocky = rocks(bare).toVar();
+      const lies = vec3(bare.yz, 0).toVar();
+      If(rocky.lessThan(1).or(land.left(place).greaterThan(0)), () => { lies.assign(land.lie(place)); });
+      const n = upright(lies as unknown as THREE.Node<'vec3'>).toVar(), way = ray.div(max(distance, 0.01)).toVar();
       const steep = way.dot(n).negate().clamp(0, 1).toVar(), below = way.y.negate().clamp(0, 1).toVar();
       const flat = oneMinus(steep);
       const flat2 = flat.mul(flat);
@@ -317,7 +363,7 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
       const stone = pool.mul(steep.mul(0.75).add(0.55)).add(vec3(...MOONLIT).mul(lit.a)).mul(dull).add(pool.mul(sheen)).add(vec3(...STONE));
       const color = stone.mul(whole).add(vec3(0.15, 0.28, 0.38).mul(rim.mul(0.72))).toVar();
       // What shines on it by itself: the pins, the curbs and the paint.
-      const lines = vec3(0).toVar(), beyond = float(0).toVar();
+      const lines = vec3(0).toVar(), beyond = float(0).toVar(), runs = float(0).toVar();
 
       // How far this district's curb is from the middle of its avenues: as the texture has it, or that of open
       // ground beyond the districts it knows, and everywhere in a world without areas.
@@ -350,8 +396,9 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
         lines.addAssign(vec3(0.82, 0.97, 1).mul(pins.mul(0.66)));
       });
 
-      // The curb and the light it gives, as far as that reaches: most of the ground has none of it.
+      // The curb and the light it gives, as far as that reaches: most of the ground has none of it, and where an avenue ends both go out.
       If(abs(curb).lessThan(curbPixel.add(3.2)), () => {
+        runs.assign(land.runs(p as THREE.Node<'vec2'>, lies.z as THREE.Node<'float'>));
         const neon = glow(curb, 0.14).mul(0.41).add(glow(curb, 0.58).mul(0.13));
         const strip = stroke(curb, curbPixel, 0.019, 12);
         // Light runs along it, away from each crossing.
@@ -361,10 +408,10 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
           .mul(oneMinus(smoothstep(0.23, 0.25, abs(repeat(along, 4))))).mul(near);
         lines.addAssign(vec3(0.17, 0.69, 0.95).mul(neon.mul(run.mul(1.1).add(1)).add(second.mul(0.68)))
           .add(vec3(0.82, 0.97, 1).mul(strip.mul(run.mul(0.4).add(still ? 1 : 0.75)).add(run.mul(neon).mul(0.5))))
-          .add(vec3(1, 0.74, 0.4).mul(inlay)));
+          .add(vec3(1, 0.74, 0.4).mul(inlay)).mul(runs));
         // From high up the avenues go on as thin lines, and are gone before the ground ends.
         beyond.assign(oneMinus(smoothstep(0, curbPixel.mul(1.2), abs(curb))).mul(oneMinus(smoothstep(12, 50, curbPixel)))
-          .mul(smoothstep(0.02, 0.08, below)).mul(smoothstep(0.4, 1.1, distance.div(fogFar))).mul(smoothstep(far * 0.95, far * 0.45, distance)).mul(run.mul(1.5).add(1)).mul(BEYOND));
+          .mul(smoothstep(0.02, 0.08, below)).mul(smoothstep(0.4, 1.1, distance.div(fogFar))).mul(smoothstep(SEEN * 0.95, SEEN * 0.45, distance)).mul(run.mul(1.5).add(1)).mul(runs).mul(BEYOND));
       });
       If(street.lessThan(breadth.add(0.1)), () => {
         // A broken line along the middle of an avenue, 6 m of it in every 12, which ends before a crossing.
@@ -376,10 +423,14 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
         const middle = stroke(street, breadth, 0.09, 12)
           .mul(mix(dash, float(0.5), smoothstep(6, 12, length)))
           .mul(smoothstep(start.sub(half), start.add(half), along));
-        lines.addAssign(vec3(1, 0.74, 0.4).mul(middle.mul(0.8)));
+        lines.addAssign(vec3(1, 0.74, 0.4).mul(middle.mul(0.8)).mul(lies.z));
       });
-      // Along the ground the fog hides all of it. From above it leaves the mirror, so that the plain goes on, black, to the feet of the mountains.
-      const away = ray.xz.length().toVar(), down = onto(below).toVar(), end = ending(horizon, down).toVar();
+      // Along the ground the fog hides all of it. From above it leaves the mirror, so that the plain goes on, black, to the feet of the mountains; and what rises over the horizon stands out of it, the
+      // higher the more, but for the mist that lies in the valleys (`Painter` in ./land paints it by the same rules).
+      const high = tall.toVar(), eye = cameraPosition.y.add(land.under).max(0).toVar(), rises = high.max(0).sub(eye).toVar();
+      const deep = select(rises.abs().lessThan(0.5), eye.div(-LOOK.mist).exp(), eye.div(-LOOK.mist).exp().sub(high.max(0).div(-LOOK.mist).exp()).mul(LOOK.mist).div(rises));
+      const out = way.y.max(0).div(LOOK.feet).pow(1.5).negate().exp().mul(eye.div(-LOOK.low).exp()).oneMinus().toVar(), clears = distance.mul(-LOOK.thick).mul(deep).exp().toVar();
+      const away = ray.xz.length().toVar(), down = max(onto(below), out.mul(clears)).toVar(), end = ending(horizon, down).toVar();
       const fog = max(fogged(away), haze.before(away)).toVar(), hidden = fog.mul(oneMinus(down)).toVar();
       // A thin mist lies on the ground and drifts. One looks through the more of it the flatter one looks, and it has the light that is there.
       // From above there is next to none. Where the ground is solid it lies on the water, which has been looked up already.
@@ -393,10 +444,34 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
       color.addAssign(lines.mul(oneMinus(mist.mul(MIST_LINES))));
       const distant = vec3(0.17, 0.69, 0.95).mul(beyond);
       const through = mirror.mul(whole).mul(oneMinus(hidden)).mul(oneMinus(mist.mul(oneMinus(fog)))).toVar();
-      if (clear) return vec4(mix(color, end, fog).add(distant), oneMinus(through));
+      color.assign(mix(color, end, fog));
+      // THE MOUNTAINS: rock and snow under the moon, as they are painted from afar, with more and more of the same small shapes in them the nearer they are.
+      If(rocky.greaterThan(0), () => {
+        const breadth = max(pixel.x, pixel.y).toVar(), small = (times: number) => land.country(place.mul(times) as THREE.Node<'vec2'>, breadth.mul(times) as THREE.Node<'float'>).yz;
+        // Closer still a plain would leave it bare, so that goes to and fro over what is rugged everywhere.
+        const rugged = (times: number) => land.country(fract(place.mul(times / (2 * RUGGED[2]))).mul(2).sub(1).abs().mul(RUGGED[2]).add(vec2(RUGGED[0], RUGGED[1])) as THREE.Node<'vec2'>, breadth.mul(times) as THREE.Node<'float'>).yz;
+        const steep = lies.xy.add(small(LOOK.finer).mul(rocky.mul(LOOK.rough).mul(min(1, float(LOOK.softer).div(distance))))).toVar();
+        If(breadth.lessThan(4), () => { steep.addAssign(rugged(9).mul(rocky.mul(0.3))); });
+        If(breadth.lessThan(0.6), () => { steep.addAssign(rugged(41).mul(rocky.mul(0.3)).add(rugged(190).mul(rocky.mul(0.3)))); });
+        const n = normalize(vec3(steep.x.mul(-LOOK.steeper), 1, steep.y.mul(-LOOK.steeper))).toVar(), facing = max(0, n.dot(vec3(...LOW))).toVar(), fill = max(0, n.dot(vec3(...FILL))).mul(LOOK.fill);
+        const white = smoothstep(LOOK.snowy - 96, LOOK.snowy + 120, high.add(n.y.sub(0.6).mul(386)));
+        const lights = n.y.mul(0.6).add(0.4).mul(LOOK.shadow).add(fill).add(facing.mul(facing.sqrt()).mul(bare.a).mul(1 - LOOK.shadow));
+        const airy = min(1, float(LOOK.clear).sub(distance).div(LOOK.airy).exp());
+        const rock = mix(vec3(...LOOK.air.map((c) => c / 255)), mix(vec3(...LOOK.rock.map((c) => c / 255)), vec3(...LOOK.snow.map((c) => c / 255)), white).mul(lights).mul(water.mul(0.9).add(0.55)).mul(smoothstep(20, 900, distance).mul(0.5).add(0.5)).add(pool.mul(0.5)), airy)
+          // The grid climbs up it, as far as one sees it by oneself.
+          .mul(oneMinus(joint.mul(near).mul(0.6))).add(vec3(0.15, 0.28, 0.38).mul(rim.mul(near).mul(0.5))).add(lines);
+        // What of it the haze of the street leaves, where the fog is whole.
+        const left = max(onto(below).mul(clears), out.mul(clears));
+        color.assign(mix(color, mix(rock, mix(horizon, rock, left), fogged(away)), rocky));
+        through.mulAssign(oneMinus(rocky));
+      });
+      // At the very end it goes over into the sky.
+      const here = smoothstep(GONE[1], GONE[0], distance).toVar();
+      if (clear) return vec4(color.add(distant).mul(here), oneMinus(through).mul(here));
+      here.lessThan(coverageGrain()).discard();
       const on = thrown(way, n).toVar();
-      const above = texture(sky, skyUV(on)).level(blurred(on.y)).rgb.add(haze.above(horizon, on.y));
-      return vec4(mix(color, end, fog).add(above.mul(through)).add(distant), 1);
+      const above = ranges.before(texture(sky, skyUV(on)).level(blurred(on.y)).rgb as THREE.Node<'vec3'>, on as unknown as THREE.Node<'vec3'>).add(haze.above(horizon, on.y));
+      return vec4(color.add(above.mul(through)).add(distant), 1);
     })();
     return material;
   };

@@ -239,7 +239,7 @@ function glowing(hanging: boolean, come: THREE.Node<'float'>): THREE.NodeMateria
     face = vec2(corner.z.mul(ends).add(corner.x), corner.y);
   }
   material.positionNode = select(strength.greaterThan(0), where, vec3(0, -9999, 0));
-  raised(material, place.xz as THREE.Node<'vec2'>, false);
+  raised(material, land.up(place.xz as THREE.Node<'vec2'>, false));
   // Across, and along from the middle, with how long it is in the same measure.
   const spot = varying(vec3(face, ends)) as THREE.Node<'vec3'>;
   const light = varying(tint.xyz.mul(strength)) as THREE.Node<'vec3'>;

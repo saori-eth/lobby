@@ -11,6 +11,11 @@ const { createLamps, lampsAround } = await import('../extras/world/lamps.ts');
 const { ClientGraphics } = await import('../systems/ClientGraphics.ts');
 const { REACH, RINGS, TILE } = await import('../extras/light/lightGrid.ts');
 const { StreetLight } = await import('../extras/light/StreetLight.ts');
+const { Haze } = await import('../extras/light/Haze.ts');
+const { Ranges } = await import('../extras/world/skyTexture.ts');
+const { createGround } = await import('../extras/world/ground.ts');
+const { raiseCountry } = await import('../extras/world/land.ts');
+const { land } = await import('../extras/world/relief.ts');
 
 const pairs = (list) => list.flatMap((v, i) => (i % 2 ? [] : [[v, list[i + 1]]]));
 
@@ -104,6 +109,9 @@ test('lamps stand on both curbs every 32 m, off the crossings, and by the margin
   assert.equal(open.length, 8);
   assert.equal(new Set(open.map(String)).size, open.length);
   assert.ok(pairs(lampsAround(1000, -700, [], 240)).every(([x, z]) => Math.hypot(x - 1000, z + 700) <= 240));
+  // And none where the avenue has ended that they would stand at.
+  const some = pairs(lampsAround(0, 0, [], 60, (alongZ, line, along) => Number(alongZ && line === 0 && along > 0)));
+  assert.deepEqual(some.map(String).sort(), ['-9,32', '9,32']);
 });
 
 test('the lamps that are told around the camera are all that shine on the light of the street', () => {
@@ -148,4 +156,44 @@ test('buildings are mirrored by themselves with WebGPU and a mouse alone, and as
   } finally {
     globalThis.matchMedia = was;
   }
+});
+
+test('the ground is laid wherever one looks, once, and stays as it is while one hardly moves', () => {
+  land.become(raiseCountry());
+  const still = new T.Texture(), ground = createGround(still, new Ranges(), new StreetLight(), new Haze()), view = new T.PerspectiveCamera(70, 16 / 9, 0.05, 10_000), { geometry } = ground.mesh;
+  let dice = 7, met = 0, most = 0;
+  const random = () => (dice = Math.imul(dice, 48271) >>> 0) / 2 ** 32, laid = () => geometry.attributes.piece.version + geometry.attributes.piece.count * 1000;
+  for (const [x, up, z] of [[0, 1.7, 0], [700, 1.7, 460], [600, 78, 300], [-2700, 1.7, -640], [-3300, 30, -600], [-1700, 600, -300]]) for (let n = 0; n < 8; n++) {
+    view.position.set(x, up, z);
+    view.rotation.set((random() - 0.6) * 0.9, n * 0.8, 0, 'YXZ');
+    view.updateMatrixWorld();
+    do land.follow(view.position, () => [], [], 0.1); while (!land.settled);
+    ground.under(view);
+    const version = laid();
+    // Somebody goes on a little and turns a little.
+    view.position.x += 1;
+    view.position.z -= 1;
+    view.rotation.y += 0.02;
+    view.rotation.x -= 0.02;
+    view.updateMatrixWorld();
+    ground.under(view);
+    assert.equal(laid(), version, 'it is laid anew at once');
+    most = Math.max(most, geometry.instanceCount);
+    const pieces = geometry.attributes.piece.array.subarray(0, geometry.instanceCount * 3), { x: mx, z: mz } = ground.mesh.position;
+    for (let ray = 0; ray < 60; ray++) {
+      const way = new T.Vector3(random() * 1.98 - 0.99, random() * 1.98 - 0.99, 0.5).unproject(view).sub(view.position).normalize(), at = new T.Vector3();
+      let far = 0.5;
+      while (far < 7500 && at.copy(view.position).addScaledVector(way, far).y > land.rise(at.x, at.z)) far += Math.max(0.2, far * 0.004);
+      if (far >= 7500) continue;
+      met++;
+      let over = 0;
+      for (let i = 0; i < pieces.length; i += 3) over += Number(at.x - mx >= pieces[i] && at.x - mx < pieces[i] + pieces[i + 2] * 16 && at.z - mz >= pieces[i + 1] && at.z - mz < pieces[i + 1] + pieces[i + 2] * 16);
+      assert.equal(over, 1, `${over} pieces at ${at.x}, ${at.z}, seen from ${view.position.toArray()}`);
+    }
+    view.position.x += 3;
+    view.updateMatrixWorld();
+    ground.under(view);
+    assert.ok(laid() > version, 'it does not go along');
+  }
+  assert.ok(met > 1000 && most < 700, `${met} looks, ${most} pieces`);
 });

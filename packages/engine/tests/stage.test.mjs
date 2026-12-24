@@ -16,6 +16,7 @@ globalThis.location = { search: '' };
 globalThis.document = { getElementById: () => null };
 globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => ({ matches: false }) });
 const { createClientWorld } = await import('../createClientWorld.ts');
+const { raiseCountry } = await import('../extras/world/land.ts');
 const { ClientStage } = await import('../systems/ClientStage.ts');
 
 test('the page registers its systems in the order they lean on', () => {
@@ -105,7 +106,7 @@ test('the world does not wait for the sky: the stage is made without it and pain
   stage.init({ sky: new Promise((resolve) => { baked = resolve; }) });
   assert.ok(stage.scene.getObjectByName('Sky'));
   assert.equal(stage.painted, false);
-  baked({ data: new Uint8Array(4 * 4 * 4), width: 4, height: 4, wet: new Uint8Array(256 * 256) });
+  baked({ data: new Uint8Array(4 * 4 * 4), width: 4, height: 4, wet: new Uint8Array(256 * 256), country: raiseCountry(), horizon: { data: new Uint8Array(4 * 4 * 4), width: 4, height: 4 } });
   await Promise.resolve();
   assert.equal(stage.painted, true);
   const failing = new ClientStage({ graphics: { rig: new Object3D() } }), heard = [], error = new Error('no memory');

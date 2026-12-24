@@ -157,7 +157,7 @@ test('its rider holds on to it, and puts a foot down when it stands', () => {
 });
 
 test('a rider and their mount go over the land as they are on the plain: turned as a whole, and never bent', async () => {
-  const { land, avenue } = await import('../extras/world/relief.ts'), { Avatar } = await import('../extras/avatar/Avatar.ts'), { materials } = await import('../extras/avatar/AvatarMaterial.ts');
+  const { land } = await import('../extras/world/relief.ts'), { raiseCountry } = await import('../extras/world/land.ts'), { Avatar } = await import('../extras/avatar/Avatar.ts'), { materials } = await import('../extras/avatar/AvatarMaterial.ts');
   const eye = new THREE.Vector3(768, 1.7, 460), { random } = Math;
   /** Where some corners of the mount and the joints of its rider are drawn, after a while of riding at `place`, and what the mount is by then. */
   const drawn = (place, yaw) => {
@@ -183,15 +183,16 @@ test('a rider and their mount go over the land as they are on the plain: turned 
   };
   const apart = (places) => places.flatMap((a, i) => places.slice(i + 1).map((b) => a.distanceTo(b)));
   const same = (a, b, by, what) => a.forEach((is, i) => assert.ok(Math.abs(is - b[i]) < by, `${what}: ${is} and ${b[i]}`));
-  // Until the land has risen there is only the plain.
+  // Until there is a country there is only the plain.
   assert.equal(land.at(700, 460), 0);
   const plain = drawn(new THREE.Vector3(700, 0, 460), 0.4), [corners, joints] = [apart(plain.corners), apart(plain.joints)];
   assert.ok(Math.abs(plain.mount.object.rotation.x) < 1e-9);
-  do land.follow(eye, () => [], [], 350, 0.2); while (!land.settled);
+  land.become(raiseCountry());
+  do land.follow(eye, () => [], [], 0.2); while (!land.settled);
   // Along a grade, up and down a bank and askew across it, and over the edge of a crossing.
   let steep = 0;
-  const bank = [...Array(200).keys()].map((n) => 540 + n).find((z) => Math.abs(land.at(768 + 22, z) - avenue(true, 3, z, [])) > 3.4);
-  for (const [x, z, yaw] of [[768, 600, 0], [768, 600, Math.PI], [768 + 18, bank, -Math.PI / 2], [768 + 18, bank, Math.PI / 2], [768 + 15, bank, 0.7], [768 + 19, bank, 0], [768, 512 + 24, 0.2]]) {
+  const [line, bank] = [2, 3, 4].flatMap((n) => [...Array(700).keys()].map((z) => [n * 256, z + 200])).find(([x, z]) => z % 256 > 40 && z % 256 < 216 && Math.abs(land.at(x + 22, z) - land.avenue(true, x / 256, z)) > 3.4);
+  for (const [x, z, yaw] of [[line, 600, 0], [line, 600, Math.PI], [line + 18, bank, -Math.PI / 2], [line + 18, bank, Math.PI / 2], [line + 15, bank, 0.7], [line + 19, bank, 0], [line, 512 + 24, 0.2]]) {
     const { mount, high, ...is } = drawn(new THREE.Vector3(x, 0, z), yaw);
     same(apart(is.corners), corners, 1e-4, `corners of the mount at ${x}, ${z}`);
     same(apart(is.joints), joints, 1e-4, `the rider's trunk at ${x}, ${z}`);
@@ -205,10 +206,10 @@ test('a rider and their mount go over the land as they are on the plain: turned 
   }
   assert.ok(steep > 0.3, `${steep}`);
   // High over the bank it is as on the plain.
-  assert.ok(Math.abs(drawn(new THREE.Vector3(768 + 18, 6, bank), Math.PI / 2).mount.object.rotation.x) < 1e-3);
-  // And the graphics card asks for no land where it raises them, but where a shadow lies.
-  const asks = (material) => { let found = false; material.vertexNode.traverse((node) => { found ||= !!node.isTextureNode; }); return found; };
-  assert.deepEqual(['custom', 'body', 'contact'].map((name) => asks(materials.street[name])), [false, false, true]);
+  assert.ok(Math.abs(drawn(new THREE.Vector3(line + 18, 6, bank), Math.PI / 2).mount.object.rotation.x) < 1e-3);
+  // And the graphics card raises them by that one number, and by the land itself only what lies on it: their shadow.
+  const byOne = (material) => { let found = false; material.vertexNode.traverse((node) => { found ||= node.property === 'stands'; }); return found; };
+  assert.deepEqual(['custom', 'body', 'contact'].map((name) => byOne(materials.street[name])), [true, true, false]);
 });
 
 test('between two poses a rider goes round the bend, and no farther off the line than the poses allow', () => {

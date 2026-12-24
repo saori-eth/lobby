@@ -26,7 +26,7 @@ import { tabTicks } from '../extras/tab/TabTicks';
 import { clampViewDistance } from '../extras/world/viewDistance';
 
 /** How far the camera draws at all, in metres. The insides of blocks see as far, whatever the street's view distance (../extras/world/viewDistance). */
-const FAR_PLANE = 2000;
+const FAR_PLANE = 10_000;
 
 /** How long a tick of a hidden page is, in milliseconds: as a block's host ticks, and well within `World.maxDelta`, or its time would run slow. */
 const HIDDEN_TICK_MS = 50;

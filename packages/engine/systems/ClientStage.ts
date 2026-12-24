@@ -23,13 +23,14 @@ import type { Ground } from '../extras/world/ground';
 import { createLamps } from '../extras/world/lamps';
 import type { Lamps } from '../extras/world/lamps';
 import { HORIZON, bakeSky, type SkyPixels } from '../extras/world/sky';
+import { GROUND_SIZE } from '../extras/world/grid';
 import { VIEW_DISTANCE } from '../extras/world/viewDistance';
 import { FOG_BEGINS, FOG_WHOLE, fogFar, fogNear } from '../extras/world/fog';
 import { land } from '../extras/world/relief';
 import { Glows } from '../extras/light/Glows';
 import { Haze } from '../extras/light/Haze';
 import { StreetLight } from '../extras/light/StreetLight';
-import { createSky, paint, trimSky, unpainted } from '../extras/world/skyTexture';
+import { Ranges, createSky, paint, trimSky, unpainted } from '../extras/world/skyTexture';
 import type { WorldOptions } from '../World';
 
 /** What `ClientStage` emits. */
@@ -43,6 +44,9 @@ export interface StageEvents {
   gathered: [inside: boolean];
 }
 
+
+/** After how many metres the horizon is painted anew for the mirror. The land that it shows begins 300 m away. */
+const LOOKS_AGAIN = 8;
 
 /**
  * The outside world's picture as a system. It is registered right after `graphics`, whose rig stands in the
@@ -82,6 +86,12 @@ export class ClientStage extends System<StageEvents> {
   /** What the people inside the visitor's block hang under, while the visitor is in one. */
   #inside: THREE.Object3D | null = null;
 
+  /** The land on the horizon as it is mirrored, what paints it anew, and where the eye was when that was last asked for. */
+  readonly #ranges = new Ranges();
+  #look: SkyPixels['look'];
+  readonly #lookedFrom = new THREE.Vector3(NaN);
+  #looking = false;
+
   /** Whether the sky and the water on the ground have been baked. The loading screen stays until they are (./ClientArrival). */
   painted = false;
 
@@ -105,14 +115,16 @@ export class ClientStage extends System<StageEvents> {
     // and the blocks fade by themselves.
     scene.fog = new THREE.Fog(new THREE.Color(...HORIZON), fogNear.value, fogFar.value);
     const sky = unpainted();
-    this.geometry = new StageGeometry(this, facadeMaterial(sky, this.light, this.haze, false), facadeMaterial(sky, this.light, this.haze, true));
+    this.geometry = new StageGeometry(this, facadeMaterial(sky, this.#ranges, this.light, this.haze, false), facadeMaterial(sky, this.#ranges, this.light, this.haze, true));
     this.keep(...this.geometry.spares());
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const far = this.world.graphics.view?.far;
-    this.add(this.#sky = createSky(sky, this.haze, { still, reversed: this.world.graphics.renderer?.reversedDepthBuffer === true, far }));
-    this.#ground = createGround(sky, this.light, this.haze, { still, far });
-    const show = ({ data, width, height, wet }: SkyPixels) => {
+    this.add(this.#sky = createSky(sky, this.haze, { still, reversed: this.world.graphics.renderer?.reversedDepthBuffer === true, far: GROUND_SIZE / 2 }));
+    this.#ground = createGround(sky, this.#ranges, this.light, this.haze, { still });
+    const show = ({ data, width, height, wet, country, horizon, look }: SkyPixels) => {
       paint(sky, data, width, height);
+      land.become(country);
+      this.#ranges.become(horizon);
+      this.#look = look;
       this.#ground.rain(wet);
       this.painted = true;
     };
@@ -140,14 +152,27 @@ export class ClientStage extends System<StageEvents> {
     fog.near = fogNear.value;
     fog.far = fogFar.value;
     view.updateMatrixWorld();
+    land.follow(view.position, () => this.world.outsides.places(), this.world.network?.areas() ?? [], delta, this.world.graphics.rig?.position);
     this.#ground.under(view);
-    trimSky(this.#sky, view.position.y);
-    land.follow(view.position, () => this.world.outsides.places(), this.world.network?.areas() ?? [], fogFar.value, delta, this.world.arrival?.ready ?? true);
+    trimSky(this.#sky, view.position.y + land.under.value);
+    this.#lookAround(view.position);
     this.#ground.mirrors = this.geometry.mirrors = this.#lamps.mirrors = this.glows.streaks.visible = this.world.graphics.mirrors ?? true;
     const changed = this.world.outsides.prepare(view, height, delta, auto);
     if (changed) this.world.light?.redrawn();
     this.geometry.update(view, changed);
     return changed;
+  }
+
+  /** Has the horizon that is mirrored be that from where the eye is by now, or rather from where its own mirror image is, as far under the ground. */
+  #lookAround({ x, y, z }: THREE.Vector3): void {
+    const look = this.#look, from = this.#lookedFrom, high = land.under.value - y;
+    if (!look || this.#looking || !Number.isFinite(x + y + z) || Math.hypot(x - from.x, high - from.y, z - from.z) < LOOKS_AGAIN) return;
+    const first = Number.isNaN(from.x);
+    from.set(x, high, z);
+    // The one that came with the sky is from where one starts.
+    if (first && Math.abs(y) < 3 && land.at(x, z) === land.under.value) return;
+    this.#looking = true;
+    look([x, high, z]).then((horizon) => this.#ranges.become(horizon), () => (this.#look = undefined)).finally(() => (this.#looking = false));
   }
 
   /** The closest visible exterior surface along a world ray, in metres. */

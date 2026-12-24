@@ -7,7 +7,7 @@ import {
 } from 'three/tsl';
 import { identityHue } from '../world/tint';
 import { fogged } from '../world/fog';
-import { footing, land, lift, stands } from '../world/relief';
+import { land, lift, stands } from '../world/relief';
 import { blendsLight, ground, light, over, shown } from './AvatarInside';
 import { AURA_HEAD, haze, nearness, veil } from './AvatarMaterial';
 import { JOINT, SIDES, type Rig } from './AvatarSkeleton';
@@ -357,7 +357,7 @@ function particleMaterial(inside: boolean): THREE.NodeMaterial {
       lies.assign(light(mix(mist, vec3(1), select(eye, under.mul(alpha.div(3.2)), 0)) as Vec3));
       distance.assign(view.z.negate());
     }
-    return inside ? moved.corner : moved.corner.add(lift(land.over(stands(), footing)));
+    return inside ? moved.corner : moved.corner.add(lift(land.over(stands())));
   })();
   material.fragmentNode = Fn(() => {
     const { color, cover } = particleLight();
@@ -397,7 +397,7 @@ export function crowdParticleMaterial(): THREE.NodeMaterial {
       headView: cameraViewMatrix.mul(vec4(headWorld, 1)).xyz,
       toView: (offset) => cameraViewMatrix.mul(vec4(toWorld(offset), 0)).xyz,
     };
-    return moveParticle(io, false).corner.add(lift(land.over(accent.w, headWorld.xz)));
+    return moveParticle(io, false).corner.add(lift(land.over(accent.w)));
   })();
   material.fragmentNode = Fn(() => {
     const { color, cover } = particleLight();

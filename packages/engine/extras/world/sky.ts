@@ -4,8 +4,8 @@
 // THE MAP is the half sphere seen from right below it, as a disc: a direction is at its x and z over one plus its y. Nothing on
 // it is stretched, so a star is round wherever it stands, there is no seam, and where to look something up is
 // a division (`skyUV` in ./skyTexture). It has twice as much room for what is low as for what is overhead.
-import { bakeLand } from './land';
-import type { Land } from './land';
+import { CELL, CELLS, Painter, raiseCountry, spread } from './land';
+import type { Country, From, Land } from './land';
 import { bakeWet } from './wet';
 import { MOON } from '../light/lightGrid';
 
@@ -17,16 +17,30 @@ const REACH = HALF * SKY_DISC;
 /** What sizes are given in here: pixels of which a full turn has 4096. */
 const PIXEL = 2 * Math.PI / 4096;
 /** How high over the horizon the land goes at most, in radians. */
-const LAND_TOP = 0.2;
+const LAND_TOP = 0.35;
 export const HORIZON = [22 / 255, 37 / 255, 56 / 255] as const;
 
 export interface SkyPixels {
+  /** The sky alone, for the world, which has the land stand before it, and the sky with the land as it is seen from where one starts, for the loading screen. */
   data: Uint8Array<ArrayBuffer>;
+  opening: Uint8Array<ArrayBuffer>;
   width: number;
   height: number;
   /** The water on the ground, which is baked along with it (./wet). */
   wet: Uint8Array<ArrayBuffer>;
+  /** The country around the city (./land), and the horizon from where one starts (`bakeHorizon`). */
+  country: Country;
+  horizon: Horizon;
+  /** Has the horizon painted from another place, off the page's own thread. */
+  look?(from: From): Promise<Horizon>;
 }
+
+/** The land all around as the ground and the glass of the street mirror it: a picture with a row for each direction, from the x axis towards the z axis, and a column for each step up from the horizon to `HORIZON_TOP`. Its colours are as much less as it hides less. */
+export interface Horizon { data: Uint8Array<ArrayBuffer>; width: number; height: number }
+
+/** How high over the horizon that goes, in radians, and how many directions it has. */
+export const HORIZON_TOP = 0.35;
+const DIRECTIONS = 2048;
 
 // The loading screen can bake this in a worker before the engine has arrived.
 function smoothstep(value: number, low: number, high: number) {
@@ -67,12 +81,28 @@ function clouds(random: () => number) {
 /** The moon's radius, six times the real one: it is looked at through a wide lens. */
 const MOON_RADIUS = 0.028;
 
-/** The mountains all around, for `bakeSky`. */
-export function bakeMountains(): Land {
-  return bakeLand(REACH, LAND_TOP, HORIZON);
+/** The country, and what paints it. */
+export function bakeCountry(): { country: Country; painter: Painter } {
+  const country = raiseCountry();
+  return { country, painter: new Painter(country) };
 }
 
-/** All of the sky that is behind the mountains, for `bakeSky`. */
+/** Where the eye of somebody is who stands at a place of the open country. */
+export function eyeAt({ high }: Country, x: number, z: number): From { return [x, spread(high, CELLS, CELL, x, z) + 1.44, z]; }
+
+/** The land all around, for `bakeSky`. */
+export function bakeMountains(painter: Painter, from: From): Land {
+  return painter.paint(from, REACH, LAND_TOP, HORIZON);
+}
+
+/** The land all around, as it is mirrored. */
+export function bakeHorizon(painter: Painter, from: From): Horizon {
+  const { width, height, pixels } = painter.paint(from, DIRECTIONS / (2 * Math.PI), HORIZON_TOP, HORIZON, 2);
+  for (let i = 0; i < pixels.length; i += 4) for (let c = 0; c < 3; c++) pixels[i + c] *= pixels[i + 3] / 255;
+  return { data: new Uint8Array(pixels.buffer), width: height, height: width };
+}
+
+/** All of the sky that is behind the land, for `bakeSky`. */
 export function bakeOpenSky(): Uint8ClampedArray<ArrayBuffer> {
   let seed = 117;
   const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
@@ -283,9 +313,16 @@ export function bakeOpenSky(): Uint8ClampedArray<ArrayBuffer> {
   return pixels;
 }
 
+/** What the country comes to for somebody who starts at a place. */
+export function bakeView(x = 0, z = 0): { country: Country; painter: Painter; land: Land; horizon: Horizon } {
+  const { country, painter } = bakeCountry(), from = eyeAt(country, x, z);
+  return { country, painter, land: bakeMountains(painter, from), horizon: bakeHorizon(painter, from) };
+}
+
 /** The whole picture. What stands before the sky and the sky itself have nothing to do with each other until here, so they may be baked side by side. */
-export function bakeSky({ pixels: land, width: columns, height: rows } = bakeMountains(), pixels = bakeOpenSky()): SkyPixels {
-  // Of the map the mountains take the rim.
+export function bakeSky({ country, land, horizon }: { country: Country; land: Land; horizon: Horizon } = bakeView(), open = bakeOpenSky()): SkyPixels {
+  const { pixels: ahead, width: columns, height: rows } = land, pixels = open.slice();
+  // Of the map the land takes the rim.
   const inside = Math.tan((Math.PI / 2 - LAND_TOP) / 2);
   let dice = 733;
   for (let y = 0; y < SIDE; y++) {
@@ -303,16 +340,16 @@ export function bakeSky({ pixels: land, width: columns, height: rows } = bakeMou
       const column = (Math.atan2(v, u) + 2 * Math.PI) * REACH - 0.5, left = Math.floor(column), s = column - left, t = row - low;
       const p = (left % columns * rows + low) * 4, q = ((left + 1) % columns * rows + low) * 4;
       // What each of the four pixels around has to say goes by how much of it there is, so that no black comes in from over a ridge.
-      const a = land[p + 3] * (1 - s) * (1 - t) / 255, b = land[q + 3] * s * (1 - t) / 255, c = land[p + 7] * (1 - s) * t / 255, d = land[q + 7] * s * t / 255;
+      const a = ahead[p + 3] * (1 - s) * (1 - t) / 255, b = ahead[q + 3] * s * (1 - t) / 255, c = ahead[p + 7] * (1 - s) * t / 255, d = ahead[q + 7] * s * t / 255;
       const stays = 1 - a - b - c - d;
       if (stays >= 1) continue;
       dice = (Math.imul(dice, 1664525) + 1013904223) >>> 0;
       const k = (y * SIDE + x) * 4, dither = dice / 4294967296 - 0.5;
-      pixels[k] = pixels[k] * stays + land[p] * a + land[q] * b + land[p + 4] * c + land[q + 4] * d + dither;
-      pixels[k + 1] = pixels[k + 1] * stays + land[p + 1] * a + land[q + 1] * b + land[p + 5] * c + land[q + 5] * d + dither;
-      pixels[k + 2] = pixels[k + 2] * stays + land[p + 2] * a + land[q + 2] * b + land[p + 6] * c + land[q + 6] * d + dither;
+      pixels[k] = pixels[k] * stays + ahead[p] * a + ahead[q] * b + ahead[p + 4] * c + ahead[q + 4] * d + dither;
+      pixels[k + 1] = pixels[k + 1] * stays + ahead[p + 1] * a + ahead[q + 1] * b + ahead[p + 5] * c + ahead[q + 5] * d + dither;
+      pixels[k + 2] = pixels[k + 2] * stays + ahead[p + 2] * a + ahead[q + 2] * b + ahead[p + 6] * c + ahead[q + 6] * d + dither;
       pixels[k + 3] *= stays;
     }
   }
-  return { data: new Uint8Array(pixels.buffer), width: SIDE, height: SIDE, wet: bakeWet() };
+  return { data: new Uint8Array(open.buffer), opening: new Uint8Array(pixels.buffer), width: SIDE, height: SIDE, wet: bakeWet(), country, horizon };
 }

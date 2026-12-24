@@ -6,6 +6,7 @@ import {
 import { dissolving, endingHere, fogged } from '../world/fog';
 import { land, raised } from '../world/relief';
 import { skyUV } from '../world/skyTexture';
+import type { Ranges } from '../world/skyTexture';
 import { MIRRORED } from './ClientShapeGeometry';
 import type { Haze } from '../light/Haze';
 import { MOON } from '../light/lightGrid';
@@ -29,7 +30,7 @@ export function coverageGrain() {
  * Half of the corners hang under the ground (`reflected` in ./ClientShapeGeometry): the ground lets some of what is
  * under it through (../world/ground), which makes it the mirror of the street. Such a pixel is worked out
  * for the place that is mirrored in it and for an eye as deep under the ground as the real one is above. */
-export function facadeMaterial(sky: THREE.Texture, light: StreetLight, haze: Haze, cut: boolean) {
+export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: StreetLight, haze: Haze, cut: boolean) {
   const material = new THREE.NodeMaterial();
   material.fog = false;
   // What is the same all over a triangle is handed on as it is.
@@ -52,8 +53,9 @@ export function facadeMaterial(sky: THREE.Texture, light: StreetLight, haze: Haz
   material.positionNode = select(out, vec3(0), placed.mul(over));
   // All of a building stands as high as the land is at its middle.
   const middle = attribute('blockLow', 'vec4').xz.add(attribute('blockHigh', 'vec4').xz).div(2) as THREE.Node<'vec2'>;
-  raised(material, middle, false);
-  const stands = varying(land.up(middle, false)).setInterpolation(THREE.InterpolationSamplingType.FLAT) as unknown as THREE.Node<'float'>;
+  const up = land.below(middle);
+  raised(material, up);
+  const stands = varying(up).setInterpolation(THREE.InterpolationSamplingType.FLAT) as unknown as THREE.Node<'float'>;
   // The haze in between, worked out at the corners: it changes little over a wall. In the ground it is that of the building above.
   const across = positionWorld.xz.sub(cameraPosition.xz), away = across.length();
   const horizon = varying(endingHere(haze.horizon(across, away))) as THREE.Node<'vec3'>;
@@ -113,7 +115,9 @@ export function facadeMaterial(sky: THREE.Texture, light: StreetLight, haze: Haz
       If(tint.w.greaterThan(.5).and(abs(tint.w.sub(3)).greaterThan(.5)), () => {
         // Metal and the front of a wall of windows mirror nothing with an edge to it, so they look over the mountains.
         const dull = abs(tint.w.sub(2)).greaterThan(.5), way = reflect(eye.negate(), n).toVar();
-        mirrored.assign(texture(sky, skyUV(vec3(way.x, way.y.abs().add(select(dull, .22, 0)), way.z).normalize())).level(select(dull, float(5), float(1.2))).rgb);
+        const up = vec3(way.x, way.y.abs().add(select(dull, .22, 0)), way.z).normalize().toVar() as unknown as THREE.Node<'vec3'>;
+        mirrored.assign(texture(sky, skyUV(up)).level(select(dull, float(5), float(1.2))).rgb);
+        If(dull.not(), () => mirrored.assign(ranges.before(mirrored, up)));
       });
       const matte = tint.rgb.mul(shade).add(rim.mul(.23)).add(smoothstep(0, 48, p.y).mul(.035)).toVar();
       const metal = matte.mul(.64).add(mirrored.mul(.62)).add(rim.mul(.75)).toVar();

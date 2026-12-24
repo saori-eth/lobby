@@ -1,113 +1,159 @@
-// The rise and fall of the land and the avenues built into it (../extras/world/relief). Run it with `node --test 'packages/engine/tests/*.test.mjs'`.
+// The rise and fall of the land and what is cut into it (../extras/world/relief). Run it with `node --test 'packages/engine/tests/*.test.mjs'`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three/webgpu';
 import './resolve-ts.mjs';
 
-const { Relief, STEEPEST, avenue, landAmong, wild } = await import('../extras/world/relief.ts');
+const { Relief, STEEPEST } = await import('../extras/world/relief.ts');
+const { CELL, CELLS, CITY, raiseCountry, spread } = await import('../extras/world/land.ts');
 const { DISTRICT_SIZE: SIZE } = await import('../extras/world/grid.ts');
 
 const site = (x, z, wide, deep = wide) => ({ min: { x, z }, size: { x: wide, z: deep } });
-const BLOCKS = new Map([['a', site(300, 300, 32)], ['b', site(-220, 40, 64, 16)], ['c', site(60, -600, 16)]]), SITES = [...BLOCKS.values()];
+const COUNTRY = raiseCountry();
+/** Blocks in the city, among the hills, at an avenue and on a mountain. */
+const BLOCKS = new Map([['city', site(60, -200, 16)], ['hills', site(640, 380, 32)], ['door', site(524, 420, 12)], ['wide', site(-700, 300, 64, 16)], ['range', site(-2670, -720, 20)]]);
 
 /** The land around somebody who has stood at each of the places in turn until it had settled. */
 function landFrom(places, sites = BLOCKS, areas = []) {
   const land = new Relief();
+  land.become(COUNTRY);
   for (const [x, z, y = 1.7] of places) {
     let pictures = 0;
-    do land.follow(new THREE.Vector3(x, y, z), () => sites, areas, 350, 0.1); while (!land.settled && ++pictures < 4000);
+    do land.follow(new THREE.Vector3(x, y, z), () => sites, areas, 0.1); while (!land.settled && ++pictures < 4000);
     assert.ok(land.settled, 'the land never settles');
   }
   return land;
 }
 const close = (is, wanted, by, what) => assert.ok(Math.abs(is - wanted) <= by, `${what}: ${is}, and not ${wanted}`);
+const bare = (x, z) => spread(COUNTRY.high, CELLS, CELL, x, z);
 
-test('open land rises and falls, and never abruptly', () => {
-  let low = Infinity, high = -Infinity, steepest = 0;
-  for (let x = -4000; x < 4000; x += 37) for (let z = -4000; z < 4000; z += 41) {
-    const is = wild(x, z);
-    [low, high] = [Math.min(low, is), Math.max(high, is)];
-    steepest = Math.max(steepest, Math.hypot(wild(x + 1, z) - is, wild(x, z + 1) - is));
+test('the city is level, and so are the avenues around it', () => {
+  const land = landFrom([[0, 0]]);
+  for (let x = -CITY; x <= CITY; x += 11) for (let z = -CITY; z <= CITY; z += 13) close(land.at(x, z), 0, 1e-3, `${x}, ${z}`);
+  assert.equal(land.under.value, 0);
+});
+
+test('a block stands on level ground, as high as the land is there by and large, whoever builds beside it', () => {
+  const alone = landFrom([[640, 380]], new Map([['hills', BLOCKS.get('hills')]])), among = landFrom([[640, 380]]), mountain = landFrom([[-2670, -700]]);
+  let highest = 0;
+  for (const [name, one] of BLOCKS) {
+    const { min, size } = one, land = name === 'range' ? mountain : among, high = land.stands(one);
+    assert.equal(alone.stands(one), high, name);
+    if (Math.abs(min.x - land.under.value) > 3000 || (name === 'city' || name === 'wide')) continue;
+    for (let x = min.x - 2; x <= min.x + size.x + 2; x += 0.9) for (let z = min.z - 2; z <= min.z + size.z + 2; z += 0.9) close(land.at(x, z), high, 1e-3, `${name} at ${x}, ${z}`);
+    highest = Math.max(highest, high);
   }
-  assert.ok(high - low > 20 && high - low < 60, `${low} to ${high}`);
-  assert.ok(steepest < 0.4, `${steepest}`);
+  assert.ok(highest > 100, `${highest}`);
+  // One at an avenue is as high as that is before its door.
+  close(among.stands(BLOCKS.get('door')), among.avenue(true, 2, 426), 0.05, 'the door');
 });
 
-test('a block stands on level ground at 0, and so does who arrives', () => {
-  const land = landFrom([[280, 280]]);
-  for (const { min, size } of SITES) for (let x = min.x - 3; x <= min.x + size.x + 3; x += 1.5) for (let z = min.z - 3; z <= min.z + size.z + 3; z += 1.5) close(landAmong(x, z, SITES), 0, 1e-4, `${x}, ${z}`);
-  for (let x = 297; x <= 335; x += 0.7) for (let z = 297; z <= 335; z += 0.7) close(land.at(x, z), 0, x > 300 && x < 332 && z > 300 && z < 332 ? 1e-4 : 0.02, `${x}, ${z}`);
-  for (let turn = 0; turn < 6.3; turn += 0.3) close(landAmong(20 * Math.cos(turn), 20 * Math.sin(turn), []), 0, 1e-9, 'the start');
-});
-
-test('an avenue is level from curb to curb, and its banks are steeper than the hills', () => {
+test('an avenue is level from curb to curb, and runs through cuttings and on embankments', () => {
+  const land = landFrom([[700, 700]], new Map());
   let cuttings = 0, banks = 0;
-  for (let line = 2; line < 7; line++) for (let along = 0; along < 8 * SIZE; along += 9) {
-    const high = avenue(true, line, along, []), away = Math.abs(((along % SIZE) + SIZE) % SIZE - SIZE / 2);
-    for (const off of [-12, -6, 6, 12]) close(landAmong(line * SIZE + off, along, []), high, 1e-9, `${off} m from the middle, at ${along}`);
-    if (away > 80) continue;
-    // Beside it the land is as it would be without it as soon as a bank can reach that.
-    const beside = landAmong(line * SIZE + 24, along, []) - high, open = wild(line * SIZE + 24, along) - high;
-    if (Math.abs(open) > 1) assert.ok(beside / open > 0 && beside / open < 1.05 && Math.abs(beside) <= 5, `${beside} where the land is ${open}`);
-    if (beside > 3) cuttings++;
-    if (beside < -3) banks++;
+  for (let line = 1; line <= 4; line++) for (let along = 0; along < 6 * SIZE; along += 9) {
+    if (Math.max(Math.abs(line * SIZE - 700), Math.abs(along - 700)) > 800 || Math.abs((along % SIZE) - SIZE / 2) > 80 || land.lies(true, line, along) < 1) continue;
+    const high = land.avenue(true, line, along);
+    // Between two places of the texture it goes on straight.
+    for (const off of [-11, -6, 6, 11]) close(land.at(line * SIZE + off, along), high, 0.02, `${off} m from the middle, at ${along}`);
+    const beside = land.at(line * SIZE + 24, along) - high, open = bare(line * SIZE + 24, along) - high;
+    if (Math.abs(open) > 1.5) assert.ok(beside / open > 0 && beside / open < 1.1 && Math.abs(beside) < 5.5, `${beside} where the land is ${open}`);
+    if (beside > 2) cuttings++;
+    if (beside < -2) banks++;
   }
-  assert.ok(cuttings > 20 && banks > 20, `${cuttings} in cuttings, ${banks} on embankments`);
+  assert.ok(cuttings > 10 && banks > 10, `${cuttings} in cuttings, ${banks} on embankments`);
 });
 
-test('an avenue goes up and down by no more than it may, and crossings are level', () => {
-  let steepest = 0;
-  for (const alongZ of [true, false]) for (let line = -8; line <= 8; line++) for (let along = 3 * SIZE; along < 12 * SIZE; along += 2) {
-    steepest = Math.max(steepest, Math.abs(avenue(alongZ, line, along + 1, []) - avenue(alongZ, line, along, [])));
+test('avenues are never steep, but where somebody lives, and end where the mountains begin', () => {
+  const land = landFrom([[0, 0]], new Map());
+  let there = 0, gone = 0;
+  for (let line = -16; line < 16; line++) for (let part = -16; part < 16; part++) for (const alongZ of [true, false]) {
+    if (land.lies(alongZ, line, (part + 0.5) * SIZE) < 1) {
+      gone++;
+      continue;
+    }
+    there++;
+    for (let n = 0; n < 32; n++) {
+      const at = (part + n / 32) * SIZE, rise = Math.abs(land.avenue(alongZ, line, at + 8) - land.avenue(alongZ, line, at)) / 8;
+      assert.ok(rise < STEEPEST * 1.4, `${rise} at ${line}, ${at}`);
+    }
   }
-  assert.ok(steepest <= STEEPEST + 1e-6 && steepest > STEEPEST / 3, `${steepest}`);
-  // Near blocks it has to come down to them, which takes a little more.
-  steepest = 0;
-  for (const line of [-1, 0, 1, 2]) for (let along = -4 * SIZE; along < 4 * SIZE; along += 1) steepest = Math.max(steepest, Math.abs(avenue(true, line, along + 1, SITES) - avenue(true, line, along, SITES)));
-  assert.ok(steepest < 0.12, `${steepest}`);
-  for (let i = -3; i <= 3; i++) for (let k = -3; k <= 3; k++) {
-    const middle = landAmong(i * SIZE, k * SIZE, SITES);
-    for (const [x, z] of [[14, 14], [-14, 14], [22, 0], [0, -22], [-20, 5]]) close(landAmong(i * SIZE + x, k * SIZE + z, SITES), middle, 1e-9, `the crossing ${i}, ${k}`);
+  assert.ok(there > 700 && gone > 400, `${there} there, ${gone} gone`);
+  // Those around the city are always there, and those around a block wherever it is.
+  for (const line of [-1, 0, 1]) for (const along of [-200, 0, 100]) assert.equal(land.lies(true, line, along), 1);
+  const lived = landFrom([[-2670, -700]]);
+  assert.equal(land.lies(true, -10, -640), 0);
+  assert.equal(lived.lies(true, -10, -640), 1);
+  // It goes out by and by, not at a stroke.
+  let most = 0;
+  for (let along = -1400; along < 0; along++) most = Math.max(most, Math.abs(lived.lies(true, -10, along + 1) - lived.lies(true, -10, along)));
+  assert.ok(most > 0 && most < 0.03, `${most}`);
+});
+
+test('crossings are level', () => {
+  const land = landFrom([[700, 700]]);
+  for (let i = 0; i <= 5; i++) for (let k = 0; k <= 5; k++) {
+    if (land.lies(true, i, k * SIZE) < 1) continue;
+    const middle = land.at(i * SIZE, k * SIZE);
+    for (const [x, z] of [[13, 13], [-13, 13], [22, 0], [0, -22], [-20, 5]]) close(land.at(i * SIZE + x, k * SIZE + z), middle, 1e-3, `the crossing ${i}, ${k}`);
   }
 });
 
-test('nowhere is there a step', () => {
+test('nowhere among the hills is there a step', () => {
+  const land = landFrom([[620, 420]]);
   let steepest = 0;
-  for (let x = -400; x < 700; x += 3.7) for (let z = -700; z < 500; z += 4.3) {
-    const is = landAmong(x, z, SITES);
-    steepest = Math.max(steepest, Math.abs(landAmong(x + 0.25, z, SITES) - is) * 4, Math.abs(landAmong(x, z + 0.25, SITES) - is) * 4);
+  for (let x = 280; x < 1000; x += 3.7) for (let z = 60; z < 800; z += 4.3) {
+    const is = land.at(x, z);
+    steepest = Math.max(steepest, Math.abs(land.at(x + 0.25, z) - is) * 4, Math.abs(land.at(x, z + 0.25) - is) * 4);
   }
-  assert.ok(steepest < 0.75, `${steepest}`);
+  assert.ok(steepest < 0.8, `${steepest}`);
 });
 
 test('where the margins are wide the level ground of an avenue is as wide', () => {
-  const areas = [{ name: 'wide', districts: [2, 0, 4, 1], rules: { margin: 22, gap: 4, maxSide: 64 } }], high = avenue(true, 3, 128, []);
-  close(landAmong(3 * SIZE + 20, 128, [], areas), high, 1e-9, 'within the margin');
-  assert.ok(Math.abs(landAmong(3 * SIZE + 20, 128, []) - high) > 0.1, 'it is as wide everywhere');
+  const areas = [{ name: 'wide', districts: [2, 0, 4, 1], rules: { margin: 22, gap: 4, maxSide: 64 } }], narrow = landFrom([[768, 128]], new Map()), wide = landFrom([[768, 128]], new Map(), areas);
+  let more = 0;
+  for (let along = 60; along < 200; along += 4) {
+    const high = wide.avenue(true, 3, along);
+    close(wide.at(3 * SIZE + 20, along), high, 0.02, 'within the margin');
+    more = Math.max(more, Math.abs(narrow.at(3 * SIZE + 20, along) - high));
+  }
+  assert.ok(more > 0.1, 'it is as wide everywhere');
 });
 
 test('it is the same land whichever way somebody came', () => {
-  const straight = landFrom([[260, 250]]), around = landFrom([[-3000, 900], [-700, -300], [0, 0], [200, 150], [260, 250]]);
-  for (let x = -300; x < 900; x += 13) for (let z = -300; z < 900; z += 17) close(around.at(x, z), straight.at(x, z), 1e-3, `${x}, ${z}`);
+  const straight = landFrom([[560, 450]]), around = landFrom([[-3000, 900], [-700, -300], [0, 0], [400, 250], [560, 450]]);
+  for (let x = 0; x < 1200; x += 13) for (let z = -100; z < 1000; z += 17) close(around.at(x, z), straight.at(x, z), 1e-3, `${x}, ${z}`);
 });
 
-test('a block that comes levels the land under it by and by, and gives it back when it goes', () => {
-  const land = landFrom([[640, 400]], new Map()), eye = new THREE.Vector3(640, 1.7, 400), before = land.at(640, 400), sites = new Map([['new', site(632, 392, 16)]]);
-  assert.ok(Math.abs(before) > 1, `${before}`);
-  land.follow(eye, () => sites, [], 350, 0.3);
-  let last = land.at(640, 400), most = 0;
-  for (let n = 0; n < 1200 && !(n > 200 && land.settled); n++) {
-    land.follow(eye, () => sites, [], 350, 1 / 60);
-    most = Math.max(most, Math.abs(land.at(640, 400) - last));
-    last = land.at(640, 400);
+test('what is far off is the bare country, and it goes over into that without a step', () => {
+  const land = landFrom([[600, 400]], new Map());
+  let most = 0;
+  for (let far = 700; far < 1300; far += 5) for (const turn of [0.4, 2, 3.9, 5.1]) {
+    const [x, z] = [600 + far * Math.cos(turn), 400 + far * Math.sin(turn)];
+    if (far > 1280) close(land.at(x, z), bare(x, z), 1e-6, `${x}, ${z}`);
+    most = Math.max(most, Math.abs(land.at(x + Math.cos(turn), z + Math.sin(turn)) - land.at(x, z)));
   }
-  close(last, 0, 1e-4, 'under the block');
-  assert.ok(most < 0.6, `${most} m in one picture`);
-  do land.follow(eye, () => new Map(), [], 350, 0.3); while (!land.settled || Math.abs(land.at(640, 400) - before) > 0.01);
+  assert.ok(most < 12, `${most}`);
+});
+
+test('a block that comes has its place at once, the land around it changes by and by, and it all goes back when the block goes', () => {
+  const land = landFrom([[640, 400]], new Map()), eye = new THREE.Vector3(640, 1.7, 400), one = site(700, 560, 40), sites = new Map([['new', one]]), beside = [750, 580];
+  const before = land.at(720, 580), was = land.at(...beside), version = land.version;
+  assert.ok(Math.abs(before - land.stands(one)) > 0.5, `${before} and ${land.stands(one)}`);
+  let last = was, most = 0, pictures = 0;
+  while (pictures++ < 1200 && !(pictures > 60 && land.settled)) {
+    land.follow(eye, () => sites, [], 1 / 60);
+    most = Math.max(most, Math.abs(land.at(...beside) - last));
+    last = land.at(...beside);
+    if (pictures === 60) close(land.at(720, 580), land.stands(one), 1e-3, 'under the block');
+  }
+  assert.ok(Math.abs(last - was) > 0.3 && most < 0.3, `${last - was}, ${most} m in one picture`);
+  assert.notEqual(land.version, version);
+  do land.follow(eye, () => new Map(), [], 0.3); while (!land.settled || Math.abs(land.at(720, 580) - before) > 0.01);
 });
 
 test('who looks at the land meets the place that the plain has there', () => {
-  const land = landFrom([[460, 420]]), eye = new THREE.Vector3(460, 1.9, 420);
+  const land = landFrom([[560, 420]]), eye = new THREE.Vector3(560, 1.9, 420);
   let met = 0;
   for (let turn = 0; turn < 6.28; turn += 0.17) for (const down of [-0.5, -0.2, -0.08, -0.03]) {
     const way = new THREE.Vector3(Math.cos(turn), down, Math.sin(turn)).normalize(), plain = land.level(eye, way.clone());
@@ -122,22 +168,48 @@ test('who looks at the land meets the place that the plain has there', () => {
   assert.ok(met > 60, `${met}`);
 });
 
-test('until somebody has arrived it is the plain, and after a far jump the land rises anew', () => {
-  const land = new Relief(), eye = new THREE.Vector3(460, 1.7, 420);
-  for (let n = 0; n < 400; n++) land.follow(eye, () => BLOCKS, [], 350, 0.05, false);
-  assert.equal(land.amount.value, 0);
-  assert.equal(land.rise(500, 470), 0);
-  const way = new THREE.Vector3(0.6, -0.1, 0.4).normalize();
-  assert.deepEqual(land.level(eye, way.clone()), way);
-  for (let n = 0, last = 0; n < 200; n++) {
-    land.follow(eye, () => BLOCKS, [], 350, 0.05);
-    assert.ok(land.amount.value - last < 0.03, 'it rises at once');
-    last = land.amount.value;
+test('a flight is calm, and goes neither into the ground nor past a building', () => {
+  const land = new Relief(), eye = new THREE.Vector3(), feet = { x: 0, y: 30, z: 0 }, heights = [];
+  land.become(COUNTRY);
+  let nearest = Infinity;
+  for (let n = 0; n < 6000; n++) {
+    Object.assign(feet, { x: -300 - n * 0.5, z: 600 + n * 0.05 });
+    land.follow(eye.set(feet.x + 5, feet.y + 2, feet.z), () => [], [], 1 / 60, feet);
+    // One is drawn as high as the eye goes with one, but for a hair.
+    if (n % 50 === 0) close(land.rise(feet.x, feet.z, feet.y), 0, 0.1, 'the one who flies, in the picture');
+    nearest = Math.min(nearest, feet.y + land.under.value - land.at(feet.x, feet.z), eye.y + land.under.value - land.at(eye.x, eye.z));
+    heights.push(land.under.value);
   }
-  assert.equal(land.amount.value, 1);
-  // Riding on is no jump.
-  land.follow(eye.setX(eye.x + 70), () => BLOCKS, [], 350, 0.05);
-  assert.equal(land.amount.value, 1);
-  land.follow(eye.set(9000, 1.7, -7000), () => BLOCKS, [], 350, 0.05);
-  assert.equal(land.amount.value, 0);
+  assert.ok(Math.max(...heights) > 100, 'it never went over a mountain');
+  assert.ok(nearest > 7, `${nearest} m over the ground`);
+  const speeds = heights.slice(1).map((high, n) => (high - heights[n]) * 60);
+  assert.ok(Math.max(...speeds.slice(1).map((speed, n) => Math.abs(speed - speeds[n]) * 60)) < 25, 'it jolts');
+  // On foot it is the ground, and beside a building what that stands on.
+  const home = landFrom([[640, 380]]), one = BLOCKS.get('hills');
+  close(home.ride(600, 300, 0), home.at(600, 300), 1e-9, 'on foot');
+  close(home.ride(650, 390, 40), home.stands(one), 0.01, 'on the roof');
+});
+
+test('until there is a country it is the plain', () => {
+  const land = new Relief(), eye = new THREE.Vector3(460, 1.7, 420), way = new THREE.Vector3(0.6, -0.1, 0.4).normalize();
+  for (let n = 0; n < 40; n++) land.follow(eye, () => BLOCKS, [], 0.05);
+  assert.deepEqual([land.amount.value, land.at(500, 470), land.rise(500, 470), land.stands(BLOCKS.get('hills'))], [0, 0, 0, 0]);
+  assert.deepEqual(land.level(eye, way.clone()), way);
+  assert.ok(land.still);
+  // And then it is there at once: that is behind the loading screen.
+  land.become(COUNTRY);
+  land.follow(eye, () => [], [], 0.05);
+  assert.ok(land.settled && land.amount.value === 1);
+  close(land.at(500, 420), bare(500, 420), 6, 'the land');
+});
+
+test('the ground knows how low and how high it gets', () => {
+  const land = landFrom([[-2600, -600]]);
+  for (const side of [256, 512, 1024]) for (let n = 0; n < 40; n++) {
+    const x = -4000 + n * 97, z = -2000 + (n * 211) % 2500, [low, high] = land.range(x, z, side);
+    for (let i = 0; i <= 12; i++) for (let k = 0; k <= 12; k++) {
+      const is = land.at(x + side * i / 12, z + side * k / 12);
+      assert.ok(is >= low && is <= high, `${is} is not between ${low} and ${high}`);
+    }
+  }
 });

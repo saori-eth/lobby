@@ -34,6 +34,7 @@
 
 import * as THREE from 'three';
 import { ControlPriorities } from '../extras/world/ControlPriorities';
+import { Layers } from '../extras/physics/layers';
 import { land } from '../extras/world/relief';
 import {
   PointerPath, findNodeAt, interactive, placeOf, rayPanel, screenPanel, screenRect, scrollAt, scrollBox, scrollerOf, styleOf,
@@ -353,7 +354,7 @@ export class ClientPointer extends System<PointerEvents> {
     if (top) return top;
     world.sort((a, b) => a.distance - b.distance);
     const nearest = world.find(({ ui }) => interactive(ui));
-    return nearest && ray && !this.#hidden(this.#lowered(ray, nearest.ui), nearest.distance) ? nearest : null;
+    return nearest && ray && !this.#hidden(ray, nearest) ? nearest : null;
   }
 
   /** A ray as it meets a panel where that stands: on the street it is drawn as much higher as the land is there, so the ray goes by that much lower. */
@@ -374,11 +375,12 @@ export class ClientPointer extends System<PointerEvents> {
   }
 
   /** Whether something solid stands on the ray nearer than `distance` metres. */
-  #hidden(ray: THREE.Ray, distance: number): boolean {
+  #hidden(ray: THREE.Ray, { ui, distance }: { ui: UI; distance: number }): boolean {
     const near = distance - 1e-3;
     if (near <= 0) return false;
-    // The ground, and the boxes in the way of a camera, which a ray meets also from within, as the walls of a block one is in.
-    if (this.world.physics.raycast(ray.origin, ray.direction, near) !== undefined) return true;
+    // The ground, and the boxes in the way of a camera, which a ray meets also from within, as the walls of a block one is in. On the street the ground is another than the plain that is met there.
+    const { origin, direction } = this.#lowered(ray, ui);
+    if (this.world.physics.raycast(origin, direction, near, this.#inside ? undefined : Layers.block) !== undefined) return true;
     return !this.#inside && !!this.world.stage.geometry && this.world.stage.raycast(ray, 0, near) !== undefined;
   }
 

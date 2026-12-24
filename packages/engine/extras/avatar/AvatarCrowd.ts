@@ -15,7 +15,7 @@
 import * as THREE from 'three/webgpu';
 import type { Avatar } from './Avatar';
 import { crowdParticleMaterial, seedParticles, GHOST_SCALE, KIND } from './AvatarGhost';
-import { crowdMaterials } from './AvatarMaterial';
+import { contactGeometry, crowdMaterials } from './AvatarMaterial';
 import { land } from '../world/relief';
 
 /** Numbers in one person's record of the particles' instances. */
@@ -188,7 +188,7 @@ export class AvatarCrowd {
     const particles = crowdParticleMaterial();
     this.#levels = CROWD_LEVELS.map(({ particles: count }) => new Batch(levelGeometry(count), particles, CROWD_STRIDE, names('crowd', 11)));
     const { aura, contact } = crowdMaterials();
-    this.#contacts = new Batch(new THREE.PlaneGeometry(1.4, 1.4).rotateX(-Math.PI / 2), contact, CONTACT_STRIDE, names('crowdContact', 2));
+    this.#contacts = new Batch(contactGeometry(), contact, CONTACT_STRIDE, names('crowdContact', 2));
     this.#auras = new Batch(new THREE.PlaneGeometry(1.28, 2.2), aura, AURA_STRIDE, names('crowdAura', 3));
     // Drawn in the order they are put in: the shadows on the ground, then the clouds from the farthest level to
     // the nearest, and last the veils, whose light only adds.

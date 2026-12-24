@@ -1,7 +1,9 @@
 import * as THREE from 'three/webgpu';
-import { Fn, If, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, dot, float, mix, normalize, oneMinus, positionGeometry, select, sin, smoothstep, texture, time, varying, vec3, vec4 } from 'three/tsl';
+import { Fn, If, asin, atan, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, dot, float, mix, normalize, oneMinus, positionGeometry, select, sin, smoothstep, texture, time, varying, vec2, vec3, vec4 } from 'three/tsl';
 import type { Node } from 'three/webgpu';
-import { SKY_DISC } from './sky';
+import { HORIZON_TOP, SKY_DISC } from './sky';
+import type { Horizon } from './sky';
+import { land } from './relief';
 import { ending, mirroring, onto } from './fog';
 import { BLUR, BLURS } from './wet';
 import type { Haze } from '../light/Haze';
@@ -17,6 +19,32 @@ export function letThrough(material: THREE.NodeMaterial): void {
   material.blending = THREE.CustomBlending;
   material.blendSrc = THREE.OneFactor;
   material.blendDst = THREE.OneMinusSrcAlphaFactor;
+}
+
+/** The land that stands all around, as the ground and the glass of the street mirror it (`Horizon` in ./sky). */
+export class Ranges {
+  readonly #map = unpainted();
+
+  constructor() {
+    this.#map.wrapT = THREE.RepeatWrapping;
+    this.#map.minFilter = THREE.LinearFilter;
+    this.#map.generateMipmaps = false;
+  }
+
+  /** From now on it is this. */
+  become({ data, width, height }: Horizon): void { paint(this.#map, data, width, height); }
+
+  /** Puts it before `heaven`, the colour of the sky in a direction that goes up and has a length of 1. */
+  before(heaven: Node<'vec3'>, way: Node<'vec3'>): Node<'vec3'> {
+    return Fn(() => {
+      const color = vec3(heaven).toVar();
+      If(way.y.lessThan(Math.sin(HORIZON_TOP)), () => {
+        const seen = texture(this.#map, vec2(asin(way.y).div(HORIZON_TOP), atan(way.z, way.x).div(2 * Math.PI))).level(float(0));
+        color.assign(color.mul(seen.a.oneMinus()).add(seen.rgb));
+      });
+      return color;
+    })() as Node<'vec3'>;
+  }
 }
 
 /** Which of the smaller pictures of the sky's texture the ground mirrors in the direction that goes up by `up`. */
@@ -43,8 +71,8 @@ export function paint(map: THREE.DataTexture, data: Uint8Array<ArrayBuffer>, wid
  * that it costs nothing where a building stands before it. (The scene's own background is drawn first, over the
  * whole picture.) `reversed` says that depth runs from far to near, and `still` keeps the stars from flickering.
  *
- * Below the horizon it is the sky turned over and out of focus, as the ground mirrors it (./ground), which is seen where that ends: the camera sees no
- * farther than `far` metres, so from high up that is short of the horizon, and from there on it is the haze that the ground ends in. No more of it is
+ * Below the horizon it is the sky turned over and out of focus, as the ground mirrors it (./ground), which is seen where that ends: `far` metres away,
+ * so from high up that is short of the horizon, and from there on it is the haze that the ground ends in. No more of it is
  * drawn than the ground leaves (`trimSky`).
  */
 export function createSky(map: THREE.Texture, haze: Haze, { still = false, reversed = false, far = 2000 } = {}): THREE.Mesh {
@@ -109,7 +137,7 @@ function createRim(haze: Haze, reversed: boolean, far: number): THREE.Mesh {
   material.side = THREE.DoubleSide;
   letThrough(material);
   // A little farther down than the ground ends, which is all haze by then.
-  const direction = vec3(positionGeometry.x, positionGeometry.y.mul(cameraPosition.y.max(0)).div(far * -0.9), positionGeometry.z);
+  const direction = vec3(positionGeometry.x, positionGeometry.y.mul(cameraPosition.y.add(land.under).max(0).add(20)).div(far * -0.9), positionGeometry.z);
   const corner = cameraProjectionMatrix.mul(vec4(cameraViewMatrix.mul(vec4(direction, 0)).xyz, 1));
   material.vertexNode = vec4(corner.xy, reversed ? float(0) : corner.w, corner.w);
   const horizon = varying(haze.horizon(positionGeometry.xz, float(1))) as Node<'vec3'>;

@@ -243,7 +243,7 @@ export class Mount {
     rotation.x += (Math.atan2(front - back, ahead + behind) * down - rotation.x) * eases;
     rotation.z += (Math.atan2(high(BESIDE, 0) - high(-BESIDE, 0), 2 * BESIDE) * LEANS * down - rotation.z) * eases;
     const middle = (front * behind + back * ahead) / (ahead + behind);
-    return middle + (high(0, 0) - middle) * (1 - down);
+    return middle + (land.ride(position.x, position.z, position.y) - middle) * (1 - down);
   }
 
   /** How high the land is that it stands on, for all of it (../world/relief). */

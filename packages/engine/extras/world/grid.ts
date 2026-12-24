@@ -7,5 +7,5 @@ export const CELL_SIZE = 64;
 /** The side of a district of the world's grid in metres (`mv_proto::DISTRICT_SIZE_M`). A block lies inside one district, and avenues run between them. */
 export const DISTRICT_SIZE = 256;
 
-/** Side of the plane drawn under the player, in metres. */
-export const GROUND_SIZE = 9000;
+/** How far the ground goes on around the player, from one end to the other, in metres. */
+export const GROUND_SIZE = 18000;

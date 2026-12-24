@@ -415,9 +415,8 @@ export class ChatBox {
       }
       const leaving = bubble.since > SHOW;
       const k = leaving ? ease((bubble.since - SHOW) / FADE) : ease(bubble.since / FADE);
-      const head = peer === 'local'
-        ? (entities.player.avatar?.object.visible ? entities.player.drive.head.position : undefined)
-        : person?.drawn()?.head.position;
+      const who = peer === 'local' ? (entities.player.avatar?.object.visible ? entities.player.drive : undefined) : person?.drawn();
+      const head = who?.head.position;
       let hidden = !head;
       if (head) {
         const point = this.#point.copy(head);
@@ -426,7 +425,7 @@ export class ChatBox {
         // How many pixels of the page a metre is, that far in front of the eye.
         const depth = -this.#depth.copy(point).applyMatrix4(view.matrixWorldInverse).z;
         const perMetre = innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(view.fov) / 2) * Math.max(depth, 0.01));
-        if (!interiors.drawn) point.y += land.rise(point.x, point.z);
+        if (!interiors.drawn) point.y += land.rise(point.x, point.z, who!.position.y);
         point.project(view);
         hidden ||= depth <= 0 || Math.abs(point.x) > 1.2 || Math.abs(point.y) > 1.2;
         if (!hidden) {

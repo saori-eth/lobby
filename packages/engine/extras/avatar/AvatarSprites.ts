@@ -1,6 +1,6 @@
 // Distant linked people. A single quad per instance faces the viewer.
 import * as THREE from 'three/webgpu';
-import { attribute, positionWorld, texture, uv } from 'three/tsl';
+import { attribute, texture, uv } from 'three/tsl';
 import type { Avatar } from './Avatar';
 import type { Design } from './AvatarDesign';
 import { paintPortrait, PORTRAIT_METRES } from './AvatarPortrait';
@@ -25,7 +25,7 @@ class Sprites implements Sheet {
     if (inside) this.map.colorSpace = THREE.SRGBColorSpace;
     this.material.colorNode = texture(this.map, uv().add(attribute('slot', 'vec3').xy).div(SIDE));
     this.material.alphaTest = 0.45;
-    if (!inside) standing(this.material, attribute('slot', 'vec3').z, positionWorld.xz as THREE.Node<'vec2'>);
+    if (!inside) standing(this.material, attribute('slot', 'vec3').z);
   }
 
   paint(slot: number, design: Design): void {

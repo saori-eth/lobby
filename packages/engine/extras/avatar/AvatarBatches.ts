@@ -50,7 +50,7 @@ function crowdMaterial(inside: boolean, atlas: THREE.DataTexture, poses: THREE.D
     const rest = vec4(p.xyz, 1);
     return yaw.mul(mix(a.mul(rest).xyz, b.mul(rest).xyz, pose.z).mul(size)).add(place.xyz);
   })();
-  if (!inside) standing(material, attribute('stands', 'float'), attribute('place', 'vec4').xz as THREE.Node<'vec2'>);
+  if (!inside) standing(material, attribute('stands', 'float'));
   material.fragmentNode = Fn(() => {
     const color = surface(dye.xyz, dye.w, shade);
     return vec4(inside ? color.clamp(0, 1) : display(color), 1);

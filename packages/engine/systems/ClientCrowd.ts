@@ -118,7 +118,7 @@ export class ClientCrowd extends System {
     const crouched = head.position.y - position.y < EYE_HEIGHT - 0.1;
     avatar.batch(distance, this.liveOnly || (this.showcase && this.high) || crouched || !!left || !!right || avatar.gesturing);
     const bounds = avatar.boundsAt(position, this.#bounds);
-    if (avatar.where === 'street') bounds.center.y += land.rise(position.x, position.z);
+    if (avatar.where === 'street') bounds.center.y += land.ride(position.x, position.z, position.y) - land.under.value;
     avatar.inView = this.#frustum.intersectsSphere(bounds);
     avatar.aside = avatar.sprite || avatar.baked || !avatar.inView;
     if (!avatar.aside) this.#posed.push(avatar);
