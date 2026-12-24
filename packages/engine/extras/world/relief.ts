@@ -82,6 +82,19 @@ const held = (high: number, most: number) => {
 /** The greater of two numbers, without a bend where they meet: from where they are `near` each other it is a little more than either. */
 const greater = (a: number, b: number, near: number) => Math.max(a, b) + Math.max(0, near - Math.abs(a - b)) ** 2 / (4 * near);
 
+const OVER = new Float32Array(SIDE * SIDE), BITS = new Uint32Array(OVER.buffer);
+/**
+ * Writes how high all of the land is over `base` into the first of each four numbers of `out`, as half floats. It is a quarter of a million of them within one picture of somebody who
+ * flies, so they are made of the bits of the numbers all in a row. What is less than a tenth of a millimetre is nothing.
+ */
+function halves(high: Float32Array, base: number, out: Uint16Array): void {
+  for (let at = 0; at < OVER.length; at++) OVER[at] = high[at] - base;
+  for (let at = 0; at < BITS.length; at++) {
+    const is = BITS[at], size = (is >>> 23 & 255) - 112;
+    out[at * 4] = size > 0 ? is >>> 16 & 0x8000 | size << 10 | is >>> 13 & 1023 : 0;
+  }
+}
+
 /** How far a place is outside a block, in metres along x or along z, whichever is more. */
 const outside = (x: number, z: number, { min, size }: Site) => Math.max(min.x - x, x - min.x - size.x, min.z - z, z - min.z - size.z, 0);
 
@@ -207,7 +220,8 @@ export class Relief {
       }
     }
     // Who comes from far off, or has just arrived, has none of it: then it is all worked out at once, which takes a twentieth of a second. Else what comes into reach is so far off that nobody sees it yet.
-    let changed = false, left = anew > TILES * 8 ? Infinity : 1;
+    const all = anew > TILES * 8;
+    let changed = false, left = all ? Infinity : 1;
     for (const tile of this.#due) {
       if (!left--) break;
       this.#due.delete(tile);
@@ -226,9 +240,10 @@ export class Relief {
       changed = true;
     }
     const under = this.#carried(eye, whom);
-    if (Math.abs(under - this.#base.value) > 48) {
+    // Done once on arrival it takes a millisecond from then on, and several the first time.
+    if (all || Math.abs(under - this.#base.value) > 48) {
       this.#base.value = Math.round(under / 16) * 16;
-      for (let at = 0; at < this.#now.length; at++) this.#shown[at * 4] = THREE.DataUtils.toHalfFloat(this.#now[at] - this.#base.value);
+      halves(this.#now, this.#base.value, this.#shown);
       // What it counts from is another now, so it cannot wait for its turn.
       this.#rough.needsUpdate = changed = true;
     }
