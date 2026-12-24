@@ -14,7 +14,7 @@ import { planFile } from '../../../packages/engine/extras/sculpt/SculptPlan';
 import { display } from '../../../packages/engine/extras/world/display';
 
 type Vec3 = THREE.Node<'vec3'>;
-interface Shot { kind: string; label: string; from: number[]; to: number[]; pose?: string; time?: number; marks?: { text: string; dye: string; at: number[] }[] }
+interface Shot { kind: string; label: string; from: number[]; to: number[]; pose?: string; time?: number; along?: { bone: string; at: number[] }; marks?: { text: string; dye: string; at: number[] }[] }
 
 const served = async (name: string) => (await fetch(`/served/${name}`)).arrayBuffer();
 const info = (await (await fetch('/served/info')).json()) as { parts: { dye: number; points: number; corners: number }[]; bare: boolean; painted: boolean };
@@ -93,8 +93,6 @@ if (info.bare) {
 if (info.painted) {
   const model = await modelOf(new Uint8Array(await served('painted'))), rig = createRig(model.frame.measure), figure = new SculptFigure(model, rig, 'street'), root = new THREE.Group().add(figure.object);
   things.paint = stands(model);
-  // In the world everybody is as large as the bones they share. Here it keeps its own size.
-  root.scale.setScalar(1 / model.frame.scale);
   moving = { root, rig, figure };
 }
 
@@ -115,21 +113,25 @@ const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(24, 1, 0.0
 scene.background = new THREE.Color().setRGB(0.48, 0.52, 0.56, THREE.LinearSRGBColorSpace);
 
 /** Draws it, and gives how it is turned. */
-function draw({ kind, from, to, pose, time = 0 }: Shot): number {
+function draw({ kind, from, to, pose, time = 0, along }: Shot): number {
   const stage = new THREE.Group(), thing = pose ? moving!.root : things[kind], eye = new THREE.Vector3().fromArray(from), at = new THREE.Vector3().fromArray(to), far = eye.distanceTo(at);
   scene.clear();
-  // They turn, and not whoever looks, so that the light comes from the same side in every view.
-  const turned = Math.atan2(eye.x - at.x, -(eye.z - at.z));
-  stage.rotation.y = turned;
-  for (const place of [eye, at]) place.applyAxisAngle(THREE.Object3D.DEFAULT_UP, turned);
-  scene.add(stage.add(thing, ground));
   if (pose) {
     const { rig, figure } = moving!;
     poseOf(pose, time).apply(rig);
     figure.follow();
     rig.root.updateMatrixWorld(true);
     figure.seen(far);
-  } else thing.getObjectByName('line')?.traverse((line) => { line.userData.line = lineAt(far); });
+    // Whoever looks at a hand goes along with it. The bones are not in the stage, and in legs.
+    const by = along && new THREE.Vector3().setFromMatrixPosition(rig.bones[along.bone as keyof Rig['bones']].matrixWorld).multiplyScalar(figure.model.frame.scale).sub(new THREE.Vector3().fromArray(along.at));
+    if (by) for (const place of [eye, at]) place.add(by);
+  }
+  // They turn, and not whoever looks, so that the light comes from the same side in every view.
+  const turned = Math.atan2(eye.x - at.x, -(eye.z - at.z));
+  stage.rotation.y = turned;
+  for (const place of [eye, at]) place.applyAxisAngle(THREE.Object3D.DEFAULT_UP, turned);
+  scene.add(stage.add(thing, ground));
+  if (!pose) thing.getObjectByName('line')?.traverse((line) => { line.userData.line = lineAt(far); });
   camera.position.copy(eye);
   camera.lookAt(at);
   camera.updateMatrixWorld(true);

@@ -12,6 +12,7 @@
 //   --only hair,head      sculpt and look: shows these parts of the sculpt alone
 //   --view face,hand      other views than the usual ones: front, quarter, side, back, back-quarter, above, chest, face, face-quarter, face-side,
 //                         hair, hand, hand-back, waist, feet, feet-back
+//   --pose sit,walk       move: these alone, and with --view or --from close up. idle, walk, run, wave, clap, dance, cheer and sit
 //   --from 300,1600,-900 --to 0,1550,0      a view of your own, from one place to another in millimetres. Give both again for one more
 //   --of sculpt,paint     look: which of sculpt, cut and paint it shows. All that there are, if you say nothing. creases has the numbers of creases.json on it
 //   --out face.png        what the picture is called. They are all in the folder pictures
@@ -44,7 +45,7 @@ if (help !== undefined) {
   console.log(page ? `# ${page.trim()}` : usage());
   process.exit(0);
 }
-const only = list('only'), some = list('part'), views = list('view'), kinds = list('of'), out = option('out'), own = [];
+const only = list('only'), some = list('part'), views = list('view'), kinds = list('of'), poses = list('pose'), out = option('out'), own = [];
 for (let from = list('from'); from; from = list('from')) own.push([from, list('to') ?? []].map((place) => place.map(Number)));
 const [step, many, more] = args;
 if (!step) {
@@ -55,6 +56,7 @@ if (!STEPS.includes(step)) stop(`There is no step ${step}. Use ${STEPS.join(', '
 if (more || args.some((one) => one.startsWith('--'))) stop(`This does not say anything to ${step}: ${args.slice(1).join(' ')}. See --help.`);
 if (own.some((places) => places.some((place) => place.length !== 3 || !place.every(Number.isFinite)))) stop('--from and --to are three numbers each, in millimetres: --from 300,1600,-900 --to 0,1550,0.');
 if (some && step !== 'sculpt') stop('--part goes with sculpt.');
+if (poses && step !== 'move') stop('--pose goes with move.');
 
 const { parts, joints } = await readSculpt(folder).catch((error) => stop(error.message)), work = new Work(folder);
 for (const name of [...(some ?? []), ...(only ?? [])]) if (!parts.some((one) => one.name === name)) stop(`There is no part ${name}. There are ${parts.map((one) => one.name).join(', ')}.`);
@@ -136,7 +138,7 @@ if (step === 'sculpt') {
   table(['part', 'triangles', 'seconds', 'x', 'y', 'z', 'moves with'], parts.map(({ name, moves }, i) => [name, said(forms[i].index.length / 3), seconds.get(i)?.toFixed(1) ?? '', ...boxOf(forms[i]).map((range) => range.map(Math.round).join('..')), moves.join(' ')]), [0, 6]);
   if (total > 6e6) console.log('  That is more than anybody will see: give the parts with the most triangles a larger fine.');
   show.push('sculpt');
-} else if (step !== 'look' && step !== 'move' && work.old('built')) console.log('NOTE: sculpt.mjs has changed since all of it was built. Run the step sculpt first to have that in here.');
+} else if (step !== 'look' && step !== 'move' && work.old('built')) console.log('NOTE: sculpt.mjs has changed since all of it was built. Run the step sculpt first to have that in here, unless you have built all that changed with --part.');
 
 if (step === 'cut') {
   const most = Number(many ?? TRIANGLES), { cut } = await import('./cut.ts');
@@ -203,11 +205,11 @@ if (step === 'look') {
 // THE PICTURES.
 const forms = formsNow(), tall = Math.max(...forms.map((form) => boxOf(form)[1][1]));
 const high = show.includes('sculpt') && forms.map((form, i) => ({ ...form, dye: parts[i].dye })).filter((_, i) => !only || only.includes(parts[i].name));
-const file = join(folder, 'pictures', `${(out ?? `${step}${step !== 'look' && (views || own.length) ? '-close' : ''}`).replace(/\.png$/, '')}.png`);
+const file = join(folder, 'pictures', `${(out ?? `${step}${step !== 'look' && (views || own.length || poses) ? '-close' : ''}`).replace(/\.png$/, '')}.png`);
 try {
   const numbered = show.includes('creases') ? creased() : undefined;
   await pictures({
-    file, marks: numbered?.marks, work: work.path('.'), show, high, joints, tall, views, own, move: step === 'move',
+    file, marks: numbered?.marks, work: work.path('.'), show, high, joints, tall, views, own, move: step === 'move', poses,
     bare: show.includes('cut') || show.includes('wire') ? fileOf(BARE) : undefined,
     painted: numbered?.bytes ?? (show.includes('paint') ? readFileSync(join(folder, 'avatar.sculpt')) : undefined),
   });

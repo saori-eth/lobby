@@ -35,7 +35,7 @@ Pick what I left open so that it fits, and tell me what you picked. Ask me only 
 Go in this order, and do not go on until each is right:
 1. Proportions and joints: the body, head and limbs as large as character.md says.
 2. The head and hair. Hair and beards are five to fifteen large locks that follow the skull and end in points, and no scalp shows from any side. Many thin ones are torn when they are cut down.
-3. Each layer of clothing as its own part, 10 mm or more over the one below it, with real openings, collars, cuffs and hems.
+3. Each layer of clothing as its own part, 10 mm or more over the one below it, with real openings, collars, cuffs and hems. What \`--help joints\` says of long clothes and armpits decides how they move: mind it now.
 4. What they carry or wear on top.
 5. Folds where cloth bends or hangs, pockets, flaps, soles. Seams, laces, small buttons and whatever else stands out less than 6 mm are painted in step 4.
 
@@ -74,9 +74,9 @@ Then show me pictures/paint.png.`,
   },
   {
     title: 'Let it move',
-    prompt: `See it move. Run the step move and open pictures/move.png: standing, walking, running, waving, dancing and sitting. Look for cloth that tears or goes through a leg, a hat or hair that stays behind, elbows and knees that bend in the wrong place, and hands that are twisted.
+    prompt: `See it move. Run the step move and open pictures/move.png: standing, walking, running, waving, dancing and sitting. Look for cloth that tears or goes through a leg, a hat or hair that stays behind, elbows and knees that bend in the wrong place, and hands that are twisted. Look close at what you doubt: --pose sit --view front,back or --pose wave --view hand,chest.
 
-Mend them in sculpt.mjs: joints belong in the middle of the limb where it bends, and with says what each part moves with. Then run sculpt, cut and paint again, and move once more.
+Mend them in sculpt.mjs. Joints belong in the middle of the limb where it bends, and with says what each part moves with. If a hand sinks into a coat, make the coat narrower there. If a web of cloth goes up with an arm, raise the armpit. If cloth crumples at the hip, make it smooth there and paint what was on it. Move the paint along with what you moved. Then run sculpt, cut and paint again, and move once more.
 
 Last give me pictures/paint.png, pictures/move.png, how many bytes avatar.sculpt has, and one honest sentence on what is still its weakest point.`,
     see: 'The same character in ten poses, without a tear.',

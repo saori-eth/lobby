@@ -59,6 +59,10 @@ From 1100 to 2100 tall with everything on their head, at most 1200 to each side 
 bones they share, so somebody short with short legs is drawn larger. The arms hang down close to the sides there, about 60 away from the hips, and swing 400 ahead and behind
 while running. Sitting, the thighs come up to the belt. So keep what hangs at the hip in front, or behind the arm.
 
+Long clothes: hands hang beside the thighs, so from the hip down to 200 below it a coat or a skirt is no wider to each side than the shoulder joint is, or they are in the
+cloth. It follows the legs from a little above the hip to a little below it: no folds, pockets or hems stand out there, or they crumple when somebody sits. Paint them. The
+armpit of a sleeve is no more than 130 below the shoulder joint, and sleeve and body melt together over 20 at the most. Lower or softer, and a web of cloth goes up with the arm.
+
 # Joints
 
 export const joints = { neck, head, shoulder, elbow, wrist, hip, knee, ankle }, each [x,y,z] on the character's right.

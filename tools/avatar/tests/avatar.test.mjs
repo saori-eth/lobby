@@ -96,6 +96,19 @@ test('cut down, small things and light hold, and nothing is left of what is cove
   }
 });
 
+test('what is worn close under something else gives way by what the two are off, and no more', async () => {
+  const { ball, keep, above, below, limb } = shapes, parts = listed(({ part }) => {
+    part('head', '#d9a283', 'skin', { with: 'head', fine: 3 }, ball([0, 1500, 0], 100));
+    part('hair', '#3a2a26', 'cloth', { with: 'head', fine: 3 }, keep(2, ball([0, 1500, 0], 108), above(1500)));
+    part('leg', '#4a5a78', 'cloth', { with: 'legs', fine: 3 }, keep(0, limb([100, 0, 0], [100, 500, 0], 60, 60), above(0), below(450)));
+  }), { place, part, index, report } = await cut(parts, parts.map(formOf), 900, 1450);
+  const most = (report[0].off + report[1].off) / 2;
+  let deepest = 0;
+  for (const v of new Set(index)) if (part[v] === 0) deepest = Math.max(deepest, 100 - Math.hypot(place[v * 3], place[v * 3 + 1] - 1500, place[v * 3 + 2]));
+  assert.ok(report[0].hidden > 0.3, 'what the hair covers is gone');
+  assert.ok(deepest < Math.max(1.5, most + 0.5), `the skin at the edge of the hair lies ${deepest.toFixed(1)} mm deep, and the two are ${most.toFixed(1)} mm off`);
+});
+
 test('a set is moved, sized and turned as one, and on the left as in a mirror', () => {
   const eye = [{ from: 'front', disc: [35, 100, 9], color: '#5a7d9a', mirror: true }, { from: 'front', disc: [-38, 105, 2], color: '#ffffff' }, { from: 'front', line: [[30, 100], [50, 100]], width: 2, color: '#000000' }], other = { from: 'back', disc: [0, 900, 4], color: '#ffffff' };
   const same = (got, wanted) => got.flat().forEach((n, i) => near(n, wanted.flat()[i], 1e-9, `number ${i + 1} of ${JSON.stringify(got)}`));

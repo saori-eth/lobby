@@ -236,11 +236,13 @@ export async function cut(parts: Part[], forms: Form[], most: number, nods: numb
       const plain = way.map((n) => n / (Math.hypot(...way) || 1)), like = own[0] * plain[0] + own[1] * plain[1] + own[2] * plain[2] > 0.7 ? own : plain;
       const faces = around.taken(spot, Math.min(LIGHT_MOST, Math.max(2, (long / many) * LIGHT)), like);
       if (skulls[i]) egg(spot, faces, nods, skulls[i]);
-      // What is worn under something else lies a little deeper, or few triangles would come through it.
+      // What is worn close under something else lies a little deeper, or its few triangles would come through it: by as much as the two are off, and no more. A layer
+      // that ends there, such as skin at the edge of a beard, would be torn off that edge, and nothing is left behind it that would hide the gap.
       for (let r = CELL * 0.8; r < REACH; r += CELL * 0.5) {
         const over = room.at(spot[0] + faces[0] * r, spot[1] + faces[1] * r, spot[2] + faces[2] * r);
         if (over < 0 || !room.has[over] || room.has[over] === i + 1) continue;
-        for (let k = 0; k < 3; k++) spot[k] -= faces[k] * (REACH - r) * 0.6;
+        const deeper = Math.min(REACH / 2, Math.max(0, (error + best[room.has[over] - 1][1]) / 2 - r));
+        for (let k = 0; k < 3; k++) spot[k] -= faces[k] * deeper;
         break;
       }
       known.set(v, (one = { spot: spot.map((n) => Math.round(n * 2) / 2), faces }));

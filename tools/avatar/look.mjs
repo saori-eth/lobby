@@ -44,18 +44,25 @@ function viewsOf({ neck, head, shoulder, elbow, wrist, hip, ankle }, tall) {
 const USUAL = { sculpt: ['front', 'quarter', 'side', 'back', 'back-quarter', 'chest', 'face', 'face-quarter'], cut: ['front', 'quarter', 'side', 'back', 'chest', 'face'], paint: ['front', 'quarter', 'side', 'back', 'chest', 'face', 'face-quarter'], creases: ['front', 'back', 'side', 'left'] };
 /** What it does, from where, and at which moment. */
 const MOVES = [['idle', 20, 1], ['walk', 60, 0.3], ['walk', 90, 0.75], ['run', 60, 0.25], ['run', 215, 0.5], ['wave', 10, 0.8], ['clap', 20, 0.5], ['dance', 15, 0.9], ['cheer', 10, 0.7], ['sit', 55, 1.5]];
+/** What a view goes along with while they move, the first that fits: a joint of the sculpt, and the bone that begins there. */
+const ALONG = [[/^(face|hair)/, 'head', 'head'], [/^hand/, 'wrist', 'rightHand'], [/^feet/, 'ankle', 'rightFoot'], [/^chest/, 'neck', 'neck'], [/^waist/, 'hip', 'rightUpperLeg']];
 const NAMES = { sculpt: 'sculpt', cut: 'cut down', wire: 'its triangles', paint: 'painted' };
 
-/** `marks` are words that stand on the avatar, each at its place and only as seen from its side. */
-export async function pictures({ file, work, show, high, joints, tall, views, own, move, bare, painted, marks }) {
+/** `marks` are words that stand on the avatar, each at its place and only as seen from its side. `poses` are those that it shows of `move`, or all. */
+export async function pictures({ file, work, show, high, joints, tall, views, own, move, poses, bare, painted, marks }) {
   const all = viewsOf(joints, tall), metres = ([from, to]) => [from, to].map((place) => place.map((n) => n / 1000)), known = Object.keys(all);
   const unknown = views?.find((name) => !known.includes(name));
   if (unknown) throw new Error(`There is no view ${unknown}. Use ${known.join(', ')}.`);
-  const shots = [], close = !!(views || own.length), [wide, tallness] = close ? [820, 820] : marks ? [780, 1140] : [520, 760];
-  if (move) for (const [pose, degrees, time] of MOVES) {
+  const missing = poses?.find((name) => !MOVES.some(([pose]) => pose === name));
+  if (missing) throw new Error(`There is no pose ${missing}. Use ${[...new Set(MOVES.map(([pose]) => pose))].join(', ')}.`);
+  const shots = [], close = !!(views || own.length), chosen = [...(views ?? []).map((name) => [name, all[name]]), ...own.map((view, i) => [`view ${i + 1}`, view])], moves = MOVES.filter(([pose]) => !poses || poses.includes(pose)), [wide, tallness] = close ? [820, 820] : marks ? [780, 1140] : [520, 760];
+  if (move && close) for (const [pose, , time] of moves) for (const [name, view] of chosen) {
+    const [, joint, bone] = ALONG.find(([like]) => like.test(name)) ?? [], [near, to] = metres(view), more = joint === 'wrist' ? 1.7 : !joint && name in all ? 1.3 : 1, from = near.map((n, k) => to[k] + (n - to[k]) * more);
+    shots.push({ kind: 'paint', label: `${pose}, ${name}`, from, to, pose, time, along: joint && { bone, at: joints[joint].map((n) => n / 1000) } });
+  } else if (move) for (const [pose, degrees, time] of moves) {
     const a = (degrees * Math.PI) / 180, far = (tall * 3.25) / 1000, at = (tall * 0.53) / 1000;
     shots.push({ kind: 'paint', label: pose, from: [Math.sin(a) * far, at + 0.15, -Math.cos(a) * far], to: [0, at, 0], pose, time });
-  } else for (const [name, view] of close ? [...(views ?? []).map((name) => [name, all[name]]), ...own.map((view, i) => [`view ${i + 1}`, view])] : USUAL[marks ? 'creases' : show.includes('paint') ? 'paint' : show.includes('cut') ? 'cut' : 'sculpt'].map((name) => [name, all[name]])) {
+  } else for (const [name, view] of close ? chosen : USUAL[marks ? 'creases' : show.includes('paint') ? 'paint' : show.includes('cut') ? 'cut' : 'sculpt'].map((name) => [name, all[name]])) {
     const [from, to] = metres(view);
     for (const kind of show) {
       // From in between it has those of both sides.
@@ -63,7 +70,7 @@ export async function pictures({ file, work, show, high, joints, tall, views, ow
       shots.push({ kind: kind === 'creases' ? 'paint' : kind, label: show.length > 1 ? `${name}, ${NAMES[kind]}` : name, from, to, marks: marks?.filter((one) => sides[one.from] > 0.5).map(({ text, dye, at }) => ({ text, dye, at: at.map((n) => n / 1000) })) });
     }
   }
-  const across = move ? 5 : close ? Math.max(show.length, Math.min(3, shots.length)) : show.length === 3 ? 6 : 4;
+  const across = move ? (close ? Math.max(2, Math.min(4, chosen.length)) : 5) : close ? Math.max(show.length, Math.min(3, shots.length)) : show.length === 3 ? 6 : 4;
 
   // The sculpt goes over as it is: it is far too large for words.
   const served = { info: JSON.stringify({ parts: high ? high.map(({ dye, at, index }) => ({ dye, points: at.length / 3, corners: index.length })) : [], bare: !!bare, painted: !!painted }), bare, painted };
