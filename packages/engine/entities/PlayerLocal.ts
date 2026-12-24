@@ -11,7 +11,8 @@
 //
 // THE CAMERA turns about a point near the head, over the right shoulder, and stands some metres behind it, or
 // in the eye, in the first person. The person alone chooses which. What is in the way makes it come closer,
-// at once, and never does more than that, and it goes back out gently. It is the lowest claim on the view:
+// at once, and never does more than that, and it goes back out gently. Where the land behind them is steep it looks
+// down the slope with them, or it would see over their head. It is the lowest claim on the view:
 // while a block's program holds the person (../systems/ClientInteriors), the picture is the program's and the body is
 // moved by it.
 //
@@ -31,6 +32,7 @@ import { Root } from '../nodes/Root';
 import type { World } from '../World';
 import { ControlPriorities } from '../extras/world/ControlPriorities';
 import type { Start } from '../extras/world/parseStart';
+import { land } from '../extras/world/relief';
 import { INSIDE, PlayerBody } from '../extras/world/PlayerBody';
 import type { ControlBinding } from '../systems/ClientControls';
 import { Layers } from '../systems/ClientPhysics';
@@ -55,6 +57,10 @@ const DOWN = new THREE.Vector3(0, -1, 0);
 /** Per second: how quickly it goes out again, and how quickly it turns after the look. */
 const CAMERA_OUT = 8;
 const CAMERA_TURN = 20;
+/** Looking down by this it sees over the land behind the person on any gentle slope, and on a steeper one it looks farther down, by so much at most, in radians, and gets there by this rate per second. */
+const CAMERA_DOWN = 0.2;
+const CAMERA_STOOP = 0.8;
+const CAMERA_STOOPS = 3;
 /** How much lower it is for each radian that the front of a mount is up, in metres. */
 const REAR_LOW = 1.1;
 /** At full speed on a mount the picture is this much wider, in degrees, and in a full turn it leans this far, in radians. */
@@ -119,6 +125,8 @@ export class PlayerLocal extends Entity {
   #away = 0;
   /** How much higher than usual it is now. */
   #raised = 0;
+  /** How much farther down it looks than the person, for the slope behind them, in radians. */
+  #stoop = 0;
   /** How high the eye is over the feet, before a mount rears. */
   #eyeHeight = EYE_HEIGHT;
   /** How much of the rush of a fast ride is in the picture: it opens wide, and leans a little into the turns. */
@@ -335,7 +343,8 @@ export class PlayerLocal extends Entity {
     this.#rush = THREE.MathUtils.damp(this.#rush, mount ? THREE.MathUtils.smoothstep(mount.forward, 9, FASTEST) + 0.35 * mount.kick : 0, 5, delta);
     if (this.#rush < 1e-4) this.#rush = 0;
     camera.fov = eye.fov + RUSH_FOV * this.#rush;
-    this.#turn.setFromEuler(this.#angles.set(this.body.pitch, this.body.yaw, mount && third ? mount.turn * RUSH_LEAN : 0));
+    this.#stoop = third ? THREE.MathUtils.damp(this.#stoop, this.#steep(distance), CAMERA_STOOPS, delta) : 0;
+    this.#turn.setFromEuler(this.#angles.set(Math.max(-MAX_PITCH, this.body.pitch - this.#stoop), this.body.yaw, mount && third ? mount.turn * RUSH_LEAN : 0));
     // The first person is the person's own head, which nothing trails behind.
     camera.quaternion.slerp(this.#turn, third ? 1 - Math.exp(-CAMERA_TURN * delta) : 1);
     // It goes down as the front of a mount comes up, which one would hardly see from right behind.
@@ -351,6 +360,18 @@ export class PlayerLocal extends Entity {
     let below = this.world.physics.raycast(camera.position, DOWN, CAMERA_LIFT);
     if (below === 0) below = this.world.physics.raycast(camera.position, DOWN, CAMERA_LIFT, Layers.environment);
     if (below !== undefined) camera.position.y += CAMERA_LIFT - below;
+  }
+
+  /** How much farther down than usual the camera has to look so that it sees over the land behind the person from so many metres away. */
+  #steep(distance: number): number {
+    const { yaw } = this.body, { x, y, z } = this.pivot, feet = this.drive.position, [sin, cos] = [Math.sin(yaw), Math.cos(yaw)];
+    const clear = (down: number) => [1, 0.7, 0.4].every((part) => {
+      const flat = Math.cos(down) * distance * part;
+      return y + Math.sin(down) * distance * part >= land.clear(x + sin * flat, z + cos * flat, feet);
+    });
+    let more = 0;
+    while (more < CAMERA_STOOP && !clear(CAMERA_DOWN + more)) more += 0.05;
+    return more;
   }
 
   /** In how many seconds the person goes through the open side of a block, by what they ask for now, if that is within `DOOR_SECONDS`. */

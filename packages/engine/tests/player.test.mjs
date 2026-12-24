@@ -37,6 +37,8 @@ const { openRide } = await import('./ride-link.mjs');
 const { motorbike, mountText } = await import('../extras/avatar/MountKit.ts');
 const { rearedEye, riderEye } = await import('../extras/avatar/Mount.ts');
 const { ClientStage } = await import('../systems/ClientStage.ts');
+const { land } = await import('../extras/world/relief.ts');
+const { raiseCountry, spread } = await import('../extras/world/land.ts');
 
 const at = (x, y, z) => new THREE.Vector3(x, y, z);
 /** How far PhysX's single floats and the thin sides of a block leave a place from the one worked out, in metres. */
@@ -1293,3 +1295,33 @@ for (const cancel of ['timeout', 'refused', 'gone']) {
     assert.equal(inside.entered, 0);
   });
 }
+
+test('whoever comes down a mountain stays in the picture, and on gentle ground the camera looks just where they do', async () => {
+  const one = await page(), { player, body, view, run } = one, country = raiseCountry();
+  land.become(country);
+  const bare = (x, z) => spread(country.high, 1024, 16, x, z);
+  const go = (x, z, yaw) => {
+    body.reset(at(x, 0, z));
+    player.face(yaw, 0);
+    // Whoever holds the view while the land comes is there at once.
+    run(0.1);
+    do land.follow(view.position, () => [], [], 0.1, body.position); while (!land.settled);
+    run(3, { each: () => land.follow(view.position, () => [], [], 1 / 60, body.position) });
+    const drawn = body.position.clone().setY(1 + land.rise(body.position.x, body.position.z));
+    return drawn.project(view).y;
+  };
+  let steep = 0, gentle = 0;
+  for (let x = 2000; x < 4000; x += 130) for (let z = -3900; z < 3900 && steep + gentle < 24; z += 390) for (const yaw of [0, 1.6, 3.1, 4.7]) {
+    const behind = (bare(x + Math.sin(yaw) * 6, z + Math.cos(yaw) * 6) - bare(x, z)) / 6;
+    if (behind > 0.65 && behind < 1 && steep < 12) {
+      steep++;
+      const high = go(x, z, yaw);
+      assert.ok(high > -0.75 && high < 0.5, `${high} in the picture at ${x}, ${z}, ${yaw}, where it rises by ${behind}`);
+    } else if (Math.abs(behind) < 0.15 && gentle < 12) {
+      gentle++;
+      go(x, z, yaw);
+      near(new THREE.Euler().setFromQuaternion(view.quaternion, 'YXZ').x, 0, 1e-3, `the camera at ${x}, ${z}`);
+    }
+  }
+  assert.ok(steep > 8 && gentle > 8, `${steep} steep and ${gentle} gentle`);
+});

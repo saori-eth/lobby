@@ -347,6 +347,11 @@ export class Relief {
     return greater(of, here - Math.max(0, eye.y) * (1 - CLEAR), 0.3);
   }
 
+  /** How high over the plain an eye has to be at a place so that the land there does not lift it (`follow`), if it goes along with `whom`. */
+  clear(x: number, z: number, whom: { x: number; y: number; z: number }): number {
+    return this.amount.value ? Math.max(0, this.#round(x, z) - this.ride(whom.x, whom.z, whom.y, true)) / (1 - CLEAR) : 0;
+  }
+
   /** How high the land is at a place, in metres. */
   at(x: number, z: number): number {
     if (!this.#country) return 0;
