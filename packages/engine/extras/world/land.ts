@@ -134,44 +134,48 @@ export function bakeLand(per: number, top: number, horizon: readonly [number, nu
     const drains = below[a] === b ? area[a] : below[b] === a ? area[b] : 0, edge = EDGE * Math.min(1, CLOSE / away) ** 1.6;
     return drains ? edge + (RIVER - edge) * smooth(Math.log2(drains / (CELL * CELL)), 0, 4) : edge;
   };
+  /** How high up in the picture each corner is, in pixels, from an eye a little off the middle, so that no ray runs along an edge. */
+  const eyeX = CELLS / 2 + 0.137, eyeZ = CELLS / 2 + 0.271;
+  const rowOf = Float64Array.from(land, (tall, at) => tall / Math.hypot((at & CELLS - 1) - eyeX, Math.floor(at / CELLS) - eyeZ) / CELL * per);
+  /** What the mist leaves of a place so far off, so high and in this row. It lies low, so a ray to a summit is soon out of it. */
+  const clears = (at: number, tall: number, row: number) =>
+    (1 - Math.exp(-((Math.max(0, row) / per / FEET) ** 1.5))) * (tall > 1e-4 ? Math.exp(-THICK * at * CELL * MIST / tall * (1 - Math.exp(-tall / MIST))) : 1);
   // One column at a time: the panes in it with how much of each pixel they cover, and the light of the lines.
   const panes = new Float32Array(height * 4), lines = new Float32Array(height * 3);
   for (let column = 0; column < width; column++) {
     const angle = (column + 0.5) / per, cos = Math.cos(angle), sin = Math.sin(angle);
     panes.fill(0);
     lines.fill(0);
-    // The eye is a little off the middle, so that no ray runs along an edge.
-    const eyeX = CELLS / 2 + 0.137, eyeZ = CELLS / 2 + 0.271;
     let far = NEAREST / CELL, x = eyeX + cos * far, z = eyeZ + sin * far, i = Math.floor(x), k = Math.floor(z);
     // How high up it is painted already, in pixels, and from where on without anything nearer before it.
     let seen = 0, from = 0;
-    let row = 0, left = 0;
-    const see = (at: number, tall: number) => {
-      row = tall / (at * CELL) * per;
-      // What the mist leaves of it: it lies low, so a ray to a summit is soon out of it.
-      left = (1 - Math.exp(-((Math.max(0, row) / per / FEET) ** 1.5))) * (tall > 1e-4 ? Math.exp(-THICK * at * CELL * MIST / tall * (1 - Math.exp(-tall / MIST))) : 1);
-    };
+    // The edge the walk has come over last: how far off and how high it is there, and its row.
+    let at0 = 0, tall0 = 0, row0 = 0;
     let begun = false;
     while (far * CELL < FARTHEST && highest / (far * CELL) * per > seen) {
-      const a = k * CELLS + i, b = a + 1, c = a + CELLS, d = c + 1, [ha, hb, hc, hd] = [land[a], land[b], land[c], land[d]];
+      const a = k * CELLS + i, b = a + 1, c = a + CELLS, d = c + 1, ha = land[a], hb = land[b], hc = land[c], hd = land[d];
       // Which way the square is cut into two panes: along its river, if one runs across it.
       const falls = below[a] === d || below[d] === a || (below[b] !== c && below[c] !== b && Math.abs(ha - hd) < Math.abs(hb - hc));
       const nextX = ((cos > 0 ? i + 1 : i) - eyeX) / cos, nextZ = ((sin > 0 ? k + 1 : k) - eyeZ) / sin, out = Math.min(nextX, nextZ);
-      const side = (at: number) => { const u = eyeX + cos * at - i, v = eyeZ + sin * at - k; return falls ? u - v : u + v - 1; };
-      const s0 = side(far), s1 = side(out), cut = s0 * s1 < 0 ? far + (out - far) * s0 / (s0 - s1) : 0;
-      for (const [start, end] of cut ? [[far, cut], [cut, out]] : [[far, out]]) {
+      // On which side of that cut a place on the way is, and where the way goes over it.
+      const side0 = falls ? eyeX - i - eyeZ + k : eyeX - i + eyeZ - k - 1, side = falls ? cos - sin : cos + sin;
+      const s0 = side0 + side * far, s1 = side0 + side * out, cut = s0 * s1 < 0 ? far + (out - far) * s0 / (s0 - s1) : 0;
+      for (let part = cut ? 0 : 1; part < 2; part++) {
+        const start = part && cut ? cut : far, end = part ? out : cut;
         // The pane between two edges: how it is tilted, and so how high it is at any place.
-        const low = side((start + end) / 2) > 0;
+        const low = side0 + side * (start + end) / 2 > 0;
         const du = falls ? (low ? hb - ha : hd - hc) : low ? hd - hc : hb - ha, dv = falls ? (low ? hd - hb : hc - ha) : low ? hd - hb : hc - ha;
-        const [cu, cv, ch] = falls || !low ? [0, 0, ha] : [1, 1, hd];
-        const tallAt = (at: number) => ch + du * (eyeX + cos * at - i - cu) + dv * (eyeZ + sin * at - k - cv);
+        const corner = falls || !low ? 0 : 1, base = corner ? hd : ha;
         if (!begun) {
-          see(start, tallAt(start));
+          at0 = start;
+          tall0 = base + du * (eyeX + cos * start - i - corner) + dv * (eyeZ + sin * start - k - corner);
+          row0 = tall0 / (at0 * CELL) * per;
           begun = true;
         }
-        const row0 = row, left0 = left, tall = tallAt(end);
-        see(end, tall);
-        if (row > seen) {
+        const tall = base + du * (eyeX + cos * end - i - corner) + dv * (eyeZ + sin * end - k - corner), row = tall / (end * CELL) * per;
+        const shows = row > seen, left = shows || row >= seen - 0.01 ? clears(end, tall, row) : 0;
+        if (shows) {
+          const left0 = clears(at0, tall0, row0);
           if (row0 < seen - 0.01) from = seen;
           const nx = -du / CELL * STEEPER, nz = -dv / CELL * STEEPER, up = 1 / Math.sqrt(nx * nx + 1 + nz * nz), facing = Math.max(0, (nx * LOW[0] + LOW[1] + nz * LOW[2]) * up);
           const shine = facing * facing * facing * 0.9, sky = Math.max(0, (nz * LOW[0] - nx * LOW[2]) * up + 0.25), slope = 1 / (row - row0);
@@ -186,17 +190,37 @@ export function bakeLand(per: number, top: number, horizon: readonly [number, nu
         }
         // The edge at its end. How it runs in the picture says how many rows of this column the line takes.
         if (row >= seen - 0.01) {
-          const across = end === cut ? (falls ? [a, d, 1, 1] : [b, c, -1, 1]) : nextX < nextZ ? (cos > 0 ? [b, d, 0, 1] : [a, c, 0, 1]) : sin > 0 ? [c, d, 1, 0] : [a, b, 1, 0];
-          const [p, q, ex, ez] = across, aside = ez * cos - ex * sin, rise = (land[q] - land[p]) / CELL - tall / (end * CELL) * (ex * cos + ez * sin);
+          let p = a, q = b, ex = 1, ez = 0;
+          if (end === cut) {
+            ez = 1;
+            if (falls) q = d;
+            else {
+              p = b;
+              q = c;
+              ex = -1;
+            }
+          } else if (nextX < nextZ) {
+            p = cos > 0 ? b : a;
+            q = cos > 0 ? d : c;
+            ex = 0;
+            ez = 1;
+          } else if (sin > 0) {
+            p = c;
+            q = d;
+          }
+          const aside = ez * cos - ex * sin, rise = (land[q] - land[p]) / CELL - tall / (end * CELL) * (ex * cos + ez * sin);
           const half = Math.min(60, WIDE / 2 * Math.sqrt(1 + (rise / aside) ** 2)), light = runs(p, q, end * CELL) * left, white = smooth(light, 0.35, 1) * 0.7;
           // It ends where the edge does, also where that comes straight at the eye.
-          const [rowP, rowQ] = [p, q].map((at) => land[at] / Math.hypot((at % CELLS) - eyeX, Math.floor(at / CELLS) - eyeZ) / CELL * per);
+          const rowP = rowOf[p], rowQ = rowOf[q];
           const least = Math.max(from, row - half - 0.5, Math.min(rowP, rowQ) - WIDE / 2), most = Math.min(height, row + half + 0.5, Math.max(rowP, rowQ) + WIDE / 2);
           for (let y = Math.max(0, Math.floor(least)); y < most; y++) {
             const covers = clamp(half + 0.5 - Math.abs(y + 0.5 - row)) * Math.min(1, most - y) * light;
             for (let n = 0; n < 3; n++) lines[y * 3 + n] = Math.max(lines[y * 3 + n], (LINE[n] + (BRIGHT[n] - LINE[n]) * white) * covers);
           }
         }
+        at0 = end;
+        tall0 = tall;
+        row0 = row;
       }
       far = out;
       if (nextX < nextZ) i += cos > 0 ? 1 : -1;
