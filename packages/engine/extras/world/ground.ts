@@ -118,9 +118,10 @@ class Sheet {
   #count = 0;
   readonly #seen = new THREE.Frustum();
   readonly #clip = new THREE.Matrix4();
-  readonly #box = new THREE.Box3();
+  readonly #laid = new THREE.Matrix4();
   readonly #eye = new THREE.Vector3();
-  readonly #chosen: [x: number, z: number, mesh: number, far: number][] = [];
+  /** The sides of what is seen, as the numbers of their planes, from the middle of the sheet, with the hills taken off. */
+  readonly #sides = new Float64Array(6 * 3);
 
   constructor() {
     const corners: number[] = [], index: number[] = [], row = PIECE + 1;
@@ -138,37 +139,52 @@ class Sheet {
   lay(view: THREE.PerspectiveCamera): void {
     const eye = this.#eye.setFromMatrixPosition(view.matrixWorld), wide = WIDEST * PIECE, reach = GROUND_SIZE / 2 * Math.max(1, eye.y / 240);
     if (!Number.isFinite(eye.x + eye.y + eye.z)) return;
-    this.#seen.setFromProjectionMatrix(this.#clip.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse), view.coordinateSystem, view.reversedDepth);
+    this.#clip.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse);
+    // Who stands still sees the pieces that there are.
+    if (this.#count && this.#clip.equals(this.#laid)) return;
+    this.#laid.copy(this.#clip);
+    this.#seen.setFromProjectionMatrix(this.#clip, view.coordinateSystem, view.reversedDepth);
     this.middle.set(Math.round(eye.x / wide) * wide + OFF[0], 0, Math.round(eye.z / wide) * wide + OFF[1]);
-    this.#chosen.length = 0;
-    const [x, z] = [eye.x - this.middle.x, eye.z - this.middle.z].map((n) => Math.floor(n / wide)), around = Math.ceil(reach / wide);
-    for (let k = z - around; k <= z + around; k++) for (let i = x - around; i <= x + around; i++) if (this.#away(i * wide, k * wide, wide) < reach) this.#choose(i * wide, k * wide, WIDEST);
-    this.#chosen.sort((a, b) => a[3] - b[3]);
-    if (this.#chosen.length > this.#pieces.count) {
-      this.#pieces = new THREE.InstancedBufferAttribute(new Float32Array(3 * 2 * this.#chosen.length), 3).setUsage(THREE.DynamicDrawUsage);
-      this.geometry.setAttribute('piece', this.#pieces);
+    this.#seen.planes.forEach(({ normal, constant }, n) => this.#sides.set([normal.x, normal.z, constant + normal.x * this.middle.x + normal.z * this.middle.z + Math.abs(normal.y) * HILLS], n * 3));
+    this.#count = 0;
+    // Outwards from the piece that the eye is over, ring by ring, and of each piece the nearest quarter first.
+    const x = Math.floor((eye.x - this.middle.x) / wide), z = Math.floor((eye.z - this.middle.z) / wide), around = Math.ceil(reach / wide);
+    for (let ring = 0; ring <= around; ring++) for (let k = -ring; k <= ring; k++) for (let i = -ring; i <= ring; i += Math.abs(k) === ring || !ring ? 1 : 2 * ring) {
+      if (this.#away((x + i) * wide, (z + k) * wide, wide) < reach) this.#choose((x + i) * wide, (z + k) * wide, WIDEST);
     }
-    this.#count = this.#chosen.length;
-    this.#chosen.forEach(([px, pz, mesh], n) => this.#pieces.setXYZ(n, px, pz, mesh));
     this.#pieces.needsUpdate = true;
     this.geometry.instanceCount = this.#count;
   }
 
   /** How far the eye is from the nearest place of a square, as `cornerOf` has it: straight through the air. */
   #away(x: number, z: number, side: number): number {
-    const [ex, ez] = [this.#eye.x - this.middle.x, this.#eye.z - this.middle.z];
-    return Math.hypot(Math.max(x - ex, 0, ex - x - side), Math.max(z - ez, 0, ez - z - side), this.#eye.y);
+    const ex = this.#eye.x - this.middle.x, ez = this.#eye.z - this.middle.z, dx = Math.max(x - ex, 0, ex - x - side), dz = Math.max(z - ez, 0, ez - z - side);
+    return Math.sqrt(dx * dx + dz * dz + this.#eye.y * this.#eye.y);
   }
 
   /** Takes a square with meshes this wide, or the four quarters of it if some of it is so near that they are to be finer. */
   #choose(x: number, z: number, mesh: number): void {
-    const side = mesh * PIECE;
-    this.#box.min.set(x, -HILLS, z).add(this.middle);
-    this.#box.max.set(x + side, HILLS, z + side).add(this.middle);
-    if (!this.#seen.intersectsBox(this.#box)) return;
-    const far = this.#away(x, z, side);
-    if (mesh <= FINEST || far >= KEEPS * mesh / 2) return void this.#chosen.push([x, z, mesh, far]);
-    for (const [i, k] of [[0, 0], [1, 0], [0, 1], [1, 1]]) this.#choose(x + i * side / 2, z + k * side / 2, mesh / 2);
+    const side = mesh * PIECE, half = side / 2, sides = this.#sides;
+    for (let n = 0; n < 18; n += 3) {
+      const a = sides[n], b = sides[n + 1];
+      if (a * (x + half) + b * (z + half) + sides[n + 2] + (Math.abs(a) + Math.abs(b)) * half < 0) return;
+    }
+    if (mesh <= FINEST || this.#away(x, z, side) >= KEEPS * mesh / 2) return this.#take(x, z, mesh);
+    const i = this.#eye.x - this.middle.x > x + half ? half : 0, k = this.#eye.z - this.middle.z > z + half ? half : 0;
+    this.#choose(x + i, z + k, mesh / 2);
+    this.#choose(x + half - i, z + k, mesh / 2);
+    this.#choose(x + i, z + half - k, mesh / 2);
+    this.#choose(x + half - i, z + half - k, mesh / 2);
+  }
+
+  #take(x: number, z: number, mesh: number): void {
+    if (this.#count === this.#pieces.count) {
+      const more = new Float32Array(this.#pieces.array.length * 2);
+      more.set(this.#pieces.array);
+      this.#pieces = new THREE.InstancedBufferAttribute(more, 3).setUsage(THREE.DynamicDrawUsage);
+      this.geometry.setAttribute('piece', this.#pieces);
+    }
+    this.#pieces.setXYZ(this.#count++, x, z, mesh);
   }
 }
 

@@ -55,7 +55,7 @@ export const STEEPEST = 0.06;
 const SINKS = [560, 960] as const;
 
 /** How many tiles are worked out in a frame, as long as there is no land to be seen and then; and with so many to come the land begins anew: somebody has gone far off at once. */
-const TILES_AT_ONCE = [12, 3] as const, ANEW = TILES * 8;
+const TILES_AT_ONCE = [12, 1] as const, ANEW = TILES * 8;
 
 /** How fast land that has changed becomes what it is to be, a second, and how often the blocks are looked through, in seconds. */
 const SETTLES = 2.2, LOOKS = 0.25;
@@ -71,15 +71,17 @@ export interface Site { min: { x: number; z: number }; size: { x: number; z: num
 
 interface Tile { tx: number; tz: number; old: boolean; settling: boolean; goal: Float32Array }
 
+/** Ways to go, evenly all around: x and z in turn. */
+const WAYS = Float64Array.from({ length: 2048 }, (_, n) => (n & 1 ? Math.sin : Math.cos)((n >> 1) / 1024 * 2 * Math.PI));
+
 /** Smooth noise around 0, at most about 0.8 either way, without a direction of its own. `n` says which. */
 function noise(x: number, z: number, n: number): number {
   const i = Math.floor(x), k = Math.floor(z), u = x - i, v = z - k;
   const corner = (a: number, b: number) => {
     let h = Math.imul(i + a, 374761393) + Math.imul(k + b, 668265263) + Math.imul(n, 2147483647) | 0;
     h = Math.imul(h ^ (h >>> 13), 1274126177);
-    h ^= h >>> 16;
-    const turn = (h >>> 0) / 4294967296 * 2 * Math.PI;
-    return Math.cos(turn) * (u - a) + Math.sin(turn) * (v - b);
+    h = (h ^ h >>> 16) >>> 22 << 1;
+    return WAYS[h] * (u - a) + WAYS[h + 1] * (v - b);
   };
   const s = u * u * u * (u * (u * 6 - 15) + 10), t = v * v * v * (v * (v * 6 - 15) + 10);
   const a = corner(0, 0), b = corner(1, 0), c = corner(0, 1), d = corner(1, 1);
@@ -111,8 +113,9 @@ function kept(x: number, z: number, sites: readonly Site[], { ends, level, eases
     // The nearest counts nearly alone, however many there are.
     if (away < ends) all += off ? ((off + eases) * (1 - (off / (ends - level)) ** 2) / (rise * off * off)) ** 6 : Infinity;
   };
-  count(Math.max(0, Math.hypot(x, z) - START) + level);
-  for (const { min, size } of sites) count(Math.hypot(Math.max(min.x - x, 0, x - min.x - size.x), Math.max(min.z - z, 0, z - min.z - size.z)));
+  const far = (dx: number, dz: number) => Math.sqrt(dx * dx + dz * dz);
+  count(Math.max(0, far(x, z) - START) + level);
+  for (const { min, size } of sites) count(far(Math.max(min.x - x, 0, x - min.x - size.x), Math.max(min.z - z, 0, z - min.z - size.z)));
   return all ** (-1 / 6);
 }
 
@@ -192,6 +195,9 @@ export class Relief {
   /** The tiles that are to be worked out, and those on the way to what they are to be. */
   readonly #due = new Set<Tile>();
   readonly #settling = new Set<Tile>();
+  /** Which of the two textures the graphics card is still to get, 1 for the fine one and 2 for the other, and which of them is next. */
+  #owed = 0;
+  #next = 1;
   #sites = new Map<string, Site>();
   #areas: readonly AreaGround[] = [];
   #at = '';
@@ -259,7 +265,13 @@ export class Relief {
       }
       changed = true;
     }
-    if (changed) this.#fine.needsUpdate = this.#rough.needsUpdate = true;
+    // One of the two textures a picture: both together are 3 MB, and nobody sees that one of them is a picture behind.
+    if (changed) this.#owed = 3;
+    const sent = this.#owed === 3 ? this.#next : this.#owed;
+    if (sent & 1) this.#fine.needsUpdate = true;
+    if (sent & 2) this.#rough.needsUpdate = true;
+    if (sent) this.#next = 3 - sent;
+    this.#owed &= ~sent;
     // The eye goes over the land as `slope` does. By the straight stretches between the places it would jolt at each of them.
     this.under.value = this.#round(eye.x, eye.z) * Math.exp(-Math.max(0, eye.y) / RIDES);
   }
