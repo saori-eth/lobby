@@ -36,11 +36,11 @@ export const LOOK = {
   /** Rock and snow under the full light of the moon, and what is level enough to be black glass still, as it looks from afar. */
   rock: [34, 45, 66], snow: [100, 126, 170], glass: [13, 18, 27],
   /** How high the snow begins, and how much of the light of the moon there is in the shadow. */
-  snowy: 361, shadow: 0.13,
+  snowy: 320, shadow: 0.13,
   /** How steep the land is where the glass ends and rock begins, as the rise over the length, and how high there is nothing but rock. */
   steep: [0.3, 0.5], high: [70, 170],
   /** The air before the mountains: after how many metres it hides most of them, from where on, and its colour. */
-  airy: 7200, clear: 1325, air: [17, 30, 47],
+  airy: 12500, clear: 1700, air: [17, 30, 47],
   /** How high the mist is, how much of what is behind it a metre of it hides on the ground, and how high over the horizon the haze of the street reaches up, in radians. */
   mist: 38.5, thick: 0.00091, feet: 0.02,
   /** That haze lies low: after how many metres that the eye is higher there is about a third of it left. */
@@ -58,7 +58,7 @@ export const RUGGED = [2560, -5120, 3072] as const;
 const CRAGS = 2, CRAGGY = 0.42;
 
 /** The clouds before the moon, whose shadows lie on the land: how many of them there are to a side of it, against how much of its light they keep off at most. */
-const CLOUDS = [[7, 1], [15, 0.5], [31, 0.25]] as const, CLOUDED = 0.55, COVER = 128;
+const CLOUDS = [[7, 1], [15, 0.5], [31, 0.25]] as const, CLOUDED = 0.4, COVER = 128;
 /** The light on the mountains comes from where the moon is, but from lower. */
 export const LOW = (() => { const y = 0.42, flat = Math.sqrt(1 - y * y) / Math.sqrt(MOON[0] * MOON[0] + MOON[2] * MOON[2]); return [MOON[0] * flat, y, MOON[2] * flat] as const; })();
 /** Where the weak light comes from that is on the other side of it (`LOOK.fill`). */
