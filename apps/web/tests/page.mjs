@@ -1569,8 +1569,8 @@ async function safemode(browser, node) {
   const seen = await seenOutside(page);
   check(seen.program?.outside === 'safemode', `in safe mode the program stands as: ${JSON.stringify(seen.program)}`);
   check(seen.drawn === null && seen.outside === undefined, `in safe mode a mesh is drawn: ${JSON.stringify(seen.drawn)}`);
-  // The page keeps one of its own, which paints the mountains anew as one goes on.
-  const workers = page.workers().map((worker) => worker.url()).filter((url) => !url.includes('/skyWorker'));
+  // The page has two kinds of its own, which run nothing of a block's: one paints the mountains anew as one goes on, and the other works out how mounts and avatars are painted.
+  const workers = page.workers().map((worker) => worker.url()).filter((url) => !/\/(skyWorker|PaintWorker)\b/.test(url));
   check(seen.sandboxes.made === 0 && workers.length === 0, `in safe mode ${seen.sandboxes.made} frames were made and the page has the workers ${workers}`);
   check(/, safe mode$/.test(seen.panel), `the panel says: ${seen.panel}`);
   check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
