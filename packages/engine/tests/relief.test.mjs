@@ -219,3 +219,30 @@ test('the ground knows how low and how high it gets', () => {
     }
   }
 });
+
+test('what is said to be hidden is never seen, not even after a few steps, and it is a good part of the land', () => {
+  const land = landFrom([[0, 0]], new Map());
+  const eye = new THREE.Vector3();
+  let hidden = 0, all = 0, seen = 0;
+  for (const [x, up, z] of [[0, 1.7, 0], [-1650, 1.7, -300], [-600, 1.7, 330], [500, 40, 900]]) {
+    eye.set(x, up, z);
+    do land.follow(eye, () => [], [], 0.1); while (!land.settled);
+    land.watch(eye);
+    for (let k = -24; k < 24; k++) for (let i = -24; i < 24; i++) {
+      const [a, b] = [i * 256, k * 256];
+      if (Math.hypot(a + 128 - x, b + 128 - z) < 700) continue;
+      all++;
+      if (!land.hidden(a, b, 256)) continue;
+      hidden++;
+      // From where the eye may get to before that is asked again: no place of the square is to be seen over what is before it.
+      for (const [goes, rises, turns] of [[0, 0, 0], [2, 0, 1], [2, 0, -1], [0, 1, 0]]) for (let n = 0; n < 16; n++) {
+        const [px, pz] = [a + (n % 4 + 0.5) * 64, b + (Math.floor(n / 4) + 0.5) * 64], [dx, dz] = [px - x, pz - z], far = Math.hypot(dx, dz), ex = x - dz / far * goes * turns, ez = z + dx / far * goes * turns, high = up + rises, slope = (land.rise(px, pz) - high) / far;
+        let shows = true;
+        for (let at = 40; at < far * 0.98 && shows; at *= 1.02) shows = land.rise(ex + (px - ex) * at / far, ez + (pz - ez) * at / far) <= high + slope * at;
+        seen += Number(shows);
+      }
+    }
+  }
+  assert.equal(seen, 0);
+  assert.ok(hidden > all * 0.25, `${hidden} of ${all}`);
+});

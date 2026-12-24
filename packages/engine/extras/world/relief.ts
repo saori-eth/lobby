@@ -27,6 +27,7 @@ import { BROAD, BROAD_CELL, CELL as WIDE, CELLS, CITY, LOOK, RANGE, RANGES, SPAN
 import type { Country } from './land';
 import { ACROSS, STEP, pathsOf } from './paths';
 import type { Paths } from './paths';
+import { Skyline } from './skyline';
 
 type Float = THREE.Node<'float'>;
 type Vec2 = THREE.Node<'vec2'>;
@@ -133,6 +134,8 @@ const plate = (margin: number) => Math.max(PLATE, Math.min(CROSSING - 2, Math.ce
 
 /** What `range` gives, which is asked for some hundred squares a picture. */
 const RANGED: [low: number, high: number] = [0, 0], FLAT = [0, 0] as const;
+/** How many metres are cut into the land or heaped upon it at most, for the blocks and the avenues around the eye. */
+const CUT = 14;
 
 /** What the four places of the texture in a cell of the country take of the cells before it, of it and after it (`spread`), and how much steeper that makes them. */
 const SHARES = Array.from({ length: WIDE / CELL }, (_, n) => { const s = (n + 0.5) * CELL / WIDE; return { of: [(1 - s) * (1 - s) / 2, 0.5 + s - s * s, s * s / 2], steep: [(s - 1) / WIDE, (1 - 2 * s) / WIDE, s / WIDE] }; });
@@ -147,6 +150,12 @@ export class Relief {
    */
   readonly #fine = new THREE.DataTexture(this.#now, SIDE, SIDE, THREE.RedFormat, THREE.FloatType);
   readonly #rough = new THREE.DataTexture(this.#shown, SIDE, SIDE, THREE.RGBAFormat, THREE.HalfFloatType);
+  /** What of it one sees from where the eye is: the land around it as it is, and farther off the country. */
+  readonly #skyline = new Skyline((x, z) => Math.max(Math.abs(x - this.#eye.x), Math.abs(z - this.#eye.z)) < REACHES
+    ? this.#now[(Math.floor(z / CELL) & SIDE - 1) * SIDE + (Math.floor(x / CELL) & SIDE - 1)]
+    : this.#country!.high[(Math.floor(z / WIDE) + CELLS / 2 & CELLS - 1) * CELLS + (Math.floor(x / WIDE) + CELLS / 2 & CELLS - 1)]);
+  /** Whether some of it is not yet as it is to be, or was not when `watch` was last asked. */
+  #moves = true;
   /** The bare country (`Country.shown`). */
   readonly #wide = new THREE.DataTexture(null, 1, 1, THREE.RGBAFormat, THREE.HalfFloatType);
   /**
@@ -459,9 +468,26 @@ export class Relief {
       if (ranges[at] < low) low = ranges[at];
       if (ranges[at + 1] > high) high = ranges[at + 1];
     }
-    RANGED[0] = low - 14;
-    RANGED[1] = high + 14;
+    const cut = Math.max(x - this.#eye.x, this.#eye.x - x - side, z - this.#eye.z, this.#eye.z - z - side) < SPAN / 2 ? CUT : 0;
+    RANGED[0] = low - cut;
+    RANGED[1] = high + cut;
     return RANGED;
+  }
+
+  /** From here on `hidden` goes by what one sees from this place, `y` being how high the eye is over the ground. */
+  watch({ x, y, z }: { x: number; y: number; z: number }): void {
+    const moved = this.#moves;
+    this.#moves = !this.#country || this.#reach.value < REACHES || !!this.#settling.size;
+    for (const tile of this.#due) this.#moves ||= tile.old;
+    this.#skyline.from(x, y + this.under.value, z, moved);
+  }
+
+  /** Whether nearer land hides all of a square, as for `range`. While the land is still coming, or changes, nothing is hidden. */
+  hidden(x: number, z: number, side: number): boolean {
+    if (this.#moves) return false;
+    const part = Math.min(side, RANGE);
+    for (let k = 0; k < side; k += part) for (let i = 0; i < side; i += part) if (!this.#skyline.hides(x + i, z + k, part, this.range(x + i, z + k, part)[1])) return false;
+    return true;
   }
 
   /** Has `way`, a look from `eye`, be the one that meets the same place on the plain as it does on the land as it is drawn. One that meets no land stays as it is. */

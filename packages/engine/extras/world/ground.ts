@@ -90,8 +90,11 @@ const HIDES = 700;
  */
 const CLEAR = -10, SOLID = 0.5, FAR = 0.6;
 
-/** Within so much of the edge of the hills in the mirror, as the rise over the length of a look, that edge is worked out for each pixel. */
-const CLOSE = 0.045;
+/** So near, in metres, the corners stand at most two metres apart, and none of them moves yet to where it is four (`cornerOf`). */
+const CLOSELY = 66;
+
+/** Within so much of the edge of the hills in the mirror, as the rise over the length of a look, that edge is worked out for each pixel, unless they hardly stand over the horizon at all. */
+const CLOSE = 0.045, STANDS = 0.008;
 
 /** How far apart the lights that run along a curb are, in metres, and how fast they go, in metres a second. */
 const RUN = 64, RUNS = 22;
@@ -207,6 +210,7 @@ class Sheet {
     this.middle.set(Math.round(eye.x / wide) * wide + OFF[0], 0, Math.round(eye.z / wide) * wide + OFF[1]);
     this.#seen.planes.forEach(({ normal, constant }, n) => this.#sides.set([normal.x, normal.z, constant + normal.x * this.middle.x + normal.z * this.middle.z - normal.y * under, normal.y], n * 4));
     this.#laid = true;
+    land.watch(eye);
     this.near.count = this.far.count = 0;
     // Outwards from the piece that the eye is over, ring by ring, and of each piece the nearest quarter first.
     const x = Math.floor((eye.x - this.middle.x) / wide), z = Math.floor((eye.z - this.middle.z) / wide), around = Math.ceil(reach / wide);
@@ -217,9 +221,9 @@ class Sheet {
     this.far.done();
   }
 
-  /** Whether the camera stands and looks nearly as it did when the sheet was laid. */
+  /** Whether the camera stands and looks nearly as it did when the sheet was laid. Going up shows more than going along. */
   #stays({ elements: now }: THREE.Matrix4, high: number): boolean {
-    const was = this.#stood.elements, dx = now[12] - was[12], dy = high - this.#high, dz = now[14] - was[14];
+    const was = this.#stood.elements, dx = now[12] - was[12], dy = 2 * (high - this.#high), dz = now[14] - was[14];
     if (dx * dx + dy * dy + dz * dz > STAYS * STAYS) return false;
     // Two of its axes, up and ahead. The third turns with them.
     for (const n of [4, 8]) {
@@ -245,7 +249,11 @@ class Sheet {
       const a = sides[n], b = sides[n + 1], up = sides[n + 3];
       if (a * (x + half) + b * (z + half) + sides[n + 2] + (Math.abs(a) + Math.abs(b)) * half + up * (up > 0 ? high : low) + more < 0) return;
     }
-    if (mesh <= FINEST || this.#away(x, z, side) >= endsAt(mesh / 2)) return (mesh <= NEAR ? this.near : this.far).take(x, z, mesh);
+    if (mesh <= FINEST || this.#away(x, z, side) >= endsAt(mesh / 2)) {
+      if (mesh <= NEAR) this.near.take(x, z, mesh);
+      else if (!land.hidden(x + this.middle.x, z + this.middle.z, side)) this.far.take(x, z, mesh);
+      return;
+    }
     const i = this.#eye.x - this.middle.x > x + half ? half : 0, k = this.#eye.z - this.middle.z > z + half ? half : 0;
     this.#choose(x + i, z + k, mesh / 2, low, high);
     this.#choose(x + half - i, z + k, mesh / 2, low, high);
@@ -294,6 +302,13 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
   // How the land lies. How high is worked out at the corners, and how steep for each pixel.
   const place = positionWorld.xz as THREE.Node<'vec2'>, across = place.sub(cameraPosition.xz);
   const up = land.up(place), seen = varying(seenAt(up)) as THREE.Node<'vec3'>;
+  /** How it lies, near the eye as it is at the corners, which stand so close there that nothing is lost between them, and farther off as it is at each pixel: there they are wide apart, and move. */
+  const corners = varying(land.lie(place)) as THREE.Node<'vec3'>;
+  const lying = (distance: THREE.Node<'float'>) => Fn(() => {
+    const is = corners.toVar();
+    If(distance.greaterThan(CLOSELY), () => { is.assign(land.lie(place)); });
+    return is;
+  })() as THREE.Node<'vec3'>;
   const upright = (lies: THREE.Node<'vec3'>) => normalize(vec3(lies.x.negate(), 1, lies.y.negate()));
   /** How high the land is, over 0. */
   const tall = seen.y.add(cameraPosition.y).add(land.under);
@@ -332,12 +347,12 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
     material.fragmentNode = Fn(() => {
       // Rock mirrors nothing.
       rocks(land.country(place)).greaterThanEqual(1).discard();
-      const on = thrown(normalize(seen), upright(land.lie(place).toVar()).toVar() as unknown as THREE.Node<'vec3'>).toVar();
+      const on = thrown(normalize(seen), upright(lying(seen.length() as THREE.Node<'float'>).toVar()).toVar() as unknown as THREE.Node<'vec3'>).toVar();
       const rise = on.y.div(max(on.xz.length(), 0.01)).toVar();
       const heaven = ranges.before(texture(sky, skyUV(on)).bias(blurred(on.y).add(0.6)).rgb as THREE.Node<'vec3'>, on as unknown as THREE.Node<'vec3'>).add(glow);
       const hill = horizon.mul(rise.mul(-9).exp().mul(0.55).add(0.12));
       const ends = crest.toVar();
-      If(rise.sub(crest).abs().lessThan(CLOSE), () => {
+      If(crest.greaterThan(STANDS).and(rise.sub(crest).abs().lessThan(CLOSE)), () => {
         ends.assign(land.crest(place, seen.y.add(cameraPosition.y) as THREE.Node<'float'>, normalize(on.xz) as THREE.Node<'vec2'>));
       });
       return vec4(mix(hill, heaven, smoothstep(ends.sub(0.004), ends.add(0.004), rise)), 1);
@@ -361,7 +376,7 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
       // 1 straight down and 0 along the ground, for one who looks at the land as it lies here, and against the horizon.
       const bare = land.country(place).toVar() as unknown as THREE.Node<'vec4'>, rocky = rocks(bare).toVar();
       const lies = vec3(bare.yz, 0).toVar();
-      If(rocky.lessThan(1).or(land.left(place).greaterThan(0)), () => { lies.assign(land.lie(place)); });
+      If(rocky.lessThan(1).or(land.left(place).greaterThan(0)), () => { lies.assign(lying(distance)); });
       const n = upright(lies as unknown as THREE.Node<'vec3'>).toVar(), way = ray.div(max(distance, 0.01)).toVar();
       const steep = way.dot(n).negate().clamp(0, 1).toVar(), below = way.y.negate().clamp(0, 1).toVar();
       const flat = oneMinus(steep);
