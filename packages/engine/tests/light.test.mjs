@@ -17,6 +17,8 @@ const { ClientLight } = await import('../systems/ClientLight.ts');
 const { bakeSky, SKY_DISC, HORIZON } = await import('../extras/world/sky.ts');
 const { lampsAround } = await import('../extras/world/lamps.ts');
 const { Haze } = await import('../extras/light/Haze.ts');
+const { land } = await import('../extras/world/relief.ts');
+const { raiseCountry } = await import('../extras/world/land.ts');
 
 const MATTE = 0, EMISSIVE = 3, WINDOWS = 4;
 const box = (x, y, z, w, h, d, finish = MATTE, colour = 0xffffff) => ({ kind: 0, finish, colour, values: [x, y, z, w, h, d] });
@@ -593,6 +595,8 @@ test('the light of lamps is where they stand: at the start, after a leap, and wh
   assert.equal(settle().length, 0);
   position.x += 5000;
   light.update(0.1);
+  assert.equal(settle().length, 0, 'outside the city nobody knows where there are avenues until the country has come');
+  land.become(raiseCountry());
   light.posts(lampsAround(position.x, position.z, [], 960));
   assert.ok(settle().length >= 3 * tiles * tiles);
   // One lamp is gone.

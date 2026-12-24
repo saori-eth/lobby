@@ -234,7 +234,8 @@ export class ClientStage extends System<StageEvents> {
     // The curbs of the ground keep to the margins of the districts around, which an area may have changed.
     const areas = this.world.network?.areas() ?? [];
     this.#ground.follow(rig.position.x, rig.position.z, areas);
-    if (this.#lamps.follow(rig.position.x, rig.position.z, areas)) this.world.light?.posts(this.#lamps.places());
+    // Lamps that turn out not to be there would shine on for as long as it takes to bake their light anew.
+    if (land.knows(rig.position.x, rig.position.z) && this.#lamps.follow(rig.position.x, rig.position.z, areas)) this.world.light?.posts(this.#lamps.places());
     this.scene.updateMatrixWorld();
   }
 

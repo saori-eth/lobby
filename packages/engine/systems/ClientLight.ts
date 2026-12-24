@@ -20,6 +20,7 @@
 import { Vector3 } from 'three/webgpu';
 import { System } from './System';
 import { REACH, RINGS, TILE } from '../extras/light/lightGrid';
+import { land } from '../extras/world/relief';
 import type { StreetLight } from '../extras/light/StreetLight';
 import { packSolids } from '../extras/light/lightWire';
 import type { FromBaker, ToBaker } from '../extras/light/lightWire';
@@ -399,7 +400,7 @@ export class ClientLight extends System {
 
   /** Gives every idle worker the tile that matters most. */
   #ask(x: number, z: number): void {
-    if (!this.#due.size || this.#came.length > 6) return;
+    if (!this.#due.size || this.#came.length > 6 || !land.knows(x, z)) return;
     // What stands is good for a while, and may have to be baked again right after. But if there is always something, it is baked all the same.
     const restless = this.#restless !== undefined && this.#now - this.#restless < 3 * LONGEST;
     for (const one of this.#workers) {

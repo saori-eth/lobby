@@ -163,6 +163,9 @@ export class Relief {
     this.version++;
   }
 
+  /** Whether it is known what avenues there are around a place: before the country has come, in the city alone, which has them all. */
+  knows(x: number, z: number): boolean { return !!this.#country || Math.max(Math.abs(x), Math.abs(z)) < DISTRICT_SIZE; }
+
   /** Whether all of it is there as it is to stay. */
   get settled(): boolean { return !!this.#country && !this.#due.size && !this.#settling.size; }
 
