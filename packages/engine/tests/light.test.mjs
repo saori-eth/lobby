@@ -621,14 +621,28 @@ test('haze glows towards a light in its colour, low down, and not at all where t
     return bytes.subarray((v * HAZE_SIDE + u) * 4, (v * HAZE_SIDE + u) * 4 + 3);
   };
   assert.ok(baker.haze(0, 2, 0).every((n, i) => n === (i % 4 === 3 ? 255 : 0)));
-  baker.set('sign', [box(0, 12, 0, 20, 12, 1, EMISSIVE, 0x20ff80)], 200, 0);
+  baker.set('sign', [box(0, 12, 0, 20, 12, 60, EMISSIVE, 0x20ff80)], 200, 0);
   const bytes = baker.haze(0, 2, 0), towards = at(bytes, 0.999, 0.03, 0);
-  assert.ok(towards[1] > 4 && towards[1] > 2 * towards[0], `${towards}`);
+  assert.ok(towards[1] > 8 && towards[1] > 2 * towards[0], `${towards}`);
   assert.ok(at(bytes, -0.99, 0.03, 0)[1] < towards[1] / 5, 'not behind the back');
   assert.ok(at(bytes, 0.5, 0.86, 0)[1] < towards[1] / 5, 'nor overhead');
   baker.set('sign', null);
   baker.set('sign', [box(0, 12, 0, 20, 12, 1, EMISSIVE, 0x20ff80)], 9, 0);
   assert.ok(at(baker.haze(0, 2, 0), 0.999, 0.03, 0)[1] < 3, 'what is close by has a halo instead');
+});
+
+test('light goes by a post, whose shadow would be a smudge beside it, and not through a floor of boards', () => {
+  const meets = (shapes, ox, oy, oz, dx, dy, dz) => new Building(shapes, 0, 0).cast(ox, oy, oz, dx, dy, dz, { distance: 60, solid: -1, building: null, nx: 0, ny: 0, nz: 0 });
+  const post = box(0, 4, 0, 0.3, 8, 0.3), wall = box(0, 4, -0.7, 9, 8, 1);
+  assert.equal(meets([post], 0, 4, 9, 0, 0, -1), false);
+  assert.equal(meets([box(0, 4, 0, 0.3, 8, 3)], 9, 4, 0, -1, 0, 0), true, 'a wall as thin as a post keeps light off');
+  assert.equal(meets([box(0, 4, 0, 0.8, 8, 0.8)], 0, 4, 9, 0, 0, -1), true, 'so does a pillar');
+  const boards = Array.from({ length: 41 }, (_, k) => box(0, 3, (k - 20) * 0.31, 12, 0.08, 0.3));
+  assert.equal(meets(boards, 1, 9, 0.05, 0, -1, 0), true, 'and a floor of boards');
+  // A place at a post on a wall is led out of the wall, and one at a post that stands alone out of the post.
+  const out = new Float64Array(3), building = new Building([post, wall], 0, 0);
+  assert.ok(Math.abs(building.distance(0, 4, 0.2, 2, out) - 0.4) < 1e-6 && out[2] > 0.99);
+  assert.ok(Math.abs(new Building([post], 0, 0).distance(0, 4, 0.2, 2, out) - 0.05) < 1e-6 && out[2] > 0.99);
 });
 
 test('the haze that the street and the loading screen begin with is that of the lamps', () => {

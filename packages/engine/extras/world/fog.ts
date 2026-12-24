@@ -42,10 +42,19 @@ export function ending(horizon: THREE.Node<'vec3'>, onto: THREE.Node<'float'>): 
   return horizon.mul(onto.mul(LEFT - 1).add(1));
 }
 
-/** That for what stands on the street, where the ray that meets it at `positionWorld` would go on to the ground. */
+/**
+ * How much of what is over it the ground mirrors, `steep` being 1 straight down and 0 along it, and `water` how wet it is there, from 0 to 1. Along it that is nearly all,
+ * dry or wet, or there would be a dark band under the horizon.
+ */
+export function mirroring(steep: THREE.Node<'float'>, water: THREE.Node<'float'> = float(0.5)): THREE.Node<'float'> {
+  const flat = steep.oneMinus(), square = flat.mul(flat), wet = water.mul(0.5).add(0.8);
+  return square.mul(square).mul(flat).mul(wet.mul(0.3).add(0.46)).add(wet.mul(0.2)).min(0.96);
+}
+
+/** `ending` for what stands on the street: what there would be to see in its place, which from above is the ground behind it and about what that mirrors of the sky. */
 export function endingHere(horizon: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
-  const ray = cameraPosition.sub(positionWorld);
-  return ending(horizon, onto(ray.y.div(max(ray.length(), 0.01))));
+  const ray = cameraPosition.sub(positionWorld), steep = ray.y.div(max(ray.length(), 0.01)).clamp(0, 1), down = onto(steep);
+  return ending(horizon, down).add(horizon.mul(mirroring(steep).mul(steep.mul(-5).exp()).mul(down)));
 }
 
 /** A stable order for dissolving cells on a building or across the screen. */

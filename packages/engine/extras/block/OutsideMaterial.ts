@@ -106,7 +106,7 @@ export function facadeMaterial(sky: THREE.Texture, light: StreetLight, haze: Haz
       const mirrored = vec3(0).toVar();
       If(tint.w.greaterThan(.5).and(abs(tint.w.sub(3)).greaterThan(.5)), () => {
         const way = reflect(eye.negate(), n).toVar();
-        mirrored.assign(texture(sky, skyUV(vec3(way.x, way.y.abs(), way.z))).level(select(tint.w.lessThan(1.5), float(5), float(2.65))).rgb);
+        mirrored.assign(texture(sky, skyUV(vec3(way.x, way.y.abs(), way.z))).level(select(tint.w.lessThan(1.5), float(6.5), float(3.2))).rgb);
       });
       const matte = tint.rgb.mul(shade).add(rim.mul(.23)).add(smoothstep(0, 48, p.y).mul(.035)).toVar();
       const metal = matte.mul(.64).add(mirrored.mul(.62)).add(rim.mul(.75)).toVar();

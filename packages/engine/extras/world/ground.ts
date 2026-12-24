@@ -26,8 +26,8 @@ import { BLOCK_MARGIN_M, rulesOf } from '../block/BlockPlace';
 import type { AreaGround } from '../block/BlockPlace';
 import { coverageGrain } from '../block/OutsideMaterial';
 import { DISTRICT_SIZE, GROUND_SIZE } from './grid';
-import { ending, fogFar, fogged, onto } from './fog';
-import { blurred, letThrough, mirroring, paint, skyUV, unpainted } from './skyTexture';
+import { ending, fogFar, fogged, mirroring, onto } from './fog';
+import { blurred, letThrough, paint, skyUV, unpainted } from './skyTexture';
 import { MIST_FLAT, MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from './wet';
 import type { Haze } from '../light/Haze';
 import type { StreetLight } from '../light/StreetLight';
@@ -202,7 +202,7 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
         const second = stroke(curb.sub(0.12), curbPixel, 0.006, 12);
         const inlay = stroke(curb.add(0.16), curbPixel, 0.036, 12)
           .mul(oneMinus(smoothstep(0.23, 0.25, abs(repeat(along, 4))))).mul(near);
-        lines.addAssign(vec3(0.17, 0.69, 0.95).mul(neon.mul(run.mul(1.6).add(1)).add(second.mul(0.68)))
+        lines.addAssign(vec3(0.17, 0.69, 0.95).mul(neon.mul(run.mul(1.1).add(1)).add(second.mul(0.68)))
           .add(vec3(0.82, 0.97, 1).mul(strip.mul(run.mul(0.4).add(still ? 1 : 0.75)).add(run.mul(neon).mul(0.5))))
           .add(vec3(1, 0.74, 0.4).mul(inlay)));
         // From high up the avenues go on as thin lines, and are gone before the ground ends.

@@ -20,14 +20,14 @@ export const POOL = [1, 0.6] as const;
 export const BLUR = [0.5, 2.6] as const, BLURS = [0.1, 0.4] as const;
 
 /** How much light the wet stone throws on towards who looks over it flatly. */
-export const SHEEN = 0.9;
+export const SHEEN = 0.8;
 
 /**
  * The mist that lies on the ground, whose drifts are the water's map drawn larger: how high it is and after how many metres it repeats, how
  * much of what is behind a metre of it it hides where it is thickest, how much of the light around it and of the horizon shows in it, and how far it drifts
  * in a second, in repeats.
  */
-export const MIST_HIGH = 0.7, MIST_WIDE = 100, MIST_THICK = 0.035, MIST_LIGHT = 0.5, MIST_SKY = 0.25, WIND = [0.0021, 0.0013] as const;
+export const MIST_HIGH = 0.7, MIST_WIDE = 100, MIST_THICK = 0.018, MIST_LIGHT = 0.5, MIST_SKY = 0.7, WIND = [0.0021, 0.0013] as const;
 
 /**
  * Between which ways of looking at the ground the mist comes in, 1 being straight down and 0 along it: for one who stands there it begins 14 m

@@ -234,15 +234,14 @@ export function bakeOpenSky(): Uint8ClampedArray<ArrayBuffer> {
     });
   }
 
-  // The moon, a few days short of full: the seas on it, and its dark side turned away to the lower left.
+  // The moon, which is full, and the seas on it.
   around(...MOON, MOON_RADIUS * 1.3, (k, along, up) => {
     const x = along / MOON_RADIUS, y = up / MOON_RADIUS, r2 = x * x + y * y;
     const disc = clamp((1 - Math.sqrt(r2)) * MOON_RADIUS * REACH / (1 + MOON[1]) + 0.5);
     if (!disc) return;
     const ball = Math.sqrt(Math.max(0, 1 - r2));
-    const lit = smoothstep(x * 0.62 + y * 0.3 + ball * 0.72, -0.12, 0.34);
     const seas = smoothstep(noise(x * 34 + 90, y * 34 + 300) + 0.45 * noise(x * 90 + 7, y * 90 + 60), -0.1, 0.75);
-    const light = lit * (0.86 + 0.14 * ball) * (1 - 0.3 * seas);
+    const light = (0.86 + 0.14 * ball) * (1 - 0.3 * seas);
     for (const [c, full] of [[0, 247], [1, 249], [2, 255]]) pixels[k + c] += (Math.max(full * light, pixels[k + c] * 0.9) - pixels[k + c]) * disc;
     pixels[k + 3] = 0;
   });

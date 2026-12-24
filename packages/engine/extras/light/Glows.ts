@@ -13,7 +13,7 @@ import { GLOW } from './glowsOf';
 import { LAMP_HEIGHT } from './lightGrid';
 
 /** A glow that looks smaller than this, its reach over its distance, is not there, and one that looks twice as large is there whole. */
-const SMALLEST = 0.013;
+const SMALLEST = 0.007;
 
 /** The most glows there are at a time. */
 const MOST = 1024;

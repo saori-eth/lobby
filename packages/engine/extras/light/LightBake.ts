@@ -36,7 +36,7 @@ const HAZE = 0.0001, HAZE_FAR = 420, HAZE_HIGH = 17;
 /** How far away the lamps of the avenues count for it. It is that of the ones around that it begins with (`LAMP_HAZE`). */
 const HAZE_POSTS = 520;
 /** How much of their light it takes, and of that of the buildings, so that the night stays blue and black over a city too. */
-const POSTS_SHARE = 0.18, BUILT_SHARE = 0.5;
+const POSTS_SHARE = 0.18, BUILT_SHARE = 0.3;
 /** The most it adds to a colour on the screen, and its own colour: it throws more of the blue about. */
 const HAZE_MOST = 0.2, HAZE_TINT = [0.8, 0.95, 1.3] as const;
 const CELL = 7;

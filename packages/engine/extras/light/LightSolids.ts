@@ -83,6 +83,12 @@ const FAR = 32;
 /** After how much `work` a building's lights are no longer looked at for what covers them: more than ten times what any on a real street takes. */
 const COVERED = 1_000_000;
 
+/**
+ * A post, a bar or a line that is no wider than this, in metres, casts no shadow, unless there are others on both sides of it, as in a floor of boards: the cells that
+ * light is held in are as wide, and its shadow would be a smudge beside it.
+ */
+const SLIGHT = 0.5;
+
 /** Where to look for a part of a face, in halves of its sides from its middle. */
 const BESIDE = [[0, 0], [-0.5, -0.5], [0.5, 0.5], [-0.5, 0.5], [0.5, -0.5]] as const;
 
@@ -120,9 +126,12 @@ export class Building {
   readonly #left: Int32Array;
   readonly #right: Int32Array;
   readonly #order: Int32Array;
+  /** Of each solid whether it is so `SLIGHT` that light goes by it. */
+  readonly #slight: Uint8Array;
   #used = 0;
   readonly #stack = new Int32Array(64);
   readonly #out = new Float64Array(3);
+  readonly #aside = new Float64Array(3);
   /** How many times fewer parts than usual its lights are taken in, and how much `work` had been done before that. */
   readonly #coarse: number;
   readonly #begun = work.done;
@@ -137,6 +146,7 @@ export class Building {
     this.#axes = new Float64Array(n * 9);
     this.#half = new Float64Array(n * 3);
     this.#boxes = new Float64Array(n * 6);
+    this.#slight = new Uint8Array(n);
     this.#order = Int32Array.from({ length: n }, (_, i) => i);
     this.#nodes = new Float64Array(Math.max(1, 2 * n) * 6);
     this.#left = new Int32Array(Math.max(1, 2 * n));
@@ -145,6 +155,7 @@ export class Building {
     this.box.fill(Infinity, 0, 3).fill(-Infinity, 3);
     for (let i = 0; i < n; i++) this.#grow(this.box, 0, i);
     if (n) this.#split(0, n);
+    this.#slight.set(shapes.map((_, i) => Number(this.#alone(i))));
     const parts: Lamp[] = [];
     let many = 0;
     shapes.forEach(({ finish }, i) => {
@@ -239,6 +250,17 @@ export class Building {
     this.#left[node] = this.#split(from, half);
     this.#right[node] = this.#split(half, to);
     return node;
+  }
+
+  /** Whether a solid is `SLIGHT` and has not another right beside it on both sides, whichever way one takes it. */
+  #alone(i: number): boolean {
+    const kind = this.#form[i * 3], half = this.#half.subarray(i * 3, i * 3 + 3), sides = [0, 1, 2].sort((a, b) => half[a] - half[b]).slice(0, 2);
+    if (kind > 2 || 2 * half[sides[1]] >= SLIGHT) return false;
+    const [x, y, z] = this.#middle.subarray(i * 3, i * 3 + 3);
+    return !sides.some((side) => {
+      const [ax, ay, az] = this.#axes.subarray((i * 3 + side) * 3, (i * 3 + side) * 3 + 3), out = half[side] + 0.05;
+      return [out, -out].every((to) => this.distance(x + ax * to, y + ay * to, z + az * to, 0.05, this.#out, i) < 0.05);
+    });
   }
 
   /** Whether so much has been done for its lights that it has to do as it is. */
@@ -398,7 +420,7 @@ export class Building {
 
   /**
    * The nearest solid along a ray, nearer than `hit.distance`, written into `hit`. With `any` it stops at the first it comes
-   * upon, which is all a shadow needs. `skip` is a solid that the ray goes through. Gives back whether it found one.
+   * upon, which is all a shadow needs. `skip` is a solid that the ray goes through, as it does through what is `SLIGHT`. Gives back whether it found one.
    */
   cast(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, hit: Hit, any = false, skip = -1): boolean {
     if (!this.count) return false;
@@ -423,7 +445,7 @@ export class Building {
       for (let k = -1 - left, end = k + this.#right[node]; k < end; k++) {
         const solid = this.#order[k];
         work.done++;
-        if (solid === skip || !this.#meet(solid, ox, oy, oz, dx, dy, dz, hit)) continue;
+        if (solid === skip || this.#slight[solid] || !this.#meet(solid, ox, oy, oz, dx, dy, dz, hit)) continue;
         hit.solid = solid;
         hit.building = this;
         found = true;
@@ -534,10 +556,11 @@ export class Building {
 
   /**
    * How far a place is from the nearest surface, below 0 inside a solid, and never more than `far`. `out` gets the way
-   * away from that surface. The distance to a round or a sloping one is near enough and not exact. `skip` is a solid that does not count.
+   * away from that surface. The distance to a round or a sloping one is near enough and not exact. `skip` is a solid that does not count,
+   * and what is `SLIGHT` counts only where nothing else is near.
    */
   distance(x: number, y: number, z: number, far: number, out: Float64Array, skip = -1): number {
-    let best = far, tried = 0;
+    let best = far, slight = far, tried = 0;
     const nodes = this.#nodes, stack = this.#stack;
     if (!this.count) return best;
     let top = 0;
@@ -557,11 +580,14 @@ export class Building {
         if (solid === skip) continue;
         const corners = this.#plans[solid];
         tried += corners ? corners.length / 4 : 1;
-        best = this.#apart(solid, x, y, z, best, out);
+        if (!this.#slight[solid]) best = this.#apart(solid, x, y, z, best, out);
+        else if (best === far) slight = this.#apart(solid, x, y, z, slight, this.#aside);
       }
     }
     work.done += tried;
-    return best;
+    if (best < far || slight === far) return best;
+    out.set(this.#aside);
+    return slight;
   }
 
   #apart(i: number, x: number, y: number, z: number, best: number, out: Float64Array): number {

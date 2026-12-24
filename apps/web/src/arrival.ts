@@ -131,7 +131,8 @@ vec3 pavement(vec3 ray) {
   // Evenly wet until the water has been baked, which is with the stars.
   float water = mix(.5, texture(wet, point / ${WET.toFixed(1)}).r, detail);
   float steep = clamp(-ray.y, 0., 1.);
-  float through = min(.94, (.8 + .5 * water) * (.2 + .66 * pow(1. - steep, 5.)));
+  float slick = .8 + .5 * water;
+  float through = min(.96, .2 * slick + (.46 + .3 * slick) * pow(1. - steep, 5.));
   vec3 above = through * (mix(haze(max(0., -ray.y)), mirror, detail) + glow(max(0., -ray.y)));
 
   vec2 pixel = fwidth(point);

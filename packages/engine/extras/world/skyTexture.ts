@@ -2,19 +2,13 @@ import * as THREE from 'three/webgpu';
 import { Fn, If, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, dot, float, mix, normalize, oneMinus, positionGeometry, select, sin, smoothstep, texture, time, varying, vec3, vec4 } from 'three/tsl';
 import type { Node } from 'three/webgpu';
 import { SKY_DISC } from './sky';
-import { ending, onto } from './fog';
+import { ending, mirroring, onto } from './fog';
 import { BLUR, BLURS } from './wet';
 import type { Haze } from '../light/Haze';
 
 /** Where in the sky's texture the light from `direction` is, which goes up and has a length of 1 (THE MAP in ./sky). */
 export function skyUV(direction: Node<'vec3'>) {
   return direction.xz.div(direction.y.add(1)).mul(SKY_DISC / 2).add(0.5);
-}
-
-/** How much of what is over it the ground mirrors where it is as wet as it is on the whole, `steep` being 1 straight down and 0 along it: what `water` says is taken off or added there. */
-export function mirroring(steep: Node<'float'>, water: Node<'float'> = float(0.5)): Node<'float'> {
-  const flat = oneMinus(steep), square = flat.mul(flat);
-  return square.mul(square).mul(flat).mul(0.66).add(0.2).mul(water.mul(0.5).add(0.8)).min(0.94) as Node<'float'>;
 }
 
 /** Has a material let through what is drawn already, by as much as its alpha leaves over, and add its own colour to that. */
