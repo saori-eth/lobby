@@ -898,12 +898,13 @@ function seenOutside(page) {
 
 /**
  * Counts the pixels in which two pictures of one size differ, left and right of `margin` pixels either side
- * of the middle. A browser page decodes the pictures, so that the test needs no package for it.
+ * of the middle. A pixel that is no other than those of the second picture within `shift` pixels of it does not count.
+ * A browser page decodes the pictures, so that the test needs no package for it.
  */
-async function differing(context, first, second, margin) {
+async function differing(context, first, second, margin, shift = 0) {
   const page = await context.newPage();
   const counted = await page.evaluate(
-    async ([first, second, margin]) => {
+    async ([first, second, margin, shift]) => {
       const read = async (base64) => {
         const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
         const pen = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
@@ -913,16 +914,28 @@ async function differing(context, first, second, margin) {
       const [a, b] = [await read(first), await read(second)];
       const counted = { left: 0, right: 0 };
       for (let at = 0; at < a.data.length; at += 4) {
-        // A step of a few in 255 is the renderer's dither or the compositor, not a thing that is drawn.
-        const differs = [0, 1, 2].some((channel) => Math.abs(a.data[at + channel] - b.data[at + channel]) > 8);
+        const x = (at / 4) % a.width, y = Math.floor(at / 4 / a.width);
+        const differs = [0, 1, 2].some((channel) => {
+          const is = a.data[at + channel];
+          // A step of a few in 255 is the renderer's dither or the compositor, not a thing that is drawn.
+          if (Math.abs(is - b.data[at + channel]) <= 8) return false;
+          let [low, high] = [255, 0];
+          for (let v = Math.max(0, y - shift); v <= Math.min(a.height - 1, y + shift); v++) {
+            for (let u = Math.max(0, x - shift); u <= Math.min(a.width - 1, x + shift); u++) {
+              const near = b.data[(v * a.width + u) * 4 + channel];
+              low = Math.min(low, near);
+              high = Math.max(high, near);
+            }
+          }
+          return is < low - 8 || is > high + 8;
+        });
         if (!differs) continue;
-        const x = (at / 4) % a.width;
         if (x < a.width / 2 - margin) counted.left += 1;
         else if (x >= a.width / 2 + margin) counted.right += 1;
       }
       return counted;
     },
-    [first.toString('base64'), second.toString('base64'), margin],
+    [first.toString('base64'), second.toString('base64'), margin, shift],
   );
   await page.close();
   return counted;
@@ -3427,10 +3440,12 @@ async function arrival(browser, node) {
   check(await page.isVisible('#tablet'), 'missing arrival handoff');
   check(!await page.locator('#privacy').count(), 'unexpected first-visit banner');
   const street = await page.screenshot({ style: 'body > :not(canvas) { visibility: hidden !important; }' });
-  // Ignore the avatar in the middle and allow for different texture filtering on WebGPU and WebGL.
-  const { left, right } = await differing(context, loading, street, 140);
+  // Ignore the avatar in the middle and allow for different texture filtering on WebGPU and WebGL. The street cuts its
+  // mountains coarser the farther off they are, so a ridge may be two pixels away from where the loading screen paints it.
+  // What is left is the lamps, which the loading screen does without.
+  const { left, right } = await differing(context, loading, street, 140, 2);
   const changed = (left + right) / ((1280 - 280) * 720);
-  check(changed < .02, `the loading screen differs from the street in ${(changed * 100).toFixed(2)}% of pixels`);
+  check(changed < .01, `the loading screen differs from the street in ${(changed * 100).toFixed(2)}% of pixels`);
   return `painted before the world arrived, ${(changed * 100).toFixed(2)}% of pixels differed from the street`;
 }
 

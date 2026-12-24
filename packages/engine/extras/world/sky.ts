@@ -45,6 +45,8 @@ export const HORIZON_TOP = 0.35;
 const DIRECTIONS = 2048;
 /** How many pixels a radian of a stretch of it has: about as many as a screen shows of it. */
 const SHARP = 800;
+/** From how far away on it has the land, in metres: nothing else shows what is near. */
+const CLOSE = 20;
 
 // The loading screen can bake this in a worker before the engine has arrived.
 function smoothstep(value: number, low: number, high: number) {
@@ -100,7 +102,7 @@ export function bakeHorizon(painter: Painter, from: From): Horizon { return befo
 /** A stretch of it that is `wide` around, with the direction `middle` in the middle. */
 export function bakeStretch(painter: Painter, from: From, middle: number, wide: number): Stretch {
   const first = Math.floor((middle - wide / 2) * SHARP), columns = Math.ceil(wide * SHARP);
-  return { ...before(painter.paint(from, SHARP, HORIZON_TOP, HORIZON, 1, first, columns)), begins: first / SHARP, wide: columns / SHARP };
+  return { ...before(painter.paint(from, SHARP, HORIZON_TOP, HORIZON, 1, first, columns, CLOSE)), begins: first / SHARP, wide: columns / SHARP };
 }
 
 function before({ width, height, pixels }: Land): Horizon {

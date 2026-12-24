@@ -355,9 +355,9 @@ export class Painter {
 
   /**
    * What is seen of the land from a place, with `per` pixels to a radian, as high as `top`, in radians, before a haze of this colour. With `coarse` the steps are so many times as long.
-   * It is all of the horizon, or `width` columns of it from the one numbered `first` on.
+   * It is all of the horizon, or `width` columns of it from the one numbered `first` on, and what of the land is `nearest` metres away or more.
    */
-  paint([eyeX, eye, eyeZ]: From, per: number, top: number, horizon: readonly [number, number, number], coarse = 1, first = 0, width = Math.round(2 * Math.PI * per)): Land {
+  paint([eyeX, eye, eyeZ]: From, per: number, top: number, horizon: readonly [number, number, number], coarse = 1, first = 0, width = Math.round(2 * Math.PI * per), nearest = NEAREST): Land {
     const field = this.#high, steepX = this.#steepX, steepZ = this.#steepZ, lit = this.#lit, mask = CELLS - 1;
     const height = Math.ceil(top * per);
     const pixels = new Uint8ClampedArray(width * height * 4), haze = horizon.map((n) => n * 255);
@@ -367,8 +367,8 @@ export class Painter {
     for (let i = 0; i < width; i++) {
       const cos = Math.cos((first + i + 0.5) / per) / CELL, sin = Math.sin((first + i + 0.5) / per) / CELL, column = i * height * 4;
       // How high up it is painted already, in pixels, and the colour at the step before, if that was seen.
-      let seen = 0, red = 0, green = 0, blue = 0, fresh = true, before = NEAREST;
-      for (let far = NEAREST; far < FARTHEST && (this.#highest - eye) / far * per > seen; before = far, far = Math.max(far * further, far + step)) {
+      let seen = 0, red = 0, green = 0, blue = 0, fresh = true, before = nearest;
+      for (let far = nearest; far < FARTHEST && (this.#highest - eye) / far * per > seen; before = far, far = Math.max(far * further, far + step)) {
         // Where a ridge ends one looks once more halfway back, so that its line is not cut into steps.
         for (let at = far, again = !fresh; ; at = (far + before) / 2, again = false) {
           const x = cos * at + middleX, z = sin * at + middleZ, a = Math.floor(x), b = Math.floor(z), s = x - a, t = z - b;

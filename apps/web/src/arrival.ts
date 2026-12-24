@@ -2,6 +2,7 @@
 import './trusted'; // first: the page's Trusted Types policy
 import { DISTRICT_SIZE, GROUND_SIZE } from 'mv-engine/extras/world/grid';
 import type { Start } from 'mv-engine/extras/world/parseStart';
+import { CITY } from 'mv-engine/extras/world/land';
 import { HORIZON, HORIZON_TOP, SKY_DISC } from 'mv-engine/extras/world/sky';
 import { HAZE_BEGINS, HAZE_HIDES, HAZE_THICK, LAMP, LAMP_HAZE, LAMP_HAZE_THIN, LAMP_HEIGHT, OPEN } from 'mv-engine/extras/light/lightGrid';
 import { BLUR, BLURS, MIST_FLAT, MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from 'mv-engine/extras/world/wet';
@@ -160,6 +161,10 @@ vec3 pavement(vec3 ray) {
   float beside = repeatAt(along, 32.), next = beside - sign(beside) * 32., far = step(16., along);
   float shine = (lamp(beside, street - 9.) + lamp(beside, street + 9.)) * far
     + (lamp(next, street - 9.) + lamp(next, street + 9.)) * (1. - far * step(along, 32.));
+  // Seen from the city they go up and down behind its edge with the hills, or not at all.
+  vec2 whole = abs(point), here = abs(ground);
+  float level = max(1. - smoothstep(${CITY + 12}., ${CITY + 60}., max(whole.x, whole.y)), step(${CITY}., max(here.x, here.y)));
+  shine *= level;
   vec3 spill = max(sqrt(${vec3(OPEN)} + ${vec3(LAMP)} * shine) - .2, 0.);
   float most = max(max(spill.r, spill.g), spill.b);
   vec3 pool = spill * (spill + most) * (most * ${POOL[0] / 2} / (most * most + ${(POOL[1] ** 2).toFixed(4)}));
@@ -178,6 +183,7 @@ vec3 pavement(vec3 ray) {
   float middle = stroke(street, max(pixel.x, pixel.y), .09, 12.) * step(abs(repeatAt(along, 12.)), 3.) * step(12., along);
   vec3 lines = vec3(.17,.69,.95) * (neon + .68 * second)
     + vec3(.82,.97,1) * (strip + .66 * pins) + vec3(1,.74,.4) * (inlay + .8 * middle);
+  lines *= level;
 
   float settled = smoothstep(0., 18., front - min(145., length(point - ground)));
   float power = light > 0. ? light : mix(.24, 1., settled);

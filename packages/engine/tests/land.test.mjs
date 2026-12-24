@@ -69,9 +69,9 @@ test('half floats are those that a graphics card reads', () => {
   for (const n of [0, 1, -1, 0.5, 901.25, -12.03, 0.1, 1e-3, -3e-5, 6e-8, 65504]) assert.ok(Math.abs(read(half(n)) - n) <= Math.max(Math.abs(n) / 2048, 2 ** -25), `${n}: ${read(half(n))}`);
 });
 
-test('what the loading screen has of the horizon is a stretch of all of it', () => {
+test('what the loading screen has of the horizon is a stretch of all of it, and of the hills that are near', () => {
   const eye = [120, 3, -40], some = bakeStretch(painter, eye, 1, 0.1), per = some.height / some.wide, first = Math.round(some.begins * per);
-  const all = painter.paint(eye, per, HORIZON_TOP, HORIZON);
+  const all = painter.paint(eye, per, HORIZON_TOP, HORIZON, 1, 0, undefined, 20);
   assert.ok(some.begins <= 0.95 && some.begins + some.wide >= 1.05 && some.wide < 0.11, `${some.begins} and ${some.wide} more`);
   assert.equal(some.width, all.height);
   let land = 0;
@@ -83,6 +83,9 @@ test('what the loading screen has of the horizon is a stretch of all of it', () 
     if (hides) land++;
   }
   assert.ok(land > 300, `${land}`);
+  // From the edge of the city a hill is seen that is nearer than what the mirror has of the land.
+  const hides = (nearest) => painter.paint([0, EYE, 6 - CITY], 100, TOP, HORIZON, 1, 0, undefined, nearest).pixels.reduce((sum, n, at) => sum + (at % 4 === 3 ? n : 0), 0);
+  assert.ok(hides(20) > hides(300) * 1.01, `${hides(20)} and ${hides(300)}`);
 });
 
 test('the painted land is what the ground is: as high as it stands before the sky', () => {
