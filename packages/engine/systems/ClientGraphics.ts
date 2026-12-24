@@ -232,6 +232,9 @@ export class ClientGraphics extends System<GraphicsEvents> {
       if (this.#started) this.emit('lost', info.message);
       else this.#early ??= info.message;
     };
+    // With WebGL 2 the canvas has an alpha all the same, and the ground that mirrors leaves less than 1 in it (../extras/world/ground).
+    // The page's colour would show there, where the street is to be black.
+    renderer.domElement.style.backgroundColor = '#000';
     document.body.appendChild(renderer.domElement);
 
     const camera = new THREE.PerspectiveCamera(fieldOfView(), window.innerWidth / window.innerHeight, 0.05, FAR_PLANE);
