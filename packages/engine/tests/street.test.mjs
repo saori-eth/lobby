@@ -180,8 +180,8 @@ test('the ground is laid wherever one looks, once, and stays as it is while one 
     view.updateMatrixWorld();
     ground.under(view);
     assert.equal(laid(), version, 'it is laid anew at once');
-    const pieces = parts.flatMap(({ attributes, instanceCount }) => [...attributes.piece.array.subarray(0, instanceCount * 3)]), { x: mx, z: mz } = ground.mesh.position;
-    most = Math.max(most, pieces.length / 3);
+    const pieces = parts.flatMap(({ attributes, instanceCount }) => [...attributes.piece.array.subarray(0, instanceCount * 4)]), { x: mx, z: mz } = ground.mesh.position;
+    most = Math.max(most, pieces.length / 4);
     for (let ray = 0; ray < 60; ray++) {
       const way = new T.Vector3(random() * 1.98 - 0.99, random() * 1.98 - 0.99, 0.5).unproject(view).sub(view.position).normalize(), at = new T.Vector3();
       let far = 0.5;
@@ -189,7 +189,7 @@ test('the ground is laid wherever one looks, once, and stays as it is while one 
       if (far >= 7500) continue;
       met++;
       let over = 0;
-      for (let i = 0; i < pieces.length; i += 3) over += Number(at.x - mx >= pieces[i] && at.x - mx < pieces[i] + pieces[i + 2] * 16 && at.z - mz >= pieces[i + 1] && at.z - mz < pieces[i + 1] + pieces[i + 2] * 16);
+      for (let i = 0; i < pieces.length; i += 4) over += Number(at.x - mx >= pieces[i] && at.x - mx < pieces[i] + pieces[i + 2] * 16 && at.z - mz >= pieces[i + 1] && at.z - mz < pieces[i + 1] + pieces[i + 2] * 16);
       assert.equal(over, 1, `${over} pieces at ${at.x}, ${at.z}, seen from ${view.position.toArray()}`);
     }
     view.position.x += 3;
@@ -198,4 +198,28 @@ test('the ground is laid wherever one looks, once, and stays as it is while one 
     assert.ok(laid() > version, 'it does not go along');
   }
   assert.ok(met > 1000 && most < 700, `${met} looks, ${most} pieces`);
+});
+
+test('the city is laid of a few wide pieces, and wherever one is said to be level the land is', () => {
+  land.become(raiseCountry());
+  const ground = createGround(new T.Texture(), new Ranges(), new StreetLight(), new Haze()), view = new T.PerspectiveCamera(70, 16 / 9, 0.05, 10_000), parts = [ground.mesh, ground.mesh.children.at(-1)].map((mesh) => mesh.geometry);
+  const one = { min: { x: 560, z: 300 }, size: { x: 90, z: 90 } }, sites = new Map([['wide', one]]);
+  let level = 0, most = 0;
+  for (const [x, up, z] of [[0, 1.7, 0], [-200, 1.7, 230], [40, 70, 90], [600, 1.7, 280], [-900, 300, -200], [2400, 1.7, 0]]) for (let n = 0; n < 6; n++) {
+    view.position.set(x, up, z);
+    view.rotation.set(-0.1, n, 0, 'YXZ');
+    view.updateMatrixWorld();
+    do land.follow(view.position, () => sites, [], 0.1); while (!land.settled);
+    ground.under(view);
+    const { x: mx, z: mz } = ground.mesh.position;
+    for (const { attributes: { piece: { array } }, instanceCount } of parts) for (let i = 0; i < instanceCount * 4; i += 4) {
+      if (!array[i + 3]) continue;
+      level++;
+      const [a, b, side] = [array[i] + mx, array[i + 1] + mz, array[i + 2] * 16];
+      for (let j = 0; j <= 16; j++) for (let k = 0; k <= 16; k++) assert.ok(Math.abs(land.at(a + side * j / 16, b + side * k / 16)) < 0.002, `${a}, ${b}, ${side} m`);
+    }
+    // Who stands in the middle of the city has hardly anything but it nearby.
+    if (n && !x) most = Math.max(most, parts[0].instanceCount);
+  }
+  assert.ok(level > 40 && most < 40, `${level} level, ${most} pieces around the middle`);
 });
