@@ -17,7 +17,7 @@ const REACH = HALF * SKY_DISC;
 const PIXEL = 2 * Math.PI / 4096;
 /** How high over the horizon the land goes at most, in radians. */
 const LAND_TOP = 0.2;
-export const HORIZON = [28 / 255, 37 / 255, 54 / 255] as const;
+export const HORIZON = [22 / 255, 37 / 255, 56 / 255] as const;
 
 export interface SkyPixels {
   data: Uint8Array<ArrayBuffer>;
@@ -114,11 +114,14 @@ export function bakeSky(): SkyPixels {
   }
 
   // What only goes by the height over the horizon, in 1024 steps of it.
-  const airs = new Float32Array(1025 * 3);
+  const airs = new Float32Array(1025 * 3), behind = new Float32Array(1025);
   for (let k = 0; k <= 1024; k++) {
     const up = k / 1024, haze = Math.exp(-up * 6), airglow = bell((up - 0.092) * 14);
-    airs.set([4 + 24 * haze + 3 * airglow, 7 + 30 * haze + 6 * airglow, 16 + 38 * haze + 3 * airglow], k * 3);
+    airs.set([4 + 18 * haze + 3 * airglow, 7 + 30 * haze + 6 * airglow, 16 + 40 * haze + 3 * airglow], k * 3);
+    // Light from beyond the mountains, before which they stand dark. Right on the horizon the haze of the street hides it.
+    behind[k] = Math.exp(-up / 0.085) * (1 - Math.exp(-((up / 0.03) ** 1.5)));
   }
+  const moonFlat = Math.hypot(MOON[0], MOON[2]);
   // The grain of the picture is thrown right here, twice from each number.
   let dice = 1217;
   for (let y = 0; y < SIDE; y++) {
@@ -140,6 +143,14 @@ export function bakeSky(): SkyPixels {
       const glow = 1 / (1 + far * 900) * 46 + 1 / (1 + far * 22) * 17;
       const i = (y * SIDE + x) * 4;
       let red = airs[air] + glow * 0.72 + dither, green = airs[air + 1] + glow * 0.86 + dither, blue = airs[air + 2] + glow * 1.08 + dither;
+      const beyond = behind[(up * 1024) | 0];
+      if (beyond > 0.01) {
+        // The most of it is under the moon.
+        const toMoon = 0.5 + 0.5 * (u * MOON[0] + v * MOON[2]) / (Math.sqrt(square) * moonFlat), much = beyond * (0.3 + 0.7 * toMoon * toMoon);
+        red += 3 * much;
+        green += 46 * much;
+        blue += 66 * much;
+      }
       const near = band[a] + band[b] + band[a + next] + band[b + next];
       if (near > 0) {
         const grain = dice / 4294967296;

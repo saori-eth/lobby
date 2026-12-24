@@ -88,7 +88,7 @@ vec3 glow(float up) {
 // The same atmosphere without the stars while their texture is being baked.
 vec3 haze(float up) {
   float air = (up - .092) * 14.;
-  return (vec3(4,7,16) + vec3(24,30,38) * exp(-up * 6.) + vec3(3,6,3) * exp(-air * air)) / 255.;
+  return (vec3(4,7,16) + vec3(18,30,40) * exp(-up * 6.) + vec3(3,6,3) * exp(-air * air)) / 255.;
 }
 
 vec3 starlight(vec3 ray) {

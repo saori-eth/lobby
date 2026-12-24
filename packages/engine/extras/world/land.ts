@@ -22,9 +22,9 @@ const NEAREST = 4.5, FARTHEST = 27;
 const MIST = 0.16, THICK = 0.2, FEET = 0.028;
 
 /** A pane that nothing shines on, what the moon adds to one that faces it and the open sky to one that faces away, and the light in the lines, all as they are shown. */
-const DARK = [2, 4, 8], SHEEN = [66, 94, 138], SKYLIT = [15, 23, 37], LINE = [44, 176, 242], BRIGHT = [190, 240, 255];
+const DARK = [2, 4, 8], SHEEN = [66, 94, 138], SKYLIT = [9, 17, 31], LINE = [44, 176, 242], BRIGHT = [190, 240, 255];
 /** How bright the edge of a pane is, up to so many kilometres off and less beyond, and a river, at most; how wide a line is, in pixels of the map. */
-const EDGE = 0.2, CLOSE = 8, RIVER = 1, WIDE = 1.4;
+const EDGE = 0.17, CLOSE = 8, RIVER = 1, WIDE = 1.4;
 /** The light on it comes from where the moon is, but from lower, and the slopes count for more than they are: from so far off one would see little of the relief. */
 const LOW = (() => { const y = 0.42, flat = Math.sqrt(1 - y * y) / Math.hypot(MOON[0], MOON[2]); return [MOON[0] * flat, y, MOON[2] * flat]; })(), STEEPER = 1.5;
 
@@ -188,7 +188,7 @@ export function bakeLand(per: number, top: number, horizon: readonly [number, nu
         if (row >= seen - 0.01) {
           const across = end === cut ? (falls ? [a, d, 1, 1] : [b, c, -1, 1]) : nextX < nextZ ? (cos > 0 ? [b, d, 0, 1] : [a, c, 0, 1]) : sin > 0 ? [c, d, 1, 0] : [a, b, 1, 0];
           const [p, q, ex, ez] = across, aside = ez * cos - ex * sin, rise = (land[q] - land[p]) / CELL - tall / (end * CELL) * (ex * cos + ez * sin);
-          const half = Math.min(60, WIDE / 2 * Math.sqrt(1 + (rise / aside) ** 2)), light = runs(p, q, end * CELL) * Math.sqrt(left), white = smooth(light, 0.35, 1) * 0.7;
+          const half = Math.min(60, WIDE / 2 * Math.sqrt(1 + (rise / aside) ** 2)), light = runs(p, q, end * CELL) * left, white = smooth(light, 0.35, 1) * 0.7;
           // It ends where the edge does, also where that comes straight at the eye.
           const [rowP, rowQ] = [p, q].map((at) => land[at] / Math.hypot((at % CELLS) - eyeX, Math.floor(at / CELLS) - eyeZ) / CELL * per);
           const least = Math.max(from, row - half - 0.5, Math.min(rowP, rowQ) - WIDE / 2), most = Math.min(height, row + half + 0.5, Math.max(rowP, rowQ) + WIDE / 2);

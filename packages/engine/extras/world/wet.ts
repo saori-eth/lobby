@@ -5,7 +5,7 @@
 export const WET = 37, WET_SIDE = 256;
 
 /** What the stone gives back of the light on it: so much of its square, and so much of it. The less of the second, the darker it is from one lamp to the next. */
-export const POOL = [1.05, 0.13] as const;
+export const POOL = [0.92, 0.13] as const;
 
 /** How much light the wet stone throws on towards who looks over it flatly. */
 export const SHEEN = 0.9;

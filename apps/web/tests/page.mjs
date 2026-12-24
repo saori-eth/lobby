@@ -3424,6 +3424,12 @@ async function arrival(browser, node) {
   await page.waitForSelector('#arrival', { state: 'detached', timeout: WAIT_MS });
   check(await page.isVisible('#tablet'), 'missing arrival handoff');
   check(!await page.locator('#privacy').count(), 'unexpected first-visit banner');
+  // The dunes are not on the loading screen: they rise once it has gone, and at once for somebody who wants less motion.
+  await page.evaluate(() => {
+    const { stage } = window.mv;
+    stage.remove(stage.scene.getObjectByName('Dunes'));
+    return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
   const street = await page.screenshot({ style: 'body > :not(canvas) { visibility: hidden !important; }' });
   // Ignore the avatar in the middle and allow for different texture filtering on WebGPU and WebGL.
   const { left, right } = await differing(context, loading, street, 140);

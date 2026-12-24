@@ -9,7 +9,7 @@ import './resolve-ts.mjs';
 const { bakeLand } = await import('../extras/world/land.ts');
 const { HORIZON } = await import('../extras/world/sky.ts');
 const { bakeWet } = await import('../extras/world/wet.ts');
-const { CLEAR, CURB_CLEAR, DATA, DUNES_REACH, Dunes, EASES, FIRST, SLAB, SLABS, SQUARE, TALL, dunesIn } = await import('../extras/world/dunes.ts');
+const { CLEAR, CURB_CLEAR, DATA, DUNES_REACH, Dunes, EASES, FIRST, RISES, SLAB, SLABS, SQUARE, TALL, dunesIn } = await import('../extras/world/dunes.ts');
 const { ClientDunes } = await import('../systems/ClientDunes.ts');
 const { StreetLight } = await import('../extras/light/StreetLight.ts');
 const { Haze } = await import('../extras/light/Haze.ts');
@@ -123,8 +123,8 @@ function page({ safemode = false } = {}) {
   rig.position.set(100, 0, 100);
   const blocks = new Map(), sites = [], people = new Map();
   const world = {
-    graphics: { view, rig, mirrors: true }, interiors: { drawn: false }, network: { areas: () => [] }, outsides: { sites: () => sites },
-    entities: { blocks, people }, stage: { light: new StreetLight(1), haze: new Haze(), sky: new T.DataTexture(new Uint8Array(4), 1, 1), water, add: (one) => scene.add(one), remove: (one) => scene.remove(one) },
+    graphics: { view, rig, mirrors: true }, interiors: { drawn: false }, arrival: { ready: true }, network: { areas: () => [] }, outsides: { sites: () => sites },
+    entities: { blocks, people }, stage: { light: new StreetLight(1), haze: new Haze(), sky: new T.DataTexture(new Uint8Array(4), 1, 1), wet: new T.DataTexture(new Uint8Array(4), 1, 1), water, add: (one) => scene.add(one), remove: (one) => scene.remove(one) },
   };
   const dunes = new ClientDunes(world);
   dunes.init({ safemode });
@@ -219,6 +219,18 @@ test('the ground lies flat for the visitor and the people nearest to the camera,
   world.interiors.drawn = true;
   places.high = at(80, 12);
   assert.deepEqual(now(), [[90, 12, 1], [100, 0, 1]], 'inside a block nobody sees them');
+});
+
+test('the ground lies flat when the visitor arrives, and rises in a wave from there', () => {
+  const { step, world } = page();
+  world.arrival.ready = false;
+  step(200);
+  assert.ok(latest.risen.value === 0, 'as flat as on the loading screen');
+  world.arrival.ready = true;
+  step(60);
+  assert.ok(latest.risen.value > 40 && latest.risen.value < 70);
+  step(300);
+  assert.equal(latest.risen.value, DUNES_REACH + RISES);
 });
 
 test('when an area gets other rules the ground around the camera is made anew', () => {

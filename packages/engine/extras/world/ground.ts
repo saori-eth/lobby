@@ -62,11 +62,16 @@ const GROUND_TURN = 0.4;
 /** How far apart the lights that run along a curb are, in metres, and how fast they go, in metres a second. */
 const RUN = 64, RUNS = 22;
 
+/** How bright the avenues still are, seen from high up, where the haze hides all else. */
+const BEYOND = 0.3;
+
 /** The ground, and what keeps its curbs to the margins of the districts around the camera. */
 export interface Ground {
   mesh: THREE.Mesh;
   /** Whether it lets through what hangs under it, or is solid and mirrors the sky alone. */
   mirrors: boolean;
+  /** The water on it (./wet), for what is made of the same stone. */
+  wet: THREE.Texture;
   /** Has the curbs go by `areas` around the place `x`, `z`. Cheap while neither the district there nor the areas change. */
   follow(x: number, z: number, areas: readonly AreaGround[]): void;
 }
@@ -168,7 +173,7 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
       const stone = pool.mul(steep.mul(0.75).add(0.55)).add(vec3(0.014, 0.021, 0.034).mul(lit.a)).mul(dull).add(pool.mul(sheen)).add(vec3(0.004, 0.007, 0.013));
       const color = stone.mul(whole).add(vec3(0.15, 0.28, 0.38).mul(rim.mul(0.72))).toVar();
       // What shines on it by itself: the pins, the curbs and the paint.
-      const lines = vec3(0).toVar();
+      const lines = vec3(0).toVar(), beyond = float(0).toVar();
 
       // How far this district's curb is from the middle of its avenues: as the texture has it, or that of open
       // ground beyond the districts it knows, and everywhere in a world without areas.
@@ -210,9 +215,12 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
         const second = stroke(curb.sub(0.12), curbPixel, 0.006, 12);
         const inlay = stroke(curb.add(0.16), curbPixel, 0.036, 12)
           .mul(oneMinus(smoothstep(0.23, 0.25, abs(repeat(along, 4))))).mul(near);
-        lines.addAssign(vec3(0.17, 0.69, 0.95).mul(neon.mul(run.mul(4).add(1)).add(second.mul(0.68)))
-          .add(vec3(0.82, 0.97, 1).mul(strip.mul(run.mul(0.4).add(still ? 1 : 0.75)).add(run.mul(neon).mul(0.8))))
+        lines.addAssign(vec3(0.17, 0.69, 0.95).mul(neon.mul(run.mul(2.4).add(1)).add(second.mul(0.68)))
+          .add(vec3(0.82, 0.97, 1).mul(strip.mul(run.mul(0.4).add(still ? 1 : 0.75)).add(run.mul(neon).mul(0.5))))
           .add(vec3(1, 0.74, 0.4).mul(inlay)));
+        // From high up the avenues go on as thin lines through the haze, as far as there is ground.
+        beyond.assign(oneMinus(smoothstep(0, curbPixel.mul(1.2), abs(curb))).mul(oneMinus(smoothstep(12, 50, curbPixel)))
+          .mul(smoothstep(0.02, 0.08, steep)).mul(smoothstep(0.4, 1.1, distance.div(fogFar))).mul(BEYOND));
       });
       If(street.lessThan(breadth.add(0.1)), () => {
         // A broken line along the middle of an avenue, 6 m of it in every 12, which ends before a crossing.
@@ -240,9 +248,10 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
         color.assign(mix(color, pool.mul(MIST_LIGHT).add(horizon.mul(0.6)), mist));
       });
       color.addAssign(lines.mul(oneMinus(mist.mul(MIST_LINES))));
-      if (clear) return vec4(mix(color, horizon, fog), oneMinus(mirror.mul(whole).mul(oneMinus(fog)).mul(oneMinus(mist))));
+      const far = vec3(0.17, 0.69, 0.95).mul(beyond);
+      if (clear) return vec4(mix(color, horizon, fog).add(far), oneMinus(mirror.mul(whole).mul(oneMinus(fog)).mul(oneMinus(mist))));
       const above = texture(sky, skyUV(ray.normalize().mul(vec3(1, -1, 1)))).level(float(2.6)).rgb.add(haze.above(horizon, steep));
-      return vec4(mix(color.add(above.mul(mirror).mul(whole).mul(oneMinus(mist))), horizon, fog), 1);
+      return vec4(mix(color.add(above.mul(mirror).mul(whole).mul(oneMinus(mist))), horizon, fog).add(far), 1);
     })();
     return material;
   };
@@ -257,6 +266,7 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
   mesh.renderOrder = CLEAR;
   return {
     mesh,
+    wet,
     get mirrors() { return mirrors; },
     set mirrors(on) {
       if (on === mirrors) return;

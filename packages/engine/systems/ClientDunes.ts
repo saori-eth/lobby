@@ -1,5 +1,5 @@
 // The dunes of glass on the ground that nobody has claimed (../extras/world/dunes). This system keeps them around the camera, off the blocks
-// and the avenues, and has the ground lie flat for the people who walk through them.
+// and the avenues, and has the ground lie flat for the people who walk through them. They rise in a wave when the visitor has arrived.
 //
 // It has no part in what is sent: every page works out the same dunes by itself. The squares of them that come near are made a few in
 // a frame, and what is drawn is written anew only when the camera has come to see some that are not among it. So somebody who stands
@@ -8,7 +8,7 @@
 import { Box3, Frustum, Matrix4, Vector3 } from 'three/webgpu';
 import { System } from './System';
 import type { WorldOptions } from '../World';
-import { CLEAR, DUNES_REACH, Dunes, EASES, FIRST, SLAB, SQUARE, TALL, WALKERS, dunesIn } from '../extras/world/dunes';
+import { CLEAR, DUNES_REACH, Dunes, EASES, FIRST, RISES, SLAB, SQUARE, TALL, WALKERS, dunesIn } from '../extras/world/dunes';
 import type { Claimed } from '../extras/world/dunes';
 import type { AreaGround } from '../extras/block/BlockPlace';
 
@@ -22,6 +22,8 @@ const SPARE = 3;
 const AROUND_BLOCK = CLEAR + EASES + 4 * SLAB;
 /** How far off the ground still lies flat for somebody, in metres, and how fast it lies down for one more and rises behind one less, a second. */
 const WALKED = 90, YIELDS = 2;
+/** How fast the wave goes outwards in which they rise when the visitor has arrived, in metres a second, and how far. */
+const WAVE = 55, THROUGH = DUNES_REACH + RISES;
 
 interface Square { x: number; z: number; slabs: Float32Array; old: boolean; drawn: boolean }
 
@@ -44,6 +46,7 @@ export class ClientDunes extends System {
   readonly #matrix = new Matrix4();
   readonly #box = new Box3();
   readonly #eye = new Vector3();
+  #still = false;
   /** The people near the camera, the nearest first, and for whom each of the dunes' `walkers` is. */
   readonly #near: { who: unknown; x: number; y: number; z: number; far: number }[] = [];
   readonly #whom: unknown[] = Array(WALKERS);
@@ -55,7 +58,9 @@ export class ClientDunes extends System {
   init(options: WorldOptions): void {
     if (options.safemode) return;
     const { stage } = this.world;
-    this.#dunes = new Dunes(stage.sky, stage.light, stage.haze, window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    this.#still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.#dunes = new Dunes(stage.sky, stage.wet, stage.light, stage.haze, this.#still);
+    this.#dunes.risen.value = 0;
     stage.add(this.#dunes.mesh);
   }
 
@@ -65,6 +70,8 @@ export class ClientDunes extends System {
     if (!dunes || this.world.interiors.drawn) return;
     const { view, mirrors } = this.world.graphics, eye = this.#eye.setFromMatrixPosition(view.matrixWorld);
     dunes.mirrors = mirrors ?? true;
+    // The loading screen (apps/web/src/arrival.ts) has flat ground, and so has the street that it passes into.
+    if (this.world.arrival.ready) dunes.risen.value = this.#still ? THROUGH : Math.min(THROUGH, dunes.risen.value + delta * WAVE);
     this.#ask(eye, delta);
     this.#grow(eye);
     this.#show(dunes, eye);

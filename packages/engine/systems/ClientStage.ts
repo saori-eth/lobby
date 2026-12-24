@@ -66,8 +66,9 @@ export class ClientStage extends System<StageEvents> {
 
   /** The water that stands on the ground (../extras/world/wet). */
   water!: Uint8Array<ArrayBuffer>;
-  /** The sky's picture (../extras/world/skyTexture), for what mirrors it. */
+  /** The sky's picture (../extras/world/skyTexture), for what mirrors it, and the water again, as a texture. */
   sky!: THREE.DataTexture;
+  get wet(): THREE.Texture { return this.#ground.wet; }
 
   /** The spares of `keep`. It is in no scene, so nothing of it is ever drawn. */
   readonly spares = new THREE.Group();
@@ -104,7 +105,7 @@ export class ClientStage extends System<StageEvents> {
     this.geometry = new StageGeometry(this, facadeMaterial(sky, this.light, this.haze, false), facadeMaterial(sky, this.light, this.haze, true));
     this.keep(...this.geometry.spares());
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    this.add(createSky(sky, this.haze, { still, reversed: this.world.graphics.renderer?.reversedDepthBuffer === true }));
+    this.add(createSky(sky, this.haze, { still, reversed: this.world.graphics.renderer?.reversedDepthBuffer === true, far: this.world.graphics.view?.far }));
     this.#ground = createGround(sky, this.light, this.haze, this.water = pixels?.wet ?? bakeWet(), still);
     this.#lamps = createLamps();
     this.add(this.world.graphics.rig);

@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { Fn, If, cameraProjectionMatrix, cameraViewMatrix, dot, float, normalize, positionGeometry, select, sin, texture, time, varying, vec3, vec4 } from 'three/tsl';
+import { Fn, If, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, dot, float, mix, normalize, positionGeometry, select, sin, step, texture, time, varying, vec3, vec4 } from 'three/tsl';
 import type { Node } from 'three/webgpu';
 import { SKY_DISC, bakeSky } from './sky';
 import type { SkyPixels } from './sky';
@@ -24,9 +24,10 @@ export function makeSky({ data, width, height }: SkyPixels = bakeSky()): THREE.D
  * that it costs nothing where a building stands before it. (The scene's own background is drawn first, over the
  * whole picture.) `reversed` says that depth runs from far to near, and `still` keeps the stars from flickering.
  *
- * Below the horizon it is the sky turned over and out of focus, which the ground lets through as its mirror (./ground).
+ * Below the horizon it is the sky turned over and out of focus, which the ground lets through as its mirror (./ground). The camera sees no
+ * farther than `far` metres, so from high up the ground ends short of the horizon: from there on it is the haze that the ground ends in.
  */
-export function createSky(map: THREE.Texture, haze: Haze, { still = false, reversed = false } = {}): THREE.Mesh {
+export function createSky(map: THREE.Texture, haze: Haze, { still = false, reversed = false, far = 2000 } = {}): THREE.Mesh {
   const material = new THREE.NodeMaterial();
   material.fog = false;
   material.depthWrite = false;
@@ -37,6 +38,7 @@ export function createSky(map: THREE.Texture, haze: Haze, { still = false, rever
   const looking = varying(positionGeometry) as Node<'vec3'>;
   // The haze changes slowly from place to place, so it is looked up at the corners.
   const glow = varying(haze.at(skyUV(vec3(positionGeometry.x, positionGeometry.y.abs(), positionGeometry.z)))) as Node<'vec3'>;
+  const end = varying(haze.horizon(positionGeometry.xz, positionGeometry.xz.length())) as Node<'vec3'>;
   material.fragmentNode = Fn(() => {
     const straight = normalize(looking);
     const ray = vec3(straight.x, straight.y.abs(), straight.z);
@@ -52,7 +54,9 @@ export function createSky(map: THREE.Texture, haze: Haze, { still = false, rever
         color.addAssign(light.a.mul(pulse));
       });
     }
-    return vec4(color, 1);
+    // A little beyond where the ground ends, which is all haze by then.
+    const under = step(straight.y, 0).mul(step(cameraPosition.y.div(far * -0.9), straight.y));
+    return vec4(mix(color, end, under), 1);
   })();
   const mesh = new THREE.Mesh(ball(), material);
   mesh.name = 'Sky';

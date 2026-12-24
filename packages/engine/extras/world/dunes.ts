@@ -14,7 +14,7 @@
 // be drawn a second time all over the picture, which cost more than all that stand.
 import {
   Fn, abs, attribute, cameraPosition, float, fract, fwidth, max, mix, normalize, positionGeometry, reflect, renderGroup, select, smoothstep, sqrt, texture, time,
-  uniformArray, varyingProperty, vec2, vec3, vec4,
+  uniform, uniformArray, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { rulesOf } from '../block/BlockPlace';
@@ -22,11 +22,11 @@ import type { AreaGround } from '../block/BlockPlace';
 import { MOON } from '../light/lightGrid';
 import type { Haze } from '../light/Haze';
 import type { StreetLight } from '../light/StreetLight';
-import { fogged } from './fog';
+import { fogFar, fogged } from './fog';
 import { DISTRICT_SIZE } from './grid';
 import { PAVEMENT } from './ground';
 import { skyUV } from './skyTexture';
-import { POOL, WET, WET_SIDE } from './wet';
+import { POOL, SHEEN, WET, WET_SIDE } from './wet';
 
 type Float = THREE.Node<'float'>;
 type Vec4 = THREE.Node<'vec4'>;
@@ -45,6 +45,9 @@ export const CLEAR = 3, CURB_CLEAR = 1, EASES = 24;
 
 /** For how many people the ground lies flat, besides the camera, and from where to where it rises again around them, in metres. */
 export const WALKERS = 5, FLAT = 5, RISEN = 22;
+
+/** Over how many metres the wave rises in which they come up. */
+export const RISES = 45;
 
 /**
  * What there is of a slab: x and z of its lowest corner, which way its diagonal runs with half its light after the point, and nothing;
@@ -126,10 +129,12 @@ export class Dunes {
   readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.NodeMaterial[]>;
   readonly #hanging: THREE.NodeMaterial;
   #data: THREE.InstancedInterleavedBuffer;
+  /** How far around the camera they have risen, in metres: they come up in a wave when a visitor arrives. It is through at `RISES` beyond their reach. */
+  readonly risen = uniform(DUNES_REACH + RISES).setGroup(renderGroup);
   /** For whom the ground lies flat: x, y over the ground and z, and how much, from 0 to 1. */
   readonly walkers = Array.from({ length: WALKERS }, () => new THREE.Vector4(0, 0, 0, 0));
 
-  constructor(sky: THREE.Texture, light: StreetLight, haze: Haze, still = false) {
+  constructor(sky: THREE.Texture, wet: THREE.Texture, light: StreetLight, haze: Haze, still = false) {
     const geometry = new THREE.InstancedBufferGeometry(), walkers = uniformArray<'vec4'>(this.walkers, 'vec4').setGroup(renderGroup);
     // Of each corner of the two panes: which of the slab's it is if the diagonal runs from the first to the last, and if it runs the other way; and which pane.
     geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 3, 2, 0, 1, 1, 0, 0, 1, 1, 2, 2, 1, 3, 3, 1], 3));
@@ -137,8 +142,8 @@ export class Dunes {
     geometry.addGroup(0, 6, 0);
     geometry.addGroup(0, 6, 1);
     geometry.instanceCount = 0;
-    this.#hanging = this.#material(sky, light, haze, walkers, still, true);
-    this.mesh = new THREE.Mesh(geometry, [this.#material(sky, light, haze, walkers, still, false), this.#hanging]);
+    this.#hanging = this.#material(sky, wet, light, haze, walkers, still, true);
+    this.mesh = new THREE.Mesh(geometry, [this.#material(sky, wet, light, haze, walkers, still, false), this.#hanging]);
     this.mesh.name = 'Dunes';
     this.mesh.frustumCulled = false;
     this.#data = this.#room(1);
@@ -155,13 +160,15 @@ export class Dunes {
   }
 
   /** What they are drawn with: those that stand, or their mirror image under the ground. */
-  #material(sky: THREE.Texture, light: StreetLight, haze: Haze, walkers: THREE.UniformArrayNode<'vec4'>, still: boolean, hangs: boolean): THREE.NodeMaterial {
+  #material(
+    sky: THREE.Texture, wet: THREE.Texture, light: StreetLight, haze: Haze, walkers: THREE.UniformArrayNode<'vec4'>, still: boolean, hangs: boolean,
+  ): THREE.NodeMaterial {
     const material = new THREE.NodeMaterial();
     material.fog = false;
     material.side = hangs ? THREE.BackSide : THREE.FrontSide;
-    const property = <T extends 'vec3' | 'vec4'>(type: T, name: string) => varyingProperty(type, name) as unknown as THREE.Node<T>;
+    const property = <T extends 'vec2' | 'vec3' | 'vec4'>(type: T, name: string) => varyingProperty(type, name) as unknown as THREE.Node<T>;
     const facing = property('vec3', 'duneFacing'), ray = property('vec3', 'duneRay'), off = property('vec4', 'duneOff'), runs = property('vec3', 'duneRuns');
-    const shone = property('vec3', 'duneShone'), ends = property('vec4', 'duneEnds'), mist = varyingProperty('float', 'duneMist') as unknown as Float;
+    const pool = property('vec3', 'dunePool'), ends = property('vec4', 'duneEnds'), air = property('vec2', 'duneAir');
     material.positionNode = Fn(() => {
       const slab = attribute('slab', 'vec4') as Vec4, tall = attribute('tall', 'vec4') as Vec4, lit = attribute('lit', 'vec4') as Vec4;
       const falls = slab.z.greaterThanEqual(1), upper = positionGeometry.z.greaterThan(0.5), at = select(falls, positionGeometry.x, positionGeometry.y).toVar();
@@ -170,6 +177,7 @@ export class Dunes {
       const from = (x: Float, y: Float, z: Float) => { const [a, b] = [xs.sub(x), zs.sub(z)]; return sqrt(a.mul(a).add(b.mul(b)).add(y.mul(y))) as unknown as Vec4; };
       const eye = from(cameraPosition.x, cameraPosition.y.sub(1.7).max(0), cameraPosition.z).toVar();
       const rise = smoothstep(vec4(FLAT), vec4(RISEN), eye).mul(smoothstep(vec4(DUNES_REACH), vec4(DUNES_REACH * 0.7), eye)).toVar();
+      rise.mulAssign(smoothstep(vec4(0), vec4(RISES), vec4(this.risen).sub(eye)));
       for (let i = 0; i < WALKERS; i++) {
         const one = walkers.element(i) as unknown as Vec4;
         rise.mulAssign(max(smoothstep(vec4(FLAT * 0.4), vec4(RISEN * 0.6), from(one.x, one.y, one.z)), one.w.oneMinus()));
@@ -186,29 +194,39 @@ export class Dunes {
       runs.assign(vec3(select(upper, lit.y, lit.x), select(along, lit.z, lit.w), fract(slab.z).mul(2)));
       const across = place.sub(cameraPosition.xz).toVar(), away = across.length().toVar();
       const here = light.onGround(place, float(0.5)), spill = max(here.rgb.sub(0.2), 0);
-      // One that lies flat has what the ground has there, so that the one goes over into the other.
-      const moon = vec3(0.0098, 0.0147, 0.0238).mul(here.a).mul(max(facing.dot(vec3(...MOON)), 0).div(MOON[1]).pow(5));
-      shone.assign(spill.mul(spill.mul(POOL[0]).add(POOL[1])).mul(0.8).add(moon).add(vec3(0.004, 0.007, 0.013)));
-      ends.assign(vec4(haze.horizon(across, away), max(fogged(away), haze.before(away))));
-      // Their feet stand in the mist that lies on the ground (./ground), of which there is next to none from above.
-      mist.assign(smoothstep(6, 70, away).mul(smoothstep(0.24, 0.07, cameraPosition.y.div(away))).mul(0.55));
+      pool.assign(spill.mul(spill.mul(POOL[0]).add(POOL[1])));
+      const steep = cameraPosition.y.div(max(sqrt(away.mul(away).add(cameraPosition.y.mul(cameraPosition.y))), 0.01)).clamp(0, 1).toVar();
+      const pale = smoothstep(0.25, 1, away.div(fogFar)).mul(smoothstep(0.03, 0.12, steep)).mul(0.8);
+      ends.assign(vec4(haze.horizon(across, away), max(max(fogged(away), pale), haze.before(away))));
+      // Their feet stand in the mist that lies on the ground (./ground), of which there is next to none from above. And how the moon meets them.
+      air.assign(vec2(
+        smoothstep(6, 70, away).mul(smoothstep(0.24, 0.07, steep)).mul(0.55),
+        here.a.mul(max(facing.dot(vec3(...MOON)), 0).div(MOON[1]).pow(5).min(4)),
+      ));
       // From under the ground the eye is mirrored as they are.
       ray.assign(vec3(across.x, hangs ? height.add(cameraPosition.y) : height.sub(cameraPosition.y), across.y));
       return vec3(place.x, hangs ? height.negate() : height, place.y);
     })();
     material.fragmentNode = Fn(() => {
       const looks = normalize(ray).toVar(), back = reflect(looks, facing).toVar();
-      const flat = looks.dot(facing).abs().oneMinus().toVar(), flat2 = flat.mul(flat);
+      // It is the ground's own stone (./ground), wet in the same places, so that the one goes over into the other.
+      const steep = looks.dot(facing).abs().toVar(), flat = steep.oneMinus(), flat2 = flat.mul(flat).toVar(), flat4 = flat2.mul(flat2).toVar();
+      const water = texture(wet, ray.xz.add(cameraPosition.xz).div(WET)).r.toVar();
+      const mirror = flat4.mul(flat).mul(0.66).add(0.2).mul(water.mul(0.8).add(0.65)).min(0.94).toVar();
+      const dull = mirror.mul(0.6).oneMinus().mul(water.mul(0.2).oneMinus()).mul(0.9);
+      const stone = pool.mul(steep.mul(0.75).add(0.55)).add(vec3(0.014, 0.021, 0.034).mul(air.y)).mul(dull)
+        .add(pool.mul(flat4.mul(water.mul(0.45).add(0.48)).mul(SHEEN))).add(vec3(0.004, 0.007, 0.013));
       const above = texture(sky, skyUV(vec3(back.x, back.y.abs(), back.z))).level(mix(2.6, 0.8, smoothstep(0.02, 0.2, facing.xz.length()))).rgb;
-      const color = above.mul(flat2.mul(flat2).mul(flat).mul(0.68).add(0.22)).add(shone).toVar();
+      const color = above.add(haze.above(ends.rgb, back.y.abs())).mul(mirror).add(stone).toVar();
       // The lit edges, no thinner than a pixel, and the light that runs down them.
       const metres = abs(off.xyz).mul(SLAB).toVar(), pixel = max(fwidth(metres), 0.0001).toVar(), wide = max(pixel.mul(0.6), 0.014).toVar();
       const line = wide.add(pixel.mul(0.5)).sub(metres).div(pixel).clamp(0, 1).mul(vec3(0.014).div(wide).add(0.12).min(1)).toVar();
       const beat = fract(off.w.mul(0.55).add(still ? 0 : time.mul(0.16))).toVar(), pulse = beat.mul(beat).mul(beat).mul(beat);
-      const glow = metres.mul(-3.2).exp().dot(runs).mul(pulse.mul(0.16).add(0.035));
-      const light = line.dot(runs.mul(pulse.mul(0.8).add(0.6)).add(0.16)).toVar();
+      const glow = metres.mul(-3.2).exp().dot(runs).mul(pulse.mul(0.2).add(0.05));
+      // They sink into the ground where the dunes begin.
+      const light = line.dot(runs.mul(pulse.mul(0.9).add(0.85)).add(0.2)).mul(smoothstep(0, 0.16, off.w)).toVar();
       color.addAssign(mix(vec3(0.17, 0.69, 0.95), vec3(0.82, 0.97, 1), smoothstep(0.5, 1.4, light)).mul(light.add(glow)));
-      color.assign(mix(color, ends.rgb.mul(0.6), mist.mul(off.w.max(0).mul(-3).exp())));
+      color.assign(mix(color, ends.rgb.mul(0.6), air.x.mul(off.w.max(0).mul(-3).exp())));
       return vec4(mix(color, ends.rgb, ends.w), 1);
     })();
     return material;
