@@ -1055,6 +1055,8 @@ impl Driver {
             ContentEvent::SceneGone { host } => BotEvent::SceneGone { host },
             // These come with every chunk. The handle shows where each scene stands.
             ContentEvent::SceneProgress { .. } | ContentEvent::BlobReady { .. } => return,
+            // A bot wants nobody's file.
+            ContentEvent::FileReady { .. } | ContentEvent::FileMissed { .. } => return,
         };
         self.to_log.push(LogEntry { at: std::time::Instant::now(), event: logged });
     }

@@ -356,7 +356,8 @@ pub struct TruthReport {
     /// Checked once at each report.
     pub blobs_corrupt: u64,
     /// A `Hashes` or `Chunk` message a client sent to a peer that was not, by the events its
-    /// own client had reported until then, both joined and a visitor of its block.
+    /// own client had reported until then, both joined and a visitor of its block. The file of its
+    /// person is not counted, as every joined peer may have it.
     pub served_strangers: u64,
     /// A `Scene` message a client's content machine sent to a peer that was not, by the events
     /// its own client had reported until then, both joined and a visitor of its block. A host
@@ -367,7 +368,8 @@ pub struct TruthReport {
     /// that host stands, counted for each, or requests still open once the client has reported
     /// the visit over and its content machine has been told, counted once for that visit. A
     /// request is open from when it is sent until its last answer or a `Missing` for it has
-    /// arrived, or its `Cancel` has been sent.
+    /// arrived, or its `Cancel` has been sent. One for the file of the peer's person is not
+    /// counted: that has nothing to do with a visit.
     pub stray_requests: u64,
     /// A joined peer on a link that carries `blob` bytes whose newest pose a client holds is
     /// older than the peer's uplink explains. The age allowed is the interval the peer gave with

@@ -917,3 +917,95 @@ fn those_waiting_in_a_full_block_beside_its_host_are_linked_to_it_and_sent_nothi
     assert_eq!(guests[2..].iter().filter(|guest| untold(&sim, **guest)).count(), 1);
     assert_clean(&sim.report());
 }
+
+/// What a sculpted avatar comes to, about.
+const AVATAR: u32 = 18_300;
+
+/// The peers of `client` that it has been joined to for `ms` and whose person's file it has not had since.
+fn faceless(sim: &Sim, client: ClientId, ms: u64) -> Vec<ClientId> {
+    let events = sim.events();
+    let now = sim.now_ms();
+    let others = sim.client_ids().filter(|other| *other != client && sim.client(client).is_joined_to(*other));
+    others
+        .filter(|other| {
+            let of_client = || events.iter().rev().filter(|event| event.client == client);
+            let joined = of_client().find(|event| event.what == What::Joined(*other)).map_or(0, |event| event.at_ms);
+            let had = of_client().find(|event| event.what == What::FileReady(*other)).map(|event| event.at_ms);
+            now - joined >= ms && had.is_none_or(|at| at < joined)
+        })
+        .collect()
+}
+
+#[test]
+fn a_crowd_that_meets_at_once_has_everybodys_file_in_seconds_and_no_pose_waits_for_it() {
+    let mut config = SimConfig { seed: 71, ..SimConfig::default() };
+    // What a page gives it, on a home uplink that carries half as much again.
+    config.content.upload_bytes_per_s = 128 * KIB;
+    let mut sim = Sim::new(config);
+    sim.add_node();
+    let person = |n: usize| {
+        let at = [5.0 * (n % 6) as f32, 0.0, 5.0 * (n / 6) as f32];
+        ClientSpec::at(at).moving(Movement::Fidget).wearing(AVATAR).uplink(192 * KIB)
+    };
+    let crowd: Vec<ClientId> = (0..24).map(|n| sim.add_client(person(n))).collect();
+    // Each sends its file to twenty-three others: 421 kB, three seconds at that rate.
+    sim.run_until(8_000);
+    for client in &crowd {
+        let counters = sim.client(*client).counters();
+        assert_eq!((counters.files_received, counters.files_missed), (23, 0), "{client:?}:\n{}", sim.report());
+    }
+    let last = sim.events().iter().rev().find(|event| matches!(event.what, What::FileReady(_))).unwrap().at_ms;
+    assert!(last < 6_000, "the last file came after {last} ms");
+
+    // Somebody who comes later has all of them sooner, since each of the others sends one alone, and has sent
+    // everybody their own as soon as anybody here had.
+    let late = sim.add_client(person(24));
+    sim.run_until(10_000);
+    assert_eq!(sim.client(late).counters().files_received, 24);
+    sim.run_until(14_000);
+    assert!(crowd.iter().all(|client| sim.client(*client).counters().files_received == 24));
+
+    let report = sim.report();
+    assert_clean(&report);
+    assert_eq!(report.truth.poses_starved, 0);
+    assert!(report.staleness.near.count > 1_000 && report.staleness.near.max < 400.0, "{report}");
+}
+
+#[test]
+fn people_who_walk_visit_and_vanish_have_the_files_of_those_around_them_and_the_scene_as_well() {
+    let mut config = SimConfig { seed: 72, ..SimConfig::default() };
+    config.churn = Some(Churn { leave_rate_per_s: 0.03, vanish_fraction: 0.5, offline_ms: (2_000, 12_000) });
+    config.content.upload_bytes_per_s = 128 * KIB;
+    let mut sim = Sim::new(config);
+    sim.add_node();
+    // The host is among them and wears a file too: it sends that and its scene on one link.
+    let host = ClientSpec::at(INSIDE).hosting(PLOT).max_visitors(6).serving(SceneSpec::of(5, 300 * KIB));
+    let host = sim.add_client(host.wearing(AVATAR));
+    let walk = Movement::RandomWalk { min: [0.0, 0.0], size: 60.0, speed: 2.0 };
+    // One byte, one chunk and one more, and the longest there may be, besides those of an avatar.
+    let lens = [1, 16 * KIB, 16 * KIB + 1, 64 * KIB];
+    for n in 0..16 {
+        let len = lens.get(n).copied().unwrap_or(AVATAR);
+        sim.add_client(ClientSpec::at([4.0 * n as f32, 0.0, 30.0]).moving(walk).wearing(len));
+    }
+    for reload in 0..8 {
+        sim.schedule(15_000 + 15_000 * reload, Action::Reload(host));
+    }
+    let mut held = 0;
+    for step in 1..=30 {
+        sim.run_until(5_000 * step);
+        // A host is not told who its visitors are, unless they are pages.
+        for client in sim.client_ids().filter(|client| *client != host) {
+            assert_eq!(faceless(&sim, client, 10_000), [], "{client:?} at {} ms:\n{}", sim.now_ms(), sim.report());
+            held += sim.client(client).peers().len();
+        }
+    }
+    let report = sim.report();
+    assert_content_clean(&report);
+    assert!(held > 1_000, "{held}");
+    let sums = |count: fn(&mv_sim::ClientCounters) -> u64| -> u64 {
+        sim.client_ids().map(|client| count(&sim.client(client).counters())).sum()
+    };
+    let (files, scenes) = (sums(|counters| counters.files_received), sums(|counters| counters.scenes_completed));
+    assert!(files > 500 && scenes > 10, "files {files}, scenes {scenes}:\n{report}");
+}

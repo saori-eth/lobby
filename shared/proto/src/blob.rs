@@ -30,6 +30,11 @@ pub const MAX_BLOB_CHUNKS: usize = MAX_BLOB_LEN as usize / BLOB_CHUNK_LEN;
 /// [`PeerBlob::Get`] alike. See [`PeerBlob`].
 pub const MAX_BLOB_REQUESTS: usize = 4;
 
+/// The longest file a person has the people around them fetch, in bytes: what they look like, when that takes more than
+/// fits in what they say of themselves ([`PeerReliable::About`](crate::PeerReliable::About)). See [`PeerBlob`], *Who
+/// sends what*. Nobody serves a longer one or asks for it.
+pub const MAX_PERSON_FILE_LEN: u32 = 64 * 1024;
+
 /// The largest encoded [`PeerBlob`]. It is the size of a [`PeerBlob::Hashes`] for a blob of
 /// [`MAX_BLOB_LEN`]: 32 bytes for each of its [`MAX_BLOB_CHUNKS`] values and 8 bytes before them
 /// (the variant, the id and the count). The largest [`PeerBlob::Chunk`] is about half of it:
@@ -277,14 +282,19 @@ pub fn verify_chunk(index: u32, data: &[u8], expected_value: &[u8; 32], len: u32
 /// request.
 ///
 /// Whom a peer serves is its own choice, and [`Missing`](PeerBlob::Missing) is how it declines.
-/// For now only a host serves, and only to the visitors of its block: a visitor can count on
-/// the manifest the host last named to it in a
-/// [`PeerReliable::Scene`](crate::PeerReliable::Scene) and on the blobs that manifest lists.
-/// Everybody else answers every request with `Missing`. The messages are the same in both
-/// directions, so that visitors can serve each other later without a new one.
+/// Two things are served, and every other request is answered with `Missing`:
 ///
-/// For now a peer asks only a host, and only for what that host's `Scene` names. A host sends
-/// `Scene` only once it has the peer's [`PeerReliable::Hello`](crate::PeerReliable::Hello), so
+/// * **A block's content.** A host serves the visitors of its block: a visitor can count on
+///   the manifest the host last named to it in a
+///   [`PeerReliable::Scene`](crate::PeerReliable::Scene) and on the blobs that manifest lists.
+/// * **A person's file.** Whoever is at a client may have one file of at most
+///   [`MAX_PERSON_FILE_LEN`] bytes, and every peer it is joined with is served it. The person's
+///   statement ([`PeerReliable::About`](crate::PeerReliable::About)) names it, by its hash and
+///   its length, and is sent once the file is there to be served. A client from before there
+///   were such files names none and answers `Missing`, so nothing needs to be known of its version.
+///
+/// A peer asks only for what it was named in one of these two ways. Both are sent only once the
+/// sender has the peer's [`PeerReliable::Hello`](crate::PeerReliable::Hello), so
 /// no request reaches a server before the `Hello` of the peer that sent it, although the two
 /// travel on different channels, which keep no order between them. What does arrive on this
 /// channel before a valid `Hello` is ignored, like everything else from that peer.
@@ -435,6 +445,9 @@ pub enum PeerBlob {
     /// `Missing` did: the two travel on different channels, and a `Missing` that the server sent
     /// first can arrive last. Without this rule a requester would ask in a loop, and with a
     /// stricter one it would wait for a `Scene` that has already come.
+    ///
+    /// For a person's file the sign is their next statement. A requester asks for the same file
+    /// of the same peer without one only after it has waited, ten seconds or longer.
     Missing {
         /// The id of the request this answers.
         id: u32,

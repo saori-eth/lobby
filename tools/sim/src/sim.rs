@@ -348,13 +348,24 @@ struct BlobEnd {
     /// alone tell: in at a `GetHashes` or `Get` sent, out at a `Cancel` sent, at a `Hashes` or
     /// `Missing` received, and at the `Chunk` received with the blob's last index, which is kept
     /// here for a `Get`.
-    asked: BTreeMap<u32, Option<u32>>,
+    asked: BTreeMap<u32, Asked>,
+    /// The requests the peer has made of this end for the file of its person.
+    of_file: BTreeSet<u32>,
     /// For a client that serves rotten blobs ([`ClientSpec::serves_rotten`]): the requests the
     /// peer has made of this end for such blobs, by id, each until the `Hashes` or the first
     /// `Chunk` that answers it has been changed on its way out.
     rotting: BTreeMap<u32, BlobRef>,
     /// Whether the channel has taken or delivered a message since the world was last sampled.
     busy: bool,
+}
+
+/// A request one end of a link has open on the `blob` channel.
+#[derive(Clone, Copy)]
+struct Asked {
+    /// The index of the chunk that ends it, for a `Get`.
+    last: Option<u32>,
+    /// Whether it is for the file of the peer's person, which has nothing to do with a visit.
+    of_file: bool,
 }
 
 /// What the simulator keeps about one peer of one client.
@@ -449,6 +460,10 @@ pub struct ClientCounters {
     pub blob_rx_bytes: u64,
     /// `SceneComplete` events of its content machine: scenes it came to hold whole.
     pub scenes_completed: u64,
+    /// `FileReady` events of its content machine: files of peers' persons it came to hold whole.
+    pub files_received: u64,
+    /// `FileMissed` events of its content machine.
+    pub files_missed: u64,
     /// Payloads its client took from [`Action::SendProgram`] (`ProgramSend::Queued`).
     pub programs_taken: u64,
     /// Payloads its client would not take because the peer was not joined or not the other end
@@ -614,6 +629,10 @@ struct SimClient {
     reloads: u32,
     /// The scene its content machine has in force, by the simulator's own account.
     serving: Option<Serving>,
+    /// See [`ClientSpec::person_file`].
+    person_file: u32,
+    /// The name of the file of its person, if it has one: the same in each of its lives.
+    file: Option<BlobRef>,
     /// When the scene it serves last changed: it came online, or it reloaded.
     scene_changed_at: u64,
     /// See [`ClientSpec::uplink_bytes_per_s`].
@@ -684,6 +703,16 @@ fn scene_blob(seed: u64, client: u32, place: u32, version: u32, len: u32) -> Vec
     hasher.update(&client.to_le_bytes());
     hasher.update(&place.to_le_bytes());
     hasher.update(&version.to_le_bytes());
+    let mut bytes = vec![0u8; len as usize];
+    hasher.finalize_xof().fill(&mut bytes);
+    bytes
+}
+
+/// The file of a client's person: `len` bytes that depend on the run's seed and the client.
+fn person_file(seed: u64, client: u32, len: u32) -> Vec<u8> {
+    let mut hasher = blake3::Hasher::new_derive_key("mv/sim/person-file/v1");
+    hasher.update(&seed.to_le_bytes());
+    hasher.update(&client.to_le_bytes());
     let mut bytes = vec![0u8; len as usize];
     hasher.finalize_xof().fill(&mut bytes);
     bytes
@@ -775,6 +804,10 @@ pub enum What {
     SceneStalled(ClientId),
     /// `SceneGone`: it has no scene of this host any more.
     SceneGone(ClientId),
+    /// `FileReady`: it has the file of this client's person.
+    FileReady(ClientId),
+    /// `FileMissed`: it could not have the file of this client's person.
+    FileMissed(ClientId),
     /// A `Program` message from this client arrived on a joined link and its client passed
     /// nothing up: it did not hold the sender to be the other end of a visit at that moment.
     ProgramDropped(ClientId),
@@ -1116,6 +1149,8 @@ impl Sim {
             scene: spec.scene,
             reloads: 0,
             serving: None,
+            person_file: spec.person_file,
+            file: None,
             scene_changed_at: 0,
             uplink_bytes_per_s: u64::from(spec.uplink_bytes_per_s).max(1),
             uplink_free_at_us: 0,
@@ -1907,7 +1942,13 @@ impl Sim {
         }
         client.hosting_changed_at = now;
         client.core = Some(core);
-        client.content = Some(Content::new(self.cfg.content));
+        let mut content = Content::new(self.cfg.content);
+        let file = (client.person_file > 0).then(|| person_file(self.cfg.seed, c, client.person_file));
+        client.file = content.set_file(file, unix);
+        client.content = Some(content);
+        if let (Some(file), Some(core)) = (client.file, client.core.as_mut()) {
+            core.set_about([&file.hash[..], &file.len.to_le_bytes()].concat(), unix);
+        }
         client.epoch += 1;
         client.online_since = Some(now.max(self.measure_from));
         client.offline_since = None;
@@ -2460,6 +2501,21 @@ impl Sim {
                 self.note(b'G', u64::from(c), index(self, &host), &[]);
                 self.record_about(c, h, What::SceneGone);
             }
+            ContentEvent::FileReady { peer, file, data } => {
+                if BlobRef::of(&data) != Some(file) {
+                    self.blob_corrupt(c, "the file of a person", &file);
+                }
+                self.clients[c as usize].counters.files_received += 1;
+                self.note(b'W', u64::from(c), index(self, &peer), &file.hash);
+                let p = self.index_of(&peer);
+                self.record_about(c, p, What::FileReady);
+            }
+            ContentEvent::FileMissed { peer, file } => {
+                self.clients[c as usize].counters.files_missed += 1;
+                self.note(b'X', u64::from(c), index(self, &peer), &file.hash);
+                let p = self.index_of(&peer);
+                self.record_about(c, p, What::FileMissed);
+            }
         }
     }
 
@@ -2782,9 +2838,16 @@ impl Sim {
             }
             ClientEvent::Exterior { .. } => self.clients[c as usize].drawings_received += 1,
             ClientEvent::SkylineProgress { .. } | ClientEvent::Crowd { .. } => {}
+            // What a person says of themselves here is the name of their file.
+            ClientEvent::PeerAbout { peer, statement } => {
+                let named = statement.split_first_chunk::<32>();
+                let file = named.and_then(|(hash, len)| {
+                    Some(BlobRef { hash: *hash, len: u32::from_le_bytes(len.try_into().ok()?) })
+                });
+                self.tell_content(c, |content, unix| content.want_file(peer, file, unix));
+            }
             // Nobody in the simulation has a name, writes or follows anybody.
             ClientEvent::PeerEmote { .. }
-            | ClientEvent::PeerAbout { .. }
             | ClientEvent::PeerSaid { .. }
             | ClientEvent::FriendSeen { .. }
             | ClientEvent::FriendGone { .. } => {}
@@ -2913,7 +2976,7 @@ impl Sim {
                     .links
                     .get(&h)
                     .and_then(|state| state.local.as_ref())
-                    .map_or(0, |local| local.blob.asked.len());
+                    .map_or(0, |local| local.blob.asked.values().filter(|asked| !asked.of_file).count());
                 if open > 0 {
                     self.truth.report.stray_requests += 1;
                     self.example(format!(
@@ -3730,6 +3793,7 @@ impl Sim {
         // The planted fault: the message leaves changed. The accounts below are of what the
         // content machine did, which is the message as it gave it.
         let bytes = message.as_ref().ok().and_then(|message| self.rotten(c, p, message)).unwrap_or(bytes);
+        let their_file = self.clients[p as usize].file;
         let client = &mut self.clients[c as usize];
         let state = client.links.entry(p).or_default();
         let joined = state.joined_at.is_some();
@@ -3744,19 +3808,21 @@ impl Sim {
         }
         let (mut stranger, mut stray) = (false, false);
         match message {
-            Ok(PeerBlob::GetHashes { id, .. }) => {
-                local.blob.asked.insert(id, None);
-                stray = !client.visits_now.contains(&p);
+            Ok(PeerBlob::GetHashes { id, blob }) => {
+                let of_file = their_file == Some(blob);
+                local.blob.asked.insert(id, Asked { last: None, of_file });
+                stray = !of_file && !client.visits_now.contains(&p);
             }
             Ok(PeerBlob::Get { id, blob, .. }) => {
-                local.blob.asked.insert(id, Some(blob.chunk_count().saturating_sub(1)));
-                stray = !client.visits_now.contains(&p);
+                let of_file = their_file == Some(blob);
+                local.blob.asked.insert(id, Asked { last: Some(blob.chunk_count().saturating_sub(1)), of_file });
+                stray = !of_file && !client.visits_now.contains(&p);
             }
             Ok(PeerBlob::Cancel { id }) => {
                 local.blob.asked.remove(&id);
             }
-            Ok(PeerBlob::Hashes { .. } | PeerBlob::Chunk { .. }) => {
-                stranger = !(joined && client.told_visitors.contains(&p));
+            Ok(PeerBlob::Hashes { id, .. } | PeerBlob::Chunk { id, .. }) => {
+                stranger = !(joined && (local.blob.of_file.contains(&id) || client.told_visitors.contains(&p)));
             }
             Ok(PeerBlob::Missing { .. }) => {}
             Err(_) => self.anomalies.decode_errors += 1,
@@ -3849,11 +3915,19 @@ impl Sim {
             return;
         };
         local.blob.busy = true;
-        match PeerBlob::decode(bytes) {
+        let message = PeerBlob::decode(bytes);
+        if let Ok(PeerBlob::GetHashes { id, blob } | PeerBlob::Get { id, blob, .. }) = message
+            && client.file == Some(blob)
+        {
+            local.blob.of_file.insert(id);
+        }
+        match message {
             Ok(PeerBlob::Hashes { id, .. } | PeerBlob::Missing { id }) => {
                 local.blob.asked.remove(&id);
             }
-            Ok(PeerBlob::Chunk { id, index, .. }) if local.blob.asked.get(&id) == Some(&Some(index)) => {
+            Ok(PeerBlob::Chunk { id, index, .. })
+                if local.blob.asked.get(&id).is_some_and(|asked| asked.last == Some(index)) =>
+            {
                 local.blob.asked.remove(&id);
             }
             // The planted fault: a client that serves rotten blobs notes which requests are

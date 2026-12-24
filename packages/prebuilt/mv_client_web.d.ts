@@ -26,8 +26,8 @@ export class ClientOptions {
     /**
      * The values of a tab, which are those [`WebClient::new`] uses: it visits up to four blocks
      * within a metre of its avatar, holds [`SCENE_BUDGET_BYTES`] for one block and
-     * [`CACHE_BUDGET_BYTES`] beyond the blocks it visits, sends what it serves at the rate
-     * `mv-content` sets by itself, and has a certificate for one day.
+     * [`CACHE_BUDGET_BYTES`] beyond the blocks it visits, sends [`UPLOAD_BYTES_PER_S`] of its person's file, and has
+     * a certificate for one day.
      */
     constructor();
     /**
@@ -67,8 +67,8 @@ export class ClientOptions {
      */
     set scene_budget_bytes(value: number);
     /**
-     * How many bytes of blobs the client sends in a second to all the visitors of its block
-     * together (`ContentConfig::upload_bytes_per_s`). A host sets it below what its upload
+     * How many bytes of blobs the client sends in a second to all the visitors of its block, or to all who fetch its
+     * person's file, together (`ContentConfig::upload_bytes_per_s`). A host sets it below what its upload
      * carries, so that poses keep their share. 0 counts as 1.
      */
     set upload_bytes_per_s(value: number);
@@ -112,6 +112,8 @@ export class ClientOptions {
  * | `peer-program` | `peer`, `bytes` | hand the bytes to the program of the block it shares with `peer`: they are a payload the other end gave [`WebClient::send_program`] |
  * | `peer-emote` | `peer`, `time`, `bytes` | age in ms and slot byte followed by any new animation data |
  * | `peer-about` | `peer`, `bytes` | look at who the person at `peer` says they are, in place of what they said before: the bytes the other end gave [`WebClient::set_about`], which nobody has checked, or none |
+ * | `person-file` | `peer`, `text`, `bytes` | take the file that was wanted of the person at `peer` ([`WebClient::want_person_file`]): `text` is its name in hex, and it is that file |
+ * | `person-file-missed` | `peer`, `text` | know that it could not be had of `peer` now: ask again some time later, or once they name one again |
  * | `peer-said` | `peer`, `text` | show what the person at `peer` wrote, as text and nothing else: the person sees the same room as they do |
  * | `friend-seen` | `peer`, `text`, `cell` | know that somebody who is followed and follows back is in this cell, new or moved; `text` is their identity in hex |
  * | `friend-gone` | `peer` | know it has no such friend at `peer` any more |
@@ -692,6 +694,12 @@ export class WebClient {
      */
     set_inside(host: string | null | undefined, now_ms: number): void;
     /**
+     * The file that whoever is joined with this client can have of its person from now on, in place of the one
+     * before, or none (see *A person's file* in the crate docs). Returns its name in hex, or nothing if there is
+     * none or it is longer than 65,536 bytes. Call it before the statement that names it. Poll the outputs afterwards.
+     */
+    set_person_file(file: Uint8Array | number[] | null | undefined, now_ms: number): string | undefined;
+    /**
      * The local avatar's latest pose, as [`POSE_FLOATS`] numbers.
      */
     set_pose(pose: Float32Array | number[], now_ms: number): void;
@@ -804,6 +812,13 @@ export class WebClient {
      * See `VisitStatus` in `mv-client-core`.
      */
     visits(): string[];
+    /**
+     * The file with this name in hex and this length is wanted of the person at `peer` from now on, in place of the
+     * one before, or none. One `person-file` or `person-file-missed` follows, unless another is wanted before or the
+     * peer leaves. Nothing follows for a peer that is not joined, a name that is none or a length no file has. Poll
+     * the outputs afterwards.
+     */
+    want_person_file(peer: string, name: string | null | undefined, len: number, now_ms: number): void;
     /**
      * The nodes the page is to keep connected, each by its id in hex, sorted: it connects to each that is
      * not connected, and closes the connection to one that has not been among them for 30 seconds,
@@ -1034,6 +1049,7 @@ export interface InitOutput {
     readonly webclient_set_files_address: (a: number, b: number, c: number) => number;
     readonly webclient_set_following: (a: number, b: number, c: number, d: number) => void;
     readonly webclient_set_inside: (a: number, b: number, c: number, d: number) => void;
+    readonly webclient_set_person_file: (a: number, b: number, c: number, d: number) => [number, number];
     readonly webclient_set_pose: (a: number, b: number, c: number, d: number) => [number, number];
     readonly webclient_set_presence: (a: number, b: number, c: number) => void;
     readonly webclient_set_scene: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
@@ -1045,6 +1061,7 @@ export interface InitOutput {
     readonly webclient_tick: (a: number, b: number) => void;
     readonly webclient_visitors: (a: number) => [number, number];
     readonly webclient_visits: (a: number) => [number, number];
+    readonly webclient_want_person_file: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly webclient_wanted_nodes: (a: number) => [number, number];
     readonly webclient_watch_crowd: (a: number, b: number, c: number) => void;
     readonly webclient_watch_skyline: (a: number, b: number, c: number) => void;
