@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { BODIES, JOINTS, measure, type Body } from './AvatarSkeleton';
 import { drawLook, lookBytes, readLook } from './AvatarLook';
 import { MATTE, MeshWriter } from './AvatarWriter';
+import type { SculptModel } from '../sculpt/SculptModel';
 
 export const TRIANGLES = 5000;
 export const MAX_SIDES = 32;
@@ -23,6 +24,8 @@ export interface Design {
   code: string;
   geometry: THREE.BufferGeometry;
   triangles: number;
+  /** A sculpted one (../sculpt), which came as a file and not as a drawing. It has bones of its own measures and is drawn by its own material. */
+  sculpt?: SculptModel;
 }
 
 // Only resolution counts are stored literally. All other part arguments use signed 5 mm units.

@@ -3,12 +3,13 @@
 import * as THREE from 'three';
 import { JOINT, measure } from './AvatarSkeleton';
 import type { Design } from './AvatarDesign';
+import { paintSculpt } from '../sculpt/SculptPortrait';
 
 export const PORTRAIT_METRES = 2.4;
-const PORTRAIT_TOP = 2.25;
+export const PORTRAIT_TOP = 2.25;
 const rest = measure().joints;
 
-type Drawn = Pick<Design, 'geometry' | 'scale' | 'body'>;
+type Drawn = Pick<Design, 'geometry' | 'scale' | 'body' | 'sculpt'>;
 
 /** `metres` is how much of it is in the picture, and `top` how high its upper edge is. */
 export function portrait(design: Drawn, yaw = 0, size = 256, metres = PORTRAIT_METRES, top = PORTRAIT_TOP): HTMLCanvasElement {
@@ -31,6 +32,7 @@ export async function png(canvas: HTMLCanvasElement): Promise<Uint8Array> {
 // a canvas allocation and a canvas-to-canvas transfer for every new drawing.
 export function paintPortrait(design: Drawn, yaw: number, size: number, pixels: Uint8ClampedArray,
   start = 0, stride = size, metres = PORTRAIT_METRES, top = PORTRAIT_TOP, bones?: readonly THREE.Matrix4[]): void {
+  if (design.sculpt) return paintSculpt(design.sculpt, yaw, size, pixels, start, stride, metres, top, bones);
   const depth = new Float32Array(size * size).fill(Infinity);
   const { attributes: { position, skinIndex, dye }, index } = design.geometry;
   const turn = new THREE.Matrix4().makeRotationY(yaw);

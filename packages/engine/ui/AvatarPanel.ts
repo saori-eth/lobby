@@ -1,6 +1,6 @@
 import type { World } from '../World';
-import { portrait } from '../extras/avatar/AvatarPortrait';
 import { DESIGN_BYTES, TRIANGLES } from '../extras/avatar/AvatarDesign';
+import { SCULPT_BYTES } from '../extras/sculpt/SculptCode';
 import { avatarFormat, avatarWorkflow } from '../extras/avatar/AvatarKit';
 
 const get = (id: string) => document.getElementById('avatar-' + id)!;
@@ -27,6 +27,8 @@ export class AvatarPanel {
   readonly #off: () => void;
   readonly #live = 'showDirectoryPicker' in globalThis;
   #angle = 0;
+  /** How many pictures were asked for. Only the last of them is shown. */
+  #asked = 0;
 
   constructor(readonly world: World) {
     const avatars = world.avatars;
@@ -100,12 +102,13 @@ export class AvatarPanel {
     get('wear').hidden = !draft || wearing || !!error;
     const state = wearing ? 'Wearing' : error ? 'Last good preview' : 'Preview';
     get('state').textContent = draft ? state + ' · ' + draft.body + ' · ' + draft.triangles + ' / ' + TRIANGLES +
-      ' triangles · ' + draft.bytes + ' / ' + DESIGN_BYTES + ' bytes' : 'Default avatar';
+      ' triangles · ' + draft.bytes.toLocaleString('en') + ' / ' + (draft.sculpt ? SCULPT_BYTES : DESIGN_BYTES).toLocaleString('en') + ' bytes' : 'Default avatar';
     get('error').textContent = error || warning;
     get('error').hidden = !error && !warning;
     const image = get('preview');
     image.hidden = !draft;
-    if (draft) image.replaceChildren(portrait(draft, this.#angle * Math.PI / 2));
+    const asked = ++this.#asked;
+    if (draft) void this.world.sculpts.picture(draft, this.#angle * Math.PI / 2, draft.sculpt ? 512 : 256).then((picture) => { if (asked === this.#asked) image.replaceChildren(picture); });
   }
 
   destroy(): void {

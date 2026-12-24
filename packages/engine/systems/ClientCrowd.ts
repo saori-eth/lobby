@@ -141,7 +141,10 @@ export class ClientCrowd extends System {
   needsPose(avatar: Avatar, input: Drive): boolean {
     const { position, head, left, right } = input;
     const distance = position.distanceTo(this.world.graphics.view.position);
-    avatar.detail(distance);
+    // Of sculpted avatars only so many are drawn from their mesh, so those farther off are sprites from closer by.
+    const reach = avatar.design?.sculpt && this.world.sculpts.reach;
+    if (reach) avatar.detail(distance, reach, reach * 0.92);
+    else avatar.detail(distance);
     if (avatar.mount) return this.#needsRide(avatar, position, distance);
     avatar.rate = 0;
     // Crouching plants the feet with inverse kinematics, just as a tracked wrist
@@ -156,6 +159,7 @@ export class ClientCrowd extends System {
 
   /** The same for somebody who rides. How they sit follows tracked hands and gestures at any distance, and their mount goes on out of the picture. */
   #needsRide(avatar: Avatar, position: THREE.Vector3, distance: number): boolean {
+    // Whoever wears a sculpted avatar keeps their mesh and their bones, however far off they ride.
     avatar.batch(distance, this.liveOnly || (this.showcase && this.high), this.#near);
     const { x, z } = this.world.graphics.view.position, bounds = avatar.boundsAt(position, this.#bounds);
     // The fog is whole before the view distance ends, and nobody is seen in it.
@@ -183,7 +187,7 @@ export class ClientCrowd extends System {
           else if (avatar.baked) this.#baked.push(avatar);
           else {
             this.counts.live++;
-            if (this.high) this.detail.consider(avatar, eye, this.showcase);
+            if (this.high && !avatar.design.sculpt) this.detail.consider(avatar, eye, this.showcase);
           }
         }
         // Three still visits the bones of a visible group even if its skin is hidden.

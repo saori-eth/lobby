@@ -4,6 +4,8 @@
 // the other joints swinging below it, and so it does everywhere for the ghost and for a
 // drawing without legs. Both poses support tracked hands and layers, and the avatar eases
 // from one into the other (./AvatarLocomotion).
+//
+// Whoever wears a sculpted avatar (../sculpt) has a skeleton with that character's own measures, and its mesh in place of the skin.
 
 import * as THREE from 'three';
 import { identityTint } from '../world/tint';
@@ -18,6 +20,7 @@ import { FloatMotion } from './AvatarFloat';
 import { reach, setWorldQuaternion } from './AvatarIK';
 import { Locomotion } from './AvatarLocomotion';
 import { AURA_HEAD, materials } from './AvatarMaterial';
+import { SculptFigure } from '../sculpt/SculptFigure';
 import { rearOf, type Mount } from './Mount';
 import { Pose } from './AvatarPose';
 import { RidingPose, sharedRig } from './RidingPose';
@@ -106,6 +109,8 @@ export class Avatar {
   private readonly remote: boolean;
   private defaultGhost: Ghost | null = null;
   private skin?: THREE.SkinnedMesh;
+  /** What is drawn of them instead if they wear a sculpted avatar. */
+  private sculpted?: SculptFigure;
   private drawing?: Design;
   private distant = false;
   /**
@@ -213,9 +218,15 @@ export class Avatar {
   /** Remote and reshaped drawings solve against an isolated skeleton. Only the skin joins
    * the scene. The skeleton's matrices are in body space when drawn. */
   private dress(): void {
+    const { sculpt } = this.drawing!;
     if (!this.rig) {
-      this.rig = createRig(measure(this.drawing!.body));
+      this.rig = createRig(sculpt?.frame.measure ?? measure(this.drawing!.body));
       if (this.drawing!.body === 'humanoid') this.float = new FloatMotion(this.rig.measure);
+    }
+    if (sculpt) {
+      this.sculpted = new SculptFigure(sculpt, this.rig, this.where);
+      this.object.add(this.sculpted.object);
+      return;
     }
     const skin = new THREE.SkinnedMesh(this.drawing!.geometry, materials[this.where].custom);
     skin.userData.coat = new THREE.Color();
@@ -240,6 +251,8 @@ export class Avatar {
     this.skin?.removeFromParent();
     this.skin?.dispose();
     this.skin = undefined;
+    this.sculpted?.dispose();
+    this.sculpted = undefined;
   }
 
   private releaseRig(): void {
@@ -271,7 +284,10 @@ export class Avatar {
   }
   private selfDrawn = false;
 
-  get ghost(): Ghost | null { return this.skin ? null : this.defaultGhost; }
+  /** Whether what they wear is drawn, and not what everybody is drawn as who wears nothing. */
+  private get dressed(): boolean { return !!(this.skin ?? this.sculpted); }
+  get ghost(): Ghost | null { return this.dressed ? null : this.defaultGhost; }
+  get figure(): SculptFigure | undefined { return this.sculpted; }
   get design(): Design | undefined { return this.drawing; }
   /** Whether there are no legs to walk on. Of a ghost one sees the head, the hands and what trails behind, and a stride only shakes them. */
   private get legless(): boolean { return this.drawing ? this.drawing.legless : useGhost; }
@@ -282,12 +298,12 @@ export class Avatar {
   /** How they sit, if they are drawn with others who ride. */
   get riding(): RidingPose | undefined { return this.mount && this.baked ? this.seated : undefined; }
 
-  /** Reuse the local ghost rig for ordinary humanoid edits. Other layouts and
-   * post-skin scaling need a detached rig. Distant drawings need none. */
+  /** Reuse the local ghost rig for ordinary humanoid edits. Other layouts, other
+   * measures and post-skin scaling need a detached rig. Distant drawings need none. */
   wear(design?: Design): void {
     if (this.drawing?.code === design?.code) return;
     this.steps?.reset();
-    const detached = design && (design.body !== 'humanoid' || !design.scale.equals(UNIT));
+    const detached = design && (design.body !== 'humanoid' || !!design.sculpt || !design.scale.equals(UNIT));
     if (this.remote || detached || this.rig?.root !== this.object) this.releaseRig();
     else this.undress();
     if (this.drawing) releaseDesign(this.drawing);
@@ -317,16 +333,18 @@ export class Avatar {
     this.coasted = 0;
   }
 
-  /** Use hysteresis so the drawing stays put around the switch. */
-  detail(distance: number): void {
+  /** Beyond `reach` metres they are far off, until they are within `back` again, so that the drawing stays put around the switch. */
+  detail(distance: number, reach = 22, back = 18): void {
     this.distance = distance;
-    this.distant = !!this.drawing && distance > (this.distant ? 18 : 22);
+    this.distant = !!this.drawing && distance > (this.distant ? back : reach);
     if (this.skin) this.skin.visible = !this.sprite;
+    if (this.sculpted) this.sculpted.object.visible = !this.sprite;
   }
 
-  /** Keep a little overlap at the boundary to avoid rebuilding a rig every frame. Within `near` metres each has their own. */
+  /** Keep a little overlap at the boundary to avoid rebuilding a rig every frame. Within `near` metres each has their own.
+   * The batches bend each corner by one joint of the ordinary body, so a sculpted avatar is never in them, riding or not. */
   batch(distance: number, live: boolean, near = 5): void {
-    this.baked = !this.sprite && !live && distance > (this.baked ? 0.9 * near : near);
+    this.baked = !this.sprite && !live && !this.drawing?.sculpt && distance > (this.baked ? 0.9 * near : near);
     if (this.remote && (this.baked || this.sprite)) this.releaseRig();
   }
 
@@ -356,7 +374,7 @@ export class Avatar {
   private showOwn(): void {
     if (!this.mesh || !this.aura || !this.contact) return;
     const own = !(this.ghost && Avatar.crowded && !this.selfDrawn && this.where === 'street');
-    this.mesh.visible = this.aura.visible = this.contact.visible = own && !this.skin;
+    this.mesh.visible = this.aura.visible = this.contact.visible = own && !this.dressed;
   }
 
   /**
@@ -371,6 +389,7 @@ export class Avatar {
       this.skin.dispose();
       this.skin.material = materials[where].custom;
     }
+    this.sculpted?.stand(where);
     if (!this.mesh || !this.aura || !this.contact) return;
     for (const part of [this.mesh, this.contact, this.aura]) part.dispose();
     if (this.defaultGhost) this.defaultGhost.stand(where);
@@ -571,7 +590,7 @@ export class Avatar {
       relative.copy(this.object.quaternion).invert().multiply(input.head.rotation);
       bones.head.quaternion.multiply(quaternion.slerpQuaternions(IDENTITY, relative, 0.65));
     }
-    if (this.aura && this.contact && !this.skin) {
+    if (this.aura && this.contact && !this.dressed) {
       // The neck counter-rotates during a bank. Aim the bright end of the
       // veil at the posed head instead of extrapolating the spine's tilt.
       step.set(0, measure.eye - measure.joints[JOINT.head].y, 0);
@@ -601,6 +620,7 @@ export class Avatar {
       reach(bones[upperArm(side)], bones[lowerArm(side)], ARM[side], step, pole, measure.arm.upper, measure.arm.lower);
       setWorldQuaternion(bones[hand(side)], quaternion.copy(tracked.rotation).multiply(GRIP[side]));
     }
+    this.sculpted?.follow();
     if (rig.root !== this.object) {
       rig.root.position.setScalar(0);
       rig.root.quaternion.identity();
@@ -685,12 +705,13 @@ export class Avatar {
     } else this.steps?.reset();
     if (floating > 0) {
       const hanging = floating < 1 ? moving : whole;
-      this.float!.pose(hanging.reset(), motion, this.velocity, forwards, rightwards, height + above, delta, airborne);
+      this.float!.pose(hanging.reset(), motion, this.velocity, forwards, rightwards, height + above + measure.eye - EYE_HEIGHT, delta, airborne);
       if (this.locomotion.jump) {
         jumpPose(jumping.reset(), motion, this.lead, this.velocity.y, above);
         hanging.blend(jumping, this.locomotion.jump);
       }
-      hanging.moveHips(0, height - measure.eye, 0);
+      // The person's own eyes are as high as everybody's, whatever the eyes are of whom they wear.
+      hanging.moveHips(0, height - EYE_HEIGHT, 0);
       if (floating < 1) whole.blend(moving, floating);
     } else this.float!.reset();
   }
@@ -718,7 +739,7 @@ export class Avatar {
     if (floating > 0) {
       bones.head.getWorldPosition(step);
       step.subVectors(input.head.position, step);
-      step.y -= measure.eye - measure.joints[JOINT.head].y;
+      step.y -= EYE_HEIGHT - measure.joints[JOINT.head].y;
       step.multiplyScalar(floating);
       bones.hips.position.x += step.dot(rightwards);
       bones.hips.position.y += step.y;

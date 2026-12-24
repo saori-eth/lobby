@@ -21,8 +21,8 @@ function tube(rows, around, part, into) {
     }
   });
   const ring = (i, n) => first + i * around + (n % around);
-  for (let i = 0; i + 1 < rows.length; i++) for (let n = 0; n < around; n++) into.index.push(ring(i, n), ring(i, n + 1), ring(i + 1, n), ring(i, n + 1), ring(i + 1, n + 1), ring(i + 1, n));
-  for (let n = 1; n + 1 < around; n++) into.index.push(ring(0, 0), ring(0, n + 1), ring(0, n), ring(rows.length - 1, 0), ring(rows.length - 1, n), ring(rows.length - 1, n + 1));
+  for (let i = 0; i + 1 < rows.length; i++) for (let n = 0; n < around; n++) into.index.push(ring(i, n), ring(i + 1, n), ring(i, n + 1), ring(i, n + 1), ring(i + 1, n), ring(i + 1, n + 1));
+  for (let n = 1; n + 1 < around; n++) into.index.push(ring(0, 0), ring(0, n), ring(0, n + 1), ring(rows.length - 1, 0), ring(rows.length - 1, n + 1), ring(rows.length - 1, n));
 }
 
 const steps = (from, to, count) => Array.from({ length: count + 1 }, (_, i) => from.map((n, k) => n + ((to[k] - n) * i) / count));
@@ -51,7 +51,7 @@ export const paint = [
   { on: 'coat', color: '#1d2949', strength: 70, patchy: 40 },
   { on: 'coat', from: 'front', line: [[0, 1340], [0, 900]], width: 6, color: '#c9a24a', finish: 'metal', raise: 1, mirror: true },
   { on: 'coat', from: 'around', line: [[0, 940], [50, 936], [100, 940]], width: 14, finish: 'leather', color: '#4a2f1f', smooth: true },
-  { on: 'coat-arms', from: 'side', area: [[1100, 200], [1200, 200], [1200, 300]], color: '#d5273a', soft: 4, fade: ['none', 90] },
+  { on: 'coat-arms', from: 'side', area: [[-40, 1200], [40, 1200], [40, 1260]], color: '#d5273a', soft: 4, fade: ['none', 90] },
   { on: ['trousers'], from: 'front', ring: [90, 520, 30], width: 5, marks: [6, 2], every: 9, color: '#101010', between: [-200, 0] },
   { on: 'face', from: 'front', disc: [32, 1570, 11], color: '#ffffff', mirror: true },
   { on: 'face', from: 'front', disc: [32, 1568, 6], color: '#2c6bd1', fade: '#0a1430', mirror: true },

@@ -35,6 +35,7 @@ import { ClientPrograms } from './systems/ClientPrograms';
 import { ClientRecovery } from './systems/ClientRecovery';
 import { ClientPresence } from './systems/ClientPresence';
 import { ClientRooms } from './systems/ClientRooms';
+import { ClientSculpts } from './systems/ClientSculpts';
 import { ClientStage } from './systems/ClientStage';
 import { ClientVoice } from './systems/ClientVoice';
 
@@ -83,6 +84,9 @@ import { ClientVoice } from './systems/ClientVoice';
  *   * `recovery` only listens, for the renderer losing its device, and has no work in a tick;
  *   * `account`, `follows` and `chat` are after `entities` and `voice`, whom they ask who a peer is and who is muted,
  *     and `follows` after `account`, which it hears from and which hands it the records of the relays;
+ *   * `sculpts` is after `entities` and before `interiors`, so that within `postLateUpdate` it knows where everybody is
+ *     that the picture has, and has somebody's sculpted avatar painted before they are drawn; it is before `avatars`,
+ *     which has it load one when it starts;
  *   * `mounts` is after `entities`, whose person asks it what they ride, and takes them off it once they have
  *     moved if they are in a block, before `interiors` asks whether they ride;
  *   * `crowd` writes the ghosts on the street when the stage has gathered everybody for the picture, which
@@ -121,6 +125,7 @@ export function createClientWorld(): World {
   world.register('crowd', ClientCrowd);
   world.register('crowdBench', ClientCrowdBench);
   world.register('account', ClientAccount);
+  world.register('sculpts', ClientSculpts);
   world.register('avatars', ClientAvatars);
   world.register('mounts', ClientMounts);
   world.register('emotes', ClientEmotes);
