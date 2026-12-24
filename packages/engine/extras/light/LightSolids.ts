@@ -84,7 +84,7 @@ const FAR = 32;
 const COVERED = 1_000_000;
 
 /**
- * A post, a bar or a line that is no wider than this, in metres, casts no shadow, unless there are others on both sides of it, as in a floor of boards: the cells that
+ * A post, a bar or a line that is narrower than this, in metres, casts no shadow, unless there are others on both sides of it, as in a floor of boards: the cells that
  * light is held in are as wide, and its shadow would be a smudge beside it.
  */
 const SLIGHT = 0.5;

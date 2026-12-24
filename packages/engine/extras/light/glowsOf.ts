@@ -54,7 +54,9 @@ export function glowsOf(bright: readonly Bright[], box: ArrayLike<number>): Floa
     const light = full * Math.min(1, NEAR / (2 * (long + half))) * (pane ? 0.35 : 1);
     if (light < 0.3) continue;
     const reach = Math.min(2.1, 0.28 + 0.32 * half + 0.24 * light ** 0.4), bright = Math.min(0.42, 0.16 * light ** 0.27);
-    found.push({ pane, light, cover: 4 * (long + reach) * reach, glow: [x, y, z, reach, Math.sqrt(r / full), Math.sqrt(g / full), Math.sqrt(b / full), bright, ax, ay, az, nx, ny, nz] });
+    // Deeper in colour than the light itself, or there would be a pale patch over what shines.
+    const [red, green, blue] = [r, g, b].map((n) => (n / full) ** (pane ? 1 : 0.7));
+    found.push({ pane, light, cover: 4 * (long + reach) * reach, glow: [x, y, z, reach, red, green, blue, bright, ax, ay, az, nx, ny, nz] });
   }
   found.sort((a, b) => Number(a.pane) - Number(b.pane) || b.light - a.light);
   let room = 2 * (box[3] - box[0] + box[5] - box[2]) * (box[4] - box[1]) * COVER + SPARE;

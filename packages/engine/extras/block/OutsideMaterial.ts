@@ -91,22 +91,23 @@ export function facadeMaterial(sky: THREE.Texture, light: StreetLight, haze: Haz
     // branch for each, and short counts: with the longer one a whole picture took up to a fifth more, even one that is nearly all ground.
     const color = vec3(0).toVar();
     If(side.lessThan(0), () => {
-      // In the ground: the finishes without what they mirror themselves, and the higher over the ground, the more is lost,
-      // since it is not a perfect mirror.
+      // In the ground: the finishes with one colour for what they mirror themselves of the sky, and the higher over the ground, the more is
+      // lost, since it is not a perfect mirror. What is lost is as bright as the sky low down, or a dark house would be a hole in the ground.
       const dye = select(tint.w.lessThan(.5), shade, select(tint.w.lessThan(1.5), shade.mul(.64), vec3(select(tint.w.lessThan(2.5), .23, select(tint.w.lessThan(3.5), .91, .3)))));
-      const paint = tint.rgb.mul(dye).add(select(tint.w.greaterThan(.5).and(tint.w.lessThan(2.5)), vec3(.03, .04, .055), vec3(0)));
+      const paint = tint.rgb.mul(dye).add(vec3(.075, .12, .165).mul(select(abs(tint.w.sub(1.5)).lessThan(1), 1, select(tint.w.lessThan(3.5), 0, .7))));
       const far = smoothstep(MIRRORED * .5, MIRRORED, vec3(view.x, cameraPosition.y, view.z).length());
       const lost = smoothstep(0, 26, p.y).mul(.8).max(far, cut ? fogged() : 0);
       if (cut) lost.greaterThanEqual(1).discard();
-      color.assign(mix(paint, vec3(.03, .04, .06), lost));
+      color.assign(mix(paint, vec3(.08, .11, .15), lost));
     }).Else(() => {
       const eye = view.normalize();
       const rim = vec3(.16, .29, .44).mul(float(1).sub(max(dot(n, eye), 0)).pow(3)).toVar();
       // What metal, glass and the front of a wall of windows mirror of the sky.
       const mirrored = vec3(0).toVar();
       If(tint.w.greaterThan(.5).and(abs(tint.w.sub(3)).greaterThan(.5)), () => {
-        const way = reflect(eye.negate(), n).toVar();
-        mirrored.assign(texture(sky, skyUV(vec3(way.x, way.y.abs(), way.z))).level(select(tint.w.lessThan(1.5), float(6.5), float(3.2))).rgb);
+        // Metal and the front of a wall of windows mirror nothing with an edge to it, so they look over the mountains.
+        const dull = abs(tint.w.sub(2)).greaterThan(.5), way = reflect(eye.negate(), n).toVar();
+        mirrored.assign(texture(sky, skyUV(vec3(way.x, way.y.abs().add(select(dull, .22, 0)), way.z).normalize())).level(select(dull, float(5), float(1.2))).rgb);
       });
       const matte = tint.rgb.mul(shade).add(rim.mul(.23)).add(smoothstep(0, 48, p.y).mul(.035)).toVar();
       const metal = matte.mul(.64).add(mirrored.mul(.62)).add(rim.mul(.75)).toVar();

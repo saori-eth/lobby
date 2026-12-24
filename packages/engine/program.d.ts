@@ -198,7 +198,8 @@
  * shadows, and the light of what shines. Emissive shapes and lit windows throw their colour on
  * the ground, on the walls beside them and on the neighbours, and are mirrored where the ground is wet.
  * A sign over the door lights the doorway. So draw the lamp or the sign, and not the light around
- * it. Large pale walls take the light best. There is nothing to call or to set.
+ * it. Large pale walls take the light best. A post or a bar that stands alone and is less than
+ * half a metre wide casts no shadow. There is nothing to call or to set.
  *
  * Coordinates and dimensions round to the nearest 1/256 metre. Leave a little space at
  * the edges. For a box resting exactly on the floor, use a height in steps of 1/128 metre
