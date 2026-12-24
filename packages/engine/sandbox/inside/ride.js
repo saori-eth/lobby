@@ -10,7 +10,8 @@
 //   down  { t: 'step', state, keys } up  Float64Array: step, velocity x y z, heading, look yaw, look pitch, pitch, fly
 //
 // `state`: step, seconds, 1 if they have just got on (then all of it is as it is and not a change), position x y z,
-// velocity x y z, look yaw, look pitch, 1 if on the ground, the wall's way out x y z, stick x, stick y, boost, up, down.
+// velocity x y z, look yaw, look pitch, 1 if on the ground, the wall's way out x y z, stick x, stick y, boost, up, down,
+// how far it is over what is under it (12 if that is farther).
 (function (scope) {
   'use strict';
   const post = scope.postMessage.bind(scope);
@@ -32,7 +33,7 @@
   };
   const me = {
     position: { x: 0, y: 0, z: 0 }, velocity: { x: 0, y: 0, z: 0 }, look: { yaw: 0, pitch: 0 },
-    heading: 0, pitch: 0, grounded: true, fly: false, wall: null, time: 0,
+    heading: 0, pitch: 0, grounded: true, over: 0, fly: false, wall: null, time: 0,
     /** The way it is pushed, 1 long: where its front points as it flies, and along the ground else, however far its front is up (`pitch`). */
     get front() { const up = me.fly ? me.pitch : 0, flat = Math.cos(up); return { x: -Math.sin(me.heading) * flat, y: Math.sin(up), z: -Math.cos(me.heading) * flat }; },
     get speed() { return Math.hypot(me.velocity.x, me.velocity.z); },
@@ -116,7 +117,7 @@
     } catch (error) { fail(said(error)); }
   }
 
-  function step([n, seconds, on, px, py, pz, vx, vy, vz, yaw, pitch, grounded, wx, wy, wz, x, y, boost, up, crouch], codes) {
+  function step([n, seconds, on, px, py, pz, vx, vy, vz, yaw, pitch, grounded, wx, wy, wz, x, y, boost, up, crouch, over], codes) {
     const { position, velocity, look } = me;
     dt = seconds;
     Object.assign(position, { x: px, y: py, z: pz });
@@ -130,6 +131,7 @@
     velocity.x += vx; velocity.y += vy; velocity.z += vz;
     look.yaw += yaw; look.pitch += pitch;
     me.grounded = !!grounded;
+    me.over = over;
     me.wall = wx || wy || wz ? { x: wx, y: wy, z: wz } : null;
     me.time += dt;
     Object.assign(keys, { x, y, boost, up: !!up, down: !!crouch });

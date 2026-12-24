@@ -2,7 +2,7 @@
 //! several machines back to back through a small world that carries their outputs to each other.
 
 use mv_proto::mv_identity::{Bytes32, DevicePublicKey};
-use mv_proto::{MANIFEST_VERSION, MAX_BLOB_CHUNKS, ProgramFile};
+use mv_proto::{MANIFEST_VERSION, MAX_AVATAR_FILE_LEN, MAX_BLOB_CHUNKS, ProgramFile};
 
 use super::*;
 
@@ -231,6 +231,374 @@ fn visitor_knowing(config: ContentConfig, blobs: &[&[u8]]) -> (Content, Store, V
     let outputs = drain(&mut visitor);
     assert!(matches!(events(&outputs)[0], ContentEvent::SceneKnown { .. }));
     (visitor, store, sent_to(&outputs, H))
+}
+
+// ---------------------------------------------------------------------------------------------
+// A person's files
+// ---------------------------------------------------------------------------------------------
+
+/// A person who has this file, with the joined peer `V`, who is no visitor of theirs.
+fn person_with(config: ContentConfig, file: &[u8]) -> Content {
+    let mut person = Content::new(config);
+    assert_eq!(person.set_file(PersonFile::Avatar, Some(file.to_vec()), T), Some(name(file)));
+    person.peer_joined(key(V), T);
+    assert_eq!(drain(&mut person), vec![], "the driver tells others of it, not the machine");
+    person
+}
+
+/// Somebody who is joined with `H` and wants this file of them. Returns what they asked.
+fn wanting(file: BlobRef) -> (Content, Vec<PeerBlob>) {
+    let mut content = Content::new(ContentConfig::default());
+    content.peer_joined(key(H), T);
+    content.want_file(key(H), PersonFile::Avatar, Some(file), T);
+    let asked = sent_to(&drain(&mut content), H);
+    (content, asked)
+}
+
+fn ready(data: &[u8]) -> ContentEvent {
+    ContentEvent::FileReady { peer: key(H), file: name(data), data: data.to_vec() }
+}
+
+fn missed(data: &[u8]) -> ContentEvent {
+    ContentEvent::FileMissed { peer: key(H), file: name(data) }
+}
+
+#[test]
+fn a_persons_file_is_served_to_whoever_they_are_joined_with_and_nothing_else_is() {
+    let (file, other, secret) = (blob(1, 40_000), blob(2, 10), blob(3, 100));
+    let mut person = person_with(unpaced(), &file);
+    person.set_scene(&scene(&[&secret]), owned(&[&secret]), T).unwrap();
+    give(&mut person, V, get_hashes(0, name(&file)), T);
+    give(&mut person, V, get(1, name(&file)), T);
+    assert_eq!(sent_to(&drain(&mut person), V), [vec![hashes(0, &file)], chunks(1, 0, &file)].concat());
+    // Their block's content is for its visitors, and the file has one length.
+    give(&mut person, V, get(2, name(&secret)), T);
+    give(&mut person, V, get(3, BlobRef { len: 40_001, ..name(&file) }), T);
+    let missing = |id| PeerBlob::Missing { id };
+    assert_eq!(sent_to(&drain(&mut person), V), [missing(2), missing(3)]);
+
+    // They have another one, or none: the one before is had by whoever heard of it a moment ago.
+    assert_eq!(person.set_file(PersonFile::Avatar, Some(other.clone()), T), Some(name(&other)));
+    give(&mut person, V, get(4, name(&file)), T);
+    give(&mut person, V, get(5, name(&other)), T);
+    assert_eq!(sent_to(&drain(&mut person), V), [chunks(4, 0, &file), chunks(5, 0, &other)].concat());
+    assert_eq!(person.set_file(PersonFile::Avatar, None, T), None);
+    give(&mut person, V, get(6, name(&other)), T);
+    assert_eq!(sent_to(&drain(&mut person), V), chunks(6, 0, &other));
+    // Not for ever.
+    for seed in 0..FILES_BEFORE as u64 {
+        assert!(person.own_files[&PersonFile::Avatar].serves(&name(&file)));
+        person.set_file(PersonFile::Avatar, Some(blob(10 + seed, 10)), T);
+    }
+    give(&mut person, V, get(7, name(&file)), T);
+    give(&mut person, V, get(8, name(&other)), T);
+    assert_eq!(sent_to(&drain(&mut person), V), [vec![missing(7)], chunks(8, 0, &other)].concat());
+
+    // One that is too long, or empty, is none.
+    for len in [0, MAX_AVATAR_FILE_LEN as usize + 1] {
+        person.set_file(PersonFile::Avatar, Some(file.clone()), T);
+        assert_eq!(person.set_file(PersonFile::Avatar, Some(blob(4, len)), T), None);
+        assert_eq!(person.own_files[&PersonFile::Avatar].now, None);
+    }
+    assert_eq!(
+        person.set_file(PersonFile::Avatar, Some(blob(4, MAX_AVATAR_FILE_LEN as usize)), T).map(|file| file.len),
+        Some(65_536)
+    );
+}
+
+#[test]
+fn a_persons_file_outlives_the_cache_and_is_paid_for_like_any_other_answer() {
+    let file = blob(1, 60_000);
+    let config = ContentConfig { upload_bytes_per_s: 20_000, cache_budget_bytes: 0, ..ContentConfig::default() };
+    let mut person = person_with(config, &file);
+    give(&mut person, V, get_hashes(0, name(&file)), T);
+    give(&mut person, V, get(1, name(&file)), T);
+    let sent = run_host(&mut person, &[V], T, T + 10_000);
+    let last = sent.last().expect("it was sent").0;
+    assert_eq!(sent.len(), 5);
+    assert!((T + 1_000..T + 3_000).contains(&last), "it took {} ms", last - T);
+}
+
+#[test]
+fn a_file_that_is_wanted_of_a_peer_is_asked_for_checked_and_handed_over_once() {
+    // Of one chunk, which its name checks, and of several.
+    for len in [10, C, C + 1, 18_300, MAX_AVATAR_FILE_LEN as usize] {
+        let file = blob(1, len);
+        let (mut content, asked) = wanting(name(&file));
+        let store = Store(BTreeMap::from([(name(&file).hash, file.clone())]));
+        assert_eq!(asked.len(), if len > C { 2 } else { 1 });
+        for answer in asked.iter().flat_map(|request| store.answer(request)) {
+            give(&mut content, H, answer, T);
+        }
+        assert_eq!(drain(&mut content), [ContentOutput::Event(ready(&file))]);
+        assert_eq!((content.cache_len(), content.next_deadline_ms()), (0, None), "nothing is left of it");
+    }
+
+    // Bytes that are not the file end the link, and nothing is said of the file.
+    let file = blob(1, 18_300);
+    let (mut content, _) = wanting(name(&file));
+    give(&mut content, H, hashes(0, &file), T);
+    give(&mut content, H, PeerBlob::Chunk { id: 1, index: 0, data: vec![7; C] }, T);
+    let outputs = drain(&mut content);
+    assert!(closes(&outputs, H) && events(&outputs).is_empty());
+    let (mut content, _) = wanting(name(&file));
+    give(&mut content, H, PeerBlob::Hashes { id: 0, values: vec![[7; 32]; 2] }, T);
+    assert!(closes(&drain(&mut content), H));
+
+    // Nothing is asked of who is not joined, nor for what nobody may have as a file.
+    content.want_file(key(9), PersonFile::Avatar, Some(name(&file)), T);
+    content.peer_joined(key(H), T);
+    content.want_file(key(H), PersonFile::Avatar, Some(BlobRef { len: MAX_AVATAR_FILE_LEN + 1, ..name(&file) }), T);
+    content.want_file(key(H), PersonFile::Avatar, Some(BlobRef { len: 0, ..name(&file) }), T);
+    assert_eq!((drain(&mut content), content.next_deadline_ms()), (vec![], None));
+}
+
+#[test]
+fn a_file_a_peer_does_not_have_or_never_sends_is_missed_once_and_not_asked_for_again() {
+    let file = blob(1, 18_300);
+    let (mut content, _) = wanting(name(&file));
+    give(&mut content, H, PeerBlob::Missing { id: 0 }, T);
+    let outputs = drain(&mut content);
+    assert_eq!((sent_to(&outputs, H), events(&outputs)), (vec![PeerBlob::Cancel { id: 1 }], vec![missed(&file)]));
+    // An older client answers both.
+    give(&mut content, H, PeerBlob::Missing { id: 1 }, T);
+    content.tick(T + 1_000_000);
+    assert_eq!((drain(&mut content), content.next_deadline_ms()), (vec![], None));
+
+    // Wanted again, it is asked for again. This time the peer falls silent halfway.
+    let timeout = u64::from(ContentConfig::default().request_timeout_ms);
+    let now = T + 1_000_000;
+    content.want_file(key(H), PersonFile::Avatar, Some(name(&file)), now);
+    assert_eq!(sent_to(&drain(&mut content), H), [get_hashes(2, name(&file)), get(3, name(&file))]);
+    give(&mut content, H, hashes(2, &file), now + 5_000);
+    give(&mut content, H, chunk(3, 0, &file), now + 9_000);
+    assert_eq!(content.next_deadline_ms(), Some(now + 9_000 + timeout));
+    content.tick(now + 8_999 + timeout);
+    assert_eq!(drain(&mut content), vec![]);
+    content.tick(now + 9_000 + timeout);
+    let outputs = drain(&mut content);
+    assert_eq!((sent_to(&outputs, H), events(&outputs)), (vec![PeerBlob::Cancel { id: 3 }], vec![missed(&file)]));
+    // What comes too late is dropped, and breaks nothing.
+    give(&mut content, H, chunk(3, 1, &file), now + 10_000 + timeout);
+    assert_eq!((drain(&mut content), content.next_deadline_ms()), (vec![], None));
+
+    // Nothing is said of a file whose peer is gone.
+    let (mut content, _) = wanting(name(&file));
+    content.peer_left(key(H), T);
+    assert_eq!((drain(&mut content), content.next_deadline_ms()), (vec![], None));
+}
+
+#[test]
+fn a_file_that_is_wanted_in_place_of_another_leaves_nothing_of_the_one_before() {
+    let (old, new) = (blob(1, 18_300), blob(2, 20_000));
+    let (mut content, _) = wanting(name(&old));
+    give(&mut content, H, hashes(0, &old), T);
+    content.want_file(key(H), PersonFile::Avatar, Some(name(&old)), T);
+    assert_eq!(drain(&mut content), vec![], "it is on its way already");
+    content.want_file(key(H), PersonFile::Avatar, Some(name(&new)), T);
+    let asked = [PeerBlob::Cancel { id: 1 }, get_hashes(2, name(&new)), get(3, name(&new))];
+    assert_eq!(sent_to(&drain(&mut content), H), asked);
+    give(&mut content, H, chunk(1, 0, &old), T);
+    for answer in [vec![hashes(2, &new)], chunks(3, 0, &new)].concat() {
+        give(&mut content, H, answer, T);
+    }
+    assert_eq!(drain(&mut content), [ContentOutput::Event(ready(&new))]);
+    // Taken back before it has come.
+    content.want_file(key(H), PersonFile::Avatar, Some(name(&old)), T);
+    content.want_file(key(H), PersonFile::Avatar, None, T);
+    assert_eq!(sent_to(&drain(&mut content), H)[2..], [PeerBlob::Cancel { id: 4 }, PeerBlob::Cancel { id: 5 }]);
+    assert_eq!(content.next_deadline_ms(), None);
+}
+
+#[test]
+fn a_file_and_a_scene_of_the_same_peer_do_not_wait_for_each_other() {
+    // Six blobs, of which four are asked for at once: the file has the next room there is.
+    let blobs: Vec<Vec<u8>> = (1..7).map(|seed| blob(seed, 100)).collect();
+    let listed: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+    let file = blob(9, 18_300);
+    let (mut visitor, _, asked) = visitor_knowing(ContentConfig::default(), &listed);
+    assert_eq!(asked.len(), 4);
+    visitor.want_file(key(H), PersonFile::Avatar, Some(name(&file)), T);
+    give(&mut visitor, H, chunk(1, 0, &blobs[0]), T);
+    assert_eq!(sent_to(&drain(&mut visitor), H), []);
+    give(&mut visitor, H, chunk(2, 0, &blobs[1]), T);
+    assert_eq!(sent_to(&drain(&mut visitor), H), [get_hashes(5, name(&file)), get(6, name(&file))]);
+
+    // The host does not have the file: the scene goes on.
+    give(&mut visitor, H, chunk(3, 0, &blobs[2]), T);
+    give(&mut visitor, H, chunk(4, 0, &blobs[3]), T);
+    assert_eq!(sent_to(&drain(&mut visitor), H), [get(7, name(&blobs[4])), get(8, name(&blobs[5]))]);
+    give(&mut visitor, H, PeerBlob::Missing { id: 5 }, T);
+    give(&mut visitor, H, PeerBlob::Missing { id: 6 }, T);
+    give(&mut visitor, H, chunk(7, 0, &blobs[4]), T);
+    let seen = events(&drain(&mut visitor));
+    assert!(
+        seen.contains(&missed(&file))
+            && seen.contains(&ContentEvent::BlobReady { host: key(H), blob: name(&blobs[4]) })
+    );
+
+    // The host does not have a blob of its scene, so nothing more of that is asked for: the file is.
+    give(&mut visitor, H, PeerBlob::Missing { id: 8 }, T);
+    drain(&mut visitor);
+    visitor.want_file(key(H), PersonFile::Avatar, Some(name(&file)), T);
+    assert_eq!(sent_to(&drain(&mut visitor), H), [get_hashes(9, name(&file)), get(10, name(&file))]);
+    // The visit ends and takes no request for the file along.
+    visitor.visit_over(key(H), T);
+    assert_eq!(sent_to(&drain(&mut visitor), H), []);
+    for answer in [vec![hashes(9, &file)], chunks(10, 0, &file)].concat() {
+        give(&mut visitor, H, answer, T);
+    }
+    assert_eq!(events(&drain(&mut visitor)), [ready(&file)]);
+}
+
+/// Whom each chunk was sent to and for which of their requests, in the order they were sent.
+fn sent_in_order(sent: &[(u64, PeerKey, PeerBlob)]) -> Vec<(PeerKey, u32)> {
+    sent.iter()
+        .filter_map(|(_, to, message)| match message {
+            PeerBlob::Chunk { id, .. } => Some((*to, *id)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_person_has_a_file_of_each_kind_and_a_mount_is_refused_by_its_length() {
+    let (mount, looks) = (blob(1, 3_000), blob(2, 18_300));
+    let mut person = person_with(unpaced(), &looks);
+    assert_eq!(person.set_file(PersonFile::Mount, Some(mount.clone()), T), Some(name(&mount)));
+    give(&mut person, V, get(0, name(&looks)), T);
+    give(&mut person, V, get(1, name(&mount)), T);
+    assert_eq!(sent_to(&drain(&mut person), V), [chunks(0, 0, &looks), chunks(1, 0, &mount)].concat());
+    // To take off one leaves the other.
+    person.set_file(PersonFile::Mount, None, T);
+    assert_eq!(person.own_files[&PersonFile::Avatar].now, Some(name(&looks)));
+
+    let long = blob(3, 4_097);
+    assert_eq!(person.set_file(PersonFile::Mount, Some(long.clone()), T), None);
+    assert_eq!(person.set_file(PersonFile::Mount, Some(blob(4, 4_096)), T), Some(name(&blob(4, 4_096))));
+    let mut content = Content::new(ContentConfig::default());
+    content.peer_joined(key(H), T);
+    content.want_file(key(H), PersonFile::Mount, Some(name(&long)), T);
+    assert_eq!((drain(&mut content), content.next_deadline_ms()), (vec![], None));
+}
+
+#[test]
+fn what_somebody_rides_is_asked_for_before_their_looks_and_costs_nothing_that_has_come_of_them() {
+    let (mount, looks) = (blob(1, 3_000), blob(2, 60_000));
+    let mount_ready = ContentEvent::FileReady { peer: key(H), file: name(&mount), data: mount.clone() };
+    // Both at once.
+    let mut content = Content::new(ContentConfig::default());
+    content.peer_joined(key(H), T);
+    content.want_file(key(H), PersonFile::Mount, Some(name(&mount)), T);
+    content.want_file(key(H), PersonFile::Avatar, Some(name(&looks)), T);
+    let asked = [get(0, name(&mount)), get_hashes(1, name(&looks)), get(2, name(&looks))];
+    assert_eq!(sent_to(&drain(&mut content), H), asked);
+
+    // The looks were asked for first, and a chunk of them has come when the person mounts.
+    let (mut content, _) = wanting(name(&looks));
+    give(&mut content, H, hashes(0, &looks), T);
+    give(&mut content, H, chunk(1, 0, &looks), T);
+    content.want_file(key(H), PersonFile::Mount, Some(name(&mount)), T);
+    let again = PeerBlob::Get { id: 3, blob: name(&looks), first: 1 };
+    assert_eq!(sent_to(&drain(&mut content), H), [PeerBlob::Cancel { id: 1 }, get(2, name(&mount)), again]);
+    // One was on its way already: it is dropped, and breaks nothing.
+    give(&mut content, H, chunk(1, 1, &looks), T);
+    give(&mut content, H, chunk(2, 0, &mount), T);
+    assert_eq!(events(&drain(&mut content)), [mount_ready]);
+    for answer in chunks(3, 1, &looks) {
+        give(&mut content, H, answer, T);
+    }
+    assert_eq!(events(&drain(&mut content)), [ready(&looks)]);
+
+    // Before anything of them has come, their values are asked for again as well.
+    let (mut content, _) = wanting(name(&looks));
+    content.want_file(key(H), PersonFile::Mount, Some(name(&mount)), T);
+    let given_up = [PeerBlob::Cancel { id: 0 }, PeerBlob::Cancel { id: 1 }];
+    let asked = [get(2, name(&mount)), get_hashes(3, name(&looks)), get(4, name(&looks))];
+    assert_eq!(sent_to(&drain(&mut content), H), [&given_up[..], &asked].concat());
+    // The mount is not to be had: the looks are not given up for it.
+    give(&mut content, H, PeerBlob::Missing { id: 2 }, T);
+    for answer in [vec![hashes(3, &looks)], chunks(4, 0, &looks)].concat() {
+        give(&mut content, H, answer, T);
+    }
+    let missed = ContentEvent::FileMissed { peer: key(H), file: name(&mount) };
+    assert_eq!(events(&drain(&mut content)), [missed, ready(&looks)]);
+    assert_eq!(content.next_deadline_ms(), None);
+}
+
+#[test]
+fn a_mount_is_sent_before_everybodys_looks_and_once_on_each_link_alone() {
+    let (mount, other, looks) = (blob(1, 4_096), blob(3, 4_096), blob(2, MAX_AVATAR_FILE_LEN as usize));
+    let config = ContentConfig { upload_bytes_per_s: 128 * 1024, ..ContentConfig::default() };
+    let mut person = Content::new(config);
+    person.set_file(PersonFile::Avatar, Some(looks.clone()), T);
+    person.set_file(PersonFile::Mount, Some(mount.clone()), T);
+    let peers = [1, 2, 3];
+    for peer in peers {
+        person.peer_joined(key(peer), T);
+        give(&mut person, peer, get(0, name(&looks)), T);
+        give(&mut person, peer, get(1, name(&looks)), T);
+    }
+    // A fourth comes for the mount alone, when more than ten chunks wait, of an eighth of a second each.
+    drain(&mut person);
+    person.peer_joined(key(4), T);
+    give(&mut person, 4, get(0, name(&mount)), T + 50);
+    let sent = run_host(&mut person, &[1, 2, 3, 4], T + 50, T + 1_000);
+    let place = |sent: &[(u64, PeerKey, PeerBlob)], of: (PeerKey, u32)| {
+        sent_in_order(sent).iter().position(|sent| *sent == of).expect("it was sent")
+    };
+    assert_eq!(place(&sent, (key(4), 0)), 0, "{:?}", sent_in_order(&sent));
+
+    // Asked for again and again it waits for everybody else each time, and what they ride now goes first again.
+    give(&mut person, 4, get(1, name(&mount)), T + 1_000);
+    give(&mut person, 4, get(2, name(&mount)), T + 1_000);
+    let sent = run_host(&mut person, &[1, 2, 3, 4], T + 1_000, T + 2_000);
+    assert_eq!(place(&sent, (key(4), 2)) - place(&sent, (key(4), 1)), 4, "{:?}", sent_in_order(&sent));
+    person.set_file(PersonFile::Mount, Some(other.clone()), T + 2_000);
+    give(&mut person, 4, get(3, name(&other)), T + 2_000);
+    let sent = run_host(&mut person, &[1, 2, 3, 4], T + 2_000, T + 3_000);
+    assert_eq!(place(&sent, (key(4), 3)), 0, "{:?}", sent_in_order(&sent));
+}
+
+#[test]
+fn a_crowd_that_meets_at_once_all_come_to_have_each_others_files() {
+    // Twelve people with files as large as a sculpted avatar and a mount, who each send no more than a megabit a
+    // second.
+    const N: usize = 12;
+    let config = ContentConfig { upload_bytes_per_s: 128 * 1024, ..ContentConfig::default() };
+    let mut world = World::new(&[config; N]);
+    let looks: Vec<Vec<u8>> = (0..N as u64).map(|seed| blob(seed + 1, 18_300)).collect();
+    let mounts: Vec<Vec<u8>> = (0..N as u64).map(|seed| blob(seed + 101, 4_096)).collect();
+    for ((machine, looks), mount) in world.machines.iter_mut().zip(&looks).zip(&mounts) {
+        machine.set_file(PersonFile::Avatar, Some(looks.clone()), T);
+        machine.set_file(PersonFile::Mount, Some(mount.clone()), T);
+    }
+    let pairs = || (0..N).flat_map(|a| (0..N).map(move |b| (a, b))).filter(|(a, b)| a != b);
+    for (a, b) in pairs() {
+        world.shape(a, b, Some(250_000), 40, 40);
+        if a < b {
+            world.link(a, b);
+        }
+    }
+    for (a, b) in pairs() {
+        world.machines[a].want_file(wkey(b), PersonFile::Mount, Some(name(&mounts[b])), world.now);
+        world.machines[a].want_file(wkey(b), PersonFile::Avatar, Some(name(&looks[b])), world.now);
+    }
+    world.pump();
+    let have = |world: &World, files: &[Vec<u8>]| {
+        pairs().all(|(a, b)| {
+            let came = ContentEvent::FileReady { peer: wkey(b), file: name(&files[b]), data: files[b].clone() };
+            world.events[a].contains(&came)
+        })
+    };
+    let ridden = world.run_until(5_000, |world| have(world, &mounts));
+    let seen = ridden + world.run_until(5_000, |world| have(world, &looks));
+    // Eleven mounts are 45 kB, and eleven avatars 201 kB.
+    assert!(ridden < 700 && seen < 2_800, "the mounts took {ridden} ms and everything {seen} ms");
+    for (a, b) in pairs() {
+        assert_eq!(world.chunk_bytes(b, a), looks[b].len() + mounts[b].len(), "every byte is sent once");
+    }
+    assert_eq!(world.closed, vec![]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2809,11 +3177,23 @@ impl World {
                         ContentOutput::SendBlob { peer, bytes } => {
                             let to = windex(peer);
                             let message = PeerBlob::decode(&bytes).expect("the machine sends what decodes");
-                            if matches!(message, PeerBlob::Hashes { .. } | PeerBlob::Chunk { .. }) {
-                                assert!(
-                                    self.machines[from].visitors.contains(&peer),
-                                    "served somebody who is no visitor"
-                                );
+                            if let PeerBlob::Hashes { id: answered, .. } | PeerBlob::Chunk { id: answered, .. } =
+                                message
+                                && !self.machines[from].visitors.contains(&peer)
+                            {
+                                let asked = self.sent.iter().rev().find_map(|(by, of, message)| match message {
+                                    PeerBlob::GetHashes { id, blob } | PeerBlob::Get { id, blob, .. }
+                                        if (*by, *of, *id) == (to, from, answered) =>
+                                    {
+                                        Some(*blob)
+                                    }
+                                    _ => None,
+                                });
+                                assert!(asked.is_some(), "an answer nobody asked for");
+                                let own = asked.is_some_and(|asked| {
+                                    self.machines[from].own_files.values().any(|own| own.serves(&asked))
+                                });
+                                assert!(own, "served somebody who is no visitor");
                             }
                             self.sent.push((from, to, message));
                             let pipe = self.pipes.get_mut(&(from, to)).expect("bytes for a peer that is not joined");
@@ -3037,6 +3417,16 @@ fn assert_bounds(machine: &Content) {
         }
         let progress = fetch.progress();
         assert!(progress.bytes <= progress.bytes_total && progress.blobs <= progress.blobs_total, "{progress:?}");
+    }
+    for ((peer, kind), wanted) in &machine.files {
+        assert!(machine.links.contains_key(peer) && wanted.file.len <= kind.max_len());
+        assert!(wanted.partial.data.len() < wanted.file.len as usize);
+    }
+    for own in machine.own_files.values() {
+        assert!(own.before.len() <= FILES_BEFORE && own.now.iter().chain(&own.before).all(|own| machine.has_blob(own)));
+    }
+    for link in machine.links.values() {
+        assert!(link.ahead.len() <= FILES_BEFORE + 1);
     }
     let cache = &machine.cache;
     let held = |pinned: bool| -> u64 {
@@ -3369,8 +3759,8 @@ const RANDOM_RUNS: u64 = 240;
 /// Returns how often the run saw each of the things it is there to exercise: a `Missing`, a
 /// `Cancel`, a blob asked for from a later chunk, a fetch reported stalled, a driver's store that
 /// gave a blob back, gave back bytes that are not the blob, and did not answer, and a download that was
-/// whole, that failed, and that never ended.
-fn random_run(seed: u64) -> [usize; 10] {
+/// whole, that failed, and that never ended; a person's file that came, and one that did not.
+fn random_run(seed: u64) -> [usize; 12] {
     const N: usize = 4;
     let _named_if_it_fails = FailingSeed(seed);
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
@@ -3399,7 +3789,7 @@ fn random_run(seed: u64) -> [usize; 10] {
 
     for _ in 0..250 {
         let (a, b) = other(&mut rng);
-        match rng.below(10) {
+        match rng.below(13) {
             0 | 1 => world.link(a, b),
             2 => world.cut(a, b),
             3 | 4 => {
@@ -3427,6 +3817,21 @@ fn random_run(seed: u64) -> [usize; 10] {
                     world.machines[a].clear_scene(world.now);
                 }
             }
+            9 => {
+                let kind = PersonFile::ALL[rng.below(2)];
+                let file = pool[rng.below(pool.len())].clone();
+                let short = file.len() <= kind.max_len() as usize;
+                let named = world.machines[a].set_file(kind, Some(file), world.now);
+                assert_eq!(named.is_some(), short);
+            }
+            10 | 11 => {
+                // What they were told last, which may be gone by now.
+                let kind = PersonFile::ALL[rng.below(2)];
+                let own = world.machines[b].own_files.get(&kind).and_then(|own| own.now);
+                // Now and then one that they never had.
+                let file = if rng.chance(8) { Some(name(&pool[rng.below(pool.len())])) } else { own };
+                world.machines[a].want_file(wkey(b), kind, file, world.now);
+            }
             _ => {
                 let rate = [None, Some(60_000), Some(400_000)][rng.below(3)];
                 world.shape(a, b, rate, [0, 4, 35][rng.below(3)] as u64, [0, 4, 35][rng.below(3)] as u64);
@@ -3452,12 +3857,33 @@ fn random_run(seed: u64) -> [usize; 10] {
             }
         }
     }
+    let mut files = BTreeSet::new();
+    for a in 0..N {
+        world.events[a].retain(|event| !matches!(event, ContentEvent::FileReady { .. }));
+        for (b, kind) in (0..N).filter(|b| a != *b).flat_map(|b| PersonFile::ALL.map(|kind| (b, kind))) {
+            world.machines[a].want_file(wkey(b), kind, None, world.now);
+            if let Some(file) = world.machines[b].own_files.get(&kind).and_then(|own| own.now) {
+                world.machines[a].want_file(wkey(b), kind, Some(file), world.now);
+                files.insert((a, wkey(b), file));
+            }
+        }
+    }
     world.pump();
+    let came = |world: &World| {
+        let ready = |of: usize| {
+            world.events[of].iter().filter_map(move |event| match event {
+                ContentEvent::FileReady { peer, file, data } if name(data) == *file => Some((of, *peer, *file)),
+                _ => None,
+            })
+        };
+        (0..N).flat_map(ready).collect::<BTreeSet<_>>()
+    };
     let settled = |world: &World| {
-        visits.iter().all(|(a, b)| match world.machines[*b].scene() {
-            Some(_) => world.complete(*a, *b),
-            None => world.view(*a, *b).is_none(),
-        })
+        came(world) == files
+            && visits.iter().all(|(a, b)| match world.machines[*b].scene() {
+                Some(_) => world.complete(*a, *b),
+                None => world.view(*a, *b).is_none(),
+            })
     };
     world.run_until(120_000, settled);
     world.run(500);
@@ -3502,6 +3928,7 @@ fn random_run(seed: u64) -> [usize; 10] {
     assert!(world.sent.iter().any(|(_, _, message)| matches!(message, PeerBlob::Chunk { .. })), "seed {seed}");
     let disk = |count: usize| world.disks.iter().map(|disk| disk.counts[count]).sum();
     let downloaded = |count: usize| world.disks.iter().map(|disk| disk.downloaded[count]).sum();
+    let missed = world.events.iter().flatten().filter(|event| matches!(event, ContentEvent::FileMissed { .. }));
     let sent = |pick: fn(&PeerBlob) -> bool| world.sent.iter().filter(|(_, _, message)| pick(message)).count();
     let stalled = world.events.iter().flatten().filter(|event| matches!(event, ContentEvent::SceneStalled { .. }));
     [
@@ -3515,6 +3942,8 @@ fn random_run(seed: u64) -> [usize; 10] {
         downloaded(0),
         downloaded(1),
         downloaded(2),
+        files.len(),
+        missed.count(),
     ]
 }
 
@@ -3522,7 +3951,7 @@ fn random_run(seed: u64) -> [usize; 10] {
 fn random_runs_of_joins_leaves_visits_reloads_and_cuts_end_with_every_visitor_holding_its_hosts_scene() {
     // Each run is a world of its own, so the seeds are shared out among threads.
     let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get() as u64);
-    let add = |mut seen: [usize; 10], counts: [usize; 10]| {
+    let add = |mut seen: [usize; 12], counts: [usize; 12]| {
         for (total, count) in seen.iter_mut().zip(counts) {
             *total += count;
         }
@@ -3532,12 +3961,12 @@ fn random_runs_of_joins_leaves_visits_reloads_and_cuts_end_with_every_visitor_ho
         let workers: Vec<_> = (0..threads)
             .map(|worker| {
                 let seeds = (1..=RANDOM_RUNS).filter(move |seed| seed % threads == worker);
-                scope.spawn(move || seeds.map(random_run).fold([0; 10], add))
+                scope.spawn(move || seeds.map(random_run).fold([0; 12], add))
             })
             .collect();
         let counts =
             workers.into_iter().map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
-        counts.fold([0; 10], add)
+        counts.fold([0; 12], add)
     });
     // The runs are worth what they exercise: each of these must have happened in some run.
     assert!(seen.iter().all(|count| *count > 0), "{seen:?}");

@@ -57,6 +57,8 @@ test('nothing but the stage puts anything into the outside scene or takes it out
       'extras/avatar/Avatar.ts': ['this.skin?.removeFromParent();', 'part.removeFromParent();', 'this.rig.bones.hips.removeFromParent();'],
       'extras/avatar/AvatarBatches.ts': ['this.mesh?.removeFromParent();'],
       'extras/avatar/AvatarSprites.ts': ['this.mesh?.removeFromParent();'],
+      'extras/sculpt/SculptFigure.ts': ['this.object.removeFromParent();'],
+      'extras/sculpt/SculptSkeleton.ts': ['for (const bone of this.#shoulders) bone.removeFromParent();'],
     },
   });
 });

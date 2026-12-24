@@ -1,6 +1,7 @@
 import { BODIES, JOINTS, measure } from './AvatarSkeleton';
 import { DESIGN_BYTES, MAX_BANDS, MAX_SIDES, TRIANGLES } from './AvatarDesign';
 import { lookBytes, palette, styles } from './AvatarLook';
+import { sculptGuide } from './AvatarSteps';
 
 export const AVATAR_FILE_LIMIT = 32 * 1024;
 
@@ -190,6 +191,20 @@ The owner presses Wear to share the result.`;
 
 export const avatarGuide = `# Make a Lobby avatar
 
+There are two kinds, and the person chooses which:
+
+- **A sculpted one**, avatar.sculpt, is what to make unless they say otherwise. It looks like a character of a game, and takes a while.
+- **A drawing** of simple shapes, avatar.json, is there quickly. A new folder has one to begin from. As soon as there is an avatar.sculpt in the folder, that is the one that counts.
+
+Keep Lobby open. It looks at each save, says in avatar-status.txt whether it can take it, and writes preview-front.png, preview-side.png and preview-back.png.
+The person presses Wear to share the result.
+
+## A sculpted one
+
+${sculptGuide}
+
+## A drawing
+
 ${avatarWorkflow}
 
-${avatarFormat}`;
+${avatarFormat.replace(/^## /gm, '### ')}`;

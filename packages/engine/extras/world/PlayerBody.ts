@@ -73,7 +73,7 @@ export const JUMP_HEIGHT = 1.5;
 /** The fastest fall, in metres a second. */
 const MAX_FALL = 30;
 /** As high as anybody's feet get, in metres. No block is this tall. */
-const CEILING = 80;
+export const CEILING = 80;
 /** The highest ledge a person walks up onto, in metres. */
 export const STEP_UP = 0.55;
 /** How far under the feet the ground may be for somebody to stand on it, in metres. They are set down onto it. */
@@ -576,6 +576,13 @@ export class PlayerBody implements Body {
     if (into < 0) this.velocity.addScaledVector(normal, -into);
     const thrown = this.thrown.dot(normal);
     if (thrown < 0) this.thrown.addScaledVector(normal, -thrown).setY(0);
+  }
+
+  /** How far under the feet the first thing is that stops the person, in metres, or `far` if that is farther: one question to PhysX. */
+  under(far: number): number {
+    const ball = PLAYER.radius * 0.9;
+    const hit = this.#physics.sweepShape(this.#ball, this.#probe.copy(this.at).setY(this.at.y + ball + GROUND), UPRIGHT, DOWN, far + GROUND);
+    return hit ? THREE.MathUtils.clamp(hit.distance - GROUND, 0, far) : far;
   }
 
   /** Per second: how quickly what the person was thrown with fades, as they are now (THROWN). */

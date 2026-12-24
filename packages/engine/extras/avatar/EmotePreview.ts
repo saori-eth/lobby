@@ -4,6 +4,7 @@ import { Pose } from './AvatarPose';
 import { paintPortrait } from './AvatarPortrait';
 import type { Design } from './AvatarDesign';
 import type { Emote } from './EmoteDesign';
+import { posed } from '../sculpt/SculptSkeleton';
 
 const rig = createRig(measure()), animal = createRig(measure('quadruped'));
 const pose = new Pose(), position = new Vector3();
@@ -28,9 +29,11 @@ export function preview(canvas: HTMLCanvasElement, clip: Emote, t: number, desig
   if (design) {
     model.skeleton.update();
     matrices.forEach((m, i) => m.fromArray(model.skeleton.boneMatrices!, i * 16));
+    // A sculpted avatar has joints of its own.
+    const bones = design.sculpt ? posed(design.sculpt.frame, (own) => pose.apply(own)) : matrices;
     const image = ctx.createImageData(size, size);
     paintPortrait(design, profile ? -1.18 : -0.35, size, image.data, 0, size, 2.55,
-      profile ? 2.55 / 2 + centre * design.scale.y : 2.36, matrices);
+      profile ? 2.55 / 2 + centre * design.scale.y : 2.36, bones);
     ctx.putImageData(image, 0, 0);
     return;
   }

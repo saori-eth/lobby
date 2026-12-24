@@ -1,0 +1,13 @@
+{
+  "extends": "../../apps/web/tsconfig.json",
+  "compilerOptions": {
+    "types": [],
+    "paths": {
+      "three": ["../../apps/web/node_modules/@types/three/build/three.webgpu.d.ts"],
+      "three/webgpu": ["../../apps/web/node_modules/@types/three/build/three.webgpu.d.ts"],
+      "three/tsl": ["../../apps/web/node_modules/@types/three/build/three.tsl.d.ts"],
+      "three/addons/*": ["../../apps/web/node_modules/@types/three/examples/jsm/*"]
+    }
+  },
+  "include": ["*.ts", "page/*.ts"]
+}

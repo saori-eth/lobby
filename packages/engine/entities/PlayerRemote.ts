@@ -54,9 +54,12 @@ export class PlayerRemote extends Entity {
   readonly #head = tracked();
   readonly #left = tracked();
   readonly #right = tracked();
-  readonly #drive: Drive = { position: this.#position, head: this.#head, left: null, right: null };
+  readonly #drive: Drive = { position: this.#position, head: this.#head, left: null, right: null, velocity: new THREE.Vector3() };
   /** Whether `#drive` holds a pose: false until the first pose of this person was drawn from. */
   #posed = false;
+  /** Whether they are kept out of the picture, with all that is over them, and whether they have been in one. Whatever asks where they are goes on as if they were in it (`drawn`). */
+  held = false;
+  seen = false;
 
   constructor(world: World, peer: string, identity: string) {
     super(world, peer);
@@ -70,6 +73,14 @@ export class PlayerRemote extends Entity {
   /** A pose arrived. `time` and `interval` are the sender's: its clock at that pose and how often it sends, in milliseconds. */
   pose(pose: Float32Array, time: number, interval: number): void {
     this.#interpolation.push(pose, time / 1000, interval / 1000, performance.now() / 1000);
+  }
+
+  /** Has them come into the picture only once it is known what they are to be seen on (../systems/ClientMounts), unless they are in it already. */
+  hold(): void {
+    if (this.seen) return;
+    this.held = true;
+    // They go on unseen as they are if nothing comes of it.
+    this.avatar.floats = true;
   }
 
   /**
@@ -97,17 +108,19 @@ export class PlayerRemote extends Entity {
     };
     this.#drive.left = hand(this.#left, 13);
     this.#drive.right = hand(this.#right, 21);
+    this.#drive.velocity!.fromArray(nearer, 3);
     if (bent) for (const one of [this.#drive.left, this.#drive.right]) one?.position.add(bent);
     this.#posed = true;
     this.root.position.copy(this.#position);
     if (this.#nametag) this.#nametag.position.y = this.#head.position.y - this.#position.y + NAME_ABOVE;
-    this.root.active = true;
+    this.root.active = !this.held;
+    this.seen ||= !this.held;
     if (this.avatar.design && !this.world.crowd.needsPose(this.avatar, this.#drive)) {
       this.avatar.carry(this.#position, delta);
     } else {
       this.avatar.drive(this.#drive, delta, glides(nearer[3], nearer[5]));
     }
-    this.avatar.object.visible = !this.world.entities.doubled(this);
+    this.avatar.object.visible = !this.held && !this.world.entities.doubled(this);
     if (this.avatar.mount) this.avatar.mount.object.visible = this.avatar.object.visible && this.avatar.where === 'street';
   }
 

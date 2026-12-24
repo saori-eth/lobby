@@ -30,11 +30,11 @@ const { BLOCK_GAP_M: LANE_M } = await import('../extras/block/BlockPlace.ts');
 const { ClientControls } = await import('../systems/ClientControls.ts');
 const { ClientEntities } = await import('../systems/ClientEntities.ts');
 const { ClientInteriors } = await import('../systems/ClientInteriors.ts');
-const { ClientPhysics } = await import('../systems/ClientPhysics.ts');
+const { ClientPhysics, Layers } = await import('../systems/ClientPhysics.ts');
 const { Program } = await import('../entities/Program.ts');
 const { ClientMounts } = await import('../systems/ClientMounts.ts');
 const { openRide } = await import('./ride-link.mjs');
-const { motorbike, mountText } = await import('../extras/avatar/MountKit.ts');
+const { aircraft, motorbike, mountText } = await import('../extras/avatar/MountKit.ts');
 const { rearedEye, riderEye } = await import('../extras/avatar/Mount.ts');
 const { ClientStage } = await import('../systems/ClientStage.ts');
 const { land } = await import('../extras/world/relief.ts');
@@ -103,6 +103,7 @@ async function page(blocks = [], ride = FLIES) {
   world.entities.init({});
   world.interiors.start();
   world.account = { setMount(code) { world.told = code; } };
+  world.personFiles = { set() {} };
   world.mounts = new ClientMounts(world);
   world.mounts.open = openRide;
   // It has loaded.
@@ -1324,4 +1325,75 @@ test('whoever comes down a mountain stays in the picture, and on gentle ground t
     }
   }
   assert.ok(steep > 8 && gentle > 8, `${steep} steep and ${gentle} gentle`);
+});
+
+/** Somebody in the aircraft at 0,0 among these blocks, and what each picture of it has: how high, how fast, how far its nose is up in degrees, and where. */
+async function pilot(blocks) {
+  const one = await page(blocks, aircraft.ride);
+  const { world, body, run } = one, rows = [];
+  world.mounts.ride(true);
+  run(0.5);
+  const fly = (seconds, ...keys) => {
+    rows.length = 0;
+    for (const key of keys) one.down(key);
+    run(seconds, { each: () => rows.push({ y: body.position.y, vy: body.velocity.y, speed: Math.hypot(body.velocity.x, body.velocity.z), nose: (body.riding.rear * 180) / Math.PI, x: body.position.x, z: body.position.z }) });
+    for (const key of keys) one.up(key);
+    return rows.slice();
+  };
+  return { ...one, fly };
+}
+/** The most that something changes from one picture to the next. */
+const jumps = (rows, what) => rows.slice(1).reduce((most, row, i) => Math.max(most, Math.abs(row[what] - rows[i][what])), 0);
+/** How often the nose turns round, a hundredth of a degree aside. */
+const nods = (rows) => rows.slice(1).map((row, i) => row.nose - rows[i].nose).filter((by) => Math.abs(by) > 0.01).reduce(([many, was], by) => [many + (was * by < 0 ? 1 : 0), by], [0, 0])[0];
+
+test('the aircraft comes down on a roof as softly as on the street, and goes from it again', async () => {
+  const { fly, body } = await pilot([block(-4, -20, false, 9)]);
+  fly(2.4, 'Space');
+  fly(1.5, 'KeyW');
+  fly(3);
+  assert.ok(body.position.z < -12.5 && body.position.z > -19.5 && body.position.y > 12, `over the roof: ${body.position.toArray()}`);
+  const down = fly(6, 'KeyC'), touched = down.findIndex(({ y }) => y < 9.001);
+  const hard = Math.min(...down.slice(touched - 5, touched + 1).map(({ vy }) => vy));
+  console.log('touches the roof at', (-hard).toFixed(2), 'm/s after', (touched / 60).toFixed(1), 's');
+  assert.ok(body.grounded && !body.flying && hard > -0.8 && hard < -0.2, `${hard}`);
+  near(body.position.y, 9, 2e-3, 'it stands on the roof');
+  const again = fly(1.5, 'KeyW');
+  assert.ok(body.flying && again.at(-1).y > 10 && jumps(again, 'y') < 0.08);
+  // Over the edge it goes on at its height.
+  fly(1.5, 'KeyW');
+  assert.ok(body.position.z < -20.5 && body.position.y > 10 && Math.abs(body.velocity.y) < 0.2);
+});
+
+test('the aircraft stops at a wall without shaking, slides along it, and goes up it and over', async () => {
+  const { fly, body, player } = await pilot([block(-4, -20, false, 9)]);
+  fly(0.5, 'Space');
+  fly(2, 'KeyW');
+  const pressed = fly(3, 'KeyW');
+  assert.ok(pressed.every(({ z, speed }) => Math.abs(z + 11.7) < 0.01 && speed < 0.5), `held at ${body.position.z}, ${jumps(pressed, 'z')}`);
+  assert.ok(nods(pressed.slice(30)) <= 1 && Math.abs(pressed.at(-1).nose) < 3, `its nose: ${nods(pressed)} times, ${pressed.at(-1).nose}`);
+  player.face(-Math.PI / 4, 0);
+  const along = fly(2, 'KeyW');
+  console.log('along the wall it gets to', along.at(-1).speed.toFixed(1), 'm/s in 2 s');
+  assert.ok(along.at(-1).speed > 4 && along.at(-1).x > 2.5 && jumps(along, 'nose') < 1.2 && nods(along) <= 3, `${along.at(-1).speed} ${along.at(-1).x} ${jumps(along, 'nose')} ${nods(along)}`);
+  const { fly: again, body: other } = await pilot([block(-4, -20, false, 9)]);
+  again(2, 'KeyW');
+  const over = again(3.5, 'KeyW', 'Space');
+  assert.ok(other.position.z < -13 && other.position.y > 10 && over.every(({ y, z }) => y > 8.99 || z > -11.71), 'over the edge, and never in the wall');
+});
+
+test('under something that hangs over it the aircraft goes up to it, holds still there, and comes out from under it', async () => {
+  const { world: { physics }, fly, body } = await pilot([]);
+  const { P, sdk } = physics.realm, place = new P.PxTransform(P.PxIDENTITYEnum.PxIdentity), box = new P.PxBoxGeometry(5, 0.5, 5);
+  place.p.y = 6.5;
+  const slab = sdk.createRigidStatic(place), shape = physics.shape(box, Layers.environment);
+  slab.attachShape(shape);
+  shape.release();
+  physics.scene.addActor(slab);
+  fly(2, 'Space');
+  const held = fly(2, 'Space');
+  assert.ok(held.every(({ y, vy }) => Math.abs(y - 4.2) < 0.01 && Math.abs(vy) < 0.8), `under it at ${body.position.y}, ${Math.max(...held.map(({ vy }) => vy))}`);
+  const out = fly(3, 'Space', 'KeyW');
+  assert.ok(out.every(({ y, z }) => y < 4.21 || z < -5.2) && body.position.z < -6 && body.position.y > 6, `out at ${body.position.toArray()}`);
+  assert.ok(jumps(out, 'y') < 0.13 && jumps(out, 'nose') < 1.2);
 });

@@ -27,7 +27,9 @@ import { ClientLight } from './systems/ClientLight';
 import { ClientMounts } from './systems/ClientMounts';
 import { ClientOutsides } from './systems/ClientOutsides';
 import { ClientOwnBlock } from './systems/ClientOwnBlock';
+import { ClientPaint } from './systems/ClientPaint';
 import { ClientPanels } from './systems/ClientPanels';
+import { ClientPersonFiles } from './systems/ClientPersonFiles';
 import { ClientPhysics } from './systems/ClientPhysics';
 import { ClientPlacing } from './systems/ClientPlacing';
 import { ClientPointer } from './systems/ClientPointer';
@@ -35,6 +37,7 @@ import { ClientPrograms } from './systems/ClientPrograms';
 import { ClientRecovery } from './systems/ClientRecovery';
 import { ClientPresence } from './systems/ClientPresence';
 import { ClientRooms } from './systems/ClientRooms';
+import { ClientSculpts } from './systems/ClientSculpts';
 import { ClientStage } from './systems/ClientStage';
 import { ClientVoice } from './systems/ClientVoice';
 
@@ -83,8 +86,14 @@ import { ClientVoice } from './systems/ClientVoice';
  *   * `recovery` only listens, for the renderer losing its device, and has no work in a tick;
  *   * `account`, `follows` and `chat` are after `entities` and `voice`, whom they ask who a peer is and who is muted,
  *     and `follows` after `account`, which it hears from and which hands it the records of the relays;
+ *   * `personFiles` is after `account`, whose statement names its files, and before `avatars` and `mounts`, which ask it
+ *     for somebody's file as they hear the same statement;
+ *   * `sculpts` is after `entities` and before `interiors`, so that within `postLateUpdate` it knows where everybody is
+ *     that the picture has, and before `avatars`, which has it load one when it starts;
  *   * `mounts` is after `entities`, whose person asks it what they ride, and takes them off it once they have
  *     moved if they are in a block, before `interiors` asks whether they ride;
+ *   * `paint` is after `sculpts` and `mounts`, which tell it who is around in their `postLateUpdate`, and before `interiors`,
+ *     so that whoever is painted is drawn so in the same picture;
  *   * `crowd` writes the ghosts on the street when the stage has gathered everybody for the picture, which
  *     `interiors` has it do in its `postLateUpdate`, so its place among the others is of no matter but for its spares;
  *     `crowdBench`, which only a page opened with `?crowd=` has do anything, makes up people for it to draw and
@@ -121,8 +130,11 @@ export function createClientWorld(): World {
   world.register('crowd', ClientCrowd);
   world.register('crowdBench', ClientCrowdBench);
   world.register('account', ClientAccount);
+  world.register('personFiles', ClientPersonFiles);
+  world.register('sculpts', ClientSculpts);
   world.register('avatars', ClientAvatars);
   world.register('mounts', ClientMounts);
+  world.register('paint', ClientPaint);
   world.register('emotes', ClientEmotes);
   world.register('follows', ClientFollows);
   world.register('chat', ClientChat);

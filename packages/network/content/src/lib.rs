@@ -62,7 +62,8 @@
 //!   order of their keys, so that no visitor takes the rate from the others. When the bucket
 //!   cannot pay for the message whose turn it is, nobody is served until it can: a small
 //!   message does not overtake a large one, which would otherwise wait for ever. `Missing`
-//!   costs nothing and waits for no turn.
+//!   costs nothing and waits for no turn, and what a person rides goes before all else that is
+//!   paid for (see *A person's files*).
 //! * **What breaks the protocol** is what [`PeerBlob`] lists for a server: bytes that do not
 //!   decode, a request whose id is not higher than the last, and one request more than
 //!   [`MAX_BLOB_REQUESTS`] open.
@@ -119,6 +120,30 @@
 //!   when no older request stays open, so every request that is open was sent after every one
 //!   that was given up, and the number is never above the id of the oldest open request.
 //! * **What breaks the protocol** is what [`PeerBlob`] lists for a requester, and nothing else.
+//!
+//! # A person's files
+//!
+//! Besides a block's content the machine carries what a person has the people around them fetch ([`PeerBlob`], *Who
+//! sends what*): one file for what they ride and one for what they look like ([`PersonFile`]). It has nothing to do
+//! with visits.
+//!
+//! * **Serving.** [`Content::set_file`] puts a file of this client's own person in force. Every joined peer is served
+//!   it, from the same upload rate as a scene. The driver names it to the others itself, once it is set. The
+//!   [`FILES_BEFORE`] that it took the place of are served as well, to whoever heard of one just before.
+//! * **Fetching.** The driver says which file it wants of which joined peer ([`Content::want_file`]), one of each kind
+//!   of each peer at a time, and hears one of two things of it: [`ContentEvent::FileReady`] with its bytes, which the
+//!   machine does not keep, or [`ContentEvent::FileMissed`] if the peer answers `Missing` or nothing of it comes for
+//!   [`ContentConfig::request_timeout_ms`]. A file is wanted once its peer has named it on the link, and no sooner:
+//!   a peer for whom this client has yet to join hears no request. The machine does not ask again by itself: when to is the driver's to say,
+//!   and so is not asking for a file that it has already. A file that is wanted no longer, or of a peer whose link is
+//!   gone, is heard of no more.
+//! * **What they ride goes first.** A mount is short and its rider is not drawn before it is there, while whoever has
+//!   no looks yet wears others. On one link, which is answered in the order of its requests, the requests for the looks
+//!   are given up for that of a mount and opened again behind it, from the chunk after those that have come. Among the
+//!   links a mount is sent before it would be its peer's turn, once on each link, so that nobody holds the others up by
+//!   asking for it again and again.
+//! * **Beside a scene.** The requests share the ids and the limits of the link with those for a scene. Neither
+//!   waits for the other: a `Missing` for a file holds back no request for a scene, nor the other way round.
 //!
 //! # Back-pressure
 //!
@@ -223,16 +248,19 @@
 //! | fetches | one for each host that is visited, joined and has named a scene |
 //! | a fetch's manifest | [`MAX_MANIFEST_LEN`] encoded, with the counts [`Manifest::validate`] allows |
 //! | a fetch's unfinished blobs | [`MAX_BLOB_REQUESTS`] blobs of its scene and one manifest: at most [`ContentConfig::scene_budget_bytes`] and [`MAX_MANIFEST_LEN`] of chunks, and [`MAX_BLOB_CHUNKS`](mv_proto::MAX_BLOB_CHUNKS) values each |
+//! | files wanted | one of each kind for each joined peer, of at most [`PersonFile::max_len`] |
+//! | the client's own files | of each kind the one in force and the [`FILES_BEFORE`] before it |
 //! | blobs asked of the driver's store, per fetch | those of its scene, or its manifest |
 //! | blobs being downloaded, per fetch | those of its scene |
-//! | the cache | [`ContentConfig::cache_budget_bytes`], plus the scenes in force: the host's own, and at most `scene_budget_bytes` and one manifest for each block visited |
+//! | the cache | [`ContentConfig::cache_budget_bytes`], plus the client's own files and the scenes in force: the host's own, and at most `scene_budget_bytes` and one manifest for each block visited |
 //! | chunk values kept with a cached blob | 32 bytes for each [`BLOB_CHUNK_LEN`] of it, not counted against the budget |
 //! | outputs and store requests | drained by the driver; one call adds at most one burst of the upload rate, or one event and one request for each blob of a manifest |
 //!
 //! What a peer can make this machine send is bounded too. A host can make a visitor send at
 //! most [`MAX_BLOB_REQUESTS`] requests and as many `Cancel`s for each `Scene` it sends, and
-//! for each time its answers run out. A visitor can make a host send what the upload rate
-//! allows, and one `Missing` for each request.
+//! for each time its answers run out. For the files of its person it is sent three requests and
+//! three `Cancel`s at most each time the driver wants one. A visitor can make a host send what
+//! the upload rate allows, and one `Missing` for each request.
 //!
 //! # Choices the protocol docs leave open
 //!
@@ -256,7 +284,7 @@ use std::ops::Bound;
 
 use mv_proto::{
     BLOB_CHUNK_LEN, BlobRef, MAX_BLOB_REQUESTS, MAX_MANIFEST_LEN, MAX_PEER_BLOB_LEN, Manifest, ManifestError, Message,
-    PeerBlob, PeerKey, chunk_len, chunk_values, root_from_values, verify_chunk,
+    PeerBlob, PeerKey, PersonFile, chunk_len, chunk_values, root_from_values, verify_chunk,
 };
 
 #[cfg(test)]
@@ -281,6 +309,10 @@ pub const DOWNLOAD_BEGINS_MS: u64 = 4_000;
 /// How long downloads that have begun may bring nothing, in milliseconds. It is less than the page waits for
 /// something new before it calls an entry failed, so that the link has its turn first.
 pub const DOWNLOAD_STALLS_MS: u64 = 6_000;
+
+/// How many files of each kind that this client's person had before are still served. Whoever changes what they ride
+/// again and again is asked for one that somebody heard of a moment ago: with these it is not gone at once.
+pub const FILES_BEFORE: usize = 4;
 
 /// A blob's name.
 type Hash = [u8; 32];
@@ -481,6 +513,23 @@ pub enum ContentEvent {
         /// The block's host.
         host: PeerKey,
     },
+    /// The file that was wanted of this peer ([`Content::want_file`]) is whole and checked.
+    FileReady {
+        /// The peer it was wanted of.
+        peer: PeerKey,
+        /// The file.
+        file: BlobRef,
+        /// Its bytes, which are kept nowhere else.
+        data: Vec<u8>,
+    },
+    /// The file that was wanted of this peer could not be had: the peer does not serve it, or has
+    /// sent nothing for [`ContentConfig::request_timeout_ms`]. It is not wanted any more.
+    FileMissed {
+        /// The peer it was wanted of.
+        peer: PeerKey,
+        /// The file.
+        file: BlobRef,
+    },
 }
 
 /// How much of a scene a visitor holds.
@@ -605,6 +654,10 @@ pub struct Content {
     visiting: BTreeSet<PeerKey>,
     /// The scene in force for the block this client hosts.
     own: Option<OwnScene>,
+    /// The files of the person at this client, which every joined peer is served.
+    own_files: BTreeMap<PersonFile, OwnFiles>,
+    /// The files wanted of each joined peer that have not come yet.
+    files: BTreeMap<(PeerKey, PersonFile), WantedFile>,
     /// What the client is doing about the scene of each host that is visited, joined and has
     /// named one.
     fetches: BTreeMap<PeerKey, Fetch>,
@@ -615,7 +668,7 @@ pub struct Content {
     cache: Cache,
     /// The host's upload rate.
     bucket: Bucket,
-    /// The peer that was last sent a paid message. The next goes to the peer after it.
+    /// The peer whose turn it was last to be sent a paid message. The next goes to the peer after it.
     turn: Option<PeerKey>,
     /// Outputs not yet taken by [`Content::poll_output`].
     outputs: VecDeque<ContentOutput>,
@@ -665,10 +718,7 @@ struct Link {
     /// The id the next request sent to the peer carries. `None` when the ids have run out.
     next_id: Option<u32>,
     /// The lowest id an answer may still carry. Answers come in the order of the ids, so every
-    /// answer raises it to its own id, and one that ends a request to the id after. It is never
-    /// above the id of the oldest request in `asked`: a request leaves `asked` only from the
-    /// front or with all the others, so every id that was sent and is not open is lower than
-    /// every id that is.
+    /// answer raises it to its own id, and one that ends a request to the id after.
     answered_below: u64,
     /// The requests sent to the peer and still open, oldest first.
     asked: VecDeque<Asked>,
@@ -676,6 +726,8 @@ struct Link {
     last_request: Option<u32>,
     /// The requests of the peer that are still open, oldest first.
     serving: VecDeque<Serving>,
+    /// The mounts of this client's person that the peer was sent before its turn. See [`Content::ahead`].
+    ahead: BTreeSet<Hash>,
     /// The driver can download the peer's blobs, and no download from it has failed since it said so.
     downloads: bool,
 }
@@ -685,10 +737,29 @@ struct Link {
 struct Asked {
     id: u32,
     blob: BlobRef,
-    what: What,
+    what: Purpose,
     part: Part,
     /// [`Link::scenes_seen`] when the request was sent.
     scenes_seen: u64,
+}
+
+/// What a request is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Purpose {
+    /// The fetch of the peer's scene wants it as this.
+    Scene(What),
+    /// It is a file of the person at the peer ([`Content::files`]).
+    File(PersonFile),
+}
+
+impl Purpose {
+    /// What the fetch of a scene wants it as, if that wants it.
+    fn of_scene(self) -> Option<What> {
+        match self {
+            Self::Scene(what) => Some(what),
+            Self::File(_) => None,
+        }
+    }
 }
 
 /// Where a blob that a fetch wanted was found.
@@ -709,6 +780,47 @@ enum What {
     Manifest,
     /// The blob at this place in the known manifest.
     Blob(u16),
+}
+
+impl Link {
+    /// Whether a request for the peer's scene is open.
+    fn asks_scene(&self) -> bool {
+        self.asked.iter().any(|asked| asked.what.of_scene().is_some())
+    }
+}
+
+/// The files of one kind that the person at this client has and had. See *A person's files* in the crate docs.
+#[derive(Default)]
+struct OwnFiles {
+    /// The one in force.
+    now: Option<BlobRef>,
+    /// Those before it that are still served, oldest first: at most [`FILES_BEFORE`].
+    before: VecDeque<BlobRef>,
+}
+
+impl OwnFiles {
+    fn serves(&self, blob: &BlobRef) -> bool {
+        self.now == Some(*blob) || self.before.contains(blob)
+    }
+}
+
+/// A file that is wanted of a joined peer. See *A person's files* in the crate docs.
+struct WantedFile {
+    file: BlobRef,
+    /// What has come of it.
+    partial: Partial,
+    /// Whether its requests are open, or have been answered so far. Those for looks are given up for a mount.
+    asked: bool,
+    /// When the peer last sent an answer, or began to be waited for.
+    quiet_since_ms: u64,
+}
+
+impl WantedFile {
+    /// How many requests it takes: one for its chunks, and one for their values if there are several and they have
+    /// not come.
+    fn requests(&self) -> usize {
+        1 + usize::from(self.file.chunk_count() > 1 && self.partial.values.is_none())
+    }
 }
 
 /// A request a peer sent.
@@ -811,6 +923,7 @@ fn scene_names(name: BlobRef, manifest: &Manifest) -> impl Iterator<Item = Hash>
 
 /// What is held of a blob that is not whole yet. Every byte of it has passed its check, for the
 /// length of the reference it is kept under.
+#[derive(Default)]
 struct Partial {
     /// The values of the blob's chunks, once a list of them has merged to the blob's name. A
     /// blob of one chunk needs none.
@@ -823,6 +936,35 @@ impl Partial {
     /// The index of the first chunk that is not held.
     fn next(&self) -> u32 {
         (self.data.len() / BLOB_CHUNK_LEN) as u32
+    }
+
+    /// Takes the values of `blob`'s chunks, if they are.
+    fn take_values(&mut self, blob: &BlobRef, values: Vec<Hash>) -> bool {
+        let right = root_from_values(&values, blob.len) == Some(blob.hash);
+        if right {
+            self.values = Some(values);
+        }
+        right
+    }
+
+    /// Takes chunk `index` of `blob`, if it is that and `next` is the one that is due.
+    fn take_chunk(&mut self, blob: &BlobRef, next: u32, index: u32, data: &[u8]) -> bool {
+        let value = match &self.values {
+            _ if blob.chunk_count() == 1 => Some(blob.hash),
+            Some(values) => values.get(index as usize).copied(),
+            None => None,
+        };
+        if index != next || !value.is_some_and(|value| verify_chunk(index, data, &value, blob.len)) {
+            return false;
+        }
+        if self.data.is_empty() {
+            // The chunk checked out against the blob's name, so the length the name carries
+            // is the length these bytes will reach: room for all of it is taken once, and
+            // the buffer never grows by doubling to twice the blob on the way.
+            self.data.reserve_exact(blob.len as usize);
+        }
+        self.data.extend_from_slice(data);
+        true
     }
 }
 
@@ -1102,6 +1244,8 @@ impl Content {
             visitors: BTreeSet::new(),
             visiting: BTreeSet::new(),
             own: None,
+            own_files: BTreeMap::new(),
+            files: BTreeMap::new(),
             fetches: BTreeMap::new(),
             paused: BTreeMap::new(),
             cache: Cache {
@@ -1142,6 +1286,7 @@ impl Content {
                 asked: VecDeque::new(),
                 last_request: None,
                 serving: VecDeque::new(),
+                ahead: BTreeSet::new(),
                 downloads: false,
             },
         );
@@ -1454,6 +1599,57 @@ impl Content {
         self.blob_ready(host, what, blob, Source::Host);
     }
 
+    // --- a person's files ---
+
+    /// Puts this file of the person at this client in force in place of the one of its kind before, or none: 1 to
+    /// [`PersonFile::max_len`] bytes. Returns its name, or `None` where there is none or it is too long, which takes
+    /// the one before out all the same. The last [`FILES_BEFORE`] are still served, and requests for older ones end
+    /// with [`PeerBlob::Missing`].
+    pub fn set_file(&mut self, kind: PersonFile, data: Option<Vec<u8>>, now_ms: u64) -> Option<BlobRef> {
+        self.ran(now_ms);
+        let file = data.and_then(|data| Some((BlobRef::of(&data)?, data)));
+        let file = file.filter(|(file, _)| file.len <= kind.max_len());
+        let name = file.as_ref().map(|(file, _)| *file);
+        let own = self.own_files.entry(kind).or_default();
+        if name == own.now {
+            return name;
+        }
+        // One that is worn again is not one of those before it any more.
+        let again = own.before.iter().position(|before| Some(*before) == name).and_then(|at| own.before.remove(at));
+        own.before.extend(std::mem::replace(&mut own.now, name));
+        let oldest = (own.before.len() > FILES_BEFORE).then(|| own.before.pop_front()).flatten();
+        self.cache.pin(name.iter().map(|file| file.hash));
+        self.cache.unpin(again.iter().chain(&oldest).map(|file| file.hash));
+        if let Some((file, data)) = file {
+            let values = chunk_values(&data);
+            self.cache.store(file.hash, data, values);
+        }
+        self.cache.evict();
+        if let Some(oldest) = oldest {
+            for link in self.links.values_mut() {
+                link.ahead.remove(&oldest.hash);
+            }
+        }
+        self.serve(now_ms);
+        name
+    }
+
+    /// This file is wanted of `peer` from now on, in place of the one of its kind before, or none. What comes of it is
+    /// told once: [`ContentEvent::FileReady`] or [`ContentEvent::FileMissed`]. Of a peer that is not joined, and one of
+    /// no length or over [`PersonFile::max_len`], nothing is wanted and nothing is told.
+    pub fn want_file(&mut self, peer: PeerKey, kind: PersonFile, file: Option<BlobRef>, now_ms: u64) {
+        self.ran(now_ms);
+        if self.files.get(&(peer, kind)).map(|wanted| wanted.file) == file {
+            return;
+        }
+        self.leave_file(peer, kind);
+        let file = file.filter(|file| (1..=kind.max_len()).contains(&file.len));
+        let Some(file) = file.filter(|_| self.links.contains_key(&peer)) else { return };
+        let wanted = WantedFile { file, partial: Partial::default(), asked: false, quiet_since_ms: now_ms };
+        self.files.insert((peer, kind), wanted);
+        self.ask_files(peer);
+    }
+
     // --- the cache ---
 
     /// The bytes of the blob with this name, if the cache holds it whole. Reading a blob does
@@ -1509,7 +1705,7 @@ impl Content {
             {
                 self.end_downloads(host, now_ms);
             }
-            let asked = self.links.get(&host).is_some_and(|link| !link.asked.is_empty());
+            let asked = self.links.get(&host).is_some_and(Link::asks_scene);
             let Some(fetch) = self.fetches.get_mut(&host) else { continue };
             if fetch.working()
                 && (asked || !fetch.stalled)
@@ -1532,6 +1728,12 @@ impl Content {
                 self.ask(host, now_ms);
             }
         }
+        let timeout_ms = self.settings.request_timeout_ms;
+        let quiet = |wanted: &WantedFile| now_ms >= wanted.quiet_since_ms.saturating_add(timeout_ms);
+        let late: Vec<_> = self.files.iter().filter(|(_, wanted)| quiet(wanted)).map(|(whose, _)| *whose).collect();
+        for (peer, kind) in late {
+            self.miss_file(peer, kind);
+        }
         self.serve(now_ms);
     }
 
@@ -1539,19 +1741,21 @@ impl Content {
     ///
     /// The earliest of: for each fetch, when the driver's store or its downloads are given up, when its requests have
     /// delivered nothing for too long or it is due to be reported stalled, and when it asks again;
-    /// and when the upload rate has earned the message whose turn is next. A time that is not in
+    /// when a file that is wanted is given up; and when the upload rate has earned the message whose turn is next. A time that is not in
     /// the future means `tick` has work now.
     pub fn next_deadline_ms(&self) -> Option<u64> {
         let fetches = self.fetches.iter().flat_map(|(host, fetch)| {
-            let asked = self.links.get(host).is_some_and(|link| !link.asked.is_empty());
+            let asked = self.links.get(host).is_some_and(Link::asks_scene);
             let quiet = (fetch.working() && (asked || !fetch.stalled))
                 .then(|| fetch.quiet_since_ms.saturating_add(self.settings.request_timeout_ms));
             let recall = (!fetch.recalling.is_empty()).then_some(fetch.recall_until_ms);
             let download = (!fetch.downloading.is_empty()).then_some(fetch.download_until_ms);
             [recall, download, quiet, fetch.retry_at_ms].into_iter().flatten()
         });
+        let files =
+            self.files.values().map(|wanted| wanted.quiet_since_ms.saturating_add(self.settings.request_timeout_ms));
         let upload = self.next_turn().map(|(_, cost)| self.bucket.ready_at_ms(self.settings.upload_bytes_per_s, cost));
-        fetches.chain(upload).min()
+        fetches.chain(files).chain(upload).min()
     }
 
     /// Takes the next output, oldest first.
@@ -1587,6 +1791,9 @@ impl Content {
                 *at_ms = at_ms.saturating_sub(back_ms);
             }
         }
+        for wanted in self.files.values_mut() {
+            wanted.quiet_since_ms = wanted.quiet_since_ms.saturating_sub(back_ms);
+        }
     }
 
     // --- internals: links ---
@@ -1595,6 +1802,7 @@ impl Content {
     /// `Cancel`: there is no link to send one on.
     fn forget_link(&mut self, peer: PeerKey) {
         if self.links.remove(&peer).is_some() {
+            self.files.retain(|(of, _), _| *of != peer);
             if let Some(fetch) = self.fetches.get_mut(&peer) {
                 fetch.partials.retain(|_, partial| !partial.data.is_empty() || partial.values.is_some());
                 if !fetch.partials.is_empty() {
@@ -1651,18 +1859,25 @@ impl Content {
     }
 
     /// The blob, if `peer` is served it: the peer is a visitor and the blob is the manifest in
-    /// force or one it lists, at this length.
+    /// force or one it lists, at this length, or the blob is a file of the person at this client.
     fn served(&self, peer: &PeerKey, blob: &BlobRef) -> Option<&Held> {
-        let own = self.own.as_ref()?;
-        (self.visitors.contains(peer) && own.served.get(&blob.hash) == Some(&blob.len))
-            .then(|| self.cache.get(blob))
-            .flatten()
+        let lists = |own: &OwnScene| self.visitors.contains(peer) && own.served.get(&blob.hash) == Some(&blob.len);
+        let own_file = || self.own_files.values().any(|own| own.serves(blob));
+        (own_file() || self.own.as_ref().is_some_and(lists)).then(|| self.cache.get(blob)).flatten()
+    }
+
+    /// The mount that the peer at the other end of this link waits for and is sent before its turn: one of this
+    /// client's person that it has not been sent on this link yet.
+    fn ahead(&self, link: &Link) -> Option<Hash> {
+        let request = link.serving.front()?;
+        let mount = self.own_files.get(&PersonFile::Mount).is_some_and(|own| own.serves(&request.blob));
+        (mount && !link.ahead.contains(&request.blob.hash)).then_some(request.blob.hash)
     }
 
     /// The peer to send the next answer to, and what the answer costs the bucket. A peer can
     /// be sent one while it has a request open and room in its backlog. A `Missing` goes first,
-    /// whoever it is for; otherwise it is the turn of the first such peer after the one that
-    /// was sent a paid message last, in the order of the keys.
+    /// whoever it is for, and then a mount ([`Content::ahead`]); otherwise it is the turn of the
+    /// first such peer after the one whose turn it was last, in the order of the keys.
     fn next_turn(&self) -> Option<(PeerKey, usize)> {
         let cost = |(peer, link): (&PeerKey, &Link)| {
             let request = link.serving.front().filter(|_| link.backlog <= self.settings.backlog_high)?;
@@ -1670,6 +1885,9 @@ impl Content {
         };
         if let Some(free) = self.links.iter().filter_map(cost).find(|(_, cost)| *cost == 0) {
             return Some(free);
+        }
+        if let Some(mount) = self.links.iter().filter(|(_, link)| self.ahead(link).is_some()).find_map(cost) {
+            return Some(mount);
         }
         match self.turn {
             Some(turn) => {
@@ -1687,7 +1905,10 @@ impl Content {
             if !self.bucket.pay(cost) {
                 break;
             }
-            if cost > 0 {
+            let ahead = self.links.get(&peer).and_then(|link| self.ahead(link));
+            if let (Some(mount), Some(link)) = (ahead, self.links.get_mut(&peer)) {
+                link.ahead.insert(mount);
+            } else if cost > 0 {
                 self.turn = Some(peer);
             }
             self.send_next(peer);
@@ -1773,17 +1994,25 @@ impl Content {
         }
     }
 
-    /// Gives up every request open to `host` and tells it so. Their blobs go back to the front
+    /// Gives up every request open to `host` for its scene and tells it so. Their blobs go back to the front
     /// of the fetch's queue.
     fn give_up(&mut self, host: PeerKey) {
-        let Some(link) = self.links.get_mut(&host) else { return };
-        let asked = std::mem::take(&mut link.asked);
-        for request in &asked {
-            send(&mut self.outputs, host, link, &PeerBlob::Cancel { id: request.id });
-        }
+        let asked = self.cancel(host, |asked| asked.what.of_scene().is_some());
         if let Some(fetch) = self.fetches.get_mut(&host) {
-            fetch.requeue(asked.iter().map(|request| request.what));
+            fetch.requeue(asked.iter().filter_map(|request| request.what.of_scene()));
         }
+        self.ask_files(host);
+    }
+
+    /// Cancels these of the requests open to `peer`, and returns them in their order.
+    fn cancel(&mut self, peer: PeerKey, which: impl Fn(&Asked) -> bool) -> Vec<Asked> {
+        let Some(link) = self.links.get_mut(&peer) else { return Vec::new() };
+        let (ended, open): (Vec<Asked>, Vec<Asked>) = link.asked.drain(..).partition(which);
+        link.asked.extend(open);
+        for request in &ended {
+            send(&mut self.outputs, peer, link, &PeerBlob::Cancel { id: request.id });
+        }
+        ended
     }
 
     /// Ends the fetch for `host`: the scene is no longer pinned, and the application is told it
@@ -1960,16 +2189,20 @@ impl Content {
         self.ask(host, now_ms);
     }
 
-    /// Opens the requests the fetch for `host` is due and has room for: for the manifest, or
-    /// for the next blobs in its queue. A blob the cache has come to hold meanwhile needs none.
+    /// Opens the requests that are due to `host` and have room: for the files that are wanted of it, and for its
+    /// scene the manifest, or the next blobs in the queue. A blob the cache has come to hold meanwhile needs none.
     fn ask(&mut self, host: PeerKey, now_ms: u64) {
+        self.ask_files(host);
+        // A file that found no room is asked for next, or a scene of many blobs would leave it none until its end.
+        let files = PersonFile::ALL.iter().filter_map(|kind| self.files.get(&(host, *kind)));
+        let kept_free: usize = files.filter(|wanted| !wanted.asked).map(WantedFile::requests).sum();
         loop {
             let (Some(fetch), Some(link)) = (self.fetches.get_mut(&host), self.links.get_mut(&host)) else { return };
             if link.await_scene || fetch.retry_at_ms.is_some() || link.backlog > self.settings.backlog_high {
                 return;
             }
             let (what, blob) = match (fetch.stage, &fetch.known) {
-                (Stage::Manifest, _) if link.asked.is_empty() && fetch.recalling.is_empty() => {
+                (Stage::Manifest, _) if !link.asks_scene() && fetch.recalling.is_empty() => {
                     (What::Manifest, fetch.target)
                 }
                 (Stage::Blobs, Some(known)) => match known.queue.front() {
@@ -1997,22 +2230,22 @@ impl Content {
             let requests = 1 + usize::from(values_needed);
             let Some(first_id) = link.next_id else { return };
             let Some(last_id) = first_id.checked_add(requests as u32 - 1) else { return };
-            if link.asked.len() + requests > MAX_BLOB_REQUESTS {
+            if link.asked.len() + requests + kept_free > MAX_BLOB_REQUESTS {
                 return;
             }
 
-            if link.asked.is_empty() {
+            if !link.asks_scene() {
                 // The time requests may take to deliver counts from when there are some.
                 fetch.quiet_since_ms = now_ms;
             }
-            fetch.partials.entry(blob).or_insert(Partial { values: None, data: Vec::new() });
+            fetch.partials.entry(blob).or_default();
             if let Some(known) = &mut fetch.known
                 && what != What::Manifest
             {
                 known.queue.pop_front();
             }
             link.next_id = last_id.checked_add(1);
-            let scenes_seen = link.scenes_seen;
+            let (what, scenes_seen) = (Purpose::Scene(what), link.scenes_seen);
             if values_needed {
                 link.asked.push_back(Asked { id: first_id, blob, what, part: Part::Values, scenes_seen });
                 send(&mut self.outputs, host, link, &PeerBlob::GetHashes { id: first_id, blob });
@@ -2036,6 +2269,16 @@ impl Content {
             }
             return self.close(peer);
         };
+        // The peer answers one request after the other, so whatever waits on the link has been heard of.
+        for kind in PersonFile::ALL {
+            if let Some(wanted) = self.files.get_mut(&(peer, kind)) {
+                wanted.quiet_since_ms = now_ms;
+            }
+        }
+        let what = match asked.what {
+            Purpose::Scene(what) => what,
+            Purpose::File(kind) => return self.file_answered(peer, kind, asked, answer, now_ms),
+        };
         let Some(fetch) = self.fetches.get_mut(&peer) else { return };
         let blob = asked.blob;
         match (answer, asked.part) {
@@ -2049,48 +2292,37 @@ impl Content {
                     // The chunks of the `Get` behind it could not be checked.
                     send(&mut self.outputs, peer, link, &PeerBlob::Cancel { id: get.id });
                 }
-                fetch.requeue([asked.what].into_iter());
+                fetch.requeue([what].into_iter());
                 if link.scenes_seen <= asked.scenes_seen {
                     link.await_scene = true;
                 }
                 self.ask(peer, now_ms);
             }
             (Answer::Values(values), Part::Values) => {
-                if root_from_values(&values, blob.len) != Some(blob.hash) {
+                let right = match fetch.partials.get_mut(&blob) {
+                    Some(partial) => partial.take_values(&blob, values),
+                    None => root_from_values(&values, blob.len) == Some(blob.hash),
+                };
+                if !right {
                     return self.close(peer);
                 }
                 link.asked.pop_front();
                 link.answered_below = u64::from(id) + 1;
-                if let Some(partial) = fetch.partials.get_mut(&blob) {
-                    partial.values = Some(values);
-                }
                 fetch.heard(now_ms);
                 self.ask(peer, now_ms);
             }
             (Answer::Chunk { index, data }, Part::Chunks { next }) => {
                 let Some(partial) = fetch.partials.get_mut(&blob) else { return self.close(peer) };
-                let value = match &partial.values {
-                    _ if blob.chunk_count() == 1 => Some(blob.hash),
-                    Some(values) => values.get(index as usize).copied(),
-                    None => None,
-                };
-                if index != next || !value.is_some_and(|value| verify_chunk(index, &data, &value, blob.len)) {
+                if !partial.take_chunk(&blob, next, index, &data) {
                     return self.close(peer);
                 }
-                if partial.data.is_empty() {
-                    // The chunk checked out against the blob's name, so the length the name carries
-                    // is the length these bytes will reach: room for all of it is taken once, and
-                    // the buffer never grows by doubling to twice the blob on the way.
-                    partial.data.reserve_exact(blob.len as usize);
-                }
-                partial.data.extend_from_slice(&data);
                 fetch.heard(now_ms);
                 if index + 1 < blob.chunk_count() {
                     link.answered_below = u64::from(id);
                     if let Some(open) = link.asked.front_mut() {
                         open.part = Part::Chunks { next: index + 1 };
                     }
-                    if asked.what != What::Manifest {
+                    if what != What::Manifest {
                         let progress = fetch.progress();
                         self.outputs
                             .push_back(ContentOutput::Event(ContentEvent::SceneProgress { host: peer, progress }));
@@ -2101,7 +2333,7 @@ impl Content {
                 link.answered_below = u64::from(id) + 1;
                 let Some(partial) = fetch.partials.remove(&blob) else { return };
                 let values = partial.values.unwrap_or_else(|| vec![blob.hash]);
-                match asked.what {
+                match what {
                     What::Manifest => {
                         let decoded = Manifest::decode(&partial.data);
                         self.cache.store(blob.hash, partial.data, values);
@@ -2110,13 +2342,110 @@ impl Content {
                     What::Blob(_) => {
                         self.cache.store(blob.hash, partial.data, values);
                         self.cache.evict();
-                        self.blob_ready(peer, asked.what, blob, Source::Host);
+                        self.blob_ready(peer, what, blob, Source::Host);
                         self.ask(peer, now_ms);
                     }
                 }
             }
             (Answer::Values(_), Part::Chunks { .. }) | (Answer::Chunk { .. }, Part::Values) => self.close(peer),
         }
+    }
+
+    // --- internals: files ---
+
+    /// This file of `peer` is wanted no longer.
+    fn leave_file(&mut self, peer: PeerKey, kind: PersonFile) {
+        if self.files.remove(&(peer, kind)).is_some_and(|wanted| wanted.asked) {
+            self.cancel(peer, |asked| asked.what == Purpose::File(kind));
+        }
+    }
+
+    /// The file wanted of `peer` is given up, and the driver is told.
+    fn miss_file(&mut self, peer: PeerKey, kind: PersonFile) {
+        let Some(file) = self.files.get(&(peer, kind)).map(|wanted| wanted.file) else { return };
+        self.leave_file(peer, kind);
+        self.outputs.push_back(ContentOutput::Event(ContentEvent::FileMissed { peer, file }));
+    }
+
+    /// Asks `peer` for the files wanted of it, once there is room on the link: for what its person rides first, and
+    /// what they look like is asked for again behind that, if it was asked for already.
+    fn ask_files(&mut self, peer: PeerKey) {
+        let waits = |wanted: Option<&WantedFile>| wanted.is_some_and(|wanted| !wanted.asked);
+        if waits(self.files.get(&(peer, PersonFile::Mount)))
+            && self.links.get(&peer).is_some_and(|link| link.backlog <= self.settings.backlog_high)
+            && let Some(looks) = self.files.get_mut(&(peer, PersonFile::Avatar))
+            && std::mem::take(&mut looks.asked)
+        {
+            self.cancel(peer, |asked| asked.what == Purpose::File(PersonFile::Avatar));
+        }
+        for kind in PersonFile::ALL {
+            self.ask_file(peer, kind);
+            if waits(self.files.get(&(peer, kind))) {
+                return;
+            }
+        }
+    }
+
+    /// Asks `peer` for this file, if it is wanted and there is room on the link: from the first chunk that is not held.
+    fn ask_file(&mut self, peer: PeerKey, kind: PersonFile) {
+        let (Some(wanted), Some(link)) = (self.files.get_mut(&(peer, kind)), self.links.get_mut(&peer)) else { return };
+        let requests = wanted.requests();
+        let room = link.backlog <= self.settings.backlog_high && link.asked.len() + requests <= MAX_BLOB_REQUESTS;
+        if wanted.asked || !room {
+            return;
+        }
+        let Some(first_id) = link.next_id else { return };
+        let Some(last_id) = first_id.checked_add(requests as u32 - 1) else { return };
+        wanted.asked = true;
+        link.next_id = last_id.checked_add(1);
+        let (blob, what, scenes_seen) = (wanted.file, Purpose::File(kind), link.scenes_seen);
+        if requests > 1 {
+            link.asked.push_back(Asked { id: first_id, blob, what, part: Part::Values, scenes_seen });
+            send(&mut self.outputs, peer, link, &PeerBlob::GetHashes { id: first_id, blob });
+        }
+        let first = wanted.partial.next();
+        link.asked.push_back(Asked { id: last_id, blob, what, part: Part::Chunks { next: first }, scenes_seen });
+        send(&mut self.outputs, peer, link, &PeerBlob::Get { id: last_id, blob, first });
+    }
+
+    /// An answer to the oldest request open to `peer` arrived, which is for this file.
+    fn file_answered(&mut self, peer: PeerKey, kind: PersonFile, asked: Asked, answer: Answer, now_ms: u64) {
+        let (Some(wanted), Some(link)) = (self.files.get_mut(&(peer, kind)), self.links.get_mut(&peer)) else { return };
+        let blob = asked.blob;
+        link.answered_below = u64::from(asked.id);
+        match (answer, asked.part) {
+            (Answer::Missing, _) => {
+                link.asked.pop_front();
+                link.answered_below += 1;
+                self.miss_file(peer, kind);
+            }
+            (Answer::Values(values), Part::Values) => {
+                if !wanted.partial.take_values(&blob, values) {
+                    return self.close(peer);
+                }
+                link.asked.pop_front();
+                link.answered_below += 1;
+            }
+            (Answer::Chunk { index, data }, Part::Chunks { next }) => {
+                if !wanted.partial.take_chunk(&blob, next, index, &data) {
+                    return self.close(peer);
+                }
+                if index + 1 < blob.chunk_count() {
+                    if let Some(open) = link.asked.front_mut() {
+                        open.part = Part::Chunks { next: index + 1 };
+                    }
+                    return;
+                }
+                link.asked.pop_front();
+                link.answered_below += 1;
+                let data = std::mem::take(&mut wanted.partial.data);
+                self.files.remove(&(peer, kind));
+                self.outputs.push_back(ContentOutput::Event(ContentEvent::FileReady { peer, file: blob, data }));
+            }
+            (Answer::Values(_), Part::Chunks { .. }) | (Answer::Chunk { .. }, Part::Values) => return self.close(peer),
+        }
+        // A request has ended, so there may be room for the next one for its scene.
+        self.ask(peer, now_ms);
     }
 
     /// A blob of the known scene of `host` is in the cache: the application and the driver's store

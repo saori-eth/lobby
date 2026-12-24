@@ -7,6 +7,8 @@ import type { Pose } from './AvatarPose';
 import { EYE_HEIGHT, SIDES, foot, lowerLeg, upperLeg, type Side } from './AvatarSkeleton';
 import { land } from '../world/relief';
 import type { Hold, Lamp, Move, MountDesign } from './MountDesign';
+import { MeshWriter } from './AvatarWriter';
+import { letGo, share } from './MountMesh';
 
 /** How far the hips come down from where they are on foot, in metres. */
 const DOWN = 0.84;
@@ -16,11 +18,13 @@ const FULL_TURN = 20;
 const FULL_LOAD = 15;
 /** This fast is all of `speed`, in metres a second. */
 const FULL_SPEED = 21.6;
+/** How fast an engine goes on the ground, of how fast it does in the air. */
+const IDLE = 0.35;
 /** The springs: how quick they are, in radians a second, how soon they are still, and how far a wheel goes on them, in metres. */
 const SPRING = 13;
 const DAMPING = 0.55;
 const TRAVEL = 0.07;
-/** One who stands leans onto the left foot by this much, in radians, and puts it down this far from the middle, in metres. */
+/** One of two wheels that stands leans onto the left foot by this much, in radians, and puts it down this far from the middle, in metres. */
 const PROPPED = 0.12;
 const FOOT_OUT = 0.31;
 /** A slide of this many seconds, at a good angle, has a kick at its end. The bike's own code (./MountRides) has the same. */
@@ -30,6 +34,13 @@ const KICK = 0.55;
 const STANCE = 0.7, BESIDE = 0.45, LEANS = 0.35;
 /** How quickly it takes to the way the land goes, a second, and between which heights over it, in metres, it stops to. */
 const LIES = 11, LEAVES = [0.25, 3] as const;
+/** What one is drawn from until its mesh is there: a triangle without a size, with corners like all others. */
+const NOTHING = (() => {
+  const writer = new MeshWriter(), at = new THREE.Vector3(), way = new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i < 3; i++) writer.add(at, way, 0, 0);
+  writer.triangle(0, 1, 2);
+  return writer.finish();
+})();
 const BOUNDS = new THREE.Sphere(new THREE.Vector3(0, 0.7, 0), 2.4);
 
 const { clamp, damp, degToRad, smoothstep } = THREE.MathUtils;
@@ -39,15 +50,22 @@ const point = new THREE.Vector3();
 
 /** How high the eyes of a rider are over the feet of somebody who walks there, in metres: more than on foot, or less. */
 export const riderEye = (design: MountDesign): number => design.seat.y - DOWN;
+/** How high the seat is of a rider whose eyes are at this height, in metres. */
+export const seatUnder = (eye: number): number => eye - EYE_HEIGHT + DOWN;
 
-/** The hub it turns about as its front (`up`) or its back comes up: how high it is, and how far behind the rider's feet. */
-function pivot({ wheels, joints }: MountDesign, up: boolean): [number, number] {
+/** What has no wheels turns about a point this high at most, in metres, and always well under the rider's head: that tells how far. */
+const MIDDLE = 0.6;
+const middle = (design: MountDesign): number => clamp(0.55 * (EYE_HEIGHT + riderEye(design)), 0, MIDDLE);
+
+/** What it turns about as its front (`up`) or its back comes up, a hub if it has wheels: how high it is, and how far behind the rider's feet. */
+function pivot(design: MountDesign, up: boolean): [number, number] {
+  const { wheels, joints } = design;
   let found: [number, number] | undefined;
   for (const { joint, at } of wheels) {
     const z = at.z + (joint ? joints[joint].z : 0);
     if (!found || (up ? z > found[1] : z < found[1])) found = [at.y + (joint ? joints[joint].y : 0), z];
   }
-  return found ?? [0, 0];
+  return found ?? [middle(design), 0];
 }
 
 /**
@@ -72,6 +90,8 @@ export class Mount {
   /** Stands on the ground where the rider is, in the street's scene. */
   readonly object = new THREE.Group();
   readonly design: MountDesign;
+  /** The one that its meshes are of: of all who ride the same it is that of the first. */
+  readonly shown: MountDesign;
   /** How fast it goes along its front, in metres a second. */
   forward = 0;
   /** How hard it is pushed ahead (above 0) or held back, as its springs feel it: about 1 is all it has. */
@@ -89,6 +109,9 @@ export class Mount {
   rear = 0;
   /** How much it stands, from 0 to 1. */
   still = 1;
+  /** How fast its engine goes: 1 as it hangs in the air, `IDLE` on the ground. And how fast it climbs, in metres a second. */
+  revs = IDLE;
+  climb = 0;
   readonly #bones: THREE.Bone[];
   readonly #skeleton: THREE.Skeleton;
   readonly #skin: THREE.SkinnedMesh;
@@ -96,8 +119,13 @@ export class Mount {
   /** How far ahead of the rider's feet the front wheel stands, and the back one behind them, in metres. */
   readonly #stance: readonly [number, number];
   readonly #spun: number[];
+  /** Whether it goes yet. */
+  #begun = false;
   #time = Math.random() * 60;
   #distance = 0;
+  #engine = Math.random() * 100;
+  /** For how many seconds it has not moved. */
+  #stood = 1;
   #springing = 0;
   #reared = 0;
   /** How fast the wheel that is up comes down, in radians a second. */
@@ -120,7 +148,9 @@ export class Mount {
     this.#hubs = wheels.map(() => 0);
     this.#spun = wheels.map(() => 0);
     this.#skeleton = new THREE.Skeleton(this.#bones);
-    const skin = this.#skin = new THREE.SkinnedMesh(design.geometry, materials.street.custom);
+    const shown = (this.shown = share(design)), { model } = shown, skin = this.#skin = new THREE.SkinnedMesh(!model || model.ready ? shown.geometry : NOTHING, materials.street.custom);
+    // It is there as soon as its mesh is.
+    if (skin.geometry === NOTHING) void model!.bring().then((there) => { if (there) skin.geometry = shown.geometry; });
     skin.userData.coat = new THREE.Color();
     // The joints are in no scene: only this turns them.
     skin.bindMode = THREE.DetachedBindMode;
@@ -141,13 +171,23 @@ export class Mount {
   advance(delta: number, forward: number, strafe: number, turning: number, velocity: THREE.Vector3): void {
     if (delta <= 0) return;
     const speed = Math.hypot(velocity.x, velocity.z);
+    // Somebody may come to be on it who is on their way: it goes and leans as they do at once.
+    const soon = this.#begun ? 1 : Infinity;
+    if (!this.#begun) this.forward = forward;
+    this.#begun = true;
     const pushed = clamp((forward - this.forward) / delta / FULL_LOAD, -1.2, 1.2);
     this.forward = forward;
     this.#time += delta;
     this.#distance += forward * delta;
-    this.turn = damp(this.turn, clamp((turning * forward) / FULL_TURN, -1, 1), 9, delta);
-    this.slide = damp(this.slide, (strafe / Math.max(speed, 0.1)) * smoothstep(speed, 1.5, 5), 12, delta);
-    this.still = damp(this.still, 1 - smoothstep(speed, 0.4, 1.6), 9, delta);
+    this.climb = damp(this.climb, velocity.y, 8 * soon, delta);
+    // What hangs in the air is never quite still, so what is for a while stands: on the street or on a roof.
+    this.#stood = speed < 0.4 && Math.abs(velocity.y) < 0.012 ? this.#stood + delta : 0;
+    const idle = this.#stood > 0.4;
+    this.revs = damp(this.revs, idle ? IDLE : clamp(1 + 0.045 * this.climb + 0.25 * Math.abs(this.load) + 0.15 * Math.min(1, speed / FULL_SPEED), 0.75, 1.4), (idle ? 1.5 : 4) * soon, delta);
+    this.#engine += this.revs * delta * 10;
+    this.turn = damp(this.turn, clamp((turning * forward) / FULL_TURN, -1, 1), 9 * soon, delta);
+    this.slide = damp(this.slide, (strafe / Math.max(speed, 0.1)) * smoothstep(speed, 1.5, 5), 12 * soon, delta);
+    this.still = damp(this.still, 1 - smoothstep(speed, 0.4, 1.6), 9 * soon, delta);
     // The wheel that was up lands, and the springs take it.
     if (Math.abs(this.rear) > 0.02) this.#falling = Math.max(0, (Math.abs(this.#reared) - Math.abs(this.rear)) / delta);
     else if (this.#falling) {
@@ -187,7 +227,8 @@ export class Mount {
       if (move.axis === 'lift') bone.position.y += by * 0.001;
       else bone.rotation[move.axis === 'pitch' ? 'x' : move.axis === 'yaw' ? 'y' : 'z'] += degToRad(by);
     }
-    body.rotation.z += PROPPED * this.still;
+    // Only what has two wheels leans on its stand.
+    if (wheels.length === 2) body.rotation.z += PROPPED * this.still;
     body.rotation.x += this.rear;
     // Where the hubs are as it is pitched. What one of them lacks to stand on the ground its spring gives, and then all of it rises.
     turned.setFromAxisAngle(point.set(1, 0, 0), body.rotation.x);
@@ -204,7 +245,13 @@ export class Mount {
     const edge = wheels.reduce((most, { width }) => Math.max(most, width), 0) * 0.4 * Math.abs(Math.sin(body.rotation.z));
     // It turns about the wheel that stays down, which goes on where it was.
     const [height, behind] = pivot(this.design, this.rear > 0);
-    body.position.set(0, lift + edge, behind - height * Math.sin(this.rear) - behind * Math.cos(this.rear)).applyAxisAngle(point.set(0, 0, 1), body.rotation.z);
+    body.position.set(0, lift + edge, behind - height * Math.sin(this.rear) - behind * Math.cos(this.rear));
+    if (wheels.length) body.position.applyAxisAngle(point.set(0, 0, 1), body.rotation.z);
+    else {
+      // It hangs in the air, and leans and is pitched about its middle.
+      const { x: pitched, z: leaned } = body.rotation;
+      body.position.set(height * Math.cos(pitched) * Math.sin(leaned), lift + height * (1 - Math.cos(pitched) * Math.cos(leaned)), body.position.z);
+    }
     wheels.forEach(({ joint, bone, at, radius }, i) => {
       const wheel = this.#bones[bone];
       const sprung = clamp(-(this.#hubs[i] + lift) / upright, -TRAVEL, TRAVEL);
@@ -223,6 +270,7 @@ export class Mount {
     switch (driver) {
       case 'time': return Math.sin(this.#time * 2.5);
       case 'distance': return this.#distance;
+      case 'engine': return this.#engine;
       case 'speed': return clamp((this.forward < 0 ? -speed : speed) / FULL_SPEED, -1, 1);
       // Little of it does next to nothing, and all of it a lot.
       case 'push': return Math.max(0, this.load) ** 2;
@@ -279,12 +327,12 @@ export class Mount {
     return true;
   }
 
-  /** Where the rider's ankle on this side goes, in the world: on its peg, or the left one on the ground while they stand. */
+  /** Where the rider's ankle on this side goes, in the world: on its peg, or of what has two wheels the left one on the ground while they stand. */
   peg(side: Side, out: THREE.Vector3): boolean {
     const { feet, seat } = this.design;
     if (!feet) return false;
     this.#held(feet, side, out);
-    if (side < 0 && this.still > 0.01) out.lerp(point.set(-FOOT_OUT, 0.08, seat.z - 0.16).applyMatrix4(this.object.matrixWorld), smoothstep(this.still, 0.3, 1));
+    if (side < 0 && this.still > 0.01 && this.design.wheels.length === 2) out.lerp(point.set(-FOOT_OUT, 0.08, seat.z - 0.16).applyMatrix4(this.object.matrixWorld), smoothstep(this.still, 0.3, 1));
     return true;
   }
 
@@ -326,11 +374,22 @@ export class Mount {
     return EYE_HEIGHT - DOWN;
   }
 
+  /** What it is drawn from now. */
+  get geometry(): THREE.BufferGeometry {
+    return this.#skin.geometry;
+  }
+
+  /** Where its joints are from where they rest, in the axes of `object`: what ./MountBatches draws it by while its own mesh is hidden. */
+  matrices(): Float32Array {
+    this.#skeleton.update();
+    return this.#skeleton.boneMatrices!;
+  }
+
   /** Gives up what the renderer made for it. `ClientMounts` takes it out of the scene. */
   dispose(): void {
     this.#skin.dispose();
     this.#skeleton.dispose();
-    this.design.geometry.dispose();
+    letGo(this.design);
   }
 }
 

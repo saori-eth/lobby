@@ -12,25 +12,33 @@ Try it at **https://lobby.ws**.
 
 ## Make an avatar
 
+Your coding agent sculpts one in full detail, cuts it down to 5,000 triangles and paints it.
+The file comes to 15 to 25 KB, and every browser paints the picture itself.
+
 Open **Tab → User → Avatar → Choose folder** and pick an empty folder. Open that folder in
-your coding agent and paste the copied prompt with a description of your character.
-New folders include modeling instructions in `AGENTS.md` and `CLAUDE.md`. Your
-agent can edit the JSON directly or adapt the optional `build.mjs` example.
-`node build.mjs` estimates costs and `node build.mjs --write` replaces `avatar.json`.
+your coding agent. The panel then takes you through five prompts, one at a time: settle who
+it is, sculpt, cut down, paint, and see it move. Under each it says what you should have by
+then, and **Copy a fix** gives you the words for when you do not. Take your time over the
+sculpt. Nothing later makes up for a poor one.
 
-Leave Lobby open while the agent works. The page checks each save of `avatar.json`
-and writes three previews and `avatar-status.txt` beside it. You can reopen the same
-folder for edits. Browsers without live folder access can import the JSON instead.
+The tools are in [`tools/avatar`](tools/avatar) of this repository, which your agent clones.
+They need Node, the packages of `apps/web` and a Chromium for the pictures. `node
+tools/avatar/avatar.mjs` lists the steps and [HELP.md](tools/avatar/HELP.md) has every shape
+and stroke. Leave Lobby open while the agent works: each new `avatar.sculpt` shows up in the
+panel. Browsers without live folder access can import the file instead.
 
-**Wear** saves your choice in this browser and shares the drawing with nearby players,
-even as a guest. Press **V** to see yourself. **Use default** restores the original look.
-Describe your character and any style you have in mind. Your agent can design
-the whole avatar from parts on a humanoid or quadruped rig. The humanoid
-`look` preset is optional.
-Existing parts arrays still make humanoids. The drawing is limited to 5,000 triangles
-and 900 packed bytes. Ovals and tubes can use more sides without increasing the
-message size. Older viewers show a ghost when a drawing exceeds their triangle
-limit or uses an unfamiliar shape or body format. Each viewer makes the
+**Wear** saves your choice in this browser. Press **V** to see yourself, and **Use default**
+for the original look. Nearby players see it, even if you are a guest: each of them gets the
+file from your page as you meet, once.
+
+### A quick drawing
+
+**Rather a quick, simple drawing?** copies one prompt for an avatar made of plain parts in
+`avatar.json`, on a humanoid or quadruped rig. The page checks each save and writes three
+previews and `avatar-status.txt` beside it. `node build.mjs` estimates costs and `node build.mjs
+--write` replaces `avatar.json`. A drawing has at most 5,000 triangles and 900 packed bytes.
+Nearby players see it, even if you are a guest. Older viewers show a ghost when a drawing
+exceeds their triangle limit or uses an unfamiliar shape or body format. Each viewer makes the
 distant sprite locally. People seen only through a node's anonymous crowd stay ghosts.
 
 ## Make a mount

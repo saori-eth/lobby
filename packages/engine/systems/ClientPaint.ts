@@ -1,0 +1,40 @@
+// Has all sculpted avatars and all mounts painted that are around (../extras/paint): with one painter, on one picture that has room for the nearest of both,
+// a little of it in each picture of the world. Who is around is said by those who draw them (./ClientSculpts, ./ClientMounts), every time anew.
+import { System } from './System';
+import { Pictures, type Sitter } from '../extras/paint/Pictures';
+
+export class ClientPaint extends System {
+  #pictures!: Pictures;
+  /** Whether this is a phone, or can do no more than one. */
+  light = false;
+
+  /** How many were painted, and whether there is nothing to be painted now. */
+  get painted(): number { return this.#pictures.painted; }
+  get idle(): boolean { return this.#pictures.idle; }
+
+  init(): void {
+    this.light = matchMedia('(pointer: coarse)').matches || this.world.graphics.backend !== 'webgpu';
+    this.#pictures = new Pictures(this.light);
+  }
+
+  /** The renderer takes some tenths of a second to build what it paints with, so that is done before anybody comes by. */
+  start(): void { this.#pictures.prepare(this.world.graphics.renderer); }
+
+  /** Somebody is to be seen in the next picture, so many metres off. */
+  near(sitter: Sitter, metres: number): void { this.#pictures.near(sitter, metres); }
+  /** The colours of somebody's picture, `wide` pixels wide, or nothing if they cannot be painted. */
+  colours(sitter: Sitter, wide: number): Promise<Uint8Array | undefined> { return this.#pictures.colours(sitter, wide); }
+  /** Whether this one cannot be painted, and stays in its plain colours. */
+  failed(sitter: Sitter): boolean { return this.#pictures.failed(sitter); }
+
+  /** Everybody has said by now who is around, and nothing is drawn yet. */
+  postLateUpdate(): void { this.#pictures.update(this.world.graphics.renderer); }
+
+  destroy(): void { this.#pictures?.dispose(); }
+}
+
+declare module '../World' {
+  interface Systems {
+    paint: ClientPaint;
+  }
+}

@@ -16,6 +16,8 @@
 //             walks over the plate, and the lamp lights the wall the other looks at.
 //   place     Somebody draws the place of their block on the ground, and gets the key and the message for their agent. The
 //             page hosts nothing: nobody else sees a block there, and the check page is not in the build.
+//   sculpt    Somebody whose browser has the file of a sculpted avatar comes back: a worker works it out, the graphics card
+//             paints it, and the tablet shows it. They stand on the street and inside a block in it.
 //   files     The host serves the block's files over HTTPS too: a visitor gets them there, through the frame that may
 //             connect to any address, and walks in, on a link that goes there too. Another host tells of an address where
 //             nothing is, and its visitor gets the same files over a WebRTC link and walks in too.
@@ -69,6 +71,10 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { FILES_FRAME_PATH, FRAME_PATH, filesFramePolicy, framePolicy, pagePolicy } from '../../../deploy/page-policy.mjs';
 
+import '../../../packages/engine/tests/resolve-ts.mjs';
+import { figure, paint } from '../../../packages/engine/tests/sculpts.mjs';
+
+const { groupNames, packSculpt, strokesOf } = await import('../../../packages/engine/extras/sculpt/SculptCode.ts');
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 
@@ -443,6 +449,42 @@ async function place() {
   return said;
 }
 
+async function sculpt() {
+  startHost();
+  const plain = figure(), file = packSculpt({ ...plain, paint: strokesOf(paint, groupNames(plain.parts)) }), triangles = (plain.index.length / 3).toString();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce' });
+  await context.addInitScript((kept) => { if (window === top) localStorage.setItem('lobby.avatar.sculpt', kept); }, Buffer.from(file).toString('base64'));
+  const ann = await open(`node=${web.node}&at=32,22,180`, { context });
+  await reads(ann.page, 'ann', /^blocks +1 near$/m);
+  await ann.page.waitForSelector('#arrival', { state: 'detached', timeout: WAIT_MS });
+  await ann.page.keyboard.press('Tab');
+  await ann.page.click('#avatar-tab');
+  await ann.page.waitForFunction((triangles) => document.getElementById('avatar-state').textContent.startsWith(`Wearing · sculpted · ${triangles} `), triangles, { timeout: WAIT_MS })
+    .catch(async () => { throw new Error(`the tablet says "${await ann.page.textContent('#avatar-state')}", the console ${ann.said.join('; ')}`); });
+  // The preview is of the figure as it was painted: its coat, its skin and its boots are in it.
+  const shown = () => {
+    const canvas = document.querySelector('#avatar-preview canvas'), data = canvas?.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data, has = [0, 0, 0];
+    for (let i = 0; data && i < data.length; i += 4) {
+      const [red, green, blue, there] = data.subarray(i, i + 4);
+      if (there < 200) continue;
+      if (blue > red + 30) has[0]++;
+      if (red > 190 && red > blue + 40) has[1]++;
+      if (red > blue + 20 && red < 130) has[2]++;
+    }
+    return has.every((count) => count > 60);
+  };
+  await ann.page.waitForFunction(shown, undefined, { timeout: WAIT_MS });
+  await picture(ann.page, 'sculpt-tablet');
+  await ann.page.keyboard.press('Tab');
+  await sleep(800);
+  await picture(ann.page, 'sculpt-street');
+  await walkIn(ann.page, 'ann', 600);
+  await sleep(800);
+  await picture(ann.page, 'sculpt-inside');
+  quiet(ann);
+  return `an avatar of ${file.length} bytes and ${triangles} triangles`;
+}
+
 async function files() {
   const at = `node=${web.node}&at=32,22,180`;
   // The certificate is the test's own, which no browser takes by itself.
@@ -807,7 +849,7 @@ async function agent() {
   return 'the skill and both guides match this release';
 }
 
-const cases = { agent, visit, place, files, blocked, headers, deploy, list, worker, nobody, first };
+const cases = { agent, visit, place, sculpt, files, blocked, headers, deploy, list, worker, nobody, first };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

@@ -415,7 +415,7 @@ function reachIn() {
   }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-spare'] });
 }
 
-/** On the street one flies on a mount alone, and the one everybody begins with rolls. So F has the person of a case fly on this one, where they look, up with Space and down with C. */
+/** On the street one flies on a mount alone, and the one everybody begins with holds its height and turns its nose first. So F has the person of a case fly on this one, where they look, up with Space and down with C. */
 function ownRide() {
   const code = `function ride(me, keys, dt) {
   me.fly = true;

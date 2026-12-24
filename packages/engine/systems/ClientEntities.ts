@@ -118,12 +118,12 @@ export class ClientEntities extends System<EntitiesEvents> {
     }
   }
 
-  /** Whether somebody linked stands where `person` is drawn: they are the same, most likely, and are drawn once. */
+  /** Whether somebody linked is seen where `person` is drawn: they are the same, most likely, and are drawn once. */
   #linkedAt(person: PlayerFar): boolean {
     const at = person.position;
     if (!at) return false;
     for (const other of this.people.values()) {
-      const drawn = other.drawn();
+      const drawn = !other.held && other.drawn();
       if (drawn && Math.hypot(drawn.position.x - at.x, drawn.position.z - at.z) < SAME_M) return true;
     }
     return false;

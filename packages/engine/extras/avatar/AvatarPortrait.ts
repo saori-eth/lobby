@@ -3,12 +3,14 @@
 import * as THREE from 'three';
 import { JOINT, measure } from './AvatarSkeleton';
 import type { Design } from './AvatarDesign';
+import { paintSculpt } from '../sculpt/SculptPortrait';
 
 export const PORTRAIT_METRES = 2.4;
-const PORTRAIT_TOP = 2.25;
+export const PORTRAIT_TOP = 2.25;
 const rest = measure().joints;
 
-type Drawn = Pick<Design, 'geometry' | 'scale' | 'body'>;
+/** With `map` the colours of its corners are where on that picture they are (./MountModel). */
+type Drawn = Pick<Design, 'geometry' | 'scale' | 'body' | 'sculpt'> & { map?: ImageData };
 
 /** `metres` is how much of it is in the picture, and `top` how high its upper edge is. */
 export function portrait(design: Drawn, yaw = 0, size = 256, metres = PORTRAIT_METRES, top = PORTRAIT_TOP): HTMLCanvasElement {
@@ -31,6 +33,7 @@ export async function png(canvas: HTMLCanvasElement): Promise<Uint8Array> {
 // a canvas allocation and a canvas-to-canvas transfer for every new drawing.
 export function paintPortrait(design: Drawn, yaw: number, size: number, pixels: Uint8ClampedArray,
   start = 0, stride = size, metres = PORTRAIT_METRES, top = PORTRAIT_TOP, bones?: readonly THREE.Matrix4[]): void {
+  if (design.sculpt) return paintSculpt(design.sculpt, yaw, size, pixels, start, stride, metres, top, bones);
   const depth = new Float32Array(size * size).fill(Infinity);
   const { attributes: { position, skinIndex, dye }, index } = design.geometry;
   const turn = new THREE.Matrix4().makeRotationY(yaw);
@@ -59,6 +62,7 @@ export function paintPortrait(design: Drawn, yaw: number, size: number, pixels: 
     normal.normalize().multiplyScalar(area > 0 ? -1 : 1);
     const light = Math.max(0, -0.4 * normal.x - 0.74 * normal.y - 0.54 * normal.z);
     color.fromBufferAttribute(dye, index!.getX(i)).multiplyScalar(0.43 + 0.67 * light).convertLinearToSRGB();
+    const spots = design.map && [0, 1, 2].map((k) => [dye.getX(index!.getX(i + k)), dye.getY(index!.getX(i + k))]), dim = (0.43 + 0.67 * light) ** 0.45;
     const right = Math.min(size - 1, Math.max(a.x, b.x, c.x));
     const bottom = Math.min(size - 1, Math.max(a.y, b.y, c.y));
     const left = Math.max(0, Math.ceil(Math.min(a.x, b.x, c.x)));
@@ -72,6 +76,13 @@ export function paintPortrait(design: Drawn, yaw: number, size: number, pixels: 
         if (depth[at] <= z) continue;
         depth[at] = z;
         const dest = (start + y * stride + x) * 4;
+        if (spots) {
+          const { data, width, height } = design.map!, [across, down] = [0, 1].map((k) => spots[0][k] + u * (spots[1][k] - spots[0][k]) + v * (spots[2][k] - spots[0][k]));
+          const from = (Math.min(height - 1, Math.floor(down * height)) * width + Math.min(width - 1, Math.floor(across * width))) * 4;
+          for (let k = 0; k < 3; k++) pixels[dest + k] = data[from + k] * dim;
+          pixels[dest + 3] = 255;
+          continue;
+        }
         pixels[dest] = color.r * 255;
         pixels[dest + 1] = color.g * 255;
         pixels[dest + 2] = color.b * 255;

@@ -18,14 +18,23 @@
 //     ride's code knows, a horn. That would take a few bytes in every pose, and a new version of it.
 //
 // Shapes are bought by the byte, so a part says as much as it can: a `wheel` is 7 bytes and comes with its tyre, rim and
-// spokes, is turned by the way it goes and sprung.
+// spokes, is turned by the way it goes and sprung. Every page rounds the parts off by itself (./MountShape), and knows what
+// their finishes look like (./MountFinish): there is no room for a picture, and none is needed.
+//
+// THE FIRST BYTE is the version of the rest. 1 is a mount that names no finish, and goes on being packed as it always was. In 3 the
+// upper half of the byte that says a part's colour is its finish.
 import * as THREE from 'three';
-import { drawShape, packShape, shapes as plain3d, sizes as plainSizes } from './AvatarDesign';
+import { packShape, shapes as plain3d, sizes as plainSizes } from './AvatarDesign';
 import { JOINTS, type JointName } from './AvatarSkeleton';
-import { GLOW, MATTE, MeshWriter } from './AvatarWriter';
+import { FINISHES, finishOf, isFinish } from './MountFinish';
+import { ridden } from './MountMesh';
+import { MountModel } from './MountModel';
+import { RECIPE, RECIPE_BYTES, compileRecipe, isRecipe, unpackRecipe } from './MountRecipe';
+import { drawMount, flaw, plainTriangles, type Piece } from './MountShape';
 
 /** 428 base64 characters. An avatar of up to about 740 of its 900 bytes leaves room for them beside the longest name. */
 export const MOUNT_BYTES = 320;
+/** Counted before the parts are rounded off (`plainTriangles`). What is drawn is never more than this either (./MountShape). */
 export const MOUNT_TRIANGLES = 2000;
 /** Joints besides the body, wheels, and colours that one may have. */
 export const MOUNT_JOINTS = 7;
@@ -35,16 +44,16 @@ export const MOUNT_COLORS = 15;
 const UNIT = 10;
 /** Angles, and how far a `lift` goes, are kept in steps of this. */
 const STEP = 2;
-const RUBBER = 0x15171c;
-const STEEL = 0x59616f;
+/** The versions: with no finish named, and with some. */
+const PLAIN = 1, FINISHED = 3;
 
 // The places in these are on the wire: append only.
 export const AXES = ['pitch', 'yaw', 'roll', 'lift'] as const;
-export const DRIVERS = ['time', 'distance', 'speed', 'push', 'brake', 'turn', 'slide'] as const;
+export const DRIVERS = ['time', 'distance', 'speed', 'push', 'brake', 'turn', 'slide', 'engine'] as const;
 const SHAPES = [...plain3d, 'wheel', 'hull'];
 const SIZES = [...plainSizes, 5, 10];
 
-/** `joint` turns about `axis`, or rises by it, by `amount` degrees or millimetres of what `driver` says. */
+/** `joint` turns about `axis`, or rises by it, by `amount` degrees or millimetres of what `driver` says. `engine` goes on by itself (./Mount). */
 export interface Move {
   joint: number;
   axis: typeof AXES[number];
@@ -78,8 +87,15 @@ export interface Hold {
 export interface MountDesign {
   code: string;
   bytes: number;
+  /** As `MOUNT_TRIANGLES` counts them. */
   triangles: number;
-  geometry: THREE.BufferGeometry;
+  pieces: Piece[];
+  /** What it is drawn from if it was told as a recipe (./MountRecipe). */
+  model?: MountModel;
+  /** What it is drawn from. It is made when it is first asked for, or is that of somebody who rides the same one. */
+  readonly geometry: THREE.BufferGeometry;
+  /** Frees what the renderer made for it. It can be drawn again. */
+  dispose(): void;
   /** Where each joint rests, in metres. The first is the body, which carries the others and the rider. */
   joints: THREE.Vector3[];
   moves: Move[];
@@ -121,70 +137,38 @@ function three(bytes: number[], value: unknown, unit: number, what: string): [nu
 
 const metres = (of: readonly number[]) => new THREE.Vector3().fromArray(of).multiplyScalar(0.001);
 
-/** A tyre with a rounded tread, a rim in the part's colour, five spokes and a hub, about its own middle. */
-function drawWheel(writer: MeshWriter, bone: number, center: THREE.Vector3, dye: number, radius: number, width: number, surface: number): void {
-  const SIDES = 20, half = width / 2;
-  const point = new THREE.Vector3(), normal = new THREE.Vector3();
-  // Across the tyre, from one side to the other: how far out, how far across, and which way that faces.
-  const across = [[0.72, 0.7, 0.1, 1], [0.88, 1, 0.45, 0.9], [0.98, 0.55, 0.95, 0.4], [0.98, -0.55, 0.95, -0.4], [0.88, -1, 0.45, -0.9], [0.72, -0.7, 0.1, -1]];
-  let first = -1;
-  for (const [out, side, up, over] of across) {
-    let start = -1;
-    for (let i = 0; i <= SIDES; i++) {
-      const angle = (i / SIDES) * Math.PI * 2, y = Math.cos(angle), z = Math.sin(angle);
-      const at = writer.add(point.set(side * half, y * out * radius, z * out * radius).add(center), normal.set(over, y * up, z * up).normalize(), RUBBER, bone, 1, MATTE);
-      if (start < 0) start = at;
-      if (i && first >= 0) {
-        const [a, b, c, d] = [first + i - 1, first + i, start + i - 1, start + i];
-        writer.triangle(a, c, b);
-        writer.triangle(b, c, d);
-      }
-    }
-    first = start;
-  }
-  const on = (x: number, out: number, angle: number): [number, number, number] =>
-    [center.x + x, center.y + Math.cos(angle) * out * radius, center.z + Math.sin(angle) * out * radius];
-  for (const side of [1, -1]) {
-    const x = side * half * 0.72;
-    for (let i = 0; i < SIDES; i++) {
-      const [a, b] = [i, i + side].map(n => (n / SIDES) * Math.PI * 2);
-      writer.patch(dye, bone, [on(x, 0.62, a), on(x, 0.62, b), on(x, 0.74, b), on(x, 0.74, a)], 1, surface);
-    }
-    for (let i = 0; i < 5; i++) {
-      const angle = (i / 5) * Math.PI * 2, wide = 0.13 * side;
-      writer.patch(STEEL, bone, [on(x * 0.8, 0.16, angle - wide * 2), on(x * 0.8, 0.16, angle + wide * 2), on(x * 0.8, 0.64, angle + wide), on(x * 0.8, 0.64, angle - wide)]);
-    }
-    for (let i = 0; i < 8; i++) {
-      const [a, b] = [i, i + side].map(n => (n / 8) * Math.PI * 2);
-      writer.patch(STEEL, bone, [[center.x + x, center.y, center.z], on(x, 0.2, a), on(x, 0.2, b)], 1.3);
-    }
-  }
+/** What the last ones of recipes are drawn from, by their code: people who ride the same one share it, and whoever comes back finds it again. */
+const models = new Map<string, MountModel>();
+const KEPT = 48;
+function modelOf(code: string, make: () => MountModel): MountModel {
+  const model = models.get(code) ?? make();
+  models.delete(code);
+  models.set(code, model);
+  if (models.size > KEPT) models.delete(models.keys().next().value!);
+  return model;
 }
 
-/** A body with bevelled edges from one end to the other, each `x, y, z, width, height`: a tank, a tail, a fairing. */
-function drawHull(writer: MeshWriter, joint: number, origin: THREE.Vector3, dye: number, args: number[], surface: number, fail: (why: string) => never): void {
-  if (Math.min(args[3], args[4], args[8], args[9]) < 0 || args[2] === args[7]) fail('the ends of a hull are apart along z, and no size is below 0.');
-  const ends = args[2] < args[7] ? [args.slice(0, 5), args.slice(5)] : [args.slice(5), args.slice(0, 5)];
-  const [front, back] = ends.map(([x, y, z, w, h]) => {
-    const cut = Math.min(w, h) * 0.28;
-    return [[w / 2 - cut, h / 2], [w / 2, h / 2 - cut], [w / 2, cut - h / 2], [w / 2 - cut, -h / 2], [cut - w / 2, -h / 2], [-w / 2, cut - h / 2], [-w / 2, h / 2 - cut], [cut - w / 2, h / 2]]
-      .map(([across, up]) => metres([x + across, y + up, z]).add(origin).toArray());
-  });
-  for (let i = 0; i < 8; i++) {
-    const j = (i + 1) % 8;
-    // What faces down is a little darker.
-    const shade = i > 1 && i < 5 ? 0.72 : 1;
-    writer.patch(dye, joint, [front[j], front[i], back[i], back[j]], shade, surface);
-    if (i > 1) {
-      writer.patch(dye, joint, [front[0], front[i - 1], front[i]], 1, surface);
-      writer.patch(dye, joint, [back[0], back[i], back[i - 1]], 1, surface);
-    }
-  }
+/** One that is a recipe. Its mesh is worked out when it is first asked for, or beside the page if that is asked for before (`MountModel.bring`). */
+export function compileModel(source: Record<string, unknown>): MountDesign {
+  const { recipe, bytes } = compileRecipe(source), { joints, wheels, moves, lamps, seat, hands, feet, held } = recipe;
+  const code = btoa(String.fromCharCode(...bytes)), model = modelOf(code, () => new MountModel(recipe, bytes));
+  return {
+    code, bytes: bytes.length, pieces: [], model,
+    get triangles() { return model.mesh.index.length / 3; },
+    get geometry() { return ridden(this)?.geometry ?? model.geometry; },
+    dispose: () => model.dispose(), joints, moves, wheels, lamps, seat, hands, feet, held,
+  };
 }
 
-/** Checks a mount and makes what it is drawn from. Whatever a peer sends goes through here too. */
+/** Checks a mount and makes what it is drawn from. What a peer sends goes through here too, or through `compileModel`. */
 export function compileMount(source: unknown): MountDesign {
   if (!plain(source)) throw new Error('Expected an object with parts.');
+  if (isRecipe(source as unknown)) {
+    const design = compileModel(source);
+    // Whoever wrote it is told at once if it is more than a mesh can be.
+    void design.triangles;
+    return design;
+  }
   known(source, ['parts', 'joints', 'moves', 'rider'], 'the mount');
   const { parts, joints = {}, moves = [], rider = {} } = source;
   if (!Array.isArray(parts) || !parts.length) throw new Error('Expected a nonempty array of parts.');
@@ -195,7 +179,7 @@ export function compileMount(source: unknown): MountDesign {
   const names = ['body', ...Object.keys(joints)];
   if (names.length > MOUNT_JOINTS + 1 || 'body' in joints) throw new Error(`Name at most ${MOUNT_JOINTS} joints besides body.`);
 
-  const bytes = [1];
+  const bytes = [PLAIN];
   const saddle = three(bytes, seat, UNIT, 'The seat');
   bytes.push((names.length - 1) | (rider.hands ? 8 : 0) | (rider.feet ? 16 : 0), moves.length, Object.keys(posed).length);
   const hold = (value: unknown, what: string): Hold | undefined => {
@@ -232,7 +216,8 @@ export function compileMount(source: unknown): MountDesign {
   bytes.push(colors.length);
   for (const color of colors) for (let at = 1; at < 7; at += 2) bytes.push(parseInt(color.slice(at, at + 2), 16));
 
-  const writer = new MeshWriter(), wheels: Wheel[] = [], lamps: Lamp[] = [];
+  const pieces: Piece[] = [], wheels: Wheel[] = [], lamps: Lamp[] = [];
+  let triangles = 0;
   for (const [index, part] of (parts as unknown[][]).entries()) {
     const fail = (why: string): never => { throw new Error(`Part ${index + 1}: ${why}`); };
     const flags = part.filter((value, at) => at > 2 && typeof value === 'string');
@@ -241,46 +226,58 @@ export function compileMount(source: unknown): MountDesign {
     if (joint < 0) fail(`choose a joint from ${names.join(', ')}.`);
     if (kind < 0) fail(`choose a shape from ${SHAPES.join(', ')}.`);
     if (args.length !== SIZES[kind]) fail(`the ${shape} shape takes ${SIZES[kind]} numbers.`);
-    if (flags.some(flag => flag !== 'mirror' && flag !== 'glow')) fail('a part ends in mirror, glow, both or neither.');
+    const [finish, second] = flags.filter(isFinish);
+    if (second || flags.some(flag => flag !== 'mirror' && flag !== 'glow' && flag !== finish)) fail(`a part ends in mirror, glow, one finish of ${FINISHES.join(', ')}, or none of them.`);
     const mirror = flags.includes('mirror'), glow = flags.includes('glow');
     const paint = colors.indexOf(color.toLowerCase()), dye = parseInt(color.slice(1), 16);
-    bytes.push(joint | (kind << 3) | (Number(mirror) << 6) | (Number(glow) << 7), paint);
+    if (finish) bytes[0] = FINISHED;
+    bytes.push(joint | (kind << 3) | (Number(mirror) << 6) | (Number(glow) << 7), paint | (finish ? (FINISHES.indexOf(finish) + 1) << 4 : 0));
     packShape(bytes, shape, args, fail, UNIT);
     if (bytes.length > MOUNT_BYTES) fail(`over ${MOUNT_BYTES} packed bytes. Use fewer parts, moves or joints.`);
-    const surface = glow ? GLOW : MATTE;
+    const wrong = flaw(shape, args);
+    if (wrong) fail(wrong);
     for (const side of mirror ? [1, -1] : [1]) {
       // The other side of the same joint. A triangle's corners change order with it, so that it faces the same way out.
       const flips = (at: number) => at === 0 || (shape === 'tube' && at === 3) || (shape === 'hull' && at === 5) || (shape === 'triangle' && at % 3 === 0);
       let numbers = side > 0 ? args : args.map((value, at) => (flips(at) ? -value : value));
       if (side < 0 && shape === 'triangle') numbers = [...numbers.slice(0, 3), ...numbers.slice(6), ...numbers.slice(3, 6)];
       const middle = metres(numbers);
+      let bone = joint;
       if (shape === 'wheel') {
         const [radius, width] = args.slice(3).map(size => size * 0.001);
-        if (radius <= 0 || width <= 0) fail('a wheel has a radius and a width.');
         if (wheels.length === MOUNT_WHEELS) fail(`use at most ${MOUNT_WHEELS} wheels.`);
-        const bone = names.length + wheels.length;
+        bone = names.length + wheels.length;
         wheels.push({ joint, bone, at: middle, radius, width });
-        drawWheel(writer, bone, middle.clone().add(rests[joint]), dye, radius, width, surface);
-      } else if (shape === 'hull') drawHull(writer, joint, rests[joint], dye, numbers, surface, fail);
-      else drawShape(writer, joint, rests[joint], dye, shape, numbers, fail, surface);
+      }
+      pieces.push({ shape, joint: bone, origin: rests[joint].toArray(), args: numbers, dye, finish: finish ?? finishOf(dye), glow });
+      triangles += plainTriangles(shape, args);
       if (glow && (shape === 'oval' || shape === 'box' || shape === 'gem')) {
         lamps.push({ joint, at: middle, color: new THREE.Color(dye), size: Math.max(args[3], args[4]) * 0.001 });
       }
     }
-    if (writer.triangles > MOUNT_TRIANGLES) fail(`${writer.triangles} / ${MOUNT_TRIANGLES} triangles. Use fewer sides or bands.`);
+    if (triangles > MOUNT_TRIANGLES) fail(`${triangles} / ${MOUNT_TRIANGLES} triangles. Use fewer sides or bands.`);
   }
 
+  let made: THREE.BufferGeometry | undefined;
   return {
-    code: btoa(String.fromCharCode(...bytes)), bytes: bytes.length, triangles: writer.triangles, geometry: writer.finish(),
+    code: btoa(String.fromCharCode(...bytes)), bytes: bytes.length, triangles, pieces,
+    get geometry() { return ridden(this)?.geometry ?? (made ??= drawMount(pieces)); },
+    dispose: () => made?.dispose(),
     joints: rests, moves: compiled, wheels, lamps, seat: metres(saddle), hands, feet, held,
   };
 }
 
 /** The mount in what a peer said of themselves, or none if it is not one. */
 export function unpackMount(code: unknown): MountDesign | undefined {
-  if (typeof code !== 'string' || !code.length || code.length > Math.ceil(MOUNT_BYTES / 3) * 4) return;
+  if (typeof code !== 'string' || !code.length || code.length > Math.ceil(RECIPE_BYTES / 3) * 4) return;
   try {
     const bytes = Uint8Array.from(atob(code), c => c.charCodeAt(0));
+    if (bytes[0] === RECIPE) {
+      const design = compileModel(unpackRecipe(bytes));
+      // Only as it is packed here, so that there is one file to a mount.
+      return design.code === code ? design : undefined;
+    }
+    if (code.length > Math.ceil(MOUNT_BYTES / 3) * 4) return;
     let at = 0;
     const next = () => {
       if (at >= bytes.length) throw new Error('cut short');
@@ -288,7 +285,8 @@ export function unpackMount(code: unknown): MountDesign | undefined {
     };
     const signed = (unit: number) => ((next() << 24) >> 24) * unit;
     const triple = (unit: number) => [signed(unit), signed(unit), signed(unit)];
-    if (next() !== 1) return;
+    const version = next();
+    if (version !== PLAIN && version !== FINISHED) return;
     const seat = triple(UNIT), has = next(), counts = [next(), next()];
     const names = ['body', ...Array.from({ length: has & 7 }, (_, i) => `j${i}`)];
     const hold = () => [names[next()], ...triple(UNIT)];
@@ -302,12 +300,13 @@ export function unpackMount(code: unknown): MountDesign | undefined {
     const colors = Array.from({ length: next() }, () => '#' + [next(), next(), next()].map(b => b.toString(16).padStart(2, '0')).join(''));
     const parts = [];
     while (at < bytes.length) {
-      const which = next(), kind = (which >> 3) & 7, shape = SHAPES[kind], color = colors[next()];
-      if (!shape) return;
+      const which = next(), kind = (which >> 3) & 7, shape = SHAPES[kind], worn = next();
+      const finish = version === FINISHED ? worn >> 4 : 0, color = colors[version === FINISHED ? worn & 15 : worn];
+      if (!shape || finish > FINISHES.length) return;
       // The last numbers of these two say how many sides and bands, and are as they are.
       const counted = shape === 'tube' ? 1 : shape === 'oval' ? 2 : 0;
       const args = Array.from({ length: SIZES[kind] }, (_, i) => (i >= SIZES[kind] - counted ? next() : signed(UNIT)));
-      parts.push([names[which & 7], color, shape, ...args, ...(which & 64 ? ['mirror'] : []), ...(which & 128 ? ['glow'] : [])]);
+      parts.push([names[which & 7], color, shape, ...args, ...(which & 64 ? ['mirror'] : []), ...(which & 128 ? ['glow'] : []), ...(finish ? [FINISHES[finish - 1]] : [])]);
     }
     return compileMount({ parts, joints, moves, rider: { seat, ...(hands && { hands }), ...(feet && { feet }), joints: posed } });
   } catch {

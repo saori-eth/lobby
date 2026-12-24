@@ -22,11 +22,13 @@ const HELD_BACK = 1.5;
 const RUN = 6;
 const STOP = 12;
 /** How far the front of anything goes down and up, in radians. */
-const LOWEST = -0.9;
-const HIGHEST = 1.3;
+export const LOWEST = -0.9;
+export const HIGHEST = 1.3;
 /** A ride that has left this many steps unanswered, and for this long, is given up. */
 const LATE = 25;
 const LATE_MS = 700;
+/** How far down a ride that flies is told what is under it, in metres. */
+const UNDER = 12;
 
 /** A ride that runs. `state` is as ../../sandbox/inside/ride.js has it. */
 export interface RideLink { step(state: Float64Array, keys: string[]): void; close(): void }
@@ -41,6 +43,7 @@ export interface Ridden {
   grounded: boolean;
   flying: boolean;
   toggleFlying(value: boolean): void;
+  under(far: number): number;
 }
 
 /** An angle as steps leave it, drawn between the last two, and how much of it is in the picture. */
@@ -174,7 +177,7 @@ export class Riding {
     const { at } = body;
     const wall = this.#wall;
     const state = Float64Array.of(this.#sent, delta, Number(fresh), at.x, at.y, at.z, changed.x, changed.y, changed.z, fresh ? yaw : yaw - this.#yaw, fresh ? pitch : pitch - this.#pitch,
-      Number(body.grounded), wall.x, wall.y, wall.z, input.x, -input.z, input.boost, Number(input.lift > 0 || this.#keys.has('Space')), Number(input.crouch));
+      Number(body.grounded), wall.x, wall.y, wall.z, input.x, -input.z, input.boost, Number(input.lift > 0 || this.#keys.has('Space')), Number(input.crouch), body.grounded ? 0 : body.under(UNDER));
     this.#known.copy(velocity);
     this.#yaw = yaw;
     this.#pitch = pitch;

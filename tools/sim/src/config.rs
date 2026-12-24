@@ -1,10 +1,12 @@
 //! How a simulated world is set up.
 
+use std::collections::BTreeMap;
+
 use mv_client_core::ClientConfig;
 use mv_content::ContentConfig;
 use mv_node_core::NodeConfig;
 use mv_proto::mv_identity::Bytes32;
-use mv_proto::{BlobRef, BlockBounds, District, GroundRules, NodeId, Vec3};
+use mv_proto::{BlobRef, BlockBounds, District, GroundRules, NodeId, PersonFile, Vec3};
 
 /// A simulated client, named by the order it was added in.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -438,6 +440,10 @@ pub struct ClientSpec {
     /// What it serves in a block it hosts. `None`: its block is empty, and it tells its
     /// visitors so. Default `None`.
     pub scene: Option<SceneSpec>,
+    /// How long the files are that it serves of its person ([`mv_content::Content::set_file`]), in bytes. It has them
+    /// for as long as it is online, and names them in what it says of its person (`Client::set_about`). Everybody who
+    /// hears of them wants them all at once. Default none.
+    pub person_files: BTreeMap<PersonFile, u32>,
     /// How many bytes a second its path to its peers carries, for all of them together. `blob`
     /// messages take their turn on it one after the other, each for as long as its length takes
     /// at this rate. Poses and `ctl` messages take no time on it, though a `Program` among them
@@ -498,6 +504,7 @@ impl ClientSpec {
             never_visits: false,
             loses_visit_started: false,
             scene: None,
+            person_files: BTreeMap::new(),
             uplink_bytes_per_s: DEFAULT_UPLINK_BYTES_PER_S,
             never_hears_scenes: false,
             hears_first_scene_only: false,
@@ -585,6 +592,18 @@ impl ClientSpec {
     /// Makes it serve this scene in a block it hosts.
     pub fn serving(mut self, scene: SceneSpec) -> Self {
         self.scene = Some(scene);
+        self
+    }
+
+    /// Gives its person an avatar of this many bytes (see [`ClientSpec::person_files`]).
+    pub fn wearing(mut self, bytes: u32) -> Self {
+        self.person_files.insert(PersonFile::Avatar, bytes);
+        self
+    }
+
+    /// Gives its person a mount of this many bytes (see [`ClientSpec::person_files`]).
+    pub fn riding(mut self, bytes: u32) -> Self {
+        self.person_files.insert(PersonFile::Mount, bytes);
         self
     }
 

@@ -104,6 +104,7 @@ export const webclient_set_facade: (a: number, b: number, c: number, d: number) 
 export const webclient_set_files_address: (a: number, b: number, c: number) => number;
 export const webclient_set_following: (a: number, b: number, c: number, d: number) => void;
 export const webclient_set_inside: (a: number, b: number, c: number, d: number) => void;
+export const webclient_set_person_file: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
 export const webclient_set_pose: (a: number, b: number, c: number, d: number) => [number, number];
 export const webclient_set_presence: (a: number, b: number, c: number) => void;
 export const webclient_set_scene: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
@@ -115,6 +116,7 @@ export const webclient_take_relay_upload: (a: number, b: number, c: number) => a
 export const webclient_tick: (a: number, b: number) => void;
 export const webclient_visitors: (a: number) => [number, number];
 export const webclient_visits: (a: number) => [number, number];
+export const webclient_want_person_file: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
 export const webclient_wanted_nodes: (a: number) => [number, number];
 export const webclient_watch_crowd: (a: number, b: number, c: number) => void;
 export const webclient_watch_skyline: (a: number, b: number, c: number) => void;

@@ -1,5 +1,6 @@
-// How mounts sound: an engine and its tyres, made on each page from how the mount moves (./Mount), as nobody sends any
-// sound of it. Only those on wheels have one, and only the few nearest are heard.
+// How mounts sound, made on each page from how the mount moves (./Mount), as nobody sends any sound of it: an engine and
+// its tyres for what has wheels, and propellers for what has none and a motor that turns something (`engine` in
+// ./MountDesign). Only the few nearest are heard.
 import * as THREE from 'three';
 import type { Mount } from './Mount';
 
@@ -25,7 +26,34 @@ export function gearAt(speed: number, gear: number): number {
 /** How fast the engine turns at `speed` in `gear`, from 0, as it stands, to 1. */
 export const turnsAt = (speed: number, gear: number): number => clamp((speed / GEARS[gear]) * (0.72 + 0.28 * (gear / (GEARS.length - 1))), 0, 1);
 
-class Voice {
+/** What makes the parts of a sound. */
+const parts = (ctx: AudioContext) => ({
+  gain: (value: number) => {
+    const node = ctx.createGain();
+    node.gain.value = value;
+    return node;
+  },
+  filter: (type: BiquadFilterType, frequency: number, q: number) => {
+    const node = ctx.createBiquadFilter();
+    node.type = type;
+    node.frequency.value = frequency;
+    node.Q.value = q;
+    return node;
+  },
+  osc: (type: OscillatorType, frequency = 440) => {
+    const node = ctx.createOscillator();
+    node.type = type;
+    node.frequency.value = frequency;
+    return node;
+  },
+});
+
+/** How fast what was `was` metres off comes nearer, in metres a second: it sounds higher then. */
+const nearer = (was: number, far: number, delta: number) => (was < 0 || delta <= 0 ? 0 : clamp((was - far) / delta, -40, 40));
+
+interface Sounding { update(mount: Mount, far: number, side: number, delta: number): void; stop(): void }
+
+class Voice implements Sounding {
   readonly #ctx: AudioContext;
   readonly #sources: AudioScheduledSourceNode[];
   readonly #saw: OscillatorNode;
@@ -42,23 +70,7 @@ class Voice {
 
   constructor(ctx: AudioContext, noise: AudioBuffer, drive: Float32Array<ArrayBuffer>, to: AudioNode) {
     this.#ctx = ctx;
-    const gain = (value: number) => {
-      const node = ctx.createGain();
-      node.gain.value = value;
-      return node;
-    };
-    const filter = (type: BiquadFilterType, frequency: number, q: number) => {
-      const node = ctx.createBiquadFilter();
-      node.type = type;
-      node.frequency.value = frequency;
-      node.Q.value = q;
-      return node;
-    };
-    const osc = (type: OscillatorType) => {
-      const node = ctx.createOscillator();
-      node.type = type;
-      return node;
-    };
+    const { gain, filter, osc } = parts(ctx);
     // Two cylinders: every other beat is a little different, which is the growl of it.
     this.#saw = osc('sawtooth');
     this.#beat = osc('square');
@@ -90,8 +102,7 @@ class Voice {
     this.#gear = gearAt(speed, this.#gear);
     // A wheel that slips lets the engine run up.
     this.#turns = damp(this.#turns, clamp(turnsAt(speed, this.#gear) + 0.22 * mount.slip + 0.12 * Math.max(0, mount.load), 0, 1.15), 11, delta);
-    // What comes nearer sounds higher.
-    const nearing = this.#far < 0 || delta <= 0 ? 0 : clamp((this.#far - far) / delta, -40, 40);
+    const nearing = nearer(this.#far, far, delta);
     this.#far = far;
     const beats = lerp(IDLE, FULL, this.#turns) * (343 / (343 - nearing));
     set(this.#saw.frequency, beats);
@@ -114,12 +125,91 @@ class Voice {
   }
 }
 
+/** What the blades of one motor beat the air at as it hangs there, times a second; how far the four are apart, and how loud each is: one leads, or they would throb. */
+const BLADES = 104;
+const APART = [1, 0.991, 1.006, 1.013];
+const SHARE = [0.6, 0.07, 0.06, 0.05];
+const HUM = 0.17;
+
+/** Propellers on electric motors: a soft hum of the four, a thin whir over it, and the air that they move. */
+class Rotors implements Sounding {
+  readonly #ctx: AudioContext;
+  readonly #sources: AudioScheduledSourceNode[];
+  readonly #hums: OscillatorNode[];
+  readonly #whirs: OscillatorNode[];
+  readonly #tone: BiquadFilterNode;
+  readonly #hum: GainNode;
+  readonly #whir: GainNode;
+  readonly #air: BiquadFilterNode;
+  readonly #wind: GainNode;
+  readonly #out: GainNode;
+  readonly #side: StereoPannerNode;
+  #far = -1;
+
+  constructor(ctx: AudioContext, noise: AudioBuffer, to: AudioNode) {
+    this.#ctx = ctx;
+    const { gain, filter, osc } = parts(ctx);
+    this.#out = gain(0);
+    this.#side = ctx.createStereoPanner();
+    this.#tone = filter('lowpass', 500, 0.5);
+    this.#hum = gain(0);
+    this.#hums = APART.map(() => osc('triangle', BLADES));
+    // An octave over each, fainter, gives it a body on the small speakers of a phone.
+    const over = APART.map(() => osc('triangle', BLADES * 2));
+    this.#hums.forEach((one, i) => one.connect(gain(SHARE[i])).connect(this.#tone));
+    over.forEach((one, i) => one.connect(gain(SHARE[i] * 0.55)).connect(this.#tone));
+    this.#hums.push(...over);
+    this.#tone.connect(this.#hum).connect(this.#out);
+    this.#whir = gain(0);
+    this.#whirs = [osc('sine', 700), osc('sine', 705)];
+    for (const one of this.#whirs) one.connect(this.#whir);
+    this.#whir.connect(this.#out);
+    const hiss = ctx.createBufferSource();
+    hiss.buffer = noise;
+    hiss.loop = true;
+    this.#air = filter('bandpass', 420, 0.55);
+    this.#wind = gain(0);
+    hiss.connect(this.#air).connect(filter('lowpass', 1800, 0.5)).connect(this.#wind).connect(this.#out);
+    this.#out.connect(this.#side).connect(to);
+    this.#sources = [...this.#hums, ...this.#whirs, hiss];
+    for (const source of this.#sources) source.start();
+  }
+
+  update(mount: Mount, far: number, side: number, delta: number): void {
+    const now = this.#ctx.currentTime, set = (param: AudioParam, to: number, soon = 0.09) => param.setTargetAtTime(to, now, soon);
+    const pitch = 343 / (343 - nearer(this.#far, far, delta));
+    this.#far = far;
+    const { revs } = mount, fast = smoothstep(Math.abs(mount.forward), 1, 21.6), work = clamp((revs - 0.8) / 0.5, 0, 1);
+    this.#hums.forEach((one, i) => set(one.frequency, BLADES * revs * APART[i % 4] * (i < 4 ? 1 : 2) * pitch));
+    this.#whirs.forEach((one, i) => set(one.frequency, BLADES * revs * (i ? 6.77 : 6.7) * pitch));
+    set(this.#tone.frequency, 260 + 420 * revs + 380 * work);
+    set(this.#hum.gain, 0.3 * Math.min(1, revs) + 0.22 * work);
+    set(this.#whir.gain, 0.012 + 0.016 * work);
+    set(this.#air.frequency, 300 + 260 * revs + 420 * fast);
+    set(this.#wind.gain, 0.1 * Math.min(1, revs) + 0.16 * work + 0.5 * fast * fast, 0.15);
+    set(this.#out.gain, (HUM * (1 - smoothstep(far, HEARD * 0.6, HEARD))) / Math.max(1, far / 6), 0.12);
+    set(this.#side.pan, clamp(side, -0.7, 0.7));
+  }
+
+  stop(): void {
+    const now = this.#ctx.currentTime;
+    // They run down.
+    this.#out.gain.setTargetAtTime(0, now, 0.16);
+    for (const one of [...this.#hums, ...this.#whirs]) one.frequency.setTargetAtTime(30, now, 0.35);
+    for (const source of this.#sources) source.stop(now + 1);
+    this.#sources[0].onended = () => this.#side.disconnect();
+  }
+}
+
+/** Whether anything is heard of it. */
+const sounds = ({ design: { wheels, moves } }: Mount) => wheels.length > 0 || moves.some(({ driver }) => driver === 'engine');
+
 export class MountSound {
   readonly #ctx: AudioContext;
   readonly #to: AudioNode;
   readonly #noise: AudioBuffer;
   readonly #drive: Float32Array<ArrayBuffer>;
-  readonly #voices = new Map<Mount, Voice>();
+  readonly #voices = new Map<Mount, Sounding>();
 
   constructor(ctx: AudioContext, to: AudioNode) {
     this.#ctx = ctx;
@@ -132,8 +222,9 @@ export class MountSound {
 
   /** Has the nearest of `mounts` heard from `eye`, and nobody else. Says whether there is any. */
   update(mounts: Iterable<Mount>, eye: THREE.Matrix4, delta: number): boolean {
-    const near = [...mounts].filter(({ design }) => design.wheels.length)
-      .map((mount) => ({ mount, at: seen.copy(mount.object.position).setY(0.6).applyMatrix4(inverse.copy(eye).invert()).clone() }))
+    inverse.copy(eye).invert();
+    const near = [...mounts].filter(sounds)
+      .map((mount) => ({ mount, at: seen.copy(mount.object.position).setY(mount.object.position.y + 0.6).applyMatrix4(inverse).clone() }))
       .map(({ mount, at }) => ({ mount, far: at.length(), side: at.x / Math.max(4, at.length()) }))
       .filter(({ far }) => far < HEARD).sort((a, b) => a.far - b.far).slice(0, VOICES);
     for (const [mount, voice] of this.#voices) if (!near.some((one) => one.mount === mount)) {
@@ -142,7 +233,7 @@ export class MountSound {
     }
     for (const { mount, far, side } of near) {
       let voice = this.#voices.get(mount);
-      if (!voice) this.#voices.set(mount, (voice = new Voice(this.#ctx, this.#noise, this.#drive, this.#to)));
+      if (!voice) this.#voices.set(mount, (voice = mount.design.wheels.length ? new Voice(this.#ctx, this.#noise, this.#drive, this.#to) : new Rotors(this.#ctx, this.#noise, this.#to)));
       voice.update(mount, far, side, delta);
     }
     return near.length > 0;
