@@ -90,6 +90,8 @@ function stands(model: SculptModel): THREE.Group {
   const { skin, line } = sculptMaterials.street, body = new THREE.Mesh(model.geometry, skin), around = new THREE.Mesh(model.geometry, line);
   body.userData.spot = model.spot;
   around.userData.line = lineAt(3);
+  // On the plain: there is no land here that they could stand on.
+  body.userData.stands = around.userData.stands = 0;
   around.name = 'line';
   return new THREE.Group().add(body, around);
 }
