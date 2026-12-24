@@ -344,6 +344,14 @@ if (mode === 'plain') {
       person.stand('inside'); person.place = known ? scene.known : scene.people; person.place.add(person.object); people.push(person);
     },
     removePeople() { for (const person of people.splice(0)) { person.object.removeFromParent(); person.dispose(); } },
+    /** Draws something that stands on the street's land, once. The land is the page's own and stays on the graphics card from then on, whoever comes and goes. */
+    async loadLand() {
+      const { raised } = await import('mv-engine/extras/world/relief.ts');
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), raised(new THREE.MeshBasicNodeMaterial()));
+      mesh.frustumCulled = false;
+      street.add(mesh); renderer.render(street, camera); await gpuDone(); street.remove(mesh);
+      mesh.geometry.dispose(); mesh.material.dispose();
+    },
     /** The same people on the street, before a ground of one colour, in the numbers the screen shows. */
     async onStreet(name, color) {
       street.background = new THREE.Color().setRGB(...color, THREE.LinearSRGBColorSpace);

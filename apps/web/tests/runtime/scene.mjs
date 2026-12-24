@@ -394,7 +394,7 @@ export function frame() {}
   // ---------- the other people ----------
   for (const avatar of ['ghost', 'humanoid']) {
     const room = await open(`mode=runtime&count=0&lights=0&avatar=${avatar}`);
-    const bare = await room.evaluate(() => window.t.holds());
+    const bare = await room.evaluate(async () => { await window.t.loadLand(); return window.t.holds(); });
     // One wall far off to the side, so that the program has something, and no light at all.
     const set = (over = {}) => room.evaluate((o) => window.t.world({ tone: 'none', fog: null, env: 0, post: null, background: [0, 0, 0], ...o, num: { exposure: 1, vignette: 0, ...o.num } }), over);
     await room.evaluate(() => { window.t.addPane(30, -30, 1, [1, 1, 1]); window.t.view('people', [0, 1.5, 3], [0, 1.3, 0], 40); });
