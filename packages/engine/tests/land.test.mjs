@@ -18,17 +18,22 @@ test('every page raises the same country', () => {
   for (const part of ['high', 'broad', 'ranges', 'shown']) assert.deepEqual(again[part], country[part], part);
 });
 
-test('the city is level, there are hills around it, and mountains behind those', () => {
-  const most = [0, 0, 0], places = [0, 0, 0];
-  let high = 0;
+test('the city is level, hills begin at its edge, and grow into mountains on all sides', () => {
+  const most = [0, 0, 0], places = [0, 0, 0], around = Array(8).fill(0);
+  let high = 0, near = 0, slopes = 0;
   for (let x = -SPAN / 2; x < SPAN / 2; x += 61) for (let z = -SPAN / 2; z < SPAN / 2; z += 67) {
-    const far = Math.max(Math.abs(x), Math.abs(z)), n = far < CITY ? 0 : far < 1200 ? 1 : 2, is = bare(x, z);
+    const far = Math.max(Math.abs(x), Math.abs(z)), n = far < CITY ? 0 : far < 700 ? 1 : 2, is = bare(x, z);
     most[n] = Math.max(most[n], Math.abs(is));
     places[n]++;
     if (is > 150) high++;
+    if (n === 1) slopes += Math.hypot(bare(x + 4, z) - bare(x - 4, z), bare(x, z + 4) - bare(x, z - 4)) / 8, near++;
+    const way = Math.floor((Math.atan2(z, x) / Math.PI + 1) * 4) % 8;
+    if (Math.hypot(x, z) < 3000) around[way] = Math.max(around[way], is);
   }
   assert.ok(most[0] < 1e-3, `${most[0]}`);
-  assert.ok(most[1] > 15 && most[1] < 150, `${most[1]}`);
+  assert.ok(most[1] > 35 && most[1] < 110, `${most[1]}`);
+  assert.ok(slopes / near > 0.1 && slopes / near < 0.2, `${slopes / near}`);
+  assert.ok(Math.min(...around) > 200, `${around}`);
   assert.ok(most[2] > 600 && most[2] < 1200, `${most[2]}`);
   // There is room to live between them.
   assert.ok(high > places[2] * 0.2 && high < places[2] * 0.6, `${high} of ${places[2]}`);
@@ -101,7 +106,7 @@ test('mountains stand on the horizon all around, some high and some low, and non
   assert.ok(Math.abs(covered(0) - covered(land.width - 1)) <= 3);
   const rows = Array.from({ length: land.width }, (_, x) => covered(x)), highest = Math.max(...rows);
   assert.ok(highest > 0.1 * PER && highest < land.height - 1, `${highest} of ${land.height}`);
-  assert.ok(Math.min(...rows) < 0.03 * PER, 'there is no way out between them');
+  assert.ok(Math.min(...rows) < highest * 0.25, `there is no way out between them: ${Math.min(...rows)} of ${highest}`);
   // Nothing hangs in the air: above the first gap there is only sky.
   for (let x = 0; x < land.width; x++) for (let y = rows[x] + 1; y < land.height; y++) assert.ok(at(x, y)[3] < 128, `${x}, ${y}`);
 });

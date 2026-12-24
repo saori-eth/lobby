@@ -9,7 +9,7 @@
 // THE LAND is the country (./land), which is the same for everybody: the city is level, hills lie around it, and mountains behind those. What people build is cut into
 // it:
 //
-// - A BLOCK stands on level ground, as high as the bare land under it is on average, or as the avenue that it stands at. That hangs on nothing but where the block is, so
+// - A BLOCK stands on level ground, as high as the bare land under it is on average, or as the avenue that it stands at is before the middle of it. That hangs on nothing but where the block is, so
 //   nobody who builds beside it ever moves it, and everybody sees it as high. Around it a bank goes up or down to the land, the steeper the steeper that is.
 // - THE AVENUES are level from side to side, go by how high the land is by and large (`Country.broad`), and run through the hills in cuttings and on embankments. Two of them
 //   cross on one level plate. Where the mountains begin they end, and nobody who builds there brings one along: a block on a mountain stands by itself.
@@ -49,10 +49,12 @@ const UNDER = 5;
 
 /** From the middle of an avenue to the foot of its banks, in metres: the pavement ends 12 m from it, and the texture has a place there. In an area with wider margins it is as much more. */
 const PLATE = 14;
+/** So far from its middle it is as it is, whoever builds beside it: the curb is 9 m from there, and the next place of the texture behind it is in the block. */
+const STREET = 10.5;
 /** So far from the middle of a crossing the avenues are level, and for what part of the way between two of them they get steeper. */
 const CROSSING = 24, BENDS = 0.18;
 /** How steep an avenue may get for it to be there, as the rise over the length, and over how many metres it ends. */
-export const STEEPEST = 0.15;
+export const STEEPEST = 0.25;
 const ENDS = 110;
 /** A block whose edge is so near to the middle of an avenue, in metres, stands as high as that is, and one that is farther than the other has nothing to do with it. */
 const DOOR = [16, 60] as const;
@@ -799,22 +801,24 @@ export class Relief {
       lies[at] = offX < offZ ? LIES[k] : LIES[TILE + i];
       built[at] = 0;
       if (near.length) {
+        const street = Math.max(Math.abs(x - lineZ * DISTRICT_SIZE) < STREET ? LIES[k] : 0, Math.abs(z - lineX * DISTRICT_SIZE) < STREET ? LIES[TILE + i] : 0), paved = is;
         // Each block has it as high as itself right beside it, and between two of them it goes over from the one to the other.
         let sum = is / (REACH * REACH), all = 1 / (REACH * REACH);
         for (let n = 0; n < near.length; n++) {
           const off = around(x, z, near[n]);
-          if (off <= 0) {
+          if (off <= 0 && !(street && outside(x, z, near[n]))) {
             sum = pads[n][0];
             all = 1;
             built[at] = 1;
             break;
           }
           if (off >= REACH) continue;
-          const left = 1 - (off / REACH) ** 2, share = left * left / (off * off);
-          sum += share * (pads[n][0] + held(is - pads[n][0], pads[n][1] * off * off / (off + EASES)));
+          const by = street ? Math.max(1, off) : off, left = 1 - (by / REACH) ** 2, share = left * left / (by * by);
+          sum += share * (pads[n][0] + held(is - pads[n][0], pads[n][1] * by * by / (by + EASES)));
           all += share;
         }
         is = sum / all;
+        if (street && !built[at]) is += (paved - is) * street;
       }
       goal[at] = is;
     }

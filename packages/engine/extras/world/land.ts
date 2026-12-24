@@ -1,4 +1,4 @@
-// The country around the city: the plain that the city stands on, hills beyond it, and mountains behind those, under the moon that lights the street.
+// The country around the city: the level ground that the city stands on, hills that begin at its edge, and mountains that they grow into, under the moon that lights the street.
 // It is one real landscape. `raiseCountry` raises ranges out of a plain and has rivers cut them, `shadows` finds what the moon does not reach, and
 // ./relief has the ground of the street rise and fall by it, so whoever rides towards a mountain gets there. No three.js here: the page has it worked out
 // off its own thread, once.
@@ -24,9 +24,11 @@ const LARGE = 68, METRES = SPAN / LARGE;
 /** How fast rivers cut (`erode`), how much time a step of it is, in which the ground rises by at most about a kilometre each, and how steep rock can stand. */
 const WEARS = 1.5, PASSED = 0.35, STANDS = 0.62;
 
-/** The city is the four districts around the middle of the world: so many metres each way. It is level, and the hills begin over so many metres from there on, and the mountains farther out. */
+/** The city is the four districts around the middle of the world: so many metres each way. It is level, and at its edge the hills begin, which are as high as elsewhere so many metres from the middle. */
 export const CITY = 256;
-const HILLS = [280, 640] as const, MOUNTAINS = [500, 3600] as const;
+const HILLS = [268, 520] as const;
+/** So many metres from the city the ground rises as fast as anywhere, out of which the rivers cut the mountains, and near by it rises by so much more than it would by itself, so that they lie around the city on all sides. */
+const MOUNTAINS = 2600, AROUND = 0.8, NEARLY = [4500, 1200] as const;
 
 /** From where to where the walk of `bakeLand` goes, in metres, and how much farther out each step of it is than the one before, but no less than so many metres. */
 const NEAREST = 300, FARTHEST = 8600, FURTHER = 1.0055, STEP = 6;
@@ -182,7 +184,8 @@ function mountains(random: () => number): Float32Array<ArrayBuffer> {
   for (let z = 0; z < side; z++) {
     for (let x = 0; x < side; x++) {
       const at = z * side + x, [dx, dz] = [x, z].map((n) => (n + 0.5 - side / 2) * SPAN / side);
-      lifts[at] = (0.4 + lifts[at] * 1.15) * smooth(Math.sqrt(dx * dx + dz * dz), ...MOUNTAINS) - 0.03;
+      const out = beyond(dx, dz), part = clamp(out / MOUNTAINS);
+      lifts[at] = (0.4 + AROUND * smooth(out, ...NEARLY) + lifts[at] * 1.15) * part * (0.28 + part * (0.5 + part * 0.22)) - 0.03 * clamp(0.4 + part * 3);
     }
   }
   // What there is before the rivers find their ways is as low as the ground rises slowly, or it would be left standing in the plains.
@@ -247,7 +250,7 @@ export function hills(x: number, z: number): number {
   const along = x * 0.82 + z * 0.57, across = z * 0.82 - x * 0.57;
   const long = rolling(along / 640, across / 350, 1), middle = rolling(along / 280, across / 175, 2);
   const back = 1 - Math.sqrt(middle * middle + 0.03) * 2;
-  return 4 + long * 26 + back * 9 * (0.7 + long);
+  return 6 + long * 64 + back * 16 * (0.7 + long);
 }
 
 /** How far a place is outside the city, in metres. */
