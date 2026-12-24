@@ -59,14 +59,14 @@ Mend those in sculpt.mjs, never in the mesh: give a part a higher keep if it los
     title: 'Paint it',
     prompt: `Paint it. The paint is a list of strokes that takes a few hundred bytes, and everybody's own device paints it.
 
-Run the step creases first. It finds the folds that were lost and writes them as strokes to creases.json. Then copy starter-paint.json of the tools to paint.json, read \`--help paint\`, and work through the character from head to foot. All places are the same millimetres as in sculpt.mjs, so take them from there and do not guess.
-1. The eyes first, for they are what people look at. Move, widen, tilt and recolour the ones that are there until they are this character's, then brows, mouth and cheeks.
+Run the step creases first. It finds the folds that were lost, writes them as strokes to creases.json, and shows each with its number in pictures/creases.png. Take out what does not follow a fold of the sculpt, such as hooks and loops on a plain coat. Then copy starter-paint.json of the tools to paint.json, read \`--help paint\`, and work through the character from head to foot. All places are the same millimetres as in sculpt.mjs, so take them from there and do not guess.
+1. The eyes first, for they are what people look at. The ones that are there are a set: move, widen, tilt and recolour it until they are this character's, then brows, mouth and cheeks. What is soft, cheeks and shadows, comes before the eyes in the list.
 2. Large areas of a second colour: stripes, panels, soles, linings, hair that changes colour towards its ends.
 3. Edges: a darker line under a collar, a flap, a hem, a belt. This is what makes clothes look made and not printed.
 4. Small things last: buttons, stitches, buckles, laces, a badge.
-5. One soft lighter band across the hair, and soft darker colour under the chin and hat.
+5. One soft lighter band across the hair, or darker ends if it is white, and soft darker colour under the chin and hat.
 
-Run the step paint after every few strokes, and compare pictures/paint.png with the sculpt and with character.md. Look close with the step look: --of paint --view face,chest,hair,feet. Take out strokes of creases.json that look like dirt. Do at least six rounds, and write down the worst thing each time. There are at most ${LIMITS.paint} strokes.
+Run the step paint after every few strokes, and compare pictures/paint.png with the sculpt and with character.md. Look close with the step look: --of paint --view face,chest,hair,feet. Take out strokes of creases.json that look like dirt. Do at least six rounds, and write down the worst thing each time. There are at most ${LIMITS.paint} strokes, those of creases.json too.
 
 Then show me pictures/paint.png.`,
     see: 'The finished character, with a face that looks back at you. It is in the preview here too, and you can wear it.',

@@ -10,8 +10,8 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import '../node.mjs';
 
-const { shapes } = await import('../solid.ts'), { meshed } = await import('../net.ts'), { formOf, jointed, listed } = await import('../sculpt.ts'), { cut } = await import('../cut.ts'), { creases } = await import('../creases.ts');
-const { groupNames, packSculpt, TRIANGLES } = await import('../../../packages/engine/extras/sculpt/SculptCode.ts'), { strokesOf } = await import('../../../packages/engine/extras/sculpt/SculptStrokes.ts'), { planFile } = await import('../../../packages/engine/extras/sculpt/SculptPlan.ts');
+const { shapes } = await import('../solid.ts'), { meshed } = await import('../net.ts'), { formOf, jointed, listed } = await import('../sculpt.ts'), { cut } = await import('../cut.ts'), { creases } = await import('../creases.ts'), { laidOut } = await import('../sets.ts');
+const { groupNames, packSculpt, TRIANGLES } = await import('../../../packages/engine/extras/sculpt/SculptCode.ts'), { strokesOf, UNIT } = await import('../../../packages/engine/extras/sculpt/SculptStrokes.ts'), { planFile } = await import('../../../packages/engine/extras/sculpt/SculptPlan.ts');
 const { avatarSteps, sculptGuide } = await import('../../../packages/engine/extras/avatar/AvatarSteps.ts');
 const HERE = import.meta.dirname, TOOL = resolve(HERE, '../avatar.mjs'), near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a} is not ${b}`);
 
@@ -69,11 +69,12 @@ test('the starter goes all the way to a file that Lobby takes', async () => {
     const way = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
     for (const corner of three) assert.ok(way.reduce((sum, n, k) => sum + n * mesh.normal[corner * 3 + k], 0) >= -0.01 * Math.hypot(...way), 'a corner faces the way of its triangle, also where something is thin');
   }
-  const lost = creases(parts, forms, 20, () => false), paint = JSON.parse(readFileSync(resolve(HERE, '../starter-paint.json'), 'utf8'));
+  const lost = creases(parts, forms, 20, () => false), paint = laidOut(JSON.parse(readFileSync(resolve(HERE, '../starter-paint.json'), 'utf8'))).strokes;
   assert.ok(lost.length > 3 && lost.every(({ on, line }) => parts.some(({ name }) => name === on) && line.length > 1), 'there are folds to paint');
   const file = packSculpt({ joints, parts, ...mesh, paint: strokesOf([...lost, ...paint], groupNames(parts)) }), plan = planFile(file);
   assert.ok(file.length < 20000, `${file.length} bytes`);
   assert.equal(plan.mesh.index.length, mesh.index.length);
+  assert.deepEqual(plan.sheet.lost, []);
   assert.ok(plan.sheet.missed.every((stroke) => stroke < lost.length), 'every stroke of the starter paints something');
 });
 
@@ -93,6 +94,34 @@ test('cut down, small things and light hold, and nothing is left of what is cove
     const [x, , z] = place.subarray(v * 3, v * 3 + 3), out = (x * normal[v * 3] + z * normal[v * 3 + 2]) / Math.hypot(x, z);
     assert.ok(out > 0.9, `a point of the coat faces ${Math.round((Math.acos(out) * 180) / Math.PI)} degrees aside`);
   }
+});
+
+test('a set is moved, sized and turned as one, and on the left as in a mirror', () => {
+  const eye = [{ from: 'front', disc: [35, 100, 9], color: '#5a7d9a', mirror: true }, { from: 'front', disc: [-38, 105, 2], color: '#ffffff' }, { from: 'front', line: [[30, 100], [50, 100]], width: 2, color: '#000000' }], other = { from: 'back', disc: [0, 900, 4], color: '#ffffff' };
+  const same = (got, wanted) => got.flat().forEach((n, i) => near(n, wanted.flat()[i], 1e-9, `number ${i + 1} of ${JSON.stringify(got)}`));
+  const { strokes, names } = laidOut([other, { set: eye, about: [35, 100], move: [2, -4], size: [1.5, 0.5] }, { set: [eye[2]], about: [30, 100], turn: 90 }]);
+  assert.deepEqual(names, ['Stroke 1', 'Stroke 1 of set 2', 'Stroke 2 of set 2', 'Stroke 3 of set 2', 'Stroke 1 of set 3']);
+  assert.equal(strokes[0], other);
+  same(strokes[1].disc, [37, 96, 4.5]);
+  same(strokes[2].disc, [-(35 + 2 + 3 * 1.5), 100 - 4 + 2.5, 1]);
+  same(strokes[3].line, [[29.5, 96], [59.5, 96]]);
+  assert.equal(strokes[3].width, 1);
+  same(strokes[4].line, [[30, 100], [30, 120]]);
+  assert.deepEqual(eye[0].disc, [35, 100, 9], 'the strokes of the file are left alone');
+  assert.equal(strokesOf(strokes, []).length, 5);
+  for (const [set, says] of [[{ set: [] }, /Set 1 is a list/], [{ set: eye, size: 2 }, /say with about/], [{ set: eye, move: 3 }, /move of Set 1/], [{ set: eye, by: 1 }, /no field by/], [{ set: [{ set: eye }] }, /and not a set/]]) assert.throws(() => laidOut([set]), says);
+});
+
+test('where too much paint lies on top of each other is told, and what is left out there', async () => {
+  const { ball, limb } = shapes, parts = listed(({ part }) => part('head', '#d9a283', 'skin', { with: ['head', 'body'], fine: 5 }, ball([0, 1500, 0], 100), limb([0, 100, 0], [0, 1300, 0], 100, 100))), { report: _, ...mesh } = await cut(parts, parts.map(formOf), 500, 1450);
+  const { joints } = await import('../starter.mjs'), swirl = { on: 'head', from: 'front', color: '#5a7d9a', smooth: true, area: Array.from({ length: 14 }, (_, i) => [Math.cos(i * 0.45) * 20, 1500 + Math.sin(i * 0.45) * 20]) };
+  const sheetOf = (count) => planFile(packSculpt({ joints, parts, ...mesh, paint: strokesOf(Array(count).fill(swirl), groupNames(parts)) })).sheet;
+  assert.deepEqual(sheetOf(2).lost, []);
+  const { lost, missed } = sheetOf(30), [first] = lost, [x, y, z] = first.at.map((n) => n / UNIT);
+  assert.deepEqual(missed, []);
+  assert.ok(lost.length > 5 && lost.every(({ stroke }) => stroke > 2), 'the last of them are left out');
+  assert.equal(first.group, 0);
+  assert.ok(Math.hypot(x, y - 1500) < 60 && z < -60, `at ${[x, y, z]}`);
 });
 
 test('the command says what it takes, and what is missing', () => {

@@ -44,7 +44,7 @@ test('the picture has a place of its own for every triangle', () => {
 });
 
 test('every stroke comes to be painted somewhere, and one that goes past the avatar is told', () => {
-  assert.equal(sheet.lost, 0);
+  assert.deepEqual(sheet.lost, []);
   assert.deepEqual(sheet.missed, []);
   const corners = sheet.corners.length / WIDE;
   assert.ok(sheet.index.every((i) => i < corners));

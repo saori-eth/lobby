@@ -69,7 +69,8 @@ The mesh bends there, so sculpt the elbow of a sleeve where the elbow is. Change
 # Paint
 
 paint.json is a list of strokes. Each covers what lies under it, so begin with what is large. Lengths are millimetres, in quarters of one at the finest, and places
-are the same as in the sculpt. What creases.json has comes before all of them. At most 160 together.
+are the same as in the sculpt. What creases.json has comes before all of them. At most 160 together, those of creases.json too. A place in creases.json has the
+number that pictures/creases.png shows, and look --of creases takes that picture once more.
 
 {"on":"coat", "from":"front", "line":[[-60,1300],[-50,1100],[-55,900]], "width":6, "color":"#2a1c14", "smooth":true, "mirror":true}
 
@@ -84,12 +85,29 @@ color     what it is painted with                          finish  what it becom
 width, soft (how far its edge fades), strength (percent), raise (how high it lies: 1 for a patch, -1 for a seam)
 smooth    true for a line or an area that bends evenly     round   true for round ends
 mirror    true: on both sides of the middle                between [low, high]: only that deep along the way you look, such as [-200,0] for the front half
-marks     [long, wide] with every: dashes along a line or an edge, such as stitches: "marks":[5.5,1.2], "every":9.5
+marks     [long, wide] with every: dashes along a line or an edge, such as stitches: "marks":[5.5,1.2], "every":9.5. With round, and as long as wide, they are a row of
+          buttons or rivets in one stroke: "marks":[26,26], "every":85, "round":true. Short ones across a wide line are knitted ribs: "marks":[2,40], "every":6
 ribs      [apart, wide, degrees]: bars instead of an even colour
 fade      "none" or ["#rrggbb", degrees]: it goes over into nothing or into that colour, along its line or that way
+
+A stroke goes through everything that faces that way, like light through a slide: a nose is painted on the ear behind it too, and a seam of the crown on the brim. Say with
+on which part is meant, and with between how deep: "from":"front", "between":[-400,-60] is only what lies ahead of z -60.
+
+With mirror a line that reaches the middle lies there twice and is darker. For what goes across, leave mirror out, and give it places on both sides. All the way around a
+hat or a skirt an area seen from the top, with a width, is one closed line. around goes around the body, an arm or a leg, and is no use on a lantern at the hip.
+
+What costs are the places of lines and areas that lie on top of each other. Where it is too much, the last strokes are left out, and the step paint says where. Six to nine
+places are enough for an eye or a lapel with smooth, and discs and rings cost next to nothing.
+
+A SET is several strokes that are moved, sized and turned as one, around a place that stays:
+{"about":[36,1558], "move":[3,-4], "size":[1.25,0.8], "turn":12, "set":[ ... ]}
+move      so many millimetres. Say it as for their right side: the left one follows by itself, with mirror and for what is painted on the left alone
+size      how many times as large, or as wide and as high. What is round stays round, and becomes as large as the smaller of the two says
+turn      in degrees. Above 0 the outer ends of eyes and brows go up, below 0 down
 
 What is thinner than 1.5 millimetres on the face, or 3 on clothes, is hardly seen. Light parts need a darker edge to be seen on light parts, and dark ones a lighter one.
 
 An eye, from the largest to the smallest: the white, the iris, a dark edge around it, a dark shadow under the lid, the pupil, a lighter patch below it, two white
-glints, and last the thick upper lash as a filled area that ends in a point beyond the eye. starter-paint.json has one that you can move, widen, tilt and recolour.
-Without the glints they look dead, and without the shadow under the lid they stare.
+glints, and last the thick upper lash as a filled area that ends in a point beyond the eye. starter-paint.json has one as a set: change its move, size and turn and the colours
+of its strokes first, and its places only for a shape of your own. Its brows are a set too. Without the glints they look dead, and without the shadow under the lid they stare.
+Low brows and a heavy upper lid look old or tired, high round ones young or surprised. Red cheeks and soft shadows come before the eyes in the list, or they lie over them.

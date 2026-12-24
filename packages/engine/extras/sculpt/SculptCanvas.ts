@@ -62,8 +62,9 @@ export interface Sheet {
   cells: Uint8Array;
   low: Place;
   size: number;
-  /** For how many tiles there were too many strokes, and which strokes nobody can see, from 0. */
-  lost: number;
+  /** The strokes that were left out somewhere, because too many lie on top of each other there: which from 0, on which group, and where first, in the units of the mesh. Without a group there was no room for one at all. */
+  lost: { stroke: number; group?: number; at?: Place }[];
+  /** Those that are on nothing that is there, from 0. */
   missed: number[];
 }
 
@@ -237,13 +238,13 @@ const mirrored = (at: readonly (readonly number[])[]) => at.map(([x, ...rest]) =
 
 /** All that there is to paint of a mesh whose points are of these groups. */
 export function canvas(paint: readonly Stroke[], groups: readonly Group[], joints: Joints, mesh: Painted): Sheet {
-  const cells = new Cells(mesh.place), axes = axesOf(groups, joints, mesh), table: number[] = [], room = ROW * ROWS * 4, corners: number[] = [], index: number[] = [], steps: Sheet['steps'] = [], used = new Set<number>();
-  let lost = 0, begun = 0, sum = 0;
+  const cells = new Cells(mesh.place), axes = axesOf(groups, joints, mesh), table: number[] = [], room = ROW * ROWS * 4, corners: number[] = [], index: number[] = [], steps: Sheet['steps'] = [], used = new Set<number>(), lost = new Map<number, Sheet['lost'][number]>();
+  let begun = 0, sum = 0;
   const known = new Map<string, Put[]>(), put = (stroke: number, key: string, make: () => Told[]): Put[] => {
     let all = known.get(key);
     if (!all) known.set(key, (all = make().flatMap((one) => {
       // The lists of the tiles need their room too.
-      if (table.length + one.head.length + one.places.length > room * 0.6) { lost++; return []; }
+      if (table.length + one.head.length + one.places.length > room * 0.6) { lost.set(stroke, { stroke }); return []; }
       const at = table.length / 4;
       table.push(...one.head, ...one.places);
       return { ...one, at, stroke };
@@ -304,7 +305,10 @@ export function canvas(paint: readonly Stroke[], groups: readonly Group[], joint
         if (space === SPACE.side && !side) [from, to] = [from > 0 ? from : to < 0 ? -to : 0, Math.max(-from, to)];
         if (to < near || from > deep) continue;
       }
-      if (heavy + more > HEAVY || table.length + list.length * 4 + 4 > room) { lost++; continue; }
+      if (heavy + more > HEAVY || table.length + list.length * 4 + 4 > room) {
+        if (!lost.has(stroke)) lost.set(stroke, { stroke, group, at: [0, 1, 2].map((k) => (least[k] + most[k]) / 2) as unknown as Place });
+        continue;
+      }
       heavy += more;
       used.add(stroke);
       list.push(at);
@@ -330,7 +334,7 @@ export function canvas(paint: readonly Stroke[], groups: readonly Group[], joint
   }
   if (index.length > begun) steps.push([begun, index.length - begun, sum]);
   return {
-    corners: Float32Array.from(corners), index: Uint32Array.from(index), steps, table: Float32Array.from(table), cells: cells.has, low: cells.low, size: cells.size, lost,
-    missed: [...paint.keys()].filter((i) => !used.has(i)),
+    corners: Float32Array.from(corners), index: Uint32Array.from(index), steps, table: Float32Array.from(table), cells: cells.has, low: cells.low, size: cells.size, lost: [...lost.values()],
+    missed: [...paint.keys()].filter((i) => !used.has(i) && !lost.has(i)),
   };
 }

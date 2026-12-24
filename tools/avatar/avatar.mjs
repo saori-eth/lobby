@@ -3,7 +3,7 @@
 //
 //   node tools/avatar/avatar.mjs sculpt         builds sculpt.mjs in full detail, and takes its picture from eight sides
 //   node tools/avatar/avatar.mjs cut [5000]     brings it down to so many triangles, and shows both beside each other
-//   node tools/avatar/avatar.mjs creases [40]   finds the folds that were lost by that, and writes them down as strokes, in creases.json
+//   node tools/avatar/avatar.mjs creases [40]   finds the folds that were lost by that, writes them down as strokes, in creases.json, and shows which is which
 //   node tools/avatar/avatar.mjs paint          paints it with creases.json and then paint.json, and writes avatar.sculpt, which is what Lobby takes
 //   node tools/avatar/avatar.mjs move           shows it standing, walking, running, waving, dancing and sitting
 //   node tools/avatar/avatar.mjs look           takes more pictures of what there is, without making anything anew
@@ -13,7 +13,7 @@
 //   --view face,hand      other views than the usual ones: front, quarter, side, back, back-quarter, above, chest, face, face-quarter, face-side,
 //                         hair, hand, hand-back, waist, feet, feet-back
 //   --from 300,1600,-900 --to 0,1550,0      a view of your own, from one place to another in millimetres. Give both again for one more
-//   --of sculpt,paint     look: which of sculpt, cut and paint it shows. All that there are, if you say nothing
+//   --of sculpt,paint     look: which of sculpt, cut and paint it shows. All that there are, if you say nothing. creases has the numbers of creases.json on it
 //   --out face.png        what the picture is called. They are all in the folder pictures
 //   --help sculpt         what sculpt.mjs is written with. There is also --help joints and --help paint
 //
@@ -29,7 +29,8 @@ import { pictures } from './look.mjs';
 // Whoever pipes this into something that stops reading has seen enough.
 process.stdout.on('error', () => process.exit(0));
 const { groupNames, packSculpt, TRIANGLES } = await import('../../packages/engine/extras/sculpt/SculptCode.ts');
-const { strokesOf } = await import('../../packages/engine/extras/sculpt/SculptStrokes.ts');
+const { LIMITS, strokesOf, UNIT } = await import('../../packages/engine/extras/sculpt/SculptStrokes.ts');
+const { laidOut } = await import('./sets.ts');
 
 const args = process.argv.slice(2), folder = process.cwd(), STEPS = ['sculpt', 'cut', 'creases', 'paint', 'move', 'look'];
 const option = (name) => { const at = args.indexOf(`--${name}`); return at < 0 ? undefined : args.splice(at, 2)[1] ?? ''; };
@@ -101,6 +102,26 @@ const strokesIn = (name) => {
     return all;
   } catch (error) { return stop(`${name}: ${error.message}`); }
 };
+/** What is shown of creases.json: each in a colour that is nowhere else, and where its number goes, on what is left of the part there. */
+const BRIGHT = ['#ff2d6f', '#00b7ff', '#ffd400', '#2fe05a', '#ff8a00', '#c95cff'];
+const creased = () => {
+  const all = strokesIn('creases.json').filter((one) => one?.line && one.from in SIDE), { place, normal, part } = work.read('mesh');
+  if (!all.length) stop('There is nothing in creases.json: run the step creases.');
+  const marks = all.map(({ on, from, line }, i) => {
+    const [x, y, deep, near] = SIDE[from], [u, v] = line[line.length >> 1], names = [on].flat();
+    let least = 1e9, spot = [0, 0, 0];
+    part.forEach((p, k) => {
+      if (!names.some((name) => name === parts[p].name || name === `${parts[p].name}-arms`) || normal[k * 3 + deep] * near < 0) return;
+      const far = Math.hypot(place[k * 3 + x] - u, place[k * 3 + y] - v);
+      if (far < least) [least, spot] = [far, [...place.subarray(k * 3, k * 3 + 3)]];
+    });
+    [spot[x], spot[y]] = [u, v];
+    return { text: String(i + 1), dye: BRIGHT[i % BRIGHT.length], from, at: spot };
+  });
+  return { marks, bytes: fileOf(strokesOf(all.map((one, i) => ({ ...one, color: BRIGHT[i % BRIGHT.length], strength: 100, soft: 1, raise: 0 })), groupNames(parts))) };
+};
+/** What is across, up and deep from a side, and which way of that is near. */
+const SIDE = { front: [0, 1, 2, -1], back: [0, 1, 2, 1], right: [2, 1, 0, 1], left: [2, 1, 0, -1] };
 /** The file of the avatar: the mesh that was cut, with these strokes. */
 const fileOf = (paint) => packSculpt({ joints, parts, ...work.read('mesh'), paint });
 /** One stroke that changes nothing, for what has no paint yet. */
@@ -135,22 +156,35 @@ if (step === 'creases') {
     weigh(joints, parts[part].moves, place, much);
     return much.slice(JOINT.leftUpperArm, JOINT.rightHand + 1).reduce((sum, n) => sum + n, 0) > 0.5;
   };
-  const found = creases(parts, formsNow(), Number(many ?? 40), armed);
+  const all = creases(parts, formsNow(), Number(many ?? 40), armed), { planFile } = await import('../../packages/engine/extras/sculpt/SculptPlan.ts');
+  // What is left of the part may have nothing where a fold was, and then its stroke would paint nothing.
+  const missed = all.length ? planFile(fileOf(strokesOf(all, groupNames(parts)))).sheet.missed : [], found = all.filter((_, i) => !missed.includes(i));
   writeFileSync(join(folder, 'creases.json'), `[\n${found.map((one) => `  ${JSON.stringify(one)}`).join(',\n')}\n]\n`);
-  console.log(`OK: ${found.length} strokes in creases.json, the strongest first. Take out what looks like dirt once it is painted.`);
-  process.exit(0);
+  console.log(`OK: ${found.length} strokes in creases.json, the strongest first. The picture has the number of each. Take out what looks like dirt, and paint what is missing.`);
+  if (found.length) show.push('creases');
+  else process.exit(0);
 }
 if (step === 'paint') {
-  const first = strokesIn('creases.json'), second = strokesIn('paint.json'), called = (i) => (i < first.length ? `Stroke ${i + 1} of creases.json` : `Stroke ${i - first.length + 1} of paint.json`);
-  if (!second.length) stop('There is no paint yet: write paint.json. tools/avatar/starter-paint.json is one to begin from, and --help paint says what it is written with.');
+  const [first, second] = ['creases.json', 'paint.json'].map((name) => {
+    try { return laidOut(strokesIn(name)); } catch (error) { return stop(`${name}: ${error.message}`); }
+  });
+  const called = (i) => (i < first.names.length ? `${first.names[i]} of creases.json` : `${second.names[i - first.names.length]} of paint.json`), few = (all) => (all.length > 6 ? `${all.slice(0, 6).join(', ')} and ${all.length - 6} more` : all.join(', ')).toLowerCase();
+  if (!second.strokes.length) stop('There is no paint yet: write paint.json. tools/avatar/starter-paint.json is one to begin from, and --help paint says what it is written with.');
+  const most = LIMITS.paint, both = [first, second].map(({ strokes }) => strokes.length);
+  if (both[0] + both[1] > most) stop(`There may be ${most} strokes in all, and there are ${both[0]} in creases.json and ${both[1]} in paint.json. Take out the weakest of the creases, which are the last ones.`);
   if (work.old('mesh')) console.log('NOTE: sculpt.mjs has changed since it was cut down. Run the steps sculpt and cut first to have that in here.');
   try {
-    const { planFile } = await import('../../packages/engine/extras/sculpt/SculptPlan.ts'), bytes = fileOf(strokesOf([...first, ...second], groupNames(parts), called)), bare = fileOf(BARE).length;
+    const { planFile } = await import('../../packages/engine/extras/sculpt/SculptPlan.ts'), bytes = fileOf(strokesOf([...first.strokes, ...second.strokes], groupNames(parts), called)), bare = fileOf(BARE).length;
     const { mesh, sheet } = planFile(bytes) ?? stop('Lobby could not read what was written. That is a fault of this tool.');
     writeFileSync(join(folder, 'avatar.sculpt'), bytes);
     console.log(`OK: avatar.sculpt has ${said(bytes.length)} bytes: ${said(bare)} for ${said(mesh.index.length / 3)} triangles, and ${said(bytes.length - bare)} for ${mesh.strokes} strokes.`);
-    if (sheet.missed.length) console.log(`  These paint nothing, for there is none of what they are on where they are, or it faces another way: ${sheet.missed.map(called).join(', ').toLowerCase()}.`);
-    if (sheet.lost) console.log('  Somewhere so many strokes lie on top of each other that the last of them are left out there.');
+    if (sheet.missed.length) console.log(`  These paint nothing, for there is none of what they are on where they are, or it faces another way: ${few(sheet.missed.map(called))}.`);
+    const crowded = Map.groupBy(sheet.lost, ({ group }) => group);
+    for (const [group, all] of crowded) {
+      const names = few(all.map(({ stroke }) => called(stroke)));
+      if (group === undefined) console.log(`  There is too much paint in all, so there is no room for ${names}.`);
+      else console.log(`  On ${groupNames(parts)[group]}, around [${all[0].at.map((n) => Math.round(n / UNIT)).join(',')}], too much lies on top of each other, so there these are left out: ${names}. What costs are the places of lines and areas: use fewer of them, or a disc or a ring.`);
+    }
   } catch (error) { stop(error.message); }
   show.push('sculpt', 'paint');
 }
@@ -159,9 +193,10 @@ if (step === 'move') {
   show.push('paint');
 }
 if (step === 'look') {
-  const there = { sculpt: parts.every(({ name }) => work.has(`${name}.part`)), cut: work.has('mesh'), paint: existsSync(join(folder, 'avatar.sculpt')) }, wanted = kinds ?? Object.keys(there).filter((kind) => there[kind] && (kind !== 'cut' || !there.paint));
+  const there = { sculpt: parts.every(({ name }) => work.has(`${name}.part`)), cut: work.has('mesh'), paint: existsSync(join(folder, 'avatar.sculpt')), creases: work.has('mesh') && existsSync(join(folder, 'creases.json')) }, wanted = kinds ?? Object.keys(there).filter((kind) => there[kind] && kind !== 'creases' && (kind !== 'cut' || !there.paint));
   for (const kind of wanted) if (!there[kind]) stop(kind in there ? `There is none of ${kind} yet.` : `--of is one or several of ${Object.keys(there).join(', ')}.`);
   if (!wanted.length) stop('There is nothing to look at yet: run the step sculpt.');
+  if (wanted.includes('creases') && wanted.length > 1) stop('The numbers of the creases are a picture of their own: --of creases.');
   show.push(...wanted);
 }
 
@@ -170,10 +205,11 @@ const forms = formsNow(), tall = Math.max(...forms.map((form) => boxOf(form)[1][
 const high = show.includes('sculpt') && forms.map((form, i) => ({ ...form, dye: parts[i].dye })).filter((_, i) => !only || only.includes(parts[i].name));
 const file = join(folder, 'pictures', `${(out ?? `${step}${step !== 'look' && (views || own.length) ? '-close' : ''}`).replace(/\.png$/, '')}.png`);
 try {
+  const numbered = show.includes('creases') ? creased() : undefined;
   await pictures({
-    file, work: work.path('.'), show, high, joints, tall, views, own, move: step === 'move',
+    file, marks: numbered?.marks, work: work.path('.'), show, high, joints, tall, views, own, move: step === 'move',
     bare: show.includes('cut') || show.includes('wire') ? fileOf(BARE) : undefined,
-    painted: show.includes('paint') ? readFileSync(join(folder, 'avatar.sculpt')) : undefined,
+    painted: numbered?.bytes ?? (show.includes('paint') ? readFileSync(join(folder, 'avatar.sculpt')) : undefined),
   });
   console.log(`Look at ${file}`);
 } catch (error) { stop(error.message.split('\n')[0]); }

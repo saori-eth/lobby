@@ -14,7 +14,7 @@ import { planFile } from '../../../packages/engine/extras/sculpt/SculptPlan';
 import { display } from '../../../packages/engine/extras/world/display';
 
 type Vec3 = THREE.Node<'vec3'>;
-interface Shot { kind: string; label: string; from: number[]; to: number[]; pose?: string; time?: number }
+interface Shot { kind: string; label: string; from: number[]; to: number[]; pose?: string; time?: number; marks?: { text: string; dye: string; at: number[] }[] }
 
 const served = async (name: string) => (await fetch(`/served/${name}`)).arrayBuffer();
 const info = (await (await fetch('/served/info')).json()) as { parts: { dye: number; points: number; corners: number }[]; bare: boolean; painted: boolean };
@@ -114,7 +114,8 @@ const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(24, 1, 0.0
 (ground.material as THREE.NodeMaterial).fragmentNode = vec4(0.4, 0.45, 0.49, 1);
 scene.background = new THREE.Color().setRGB(0.48, 0.52, 0.56, THREE.LinearSRGBColorSpace);
 
-function draw({ kind, from, to, pose, time = 0 }: Shot): void {
+/** Draws it, and gives how it is turned. */
+function draw({ kind, from, to, pose, time = 0 }: Shot): number {
   const stage = new THREE.Group(), thing = pose ? moving!.root : things[kind], eye = new THREE.Vector3().fromArray(from), at = new THREE.Vector3().fromArray(to), far = eye.distanceTo(at);
   scene.clear();
   // They turn, and not whoever looks, so that the light comes from the same side in every view.
@@ -134,6 +135,7 @@ function draw({ kind, from, to, pose, time = 0 }: Shot): void {
   camera.updateMatrixWorld(true);
   lamp.value.set(0.42, 0.62, 0.66).normalize().applyQuaternion(camera.quaternion);
   renderer.render(scene, camera);
+  return turned;
 }
 
 /** Takes all of them, and gives them as one picture, `across` beside each other. */
@@ -141,6 +143,7 @@ async function take({ shots, across, wide, high }: { shots: Shot[]; across: numb
   const all = document.createElement('canvas'), pen = all.getContext('2d')!;
   [all.width, all.height] = [Math.min(across, shots.length) * wide, Math.ceil(shots.length / across) * high];
   pen.font = '600 20px sans-serif';
+  pen.lineJoin = 'round';
   renderer.setPixelRatio(1);
   renderer.setSize(wide, high);
   camera.aspect = wide / high;
@@ -151,8 +154,17 @@ async function take({ shots, across, wide, high }: { shots: Shot[]; across: numb
     const x = (i % across) * wide, y = Math.floor(i / across) * high;
     // Bones are sent to the graphics card once in a frame.
     await new Promise(requestAnimationFrame);
-    draw(shot);
+    const turned = draw(shot);
     pen.drawImage(renderer.domElement, x, y);
+    for (const { text, dye, at } of shot.marks ?? []) {
+      const spot = new THREE.Vector3().fromArray(at).applyAxisAngle(THREE.Object3D.DEFAULT_UP, turned).project(camera), place = [x + ((spot.x + 1) / 2) * wide + 5, y + ((1 - spot.y) / 2) * high + 7] as const;
+      if (Math.abs(spot.x) > 1 || Math.abs(spot.y) > 1) continue;
+      pen.lineWidth = 5;
+      pen.strokeStyle = '#111';
+      pen.strokeText(text, ...place);
+      pen.fillStyle = dye;
+      pen.fillText(text, ...place);
+    }
     pen.fillStyle = '#fff';
     pen.fillText(shot.label, x + 12, y + 28);
   }

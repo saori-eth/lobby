@@ -35,28 +35,33 @@ function viewsOf({ neck, head, shoulder, elbow, wrist, hip, ankle }, tall) {
   const around = (degrees, far, [x, y, z], up = 0) => { const a = (degrees * Math.PI) / 180; return [[x + Math.sin(a) * far, y + up, z - Math.cos(a) * far], [x, y, z]]; };
   const hand = wrist.map((n, k) => n + (n - elbow[k]) * 0.35), foot = [ankle[0], 60, ankle[2] - 50];
   return {
-    front: around(0, whole, [0, middle, 0]), quarter: around(35, whole, [0, middle, 0], 150), side: around(90, whole, [0, middle, 0]), back: around(180, whole, [0, middle, 0]), 'back-quarter': around(215, whole, [0, middle, 0], 200),
+    front: around(0, whole, [0, middle, 0]), quarter: around(35, whole, [0, middle, 0], 150), side: around(90, whole, [0, middle, 0]), left: around(-90, whole, [0, middle, 0]), back: around(180, whole, [0, middle, 0]), 'back-quarter': around(215, whole, [0, middle, 0], 200),
     above: around(20, whole * 0.55, [0, middle * 1.3, 0], whole * 0.75), chest: around(20, 2100, [0, chest, 0]),
     face: around(0, close, [0, eyes, 0]), 'face-quarter': around(38, close, [0, eyes, 0], 40), 'face-side': around(90, close, [0, eyes, 0]), hair: around(205, close * 1.15, [0, eyes, 0], 160),
     hand: around(60, 560, hand), 'hand-back': around(-60, 560, hand), waist: around(15, 1300, [0, hip[1] + 40, 0]), feet: around(40, 900, foot, 260), 'feet-back': around(200, 900, foot, 200),
   };
 }
-const USUAL = { sculpt: ['front', 'quarter', 'side', 'back', 'back-quarter', 'chest', 'face', 'face-quarter'], cut: ['front', 'quarter', 'side', 'back', 'chest', 'face'], paint: ['front', 'quarter', 'side', 'back', 'chest', 'face', 'face-quarter'] };
+const USUAL = { sculpt: ['front', 'quarter', 'side', 'back', 'back-quarter', 'chest', 'face', 'face-quarter'], cut: ['front', 'quarter', 'side', 'back', 'chest', 'face'], paint: ['front', 'quarter', 'side', 'back', 'chest', 'face', 'face-quarter'], creases: ['front', 'back', 'side', 'left'] };
 /** What it does, from where, and at which moment. */
 const MOVES = [['idle', 20, 1], ['walk', 60, 0.3], ['walk', 90, 0.75], ['run', 60, 0.25], ['run', 215, 0.5], ['wave', 10, 0.8], ['clap', 20, 0.5], ['dance', 15, 0.9], ['cheer', 10, 0.7], ['sit', 55, 1.5]];
 const NAMES = { sculpt: 'sculpt', cut: 'cut down', wire: 'its triangles', paint: 'painted' };
 
-export async function pictures({ file, work, show, high, joints, tall, views, own, move, bare, painted }) {
+/** `marks` are words that stand on the avatar, each at its place and only as seen from its side. */
+export async function pictures({ file, work, show, high, joints, tall, views, own, move, bare, painted, marks }) {
   const all = viewsOf(joints, tall), metres = ([from, to]) => [from, to].map((place) => place.map((n) => n / 1000)), known = Object.keys(all);
   const unknown = views?.find((name) => !known.includes(name));
   if (unknown) throw new Error(`There is no view ${unknown}. Use ${known.join(', ')}.`);
-  const shots = [], close = !!(views || own.length), [wide, tallness] = close ? [820, 820] : [520, 760];
+  const shots = [], close = !!(views || own.length), [wide, tallness] = close ? [820, 820] : marks ? [780, 1140] : [520, 760];
   if (move) for (const [pose, degrees, time] of MOVES) {
     const a = (degrees * Math.PI) / 180, far = (tall * 3.25) / 1000, at = (tall * 0.53) / 1000;
     shots.push({ kind: 'paint', label: pose, from: [Math.sin(a) * far, at + 0.15, -Math.cos(a) * far], to: [0, at, 0], pose, time });
-  } else for (const [name, view] of close ? [...(views ?? []).map((name) => [name, all[name]]), ...own.map((view, i) => [`view ${i + 1}`, view])] : USUAL[show.includes('paint') ? 'paint' : show.includes('cut') ? 'cut' : 'sculpt'].map((name) => [name, all[name]])) {
+  } else for (const [name, view] of close ? [...(views ?? []).map((name) => [name, all[name]]), ...own.map((view, i) => [`view ${i + 1}`, view])] : USUAL[marks ? 'creases' : show.includes('paint') ? 'paint' : show.includes('cut') ? 'cut' : 'sculpt'].map((name) => [name, all[name]])) {
     const [from, to] = metres(view);
-    for (const kind of show) shots.push({ kind, label: show.length > 1 ? `${name}, ${NAMES[kind]}` : name, from, to });
+    for (const kind of show) {
+      // From in between it has those of both sides.
+      const [x, , z] = from.map((n, k) => n - to[k]), far = Math.hypot(x, z), sides = { front: -z / far, back: z / far, right: x / far, left: -x / far };
+      shots.push({ kind: kind === 'creases' ? 'paint' : kind, label: show.length > 1 ? `${name}, ${NAMES[kind]}` : name, from, to, marks: marks?.filter((one) => sides[one.from] > 0.5).map(({ text, dye, at }) => ({ text, dye, at: at.map((n) => n / 1000) })) });
+    }
   }
   const across = move ? 5 : close ? Math.max(show.length, Math.min(3, shots.length)) : show.length === 3 ? 6 : 4;
 
