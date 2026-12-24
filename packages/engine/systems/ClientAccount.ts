@@ -71,6 +71,7 @@ export class ClientAccount extends System<AccountEvents> {
   #device?: NostrEvent;
   #avatar?: string;
   #mount?: string;
+  #avatarFile?: string;
   /** Who the people nearby are, by peer. */
   readonly #known = new Map<string, Known>();
   /** What a profile of the person said their name was, for an account that has no record here yet. */
@@ -229,14 +230,22 @@ export class ClientAccount extends System<AccountEvents> {
     this.#show();
   }
 
+  /** The name and length of the file the person's avatar is in (./ClientAvatarFiles), which goes beside their drawing:
+   * that is what a page shows which knows no files, and any page until the file has come. */
+  setAvatarFile(avatarFile?: string): void {
+    if (this.#avatarFile === avatarFile) return;
+    this.#avatarFile = avatarFile;
+    this.#show();
+  }
+
   #show(): void {
-    const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
     const { network } = this.world;
-    const said = { ...this.#device, ...(this.#avatar && { avatar: this.#avatar }) };
+    const say = (more: object): boolean => network.setAbout(new TextEncoder().encode(JSON.stringify({ ...this.#device, ...more })));
+    const avatar = this.#avatar && { avatar: this.#avatar }, file = this.#avatarFile && { avatarFile: this.#avatarFile };
     // A large drawing may leave no room for a mount. Then it is the one that every page has.
-    for (const mount of this.#mount ? [this.#mount, 'motorbike' satisfies KindName] : []) if (network.setAbout(encode({ ...said, mount }))) return;
-    if (this.#avatar && network.setAbout(encode(said))) return;
-    network.setAbout(this.#device ? encode(this.#device) : new Uint8Array());
+    for (const mount of this.#mount ? [this.#mount, 'motorbike' satisfies KindName] : []) if (say({ ...avatar, ...file, mount })) return;
+    if ((avatar || file) && say({ ...avatar, ...file })) return;
+    if (!this.#device || !say({})) network.setAbout(new Uint8Array());
   }
 
   /** Changes the person's name, for everybody from now on. */

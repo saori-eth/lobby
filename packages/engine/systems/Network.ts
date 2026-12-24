@@ -341,6 +341,10 @@ export interface NetworkEvents {
    * It comes only while `peer` is joined, and never from the host of a block.
    */
   peerAbout: [peer: string, statement: Uint8Array];
+  /** The file that was wanted of the person at `peer` (`wantPersonFile`) has come: its name in hex, and its bytes, which are that file. */
+  personFile: [peer: string, name: string, bytes: Uint8Array];
+  /** It could not be had of them now, and is not wanted any more. */
+  personFileMissed: [peer: string, name: string];
   peerEmote: [peer: string, id: number, elapsed: number, clip: Uint8Array];
   /**
    * The person at `peer` wrote `text` to whoever sees what they see, and this person does: it is to be shown as text and
@@ -902,6 +906,28 @@ export class Network extends System<NetworkEvents> {
     const taken = this.#client.set_about(statement, Date.now());
     this.#pump();
     return taken;
+  }
+
+  /**
+   * The file that everybody this client is joined with can have of its person from now on, in place of the one before,
+   * or none: at most 65,536 bytes. Returns its name in hex, by which the person's statement (`setAbout`) names it to them,
+   * or undefined if there is none, it is too long, or the network has not begun or has ended.
+   */
+  setPersonFile(file?: Uint8Array): string | undefined {
+    if (!this.#ready || this.#left || this.#destroyed) return undefined;
+    const name = this.#client.set_person_file(file, Date.now());
+    this.#pump();
+    return name;
+  }
+
+  /**
+   * The file of this name in hex and this length is wanted of the person at `peer` from now on, in place of the one before,
+   * or none. `personFile` or `personFileMissed` follows once, unless another is wanted before or the peer leaves.
+   */
+  wantPersonFile(peer: string, file?: { name: string; length: number }): void {
+    if (!this.#ready || this.#left || this.#destroyed) return;
+    this.#client.want_person_file(peer, file?.name, file?.length ?? 0, Date.now());
+    this.#pump();
   }
 
   /** Slot zero stops playback. Custom slots supply a packed clip on every local play. */
@@ -1731,6 +1757,12 @@ export class Network extends System<NetworkEvents> {
         }
         case 'peer-about':
           this.emit('peerAbout', peer, output.bytes);
+          break;
+        case 'person-file':
+          this.emit('personFile', peer, output.text, output.bytes);
+          break;
+        case 'person-file-missed':
+          this.emit('personFileMissed', peer, output.text);
           break;
         case 'peer-said':
           this.emit('peerSaid', peer, output.text);

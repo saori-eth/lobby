@@ -136,8 +136,6 @@ export class AvatarPanel {
     const state = wearing ? 'Wearing' : error ? 'Last good preview' : 'Preview', kind = draft?.sculpt ? 'sculpted' : draft?.body;
     get('state').textContent = draft ? state + ' · ' + kind + ' · ' + draft.triangles + ' / ' + TRIANGLES +
       ' triangles · ' + draft.bytes.toLocaleString('en') + ' / ' + (draft.sculpt ? SCULPT_BYTES : DESIGN_BYTES).toLocaleString('en') + ' bytes' : 'Default avatar';
-    get('shared').textContent = 'Wear saves your avatar in this browser. ' + (draft?.sculpt && !this.world.avatars.shares
-      ? 'Only you see a sculpted one for now: nearby players see the default avatar.' : 'Nearby players see it.') + ' Your folder stays private.';
     get('error').textContent = error || warning;
     get('error').hidden = !error && !warning;
     const image = get('preview');

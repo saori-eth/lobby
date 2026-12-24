@@ -1,6 +1,6 @@
 // What the person wears, and everybody around. An avatar is a small drawing, which goes with what they say of themselves,
-// or a sculpted one (./ClientSculpts): a file of some fifteen thousand bytes, which gets to others by a way of its own.
-// Whoever has a file wears that.
+// or a sculpted one (./ClientSculpts): a file of some twenty thousand bytes, which gets to others by a way of its own
+// (./ClientAvatarFiles). Whoever has a file wears that.
 //
 // Only Wear shares a drawing. A bad save leaves the last good preview and the worn avatar alone.
 import { base64 } from '@scure/base';
@@ -19,13 +19,6 @@ const STATUS = 'avatar-status.txt';
 const views = ['front', 'side', 'back'];
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-/** What has everybody else get the file of this person, and brings those of the people around. A page may have none. */
-interface Files {
-  set(bytes?: Uint8Array): void;
-  of(peer: string): Uint8Array | undefined;
-  on(event: 'changed', heard: (peer: string) => void): unknown;
-}
-
 export class ClientAvatars extends System<{ changed: [] }> {
   #folder?: OpenedFolder;
   #timer?: ReturnType<typeof setTimeout>;
@@ -41,22 +34,19 @@ export class ClientAvatars extends System<{ changed: [] }> {
   /** The folder itself, which ./ClientMounts has its own files in. */
   get opened(): OpenedFolder | undefined { return this.#folder; }
   get worn(): Design | undefined { return this.#worn; }
-  get #files(): Files | undefined { return (this.world as unknown as { avatarFiles?: Files }).avatarFiles; }
-  /** Whether others get the files of sculpted avatars, or only see what is drawn in a few hundred bytes. */
-  get shares(): boolean { return !!this.#files; }
 
   start(): void {
-    const { network, entities } = this.world;
+    const { network, entities, avatarFiles } = this.world;
     // About is replaced as a whole, including when the name or avatar is removed.
     network.on('peerAbout', (peer, statement) => {
       let code: unknown;
       try { code = JSON.parse(new TextDecoder().decode(statement))?.avatar; } catch { /* Withdrawn. */ }
       if (!entities.people.has(peer)) return;
       this.#said.set(peer, code);
-      if (!this.#files?.of(peer)) this.#dress(peer);
+      if (!avatarFiles.of(peer)) this.#dress(peer);
     });
     network.on('peerLeft', (peer) => { this.#said.delete(peer); });
-    this.#files?.on('changed', (peer) => void this.#dress(peer));
+    avatarFiles.on('changed', (peer) => void this.#dress(peer));
     network.on('ready', () => entities.player.avatar?.wear(this.#worn));
     let sculpted: string | null = null;
     try {
@@ -78,21 +68,21 @@ export class ClientAvatars extends System<{ changed: [] }> {
 
   /** Has what they wear be drawn here, and everybody else told of it. */
   #show(): void {
-    const { entities, account } = this.world, design = this.#worn;
+    const { entities, account, avatarFiles } = this.world, design = this.#worn;
     this.draft ??= design;
     entities.player.avatar?.wear(design);
     account.setAvatar(design?.sculpt ? undefined : design?.code);
-    this.#files?.set(design?.sculpt?.bytes);
+    avatarFiles.set(design?.sculpt?.bytes);
     this.emit('changed');
   }
 
   /** Has somebody wear their file if it is here and any good, and else what they say. */
   async #dress(peer: string): Promise<void> {
-    const { people } = this.world.entities, avatar = people.get(peer)?.avatar;
+    const { avatarFiles, entities: { people } } = this.world, avatar = people.get(peer)?.avatar;
     if (!avatar) return;
-    const bytes = this.#files?.of(peer), design = bytes && await this.world.sculpts.load(bytes).catch(() => undefined);
+    const bytes = avatarFiles.of(peer), design = bytes && await this.world.sculpts.load(bytes).catch(() => undefined);
     // They keep what they wear until it is there, and by then they may have left or have another one.
-    if (people.get(peer)?.avatar !== avatar || this.#files?.of(peer) !== bytes) return;
+    if (people.get(peer)?.avatar !== avatar || avatarFiles.of(peer) !== bytes) return;
     if (design) return avatar.wear(design);
     const code = this.#said.get(peer);
     if (code !== avatar.design?.code) avatar.wear(unpackAvatar(code));

@@ -1,6 +1,7 @@
 // Sculpted avatars (packages/engine/systems/ClientSculpts.ts) in real pages: one person puts one on from its file, and another sees them wear it.
 //
-// It launches headless Chromium, and a node and a dev server of its own, each on a free port of loopback. It checks that the graphics card paints the
+// It launches headless Chromium, and a node and a dev server of its own, each on a free port of loopback. It checks that the file gets from the one page to
+// the others (ClientAvatarFiles.ts), over the links that the node passes on, also to somebody who comes later; that the graphics card paints the
 // avatar (extras/sculpt/SculptPainter.ts) as the page without one does (SculptPortrait.ts), that it is drawn from its mesh nearby and as a small
 // picture far off, that a crowd of them stays within its share of the graphics card and comes to rest, and that the browser has it again the next time.
 // How they walk, run, crouch, jump and ride is for whoever looks at the pictures. The longest frame while one comes is printed and not judged, since it
@@ -104,6 +105,8 @@ const shot = async (page, name) => {
   mkdirSync(shots, { recursive: true });
   await page.screenshot({ path: join(shots, `${name}.png`) });
 };
+/** Whether somebody whom this page sees wears a sculpted avatar, or whether nobody does. */
+const wears = (page, some = true) => page.waitForFunction((some) => [...window.mv.entities.people.values()].some(({ avatar }) => avatar?.design?.sculpt) === some, some, { timeout: 30_000 });
 /** Whether all that is worn near is painted. */
 const painted = (page) => page.waitForFunction(() => window.mv.engine.sculpts.painting.idle && window.mv.engine.sculpts.count > 0, null, { timeout: 60_000 });
 
@@ -116,7 +119,21 @@ try {
   const [one, two] = await Promise.all([open(browser, web.url, node, '0,0', 'one'), open(browser, web.url, node, '0,-4', 'two')]);
   console.log(`drawn with ${await one.evaluate(() => window.mv.world.backend)}, a file of ${file.length} bytes`);
 
-  // Somebody puts it on.
+  // Somebody puts it on, while somebody else stands two and a half metres in front of where they will and has their frames counted.
+  await two.waitForFunction(() => window.mv.entities.people.size === 1, null, { timeout: 30_000 });
+  await two.evaluate(() => {
+    let last = performance.now();
+    const seen = window.seen = { frames: [], going: true }, frame = () => {
+      const now = performance.now();
+      seen.frames.push(now - last);
+      last = now;
+      if (seen.going) requestAnimationFrame(frame);
+    };
+    window.mv.player.distance = 0;
+    window.mv.player.goTo(0, 4, 0);
+    requestAnimationFrame(frame);
+  });
+  const begun = performance.now();
   const took = await one.evaluate(async (bytes) => {
     const { avatars } = window.mv.engine, begun = performance.now();
     await avatars.importFile(new File([Uint8Array.from(bytes)], 'avatar.sculpt'));
@@ -125,6 +142,14 @@ try {
     return { loaded, triangles: avatars.worn.triangles, scale: avatars.worn.scale.x, error: avatars.error };
   }, bytes);
   console.log('worn', took);
+  await wears(two);
+  console.log(`the other sees it after ${Math.round(performance.now() - begun)} ms`);
+  await two.waitForFunction(() => [...window.mv.entities.people.values()][0].avatar.figure && window.mv.engine.sculpts.painting.idle, null, { timeout: 30_000 });
+  const longest = await two.evaluate(() => {
+    window.seen.going = false;
+    return window.seen.frames.sort((a, b) => b - a).slice(0, 6).map(Math.round);
+  });
+  console.log(`the longest frames while it came: ${longest.join(', ')} ms`);
   await painted(one);
   await wait(500);
   await shot(one, 'own');
@@ -153,28 +178,6 @@ try {
     check(outline > 0.93 && apart < 14, `view ${i} is not what it should be`);
   }
 
-  // Somebody else sees them, from two and a half metres in front.
-  await two.waitForFunction(() => window.mv.entities.people.size === 1, null, { timeout: 30_000 });
-  const longest = await two.evaluate(async (bytes) => {
-    let [last, going] = [performance.now(), true];
-    const longest = [], frame = () => {
-      const now = performance.now();
-      longest.push(now - last);
-      last = now;
-      if (going) requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
-    const [{ avatar }] = window.mv.entities.people.values(), file = Uint8Array.from(bytes);
-    // How a file gets from one to the other is not what this is about: it is here as soon as it is asked for.
-    window.mv.engine.avatarFiles = { of: () => file };
-    avatar.wear(await window.mv.engine.sculpts.load(file));
-    window.mv.player.distance = 0;
-    window.mv.player.goTo(0, 4, 0);
-    while (!avatar.figure || !window.mv.engine.sculpts.painting.idle) await new Promise((done) => setTimeout(done, 20));
-    going = false;
-    return longest.sort((a, b) => b - a).slice(0, 6).map(Math.round);
-  }, bytes);
-  console.log(`the longest frames while it came: ${longest.join(', ')} ms`);
   /** One stands at `x`, `z` and looks at the other, who stands at 0, 4 and looks at them. */
   const stand = async (x, z) => {
     await one.evaluate(([x, z]) => { window.mv.player.goTo(x, z, Math.atan2(x, z - 4)); }, [x, z]);
@@ -218,10 +221,16 @@ try {
   const back = await drawn();
   check(!back.sprite && back.figure && back.near === 1 && back.spot[3] >= 0, `back again they are ${JSON.stringify(back)}`);
 
-  // The next time they come they wear it.
+  // The next time they come they wear it, for the others too, and for somebody who comes later. Once they take it off nobody sees it.
   await one.reload();
+  await wears(two, false);
   await ready(one);
   await one.waitForFunction(() => window.mv.engine.avatars.worn?.sculpt && window.mv.player.avatar.figure, null, { timeout: 30_000 });
+  const three = await open(browser, web.url, node, '2,-5', 'three');
+  await Promise.all([wears(two), wears(three)]);
+  await one.evaluate(() => window.mv.engine.avatars.wear());
+  await Promise.all([wears(two, false), wears(three, false)]);
+  await three.close();
 
   // A crowd where nobody wears the same.
   await one.close();

@@ -28,7 +28,8 @@ and stroke. Leave Lobby open while the agent works: each new `avatar.sculpt` sho
 panel. Browsers without live folder access can import the file instead.
 
 **Wear** saves your choice in this browser. Press **V** to see yourself, and **Use default**
-for the original look. For now only you see a sculpted avatar: nearby players see the default one.
+for the original look. Nearby players see it, even if you are a guest: each of them gets the
+file from your page as you meet, once.
 
 ### A quick drawing
 
