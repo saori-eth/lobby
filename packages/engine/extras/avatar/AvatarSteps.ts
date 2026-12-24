@@ -34,14 +34,14 @@ Pick what I left open so that it fits, and tell me what you picked. Ask me only 
 
 Go in this order, and do not go on until each is right:
 1. Proportions and joints: the body, head and limbs as large as character.md says.
-2. The head and hair. Hair is few, large, overlapping locks that follow the skull and end in points, and no scalp shows from any side.
+2. The head and hair. Hair and beards are five to fifteen large locks that follow the skull and end in points, and no scalp shows from any side. Many thin ones are torn when they are cut down.
 3. Each layer of clothing as its own part, 10 mm or more over the one below it, with real openings, collars, cuffs and hems.
 4. What they carry or wear on top.
-5. Folds where cloth bends or hangs, seams, pockets, buttons, laces, soles.
+5. Folds where cloth bends or hangs, pockets, flaps, soles. Seams, laces, small buttons and whatever else stands out less than 6 mm are painted in step 4.
 
 After every change run the step sculpt, with --part for only what you changed, open pictures/sculpt.png and look at every view. Write down the three worst things you see, compared with character.md, and mend those next. Do at least eight rounds. Look close too, with the step look: --of sculpt --view face,hair,hand,feet.
 
-Leave the eyes and the line of the mouth out: they are painted in step 4. Thick brows may be sculpted as hair, thin ones are painted. Do not cut anything down yet. When you would show it to somebody as finished, run the step sculpt once more without --part, show me pictures/sculpt.png and tell me what you are least happy with.`,
+Leave the eyes and the mouth out, lips too: they are painted in step 4. Thick brows may be sculpted as hair, thin ones are painted. Do not cut anything down yet. When you would show it to somebody as finished, run the step sculpt once more without --part, show me pictures/sculpt.png and tell me what you are least happy with.`,
     see: 'A smooth clay figure in flat colours that you recognise from every side. It has no eyes yet. Stay on this step until you like it: nothing later makes up for a poor sculpt.',
     fix: 'Look at pictures/sculpt.png again. This is not right yet: … Mend that, look from every side, and do three more rounds on what is worst.',
   },
@@ -51,7 +51,7 @@ Leave the eyes and the line of the mouth out: they are painted in step 4. Thick 
 
 Compare them pair by pair. The outline should be the same, from every side. Folds, seams and buttons that are gone are fine: they come back as paint in the next step. Not fine are holes, fingers or locks of hair that melted together, one layer that shows through another as a dark splinter, a lumpy face.
 
-Mend those in sculpt.mjs, never in the mesh: give a part a higher keep if it lost too much, or a lower one if it has triangles to spare; make thin things thicker; put more room between two layers; leave out what nobody sees. Then run sculpt and cut again. Do this until you find nothing more, and show me pictures/cut.png.`,
+Mend those in sculpt.mjs, never in the mesh: give a part a higher keep if it lost too much, such as 2 for hair, and a lower one if it has triangles to spare, for all parts share them; make thin things thicker; put more room between two layers; make few large pieces of many small ones; leave out what nobody sees, and what is easier to paint. Then run sculpt and cut again. Do this until you find nothing more, and show me pictures/cut.png.`,
     see: 'The same figure with slightly angular edges. Flat areas without detail are fine.',
     fix: 'In pictures/cut.png this got lost: … Give it more triangles or a simpler shape in sculpt.mjs, then cut it again.',
   },

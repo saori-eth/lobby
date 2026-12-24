@@ -8,7 +8,7 @@ export interface Options {
   with: With | With[];
   /** How small a detail can be: how wide the cells of its surface are, in millimetres. */
   fine?: number;
-  /** How much more than others it keeps of its shape when it is cut down. */
+  /** How much more than others it keeps of its shape when it is cut down: 1, and 2 for skin, since faces and hands are looked at. */
   keep?: number;
 }
 export interface Part {
@@ -33,7 +33,7 @@ export function listed(make: (tools: Tools) => void): Part[] {
     if (typeof name !== 'string' || !/^[a-z][a-z0-9-]*$/.test(name)) throw new Error(`A part has a name of small letters: ${JSON.stringify(name)}.`);
     if (parts.some((one) => one.name === name)) throw new Error(`There are two parts with the name ${name}. Hand all of its solids to one part().`);
     if (!MADE.includes(finish)) throw new Error(`Choose the finish of ${name} from ${MADE.join(', ')}.`);
-    const { with: moves, fine = 1.6, keep = 1, ...more } = options ?? {}, follows = [moves ?? []].flat();
+    const { with: moves, fine = 1.6, keep = finish === 'skin' ? 2 : 1, ...more } = options ?? {}, follows = [moves ?? []].flat();
     if (!follows.length || follows.some((one) => !WITH.includes(one))) throw new Error(`Say what ${name} moves with: { with: ['body', 'arms'] }, from ${WITH.join(', ')}.`);
     if (Object.keys(more).length) throw new Error(`${name} has no option ${Object.keys(more)[0]}. There are with, fine and keep.`);
     if (!(fine >= 0.6 && fine <= 10) || !(keep >= 0.2 && keep <= 10)) throw new Error(`For ${name}, fine is from 0.6 to 10 millimetres and keep from 0.2 to 10.`);

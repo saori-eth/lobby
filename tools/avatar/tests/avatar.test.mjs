@@ -77,6 +77,24 @@ test('the starter goes all the way to a file that Lobby takes', async () => {
   assert.ok(plan.sheet.missed.every((stroke) => stroke < lost.length), 'every stroke of the starter paints something');
 });
 
+test('cut down, small things and light hold, and nothing is left of what is covered', async () => {
+  const { ball, box, grow, limb } = shapes, ripple = (x, y) => 4 * Math.sin(y / 6), parts = listed(({ part }) => {
+    part('coat', '#1f3158', 'cloth', { with: 'body', fine: 3 }, grow(limb([0, 900, 0], [0, 1300, 0], 150, 150), 0, ripple));
+    part('vest', '#dcc9a0', 'cloth', { with: 'body', fine: 3 }, limb([0, 950, 0], [0, 1250, 0], 110, 110));
+    part('buckle', '#966920', 'metal', { with: 'body', fine: 1.5 }, box([0, 1100, -165], [60, 40, 12], { round: 3 }));
+    part('hands', '#bd7c52', 'skin', { with: 'arms', fine: 2 }, ball([400, 900, 0], 40));
+  });
+  assert.deepEqual(parts.map(({ keep }) => keep), [1, 1, 1, 2]);
+  const { report, place, normal, part } = await cut(parts, parts.map(formOf), 600, 1500), [coat, vest, buckle, hands] = report;
+  assert.equal(vest.after, 0, 'the vest under a closed coat takes nothing from the others');
+  assert.ok(buckle.off < coat.off && hands.off < coat.off, `${buckle.off}, ${hands.off} and ${coat.off} mm`);
+  // The folds are gone, and so is their light: what is left faces straight out of the coat.
+  for (let v = 0; v < part.length; v++) if (part[v] === 0 && place[v * 3 + 1] > 950 && place[v * 3 + 1] < 1250) {
+    const [x, , z] = place.subarray(v * 3, v * 3 + 3), out = (x * normal[v * 3] + z * normal[v * 3 + 2]) / Math.hypot(x, z);
+    assert.ok(out > 0.9, `a point of the coat faces ${Math.round((Math.acos(out) * 180) / Math.PI)} degrees aside`);
+  }
+});
+
 test('the command says what it takes, and what is missing', () => {
   mkdirSync(tmpdir(), { recursive: true });
   const folder = mkdtempSync(join(tmpdir(), 'avatar-')), run = (...args) => {

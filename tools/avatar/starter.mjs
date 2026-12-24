@@ -9,12 +9,12 @@ const HEAD = [0, 1608, 12]; // The middle of the skull, which hair goes around.
 const out = (x, y, z, far) => { const l = Math.hypot(x, y, z); return [HEAD[0] + (x / l) * far * .92, HEAD[1] + (y / l) * far, HEAD[2] + (z / l) * far * 1.04]; };
 
 export default ({ part, ball, limb, box, join, cut, keep, grow, shell, mirror, turn, move, above, below, ahead, behind, folds, patch, line, band, lock, twin }) => {
-  // THE HEAD. A cartoon face is a smooth egg with a small chin: the eyes, brows and mouth are painted on, and only shallow sockets, a nose tip and lips are shaped.
+  // THE HEAD. A cartoon face is a smooth egg with a small chin: the eyes, brows and mouth are painted on, and only shallow sockets and the tip of a nose are shaped.
   const face = join(34, ball([0, 1604, 10], [86, 97, 100]), ball([0, 1535, -22], [69, 68, 70]), mirror(limb([44, 1512, -10], [0, 1462, -70], 26, 12.5)), mirror(ball([40, 1530, -52], [22, 20, 26])));
-  const nose = limb([0, 1552, -86], [0, 1526, -98], 2.5, 4.2), lips = ball([0, 1489, -79], [8, 3, 5]);
+  const nose = limb([0, 1552, -86], [0, 1526, -98], 2.5, 4.2);
   const ear = turn(cut(4, ball([83, 1550, 14], [8, 29, 17]), ball([91, 1552, 10], [5.5, 20, 10])), [0, -26, -10], [83, 1550, 14]);
   const neck = join(20, limb([0, 1345, 30], [0, 1505, 14], 47, 41));
-  part('head', '#d9a184', 'skin', { with: ['head', 'body'], fine: 1.2, keep: 2.5 }, join(18, join(12, cut(14, face, mirror(ball([36, 1560, -126], [30, 20, 34]))), nose, lips, mirror(ear)), neck));
+  part('head', '#d9a184', 'skin', { with: ['head', 'body'], fine: 1.2, keep: 2.5 }, join(18, join(12, cut(14, face, mirror(ball([36, 1560, -126], [30, 20, 34]))), nose, mirror(ear)), neck));
 
   // THE HAIR. A cap that covers the scalp, and over it flat locks that begin at the crown and end in a point. Locks look best large, few and overlapping.
   part('scalp', '#3a2a26', 'cloth', { with: 'head' }, keep(6, ball([0, 1608, 14], [92.5, 99, 104]), join(0, above(1650), keep(0, behind(-30), above(1560)), keep(0, behind(20), above(1500)))));

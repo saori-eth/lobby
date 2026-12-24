@@ -10,7 +10,8 @@ part(name, '#rrggbb', finish, { with, fine, keep }, ...solids or locks)
             A shirt is ['body','arms'], a long coat ['body','arms','legs'], a head with its neck ['head','body']
     fine    how small a detail can be: 1.6 millimetres if you say nothing. 1.2 for a face, 2.5 for what is large and smooth. Half of it makes four times the
             triangles and takes eight times as long. That is how you steer how many there are
-    keep    2 keeps twice as much of its shape when it is cut down, and 0.5 half as much. For the face, and for what is seen against the sky
+    keep    how much of its shape it keeps when it is cut down: 1, or 2 for skin, if you say nothing. All parts share the 5,000 triangles, so what one is given
+            the others lose. 1.5 to 2.5 for hair, a hat and what else is looked at or seen against the sky, 0.6 for what is large and smooth
 
 SOLIDS. They are rounded and melt into each other:
 ball([x,y,z], r) or ball([x,y,z], [rx,ry,rz])
@@ -40,6 +41,10 @@ band(low, high, out)                               all the way around between tw
 (x, y, z) => mm                                    anything else. step(a, b, n) goes softly from 0 to 1 while n goes from a to b
     All but band are on both sides of the middle at once: draw the right one. { even: false } as the last thing they are handed leaves the other out. What meets
     in the middle reaches past it, to x -5, or there is a gap. { soft } is over how many millimetres the edge of a patch, a panel or a line goes down: 2
+
+What stands out less than 6 millimetres is gone when the sculpt has been cut down. Paint it instead: seams, belt holes, the bars of a lantern, lips. What is
+small and round, such as buttons, buckles and beads, costs much for what one sees of it. Paint it, or make it plain: a ball or a box, and no smaller than 20.
+Hair, beards and fur are few large locks. Many thin ones that lie over each other take the triangles of a whole coat, and look torn.
 
 onto(solid, from, [x,y], out)                      where the surface of a solid is, as seen from 'front', 'back', 'right', 'left' or 'top': [x,y,z] for a button that
                                                    lies on it, or out so many millimetres above
