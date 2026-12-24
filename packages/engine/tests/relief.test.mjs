@@ -235,7 +235,7 @@ test('what is said to be hidden is never seen, not even after a few steps, and i
       if (!land.hidden(a, b, 256)) continue;
       hidden++;
       // From where the eye may get to before that is asked again: no place of the square is to be seen over what is before it.
-      for (const [goes, rises, turns] of [[0, 0, 0], [2, 0, 1], [2, 0, -1], [0, 1, 0]]) for (let n = 0; n < 16; n++) {
+      for (const [goes, rises, turns] of [[0, 0, 0], [8, 0, 1], [8, 0, -1], [0, 2.5, 0]]) for (let n = 0; n < 16; n++) {
         const [px, pz] = [a + (n % 4 + 0.5) * 64, b + (Math.floor(n / 4) + 0.5) * 64], [dx, dz] = [px - x, pz - z], far = Math.hypot(dx, dz), ex = x - dz / far * goes * turns, ez = z + dx / far * goes * turns, high = up + rises, slope = (land.rise(px, pz) - high) / far;
         let shows = true;
         for (let at = 40; at < far * 0.98 && shows; at *= 1.02) shows = land.rise(ex + (px - ex) * at / far, ez + (pz - ez) * at / far) <= high + slope * at;

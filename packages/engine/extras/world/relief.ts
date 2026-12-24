@@ -27,7 +27,7 @@ import { BROAD, BROAD_CELL, CELL as WIDE, CELLS, CITY, LOOK, RANGE, RANGES, SPAN
 import type { Country } from './land';
 import { ACROSS, STEP, pathsOf } from './paths';
 import type { Paths } from './paths';
-import { Skyline } from './skyline';
+import { SQUARE, Skyline } from './skyline';
 
 type Float = THREE.Node<'float'>;
 type Vec2 = THREE.Node<'vec2'>;
@@ -153,7 +153,7 @@ export class Relief {
   /** What of it one sees from where the eye is: the land around it as it is, and farther off the country. */
   readonly #skyline = new Skyline((x, z) => Math.max(Math.abs(x - this.#eye.x), Math.abs(z - this.#eye.z)) < REACHES
     ? this.#now[(Math.floor(z / CELL) & SIDE - 1) * SIDE + (Math.floor(x / CELL) & SIDE - 1)]
-    : this.#country!.high[(Math.floor(z / WIDE) + CELLS / 2 & CELLS - 1) * CELLS + (Math.floor(x / WIDE) + CELLS / 2 & CELLS - 1)]);
+    : this.#country!.high[(Math.floor(z / WIDE) + CELLS / 2 & CELLS - 1) * CELLS + (Math.floor(x / WIDE) + CELLS / 2 & CELLS - 1)], (x, z, side) => this.range(x, z, side)[1]);
   /** Whether some of it is not yet as it is to be, or was not when `watch` was last asked. */
   #moves = true;
   /** The bare country (`Country.shown`). */
@@ -482,11 +482,10 @@ export class Relief {
     this.#skyline.from(x, y + this.under.value, z, moved);
   }
 
-  /** Whether nearer land hides all of a square, as for `range`. While the land is still coming, or changes, nothing is hidden. */
+  /** Whether nearer land hides all of a square, as for `range`, of a piece of the ground that is far off. While the land is still coming, or changes, nothing is hidden. */
   hidden(x: number, z: number, side: number): boolean {
-    if (this.#moves) return false;
-    const part = Math.min(side, RANGE);
-    for (let k = 0; k < side; k += part) for (let i = 0; i < side; i += part) if (!this.#skyline.hides(x + i, z + k, part, this.range(x + i, z + k, part)[1])) return false;
+    if (this.#moves || side < SQUARE) return false;
+    for (let k = 0; k < side; k += SQUARE) for (let i = 0; i < side; i += SQUARE) if (!this.#skyline.hides(x + i, z + k)) return false;
     return true;
   }
 
