@@ -25,10 +25,11 @@ import type { Lamps } from '../extras/world/lamps';
 import { HORIZON, bakeSky, type SkyPixels } from '../extras/world/sky';
 import { VIEW_DISTANCE } from '../extras/world/viewDistance';
 import { FOG_BEGINS, FOG_WHOLE, fogFar, fogNear } from '../extras/world/fog';
+import { land } from '../extras/world/relief';
 import { Glows } from '../extras/light/Glows';
 import { Haze } from '../extras/light/Haze';
 import { StreetLight } from '../extras/light/StreetLight';
-import { createSky, paint, unpainted } from '../extras/world/skyTexture';
+import { createSky, paint, trimSky, unpainted } from '../extras/world/skyTexture';
 import type { WorldOptions } from '../World';
 
 /** What `ClientStage` emits. */
@@ -69,6 +70,9 @@ export class ClientStage extends System<StageEvents> {
   /** The nodes (../nodes/Node) that changed since the last picture. They put themselves here, and `gather` brings them up to date. */
   readonly dirtyNodes = new Set<Node>();
 
+  /** The sky, of which `prepare` has drawn what is to be seen. */
+  #sky!: THREE.Mesh;
+
   /** The ground, which `postUpdate` keeps under the rig. */
   #ground!: Ground;
 
@@ -105,7 +109,7 @@ export class ClientStage extends System<StageEvents> {
     this.keep(...this.geometry.spares());
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const far = this.world.graphics.view?.far;
-    this.add(createSky(sky, this.haze, { still, reversed: this.world.graphics.renderer?.reversedDepthBuffer === true, far }));
+    this.add(this.#sky = createSky(sky, this.haze, { still, reversed: this.world.graphics.renderer?.reversedDepthBuffer === true, far }));
     this.#ground = createGround(sky, this.light, this.haze, { still, far });
     const show = ({ data, width, height, wet }: SkyPixels) => {
       paint(sky, data, width, height);
@@ -129,7 +133,6 @@ export class ClientStage extends System<StageEvents> {
 
   /** The study freezes the camera here to compare identical views. */
   prepare(view: THREE.PerspectiveCamera, height: number, delta: number, auto = true): boolean {
-    this.#ground.mesh.scale.setScalar(Math.max(1, view.position.y / 240));
     const distance = this.world.graphics.viewDistance ?? VIEW_DISTANCE.normal;
     fogNear.value = distance * FOG_BEGINS;
     fogFar.value = distance * FOG_WHOLE;
@@ -137,6 +140,9 @@ export class ClientStage extends System<StageEvents> {
     fog.near = fogNear.value;
     fog.far = fogFar.value;
     view.updateMatrixWorld();
+    this.#ground.under(view);
+    trimSky(this.#sky, view.position.y);
+    land.follow(view.position, () => this.world.outsides.places(), this.world.network?.areas() ?? [], fogFar.value, delta, this.world.arrival?.ready ?? true);
     this.#ground.mirrors = this.geometry.mirrors = this.#lamps.mirrors = this.glows.streaks.visible = this.world.graphics.mirrors ?? true;
     const changed = this.world.outsides.prepare(view, height, delta, auto);
     if (changed) this.world.light?.redrawn();
@@ -200,10 +206,7 @@ export class ClientStage extends System<StageEvents> {
    */
   postUpdate(): void {
     const { rig } = this.world.graphics;
-    // The ground follows the person so it never runs out. Its lines are drawn from world
-    // coordinates, so it does not appear to move.
-    this.#ground.mesh.position.set(rig.position.x, 0, rig.position.z);
-    // Its curbs keep to the margins of the districts around, which an area may have changed.
+    // The curbs of the ground keep to the margins of the districts around, which an area may have changed.
     const areas = this.world.network?.areas() ?? [];
     this.#ground.follow(rig.position.x, rig.position.z, areas);
     if (this.#lamps.follow(rig.position.x, rig.position.z, areas)) this.world.light?.posts(this.#lamps.places());

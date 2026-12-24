@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { materials } from './AvatarMaterial';
 import type { Pose } from './AvatarPose';
 import { EYE_HEIGHT, SIDES, foot, lowerLeg, upperLeg, type Side } from './AvatarSkeleton';
+import { land } from '../world/relief';
 import type { Hold, Lamp, Move, MountDesign } from './MountDesign';
 
 /** How far the hips come down from where they are on foot, in metres. */
@@ -25,6 +26,10 @@ const FOOT_OUT = 0.31;
 /** A slide of this many seconds, at a good angle, has a kick at its end. The bike's own code (./MountRides) has the same. */
 const CHARGED = 0.6;
 const KICK = 0.55;
+/** How far its wheels are from the rider's feet if it has none, and how far to its sides it asks for the land, in metres; and how much it leans over of what the land does there. */
+const STANCE = 0.7, BESIDE = 0.45, LEANS = 0.35;
+/** How quickly it takes to the way the land goes, a second, and between which heights over it, in metres, it stops to. */
+const LIES = 11, LEAVES = [0.25, 3] as const;
 const BOUNDS = new THREE.Sphere(new THREE.Vector3(0, 0.7, 0), 2.4);
 
 const { clamp, damp, degToRad, smoothstep } = THREE.MathUtils;
@@ -88,6 +93,8 @@ export class Mount {
   readonly #skeleton: THREE.Skeleton;
   readonly #skin: THREE.SkinnedMesh;
   readonly #hubs: number[];
+  /** How far ahead of the rider's feet the front wheel stands, and the back one behind them, in metres. */
+  readonly #stance: readonly [number, number];
   readonly #spun: number[];
   #time = Math.random() * 60;
   #distance = 0;
@@ -119,6 +126,13 @@ export class Mount {
     skin.bindMode = THREE.DetachedBindMode;
     skin.bind(this.#skeleton, new THREE.Matrix4());
     skin.boundingSphere = BOUNDS.clone();
+    // The land may have it higher or lower than it stands (../world/relief), and it is by its rider.
+    skin.frustumCulled = false;
+    skin.userData.stands = 0;
+    const along = wheels.map(({ joint, at }) => at.z + (joint ? joints[joint].z : 0));
+    this.#stance = [Math.max(0.2, along.length ? -Math.min(...along) : STANCE), Math.max(0.2, along.length ? Math.max(...along) : STANCE)];
+    // Turned to its way first, and then up and down with the land and over.
+    this.object.rotation.order = 'YXZ';
     this.object.name = 'mount';
     this.object.add(skin);
   }
@@ -218,6 +232,24 @@ export class Mount {
     }
   }
 
+  /**
+   * Has it lie on the land, turned `yaw`, and gives how high the land is that it stands on: the straight line between its wheels. It goes up and down with that, and a little over to
+   * the side with what is beside it, over a moment, or the foot of a bank would jolt it. That is how it is drawn, and nothing it rides by. In the air it is as on the plain.
+   */
+  lie(position: THREE.Vector3, yaw: number, delta: number): number {
+    const sin = Math.sin(yaw), cos = Math.cos(yaw), [ahead, behind] = this.#stance, { rotation } = this.object;
+    const high = (x: number, z: number) => land.at(position.x + x * cos + z * sin, position.z - x * sin + z * cos);
+    const front = high(0, -ahead), back = high(0, behind), down = 1 - smoothstep(position.y, ...LEAVES), eases = 1 - Math.exp(-LIES * delta);
+    rotation.x += (Math.atan2(front - back, ahead + behind) * down - rotation.x) * eases;
+    rotation.z += (Math.atan2(high(BESIDE, 0) - high(-BESIDE, 0), 2 * BESIDE) * LEANS * down - rotation.z) * eases;
+    const middle = (front * behind + back * ahead) / (ahead + behind);
+    return middle + (high(0, 0) - middle) * (1 - down);
+  }
+
+  /** How high the land is that it stands on, for all of it (../world/relief). */
+  set stands(high: number) { this.#skin.userData.stands = high; }
+  get stands(): number { return this.#skin.userData.stands as number; }
+
   place(position: THREE.Vector3, yaw: number, size: number): void {
     this.object.position.copy(position);
     this.object.rotation.y = yaw;
@@ -225,11 +257,11 @@ export class Mount {
     this.object.updateMatrixWorld(true);
   }
 
-  /** Where the seat is from the rider's feet, and which way it is turned, in the world. */
-  seat(yaw: THREE.Quaternion, offset: THREE.Vector3, rotation: THREE.Quaternion): void {
-    const [body] = this.#bones;
-    offset.copy(this.design.seat).applyMatrix4(body.matrixWorld).applyQuaternion(yaw);
-    rotation.copy(yaw).multiply(body.quaternion);
+  /** Where the seat is from the rider's feet, and which way it is turned, in the world, as of the last `place`. */
+  seat(offset: THREE.Vector3, rotation: THREE.Quaternion): void {
+    const [body] = this.#bones, { quaternion } = this.object;
+    offset.copy(this.design.seat).applyMatrix4(body.matrixWorld).applyQuaternion(quaternion);
+    rotation.copy(quaternion).multiply(body.quaternion);
   }
 
   /** Where this side of `hold` is, in the world, as of the last `place`. */

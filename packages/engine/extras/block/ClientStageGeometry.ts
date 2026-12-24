@@ -5,6 +5,7 @@ import { LooseOctree, type SpatialHandle } from '../world/LooseOctree';
 import { MIRRORED, ShapeGeometry, reflected } from './ClientShapeGeometry';
 import type { Shape } from './ExteriorShapes';
 import { fogNear } from '../world/fog';
+import { land } from '../world/relief';
 
 export interface StageHit {
   host: string;
@@ -116,6 +117,8 @@ export class StageGeometry {
   readonly #from = new T.Vector3();
   #wide = false;
   #around = 0;
+  /** By how much the land raised the buildings at most then, with some room (../world/relief). */
+  #raised = 0;
   #down = false;
   /** For how many updates the camera has been moving. */
   #moving = 0;
@@ -249,7 +252,7 @@ export class StageGeometry {
     this.#last.copy(this.#clip);
     const looksDown = camera.matrixWorld.elements[9];
     // Once the camera stands still, what is just out of view is left out again.
-    const holds = this.#wide ? this.#moving > 0 && (looksDown <= 0.02 || this.#down) && this.#covers(camera, eye) : !this.#moving;
+    const holds = land.most <= this.#raised && (this.#wide ? this.#moving > 0 && (looksDown <= 0.02 || this.#down) && this.#covers(camera, eye) : !this.#moving);
     const others = this.#dirty || this.#gone || this.#came.length > 0;
     if (holds && !others && !changed && this.#fog === fogNear.value) return;
     this.#fog = fogNear.value;
@@ -329,6 +332,8 @@ export class StageGeometry {
     if (this.#wide) this.#clip.premultiply(WIDENED);
     this.#frustum.setFromProjectionMatrix(this.#clip.multiply(camera.matrixWorldInverse), camera.coordinateSystem, camera.reversedDepth);
     // The far plane swings out by more than that as the camera turns, and nothing is as far as it.
+    this.#raised = land.most && land.most + 0.5;
+    for (const plane of this.#frustum.planes) plane.constant += this.#raised * Math.abs(plane.normal.y);
     if (this.#wide) this.#frustum.planes.forEach((plane, i) => { plane.constant += i === FAR ? camera.far / 2 : around; });
     found.length = 0;
     const find = (entry: Entry) => {

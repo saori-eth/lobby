@@ -278,6 +278,8 @@ export interface PanelFrame {
   readonly right: THREE.Vector3Like;
   readonly down: THREE.Vector3Like;
   readonly quads: readonly PanelQuad[];
+  /** How much higher it is drawn than it stands, in metres (../world/relief). */
+  readonly up?: number;
   /** How much of it is seen, laid on every colour as it is written. */
   readonly opacity: number;
 }
@@ -330,11 +332,11 @@ export class PanelMesh {
     const rest = this.#rest.array as Float32Array;
     let i = 0;
     let at = 0;
-    for (const { corner, right, down, quads, opacity } of panels) {
+    for (const { corner, right, down, quads, opacity, up = 0 } of panels) {
       for (const quad of quads) {
         const { kind, x, y, width, height, color, shape, clip, more, vector } = quad;
         corners[i] = corner.x + right.x * x + down.x * y;
-        corners[i + 1] = corner.y + right.y * x + down.y * y;
+        corners[i + 1] = corner.y + right.y * x + down.y * y + up;
         corners[i + 2] = corner.z + right.z * x + down.z * y;
         corners[i + 3] = kind;
         rest[at + RIGHT] = right.x * width;

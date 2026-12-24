@@ -4,6 +4,7 @@ import {
   normalGeometry, positionGeometry, positionWorld, reflect, screenCoordinate, select, sin, smoothstep, texture, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import { dissolving, endingHere, fogged } from '../world/fog';
+import { land, raised } from '../world/relief';
 import { skyUV } from '../world/skyTexture';
 import { MIRRORED } from './ClientShapeGeometry';
 import type { Haze } from '../light/Haze';
@@ -49,6 +50,10 @@ export function facadeMaterial(sky: THREE.Texture, light: StreetLight, haze: Haz
   const from = attribute('blockLow', 'vec4').xz.sub(cameraPosition.xz), to = cameraPosition.xz.sub(attribute('blockHigh', 'vec4').xz);
   const out = side.lessThan(0).and(vec3(max(from, to, 0), cameraPosition.y).length().greaterThan(MIRRORED));
   material.positionNode = select(out, vec3(0), placed.mul(over));
+  // All of a building stands as high as the land is at its middle.
+  const middle = attribute('blockLow', 'vec4').xz.add(attribute('blockHigh', 'vec4').xz).div(2) as THREE.Node<'vec2'>;
+  raised(material, middle, false);
+  const stands = varying(land.up(middle, false)).setInterpolation(THREE.InterpolationSamplingType.FLAT) as unknown as THREE.Node<'float'>;
   // The haze in between, worked out at the corners: it changes little over a wall. In the ground it is that of the building above.
   const across = positionWorld.xz.sub(cameraPosition.xz), away = across.length();
   const horizon = varying(endingHere(haze.horizon(across, away))) as THREE.Node<'vec3'>;
@@ -89,16 +94,17 @@ export function facadeMaterial(sky: THREE.Texture, light: StreetLight, haze: Haz
 
     // Every finish is worked out and one is taken, but for the lookups and the windows. That is a shorter shader than one with a
     // branch for each, and short counts: with the longer one a whole picture took up to a fifth more, even one that is nearly all ground.
-    const color = vec3(0).toVar();
+    const color = vec3(0).toVar(), gone = float(1).toVar();
     If(side.lessThan(0), () => {
       // In the ground: the finishes with one colour for what they mirror themselves of the sky, and the higher over the ground, the more is
-      // lost, since it is not a perfect mirror. What is lost is as bright as the sky low down, or a dark house would be a hole in the ground.
+      // lost, since it is not a perfect mirror: that much of the sky there comes in instead (`glaze` in ../world/ground).
       const dye = select(tint.w.lessThan(.5), shade, select(tint.w.lessThan(1.5), shade.mul(.64), vec3(select(tint.w.lessThan(2.5), .23, select(tint.w.lessThan(3.5), .91, .3)))));
       const paint = tint.rgb.mul(dye).add(vec3(.075, .12, .165).mul(select(abs(tint.w.sub(1.5)).lessThan(1), 1, select(tint.w.lessThan(3.5), 0, .7))));
       const far = smoothstep(MIRRORED * .5, MIRRORED, vec3(view.x, cameraPosition.y, view.z).length());
-      const lost = smoothstep(0, 26, p.y).mul(.8).max(far, cut ? fogged() : 0);
+      const lost = smoothstep(0, 26, p.y).mul(.8).max(far, cut ? fogged() : 0).oneMinus().mul(land.shows(p.xz, p.y, stands)).oneMinus();
       if (cut) lost.greaterThanEqual(1).discard();
-      color.assign(mix(paint, vec3(.08, .11, .15), lost));
+      color.assign(paint);
+      gone.assign(lost);
     }).Else(() => {
       const eye = view.normalize();
       const rim = vec3(.16, .29, .44).mul(float(1).sub(max(dot(n, eye), 0)).pow(3)).toVar();
@@ -127,7 +133,7 @@ export function facadeMaterial(sky: THREE.Texture, light: StreetLight, haze: Haz
       // The street's fog takes the building apart as it is let go of (./fog).
       if (melt) melt(color, horizon);
     });
-    return vec4(color, 1);
+    return vec4(color, gone);
   })();
   return material;
 }

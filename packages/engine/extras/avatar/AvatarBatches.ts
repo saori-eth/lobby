@@ -12,6 +12,7 @@ import { TRIANGLES, type Design } from './AvatarDesign';
 import { AvatarSheets, SLOTS, type Sheet } from './AvatarSheets';
 import { surface } from '../world/surface';
 import { display } from '../world/display';
+import { standing } from '../world/relief';
 
 const COMPACT = 500;
 const WIDTH = 4096;
@@ -49,6 +50,7 @@ function crowdMaterial(inside: boolean, atlas: THREE.DataTexture, poses: THREE.D
     const rest = vec4(p.xyz, 1);
     return yaw.mul(mix(a.mul(rest).xyz, b.mul(rest).xyz, pose.z).mul(size)).add(place.xyz);
   })();
+  if (!inside) standing(material, attribute('stands', 'float'), attribute('place', 'vec4').xz as THREE.Node<'vec2'>);
   material.fragmentNode = Fn(() => {
     const color = surface(dye.xyz, dye.w, shade);
     return vec4(inside ? color.clamp(0, 1) : display(color), 1);
@@ -110,11 +112,12 @@ class Bodies implements Sheet {
       // Three uses the position count for non-indexed draws. The shader fetches the actual vertices.
       geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.plane / 4 * 3), 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(this.plane / 4 * 3), 3));
-      const buffer = this.buffer = new THREE.InstancedInterleavedBuffer(new Float32Array(count * 11), 11);
+      const buffer = this.buffer = new THREE.InstancedInterleavedBuffer(new Float32Array(count * 12), 12);
       buffer.setUsage(THREE.DynamicDrawUsage);
       geometry.setAttribute('place', new THREE.InterleavedBufferAttribute(buffer, 4, 0));
       geometry.setAttribute('pose', new THREE.InterleavedBufferAttribute(buffer, 4, 4));
       geometry.setAttribute('bodyScale', new THREE.InterleavedBufferAttribute(buffer, 3, 8));
+      geometry.setAttribute('stands', new THREE.InterleavedBufferAttribute(buffer, 1, 11));
       this.mesh = new THREE.Mesh(geometry, this.material);
       this.mesh.name = 'avatar bodies';
       this.mesh.frustumCulled = false;
@@ -135,6 +138,7 @@ class Bodies implements Sheet {
       data[i++] = slots.get(design!.code)!;
       design!.scale.toArray(data, i);
       i += 3;
+      data[i++] = avatar.stands;
       max = Math.max(max, design!.triangles);
     }
     this.mesh.geometry.setDrawRange(0, max * 3);

@@ -43,8 +43,9 @@ export function paint(map: THREE.DataTexture, data: Uint8Array<ArrayBuffer>, wid
  * that it costs nothing where a building stands before it. (The scene's own background is drawn first, over the
  * whole picture.) `reversed` says that depth runs from far to near, and `still` keeps the stars from flickering.
  *
- * Below the horizon it is the sky turned over and out of focus, which the ground lets through as its mirror (./ground). The camera sees no
- * farther than `far` metres, so from high up the ground ends short of the horizon: from there on it is the haze that the ground ends in.
+ * Below the horizon it is the sky turned over and out of focus, as the ground mirrors it (./ground), which is seen where that ends: the camera sees no
+ * farther than `far` metres, so from high up that is short of the horizon, and from there on it is the haze that the ground ends in. No more of it is
+ * drawn than the ground leaves (`trimSky`).
  */
 export function createSky(map: THREE.Texture, haze: Haze, { still = false, reversed = false, far = 2000 } = {}): THREE.Mesh {
   const material = new THREE.NodeMaterial();
@@ -83,6 +84,12 @@ export function createSky(map: THREE.Texture, haze: Haze, { still = false, rever
   return mesh;
 }
 
+/** Has the sky be drawn as far below the horizon as may be seen by an eye so many metres up. */
+export function trimSky(sky: THREE.Mesh, up: number): void {
+  // The ground ends at a quarter of the way down from there, or less. The rows are from the lowest on.
+  sky.geometry.setDrawRange(up > 400 ? 0 : (BELOW - 2) * AROUND * 6, Infinity);
+}
+
 /**
  * What there is between the horizon and where the ground ends, drawn over the sky: haze, and from high up what the ground is by then (./ground), so that one does
  * not see it end. From the street it is thinner than a pixel.
@@ -118,12 +125,15 @@ function createRim(haze: Haze, reversed: boolean, far: number): THREE.Mesh {
   return mesh;
 }
 
+/** How many corners a row of the ball has, and how many rows of them there are below the horizon. */
+const AROUND = 40, BELOW = 5;
+
 /**
  * A ball with a row of corners all along the horizon, where the haze is brightest, and the more rows the nearer to it. It has no more
  * corners than the haze needs: the graphics card does the pixels along the edge of two triangles twice.
  */
 function ball(): THREE.BufferGeometry {
-  const around = 40, above = 8, below = 5, corners: number[] = [], index: number[] = [];
+  const around = AROUND, above = 8, below = BELOW, corners: number[] = [], index: number[] = [];
   for (let row = -below; row <= above; row++) {
     const up = row / (row < 0 ? below : above), rise = up * Math.abs(up) * Math.PI / 2;
     for (let k = 0; k <= around; k++) {

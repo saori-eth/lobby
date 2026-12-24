@@ -7,6 +7,7 @@ import {
 } from 'three/tsl';
 import { identityHue } from '../world/tint';
 import { fogged } from '../world/fog';
+import { footing, land, lift, stands } from '../world/relief';
 import { blendsLight, ground, light, over, shown } from './AvatarInside';
 import { AURA_HEAD, haze, nearness, veil } from './AvatarMaterial';
 import { JOINT, SIDES, type Rig } from './AvatarSkeleton';
@@ -356,7 +357,7 @@ function particleMaterial(inside: boolean): THREE.NodeMaterial {
       lies.assign(light(mix(mist, vec3(1), select(eye, under.mul(alpha.div(3.2)), 0)) as Vec3));
       distance.assign(view.z.negate());
     }
-    return moved.corner;
+    return inside ? moved.corner : moved.corner.add(lift(land.over(stands(), footing)));
   })();
   material.fragmentNode = Fn(() => {
     const { color, cover } = particleLight();
@@ -396,7 +397,7 @@ export function crowdParticleMaterial(): THREE.NodeMaterial {
       headView: cameraViewMatrix.mul(vec4(headWorld, 1)).xyz,
       toView: (offset) => cameraViewMatrix.mul(vec4(toWorld(offset), 0)).xyz,
     };
-    return moveParticle(io, false).corner;
+    return moveParticle(io, false).corner.add(lift(land.over(accent.w, headWorld.xz)));
   })();
   material.fragmentNode = Fn(() => {
     const { color, cover } = particleLight();
@@ -416,7 +417,7 @@ export class Ghost {
   readonly points = new THREE.Mesh(field ??= particles(), materials.street);
   /** What its particles are drawn by, which ./AvatarCrowd reads too. Positions are in the axes of the rig's root. */
   readonly data = {
-    clock: 0, tint: new THREE.Color(), accent: new THREE.Color(), head: new THREE.Matrix4(), left: new THREE.Vector3(), right: new THREE.Vector3(),
+    clock: 0, stands: 0, tint: new THREE.Color(), accent: new THREE.Color(), head: new THREE.Matrix4(), left: new THREE.Vector3(), right: new THREE.Vector3(),
     spine: new THREE.Vector3(), brow: new THREE.Vector3(), nearWake: new THREE.Vector3(), midWake: new THREE.Vector3(), farWake: new THREE.Vector3(),
   };
 

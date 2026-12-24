@@ -1,6 +1,7 @@
 import { Vector3 } from 'three';
 import type { World } from '../World';
 import { identityTint } from '../extras/world/tint';
+import { land } from '../extras/world/relief';
 import type { VoiceStatus } from '../systems/ClientVoice';
 
 const get = (id: string) => document.getElementById(id)!;
@@ -159,6 +160,7 @@ export class VoicePanel {
       }
       const point = this.#point.copy(avatar.head.position);
       point.y += .38;
+      if (!this.world.interiors.drawn) point.y += land.rise(point.x, point.z);
       point.project(graphics.view);
       const hidden = Math.abs(point.z) > 1 || Math.abs(point.x) > 1 || Math.abs(point.y) > 1;
       if (mark.hidden !== hidden) mark.hidden = hidden;

@@ -19,6 +19,8 @@ import { PanelMesh, panelMaterial } from '../extras/panels/PanelMesh';
 import { Nametag } from '../nodes/Nametag';
 import type { UI } from '../nodes/UI';
 import { System } from './System';
+import { placeOf } from '../extras/panels/panelHit';
+import { land } from '../extras/world/relief';
 
 /** The names that are seen: those of so many people, the nearest of those no farther than this, in metres. */
 const NAMES = 20;
@@ -134,7 +136,8 @@ export class ClientPanels extends System {
       if (people) people.add(this.#inside.object);
       else this.world.stage.remove(this.#inside.object);
     }
-    if (!this.#changed && this.#seen.equals(view.matrixWorld)) return;
+    // On the street they go up and down with the land, which may still be moving.
+    if (!this.#changed && this.#seen.equals(view.matrixWorld) && (people || land.still)) return;
     this.#changed = false;
     this.#seen.copy(view.matrixWorld).decompose(this.#eye, this.#turn, this.#scale);
     const picture = people ? 'inside' : 'street';
@@ -152,7 +155,7 @@ export class ClientPanels extends System {
     // Nothing of a panel hides what is behind it but by being painted over it.
     panels.sort((a, b) => this.#away.get(b)! - this.#away.get(a)!);
     this.#names(panels);
-    (people ? this.#inside : this.#street).write(panels.filter(({ opacity }) => opacity > 0));
+    (people ? this.#inside : this.#street).write(panels.filter(({ opacity }) => opacity > 0).map((panel) => (people ? panel : { corner: panel.corner, right: panel.right, down: panel.down, quads: panel.quads, opacity: panel.opacity, up: land.rise(...placeOf(panel)) })));
     this.#away.clear();
     if (onScreen.length || this.#onScreen.length) this.#screenChanged = true;
     this.#onScreen = onScreen;

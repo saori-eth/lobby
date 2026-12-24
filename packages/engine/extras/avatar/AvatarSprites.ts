@@ -1,10 +1,11 @@
 // Distant linked people. A single quad per instance faces the viewer.
 import * as THREE from 'three/webgpu';
-import { attribute, texture, uv } from 'three/tsl';
+import { attribute, positionWorld, texture, uv } from 'three/tsl';
 import type { Avatar } from './Avatar';
 import type { Design } from './AvatarDesign';
 import { paintPortrait, PORTRAIT_METRES } from './AvatarPortrait';
 import { AvatarSheets, SLOTS, type Sheet } from './AvatarSheets';
+import { standing } from '../world/relief';
 
 const SIDE = Math.sqrt(SLOTS);
 const TILE = 128;
@@ -22,8 +23,9 @@ class Sprites implements Sheet {
     this.parent = parent;
     this.map.magFilter = this.map.minFilter = THREE.LinearFilter;
     if (inside) this.map.colorSpace = THREE.SRGBColorSpace;
-    this.material.colorNode = texture(this.map, uv().add(attribute('slot', 'vec2')).div(SIDE));
+    this.material.colorNode = texture(this.map, uv().add(attribute('slot', 'vec3').xy).div(SIDE));
     this.material.alphaTest = 0.45;
+    if (!inside) standing(this.material, attribute('slot', 'vec3').z, positionWorld.xz as THREE.Node<'vec2'>);
   }
 
   paint(slot: number, design: Design): void {
@@ -42,7 +44,7 @@ class Sprites implements Sheet {
       this.clear();
       const count = THREE.MathUtils.ceilPowerOfTwo(Math.max(SLOTS, people.length));
       const geometry = new THREE.PlaneGeometry(PORTRAIT_METRES, PORTRAIT_METRES);
-      geometry.setAttribute('slot', new THREE.InstancedBufferAttribute(new Float32Array(count * 2), 2));
+      geometry.setAttribute('slot', new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3));
       this.mesh = new THREE.InstancedMesh(geometry, this.material, count);
       this.mesh.name = 'avatar sprites';
       this.mesh.frustumCulled = false;
@@ -53,7 +55,7 @@ class Sprites implements Sheet {
     mesh.count = people.length;
     for (let i = 0; i < people.length; i++) {
       const p = people[i].object.position, slot = slots.get(people[i].design!.code)!;
-      tiles.setXY(i, slot % SIDE, Math.floor(slot / SIDE));
+      tiles.setXYZ(i, slot % SIDE, Math.floor(slot / SIDE), people[i].stands);
       matrix.makeRotationY(Math.atan2(eye.x - p.x, eye.z - p.z)).setPosition(p.x, p.y + 1.05, p.z);
       mesh.setMatrixAt(i, matrix);
     }

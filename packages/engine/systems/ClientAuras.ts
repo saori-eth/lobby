@@ -5,6 +5,7 @@ import * as T from 'three/webgpu';
 import { attribute, cameraPosition, mix, positionGeometry, smoothstep, varying, vec3, vec4 } from 'three/tsl';
 import { CLOSE_DETAIL_M, KEEP_DETAIL_M } from '../entities/Exterior';
 import { DOORSTEP_M } from '../extras/block/Doorstep';
+import { land, raised } from '../extras/world/relief';
 import { System } from './System';
 
 const colors = {
@@ -71,6 +72,7 @@ function material() {
   const base = bounds.xy.add(bounds.zw.mul(corner.xy));
   const place = positionGeometry.add(vec3(base.x, 0, base.y));
   surface.positionNode = place;
+  raised(surface, bounds.xy as T.Node<'vec2'>);
   // It says how far a block is with loading, which matters to whoever is about to walk in. From farther off the
   // building is the thing to see.
   const near = varying(mix(1, .3, smoothstep(5, 18, place.sub(cameraPosition).length())));
@@ -167,6 +169,9 @@ export class ClientAuras extends System {
         this.#box.max.set(min.x + size.x, size.y, min.z + size.z);
         if (this.#box.distanceToPoint(eye) > range) continue;
         this.#box.max.y = 1.6;
+        const up = land.rise(min.x + size.x / 2, min.z + size.z / 2);
+        this.#box.min.y += up;
+        this.#box.max.y += up;
         if (!this.#frustum.intersectsBox(this.#box.expandByScalar(DOORSTEP_M))) continue;
         if (batch.count === CAPACITY) batch = this.#batches[++index] ?? this.#add();
         batch.add(min.x, min.z, size.x, size.z, this.#color(host), full);

@@ -14,6 +14,7 @@
 import { Vector3 } from 'three';
 import { System } from './System';
 import { ControlPriorities } from '../extras/world/ControlPriorities';
+import { land } from '../extras/world/relief';
 import { rulesAt } from '../extras/block/BlockPlace';
 import type { Box, Side } from '../extras/block/BlockPlace';
 import { boxAt, drawnBox, groundAt, heightOf, sideTowards, usualHeight } from '../extras/block/PlaceBox';
@@ -170,6 +171,13 @@ export class ClientPlacing extends System<PlacingEvents> {
     this.emit('changed');
   }
 
+  /** The ground of a box that stands, where the land is to be level for it (../extras/world/relief). */
+  get site(): { min: Vector3; size: Vector3 } | undefined {
+    if (this.#phase !== 'stands' || !this.active) return undefined;
+    const [x, z, width, depth] = this.#box;
+    return { min: new Vector3(x, 0, z), size: new Vector3(width, this.#tall, depth) };
+  }
+
   status(): PlacingStatus | undefined {
     if (!this.active) return undefined;
     return { phase: this.#phase, size: [this.#box[2], this.#box[3], this.#tall] };
@@ -193,7 +201,7 @@ export class ClientPlacing extends System<PlacingEvents> {
   /** Has the box go by where the person looks, unless it stands. */
   #follow(): void {
     const { view } = this.world.graphics;
-    this.#point = groundAt(view.position, view.getWorldDirection(this.#ahead));
+    this.#point = groundAt(view.position, land.level(view.position, view.getWorldDirection(this.#ahead)));
     if (this.#phase === 'stands') return;
     const areas = this.world.network.areas();
     this.#box = this.#phase === 'draw' ? drawnBox(this.#corner, this.#point, this.#taken(), areas) : boxAt(this.#point, this.#size, this.#taken(), areas);

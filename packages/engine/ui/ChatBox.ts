@@ -19,6 +19,7 @@ import * as THREE from 'three';
 import type { World } from '../World';
 import type { Line } from '../systems/ClientChat';
 import { label } from '../extras/nostr/nostr';
+import { land } from '../extras/world/relief';
 
 const get = (id: string) => document.getElementById(id)!;
 
@@ -425,6 +426,7 @@ export class ChatBox {
         // How many pixels of the page a metre is, that far in front of the eye.
         const depth = -this.#depth.copy(point).applyMatrix4(view.matrixWorldInverse).z;
         const perMetre = innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(view.fov) / 2) * Math.max(depth, 0.01));
+        if (!interiors.drawn) point.y += land.rise(point.x, point.z);
         point.project(view);
         hidden ||= depth <= 0 || Math.abs(point.x) > 1.2 || Math.abs(point.y) > 1.2;
         if (!hidden) {

@@ -16,6 +16,7 @@ import * as THREE from 'three/webgpu';
 import type { Avatar } from './Avatar';
 import { crowdParticleMaterial, seedParticles, GHOST_SCALE, KIND } from './AvatarGhost';
 import { crowdMaterials } from './AvatarMaterial';
+import { land } from '../world/relief';
 
 /** Numbers in one person's record of the particles' instances. */
 export const CROWD_STRIDE = 44;
@@ -221,6 +222,7 @@ export class AvatarCrowd {
       const { points } = avatar.ghost!;
       points.updateWorldMatrix(true, false);
       sphere.center.copy(BOUND_CENTER).applyMatrix4(points.matrixWorld);
+      sphere.center.y += avatar.stands - land.under.value;
       sphere.radius = BOUND_RADIUS;
       if (Math.hypot(sphere.center.x - eye.x, sphere.center.z - eye.z) > far + sphere.radius) continue;
       if (!frustum.intersectsSphere(sphere)) continue;
@@ -298,7 +300,7 @@ export class AvatarCrowd {
     out[at + 40] = data.accent.r;
     out[at + 41] = data.accent.g;
     out[at + 42] = data.accent.b;
-    out[at + 43] = 0;
+    out[at + 43] = avatar.stands;
   }
 
   /** One person's shadow: where it lies and how big it is, its tint and how strong it is. */
@@ -311,7 +313,7 @@ export class AvatarCrowd {
     out.set([at.x, at.y, at.z, contact.scale.x, tint.r, tint.g, tint.b, contact.userData.strength as number], o);
   }
 
-  /** One person's veil: its centre and scale, the way up it reaches (with its length), and its tint. */
+  /** One person's veil: its centre and scale, the way up it reaches (with its length), how high the land is that they stand on, and its tint. */
   #writeAura(avatar: Avatar, i: number): void {
     const aura = avatar.aura!;
     aura.updateWorldMatrix(true, false);
@@ -319,7 +321,7 @@ export class AvatarCrowd {
     axis.setFromMatrixColumn(aura.matrixWorld, 1);
     const out = this.#auras.records, o = i * AURA_STRIDE;
     const tint = aura.userData.tint as THREE.Color;
-    out.set([at.x, at.y, at.z, aura.userData.scale as number, axis.x, axis.y, axis.z, 0, tint.r, tint.g, tint.b, 0], o);
+    out.set([at.x, at.y, at.z, aura.userData.scale as number, axis.x, axis.y, axis.z, avatar.stands, tint.r, tint.g, tint.b, 0], o);
   }
 
   dispose(): void {

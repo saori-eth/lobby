@@ -55,6 +55,14 @@ export class ClientOutsides extends System {
     return exterior;
   }
 
+  /** Where every building stands that is known, by its host, and every block nearby, and the box that somebody is placing. */
+  *places(): Generator<readonly [host: string, site: Site]> {
+    for (const [host, { site }] of this.#exteriors) if (site) yield [host, site];
+    for (const [host, block] of this.world.entities.blocks) if (!this.#exteriors.has(host)) yield [host, block];
+    const placed = this.world.placing?.site;
+    if (placed) yield ['', placed];
+  }
+
   /** Engine-owned decoded levels. A nearby claim always wins over a preview's bounds. */
   preview(host: string, site: Site, silhouette: Shape[], medium: Shape[]): void {
     const exterior = this.#get(host, site);

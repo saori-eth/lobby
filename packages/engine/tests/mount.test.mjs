@@ -156,6 +156,61 @@ test('its rider holds on to it, and puts a foot down when it stands', () => {
   assert.ok(reachable(ridden(1, () => ({ ahead: 9, side: 9 }))).hand.distanceTo(goes.hand) > 0.05);
 });
 
+test('a rider and their mount go over the land as they are on the plain: turned as a whole, and never bent', async () => {
+  const { land, avenue } = await import('../extras/world/relief.ts'), { Avatar } = await import('../extras/avatar/Avatar.ts'), { materials } = await import('../extras/avatar/AvatarMaterial.ts');
+  const eye = new THREE.Vector3(768, 1.7, 460), { random } = Math;
+  /** Where some corners of the mount and the joints of its rider are drawn, after a while of riding at `place`, and what the mount is by then. */
+  const drawn = (place, yaw) => {
+    // Each trembles in its own time otherwise.
+    Math.random = () => 0.5;
+    const avatar = new Avatar('ab'.repeat(32), 0), mount = new Mount(compileMount(motorbike.look));
+    Math.random = random;
+    avatar.ride(mount);
+    const input = { position: place, head: { position: place.clone().setY(place.y + 1.3), rotation: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw) }, left: null, right: null };
+    for (let n = 0; n < 120; n++) avatar.drive(input, 1 / 60, false);
+    avatar.object.updateMatrixWorld(true);
+    const [skin] = mount.object.children, { position } = mount.design.geometry.attributes, corners = [], joints = [];
+    for (let i = 0; i < position.count; i += 97) corners.push(skin.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(mount.object.matrixWorld));
+    avatar.object.traverse((part) => { if (part.isBone && /hips|spine|chest/.test(part.name)) joints.push(part.getWorldPosition(new THREE.Vector3())); });
+    // One number raises all of them.
+    const parts = [skin];
+    // (Their head stays level, and their limbs reach from there for what they hold.)
+    avatar.object.traverse((part) => { if (part.userData.stands !== undefined) parts.push(part); });
+    assert.ok(parts.length >= 3 && new Set(parts.map((part) => part.userData.stands)).size === 1, 'they are not raised by one number');
+    for (const at of [...corners, ...joints]) at.y += avatar.stands;
+    const wheels = mount.design.wheels.map((_, i) => { const at = new THREE.Vector3(); mount.touches(i, at); return at; });
+    return { corners, joints, wheels, mount, high: avatar.stands };
+  };
+  const apart = (places) => places.flatMap((a, i) => places.slice(i + 1).map((b) => a.distanceTo(b)));
+  const same = (a, b, by, what) => a.forEach((is, i) => assert.ok(Math.abs(is - b[i]) < by, `${what}: ${is} and ${b[i]}`));
+  // Until the land has risen there is only the plain.
+  assert.equal(land.at(700, 460), 0);
+  const plain = drawn(new THREE.Vector3(700, 0, 460), 0.4), [corners, joints] = [apart(plain.corners), apart(plain.joints)];
+  assert.ok(Math.abs(plain.mount.object.rotation.x) < 1e-9);
+  do land.follow(eye, () => [], [], 350, 0.2); while (!land.settled);
+  // Along a grade, up and down a bank and askew across it, and over the edge of a crossing.
+  let steep = 0;
+  const bank = [...Array(200).keys()].map((n) => 540 + n).find((z) => Math.abs(land.at(768 + 22, z) - avenue(true, 3, z, [])) > 3.4);
+  for (const [x, z, yaw] of [[768, 600, 0], [768, 600, Math.PI], [768 + 18, bank, -Math.PI / 2], [768 + 18, bank, Math.PI / 2], [768 + 15, bank, 0.7], [768 + 19, bank, 0], [768, 512 + 24, 0.2]]) {
+    const { mount, high, ...is } = drawn(new THREE.Vector3(x, 0, z), yaw);
+    same(apart(is.corners), corners, 1e-4, `corners of the mount at ${x}, ${z}`);
+    same(apart(is.joints), joints, 1e-4, `the rider's trunk at ${x}, ${z}`);
+    steep = Math.max(steep, Math.abs(mount.object.rotation.x));
+    // Both wheels stand on the land.
+    for (const [i, at] of is.wheels.entries()) {
+      const hub = new THREE.Vector3(0, 0, mount.design.wheels[i].at.z).applyMatrix4(mount.object.matrixWorld);
+      assert.ok(Math.abs(hub.y + high - land.at(hub.x, hub.z)) < 0.05, `wheel ${i} at ${x}, ${z}: ${hub.y + high} over ${land.at(hub.x, hub.z)}`);
+      assert.ok(Number.isFinite(at.x));
+    }
+  }
+  assert.ok(steep > 0.3, `${steep}`);
+  // High over the bank it is as on the plain.
+  assert.ok(Math.abs(drawn(new THREE.Vector3(768 + 18, 6, bank), Math.PI / 2).mount.object.rotation.x) < 1e-3);
+  // And the graphics card asks for no land where it raises them, but where a shadow lies.
+  const asks = (material) => { let found = false; material.vertexNode.traverse((node) => { found ||= !!node.isTextureNode; }); return found; };
+  assert.deepEqual(['custom', 'body', 'contact'].map((name) => asks(materials.street[name])), [false, false, true]);
+});
+
 test('between two poses a rider goes round the bend, and no farther off the line than the poses allow', () => {
   const pose = (angle, speed = 14, radius = 12) => Float32Array.of(Math.cos(angle) * radius, 0, Math.sin(angle) * radius, -Math.sin(angle) * speed, 0, Math.cos(angle) * speed);
   for (const seconds of [0.125, 0.25, 1]) {

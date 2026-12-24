@@ -19,6 +19,7 @@ import { reach, setWorldQuaternion } from './AvatarIK';
 import { Locomotion } from './AvatarLocomotion';
 import { AURA_HEAD, materials } from './AvatarMaterial';
 import { rearOf, type Mount } from './Mount';
+import { land } from '../world/relief';
 import { Pose } from './AvatarPose';
 import { EYE_HEIGHT, JOINT, SIDES, createRig, measure, foot, hand, lowerArm, lowerLeg, upperArm, upperLeg, type JointName, type Rig, type Side } from './AvatarSkeleton';
 
@@ -121,6 +122,17 @@ export class Avatar {
    * does not do it: a scene whose own matrix is worked out again forces all that hangs under it.)
    */
   aside = false;
+  /**
+   * How high the land is that the person stands on, in metres (../world/relief): all that they are drawn with, and what they ride, is raised by this one number, or they would bend
+   * wherever the land does.
+   */
+  get stands(): number { return this.stood; }
+  private set stands(high: number) {
+    this.stood = high;
+    for (const part of [this.mesh, this.aura, this.skin]) if (part) part.userData.stands = high;
+    if (this.mount) this.mount.stands = high;
+  }
+  private stood = 0;
   private float?: FloatMotion;
   private steps?: Footwork;
   private lead: Side = 1;
@@ -180,6 +192,7 @@ export class Avatar {
       this.rig = createRig(base.measure);
       const mesh = new THREE.SkinnedMesh(base.geometry, materials.street.body);
       mesh.bind(this.rig.skeleton);
+      mesh.userData.stands = this.stood;
       mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.7);
       mesh.boundingBox = new THREE.Box3(new THREE.Vector3(-1.7, -0.8, -1.7), new THREE.Vector3(1.7, 2.6, 1.7));
       this.mesh = mesh;
@@ -196,9 +209,12 @@ export class Avatar {
     this.aura = new THREE.Mesh(new THREE.PlaneGeometry(1.28, 2.2), materials.street.aura);
     this.aura.userData.scale = scale;
     this.aura.userData.tint = glowTint;
+    this.aura.userData.stands = this.stood;
     this.aura.name = 'spirit aura';
     this.rig.bones.spine.add(this.aura);
     this.object.add(this.mesh, this.contact);
+    // ../../systems/ClientCrowd knows who is in view, and how high the land has them on the street.
+    for (const part of [this.mesh, this.contact, this.aura]) part.frustumCulled = false;
     if (this.where === 'street') this.showOwn();
     else this.stand(this.where);
   }
@@ -212,12 +228,14 @@ export class Avatar {
     }
     const skin = new THREE.SkinnedMesh(this.drawing!.geometry, materials[this.where].custom);
     skin.userData.coat = new THREE.Color();
+    skin.userData.stands = this.stood;
     if (this.rig.root !== this.object) skin.bindMode = THREE.DetachedBindMode;
     skin.scale.copy(this.drawing!.scale);
     skin.bind(this.rig.skeleton, new THREE.Matrix4());
     skin.boundingSphere = SKIN_BOUNDS.clone();
     skin.boundingSphere.center.divide(skin.scale);
     skin.boundingSphere.radius /= Math.max(...skin.scale.toArray());
+    skin.frustumCulled = false;
     this.object.add(skin);
     this.skin = skin;
   }
@@ -322,8 +340,7 @@ export class Avatar {
   /** A sprite or an offscreen drawing only needs its position. Keep elapsed time for
    * gestures and short interruptions, without integrating a long absence on return. */
   carry(position: THREE.Vector3, delta: number): void {
-    this.object.position.copy(position).addScaledVector(this.saddle, this.up);
-    this.mount?.object.position.copy(position);
+    this.bring(position);
     this.skipped += delta;
     if (this.skipped > 0.25) {
       if (this.remote && this.drawing) this.releaseRig();
@@ -334,6 +351,13 @@ export class Avatar {
       this.float?.reset();
       if (this.layer && this.time > this.layer.until + 0.2) this.layer = null;
     }
+  }
+
+  /** Takes the avatar, as it was last worked out, to where its person is. */
+  private bring(position: THREE.Vector3): void {
+    this.object.position.copy(position).addScaledVector(this.saddle, this.up);
+    this.mount?.object.position.copy(position);
+    this.stands = land.at(position.x, position.z);
   }
 
   /** Whether its own meshes draw it: not a ghost on the street that the crowd draws (`crowded`). */
@@ -391,8 +415,7 @@ export class Avatar {
     // on their own, by their clock.
     if (this.started && this.skipped + delta < this.rate) {
       this.skipped += delta;
-      this.object.position.copy(input.position).addScaledVector(this.saddle, this.up);
-      this.mount?.object.position.copy(input.position);
+      this.bring(input.position);
       if (this.ghost) this.ghost.data.clock = this.time + this.skipped + this.seed % 100;
       return;
     }
@@ -416,6 +439,7 @@ export class Avatar {
       locomotion.advance(Infinity, gliding, above);
     }
     this.time += delta;
+    let lies = delta;
 
     // The body turns to face where the head looks, a little behind it.
     const behind = Math.atan2(Math.sin(headYaw - this.yaw), Math.cos(headYaw - this.yaw));
@@ -439,6 +463,7 @@ export class Avatar {
       this.ghost?.reset();
       this.float?.reset();
       locomotion.advance(Infinity, gliding, above);
+      lies = Infinity;
     } else if (delta > 0) this.velocity.lerp(step.divideScalar(delta), 1 - Math.exp(-16 * delta));
     const rise = (input.position.y - this.last.y) / Math.max(delta, 0.001);
     this.last.copy(input.position);
@@ -456,15 +481,18 @@ export class Avatar {
     this.up = THREE.MathUtils.damp(this.up, mount ? 1 : 0, 11, delta);
     if (Math.abs(Number(!!mount) - this.up) < 0.002) this.up = Number(!!mount);
     upright.setFromAxisAngle(UP, this.yaw);
+    let stands = land.at(input.position.x, input.position.z);
     if (mount) {
       step.subVectors(input.head.position, input.position);
       mount.rear = rearOf(mount.design, step.x * Math.sin(headYaw) + step.z * Math.cos(headYaw));
       mount.advance(delta, forward, strafe, turning, this.velocity);
+      stands += (mount.lie(input.position, this.yaw, this.up < 0.05 ? Infinity : lies) - stands) * this.up;
       mount.place(input.position, this.yaw, this.up);
-      mount.seat(upright, this.saddle, this.tilt);
+      mount.seat(this.saddle, this.tilt);
       // The ghost's particles are drawn smaller, towards its head: it sits as low as they do.
       if (this.ghost) this.saddle.y -= (1 - GHOST_SCALE) * mount.eye;
     } else this.tilt.copy(upright);
+    this.stands = stands;
     this.object.position.copy(input.position).addScaledVector(this.saddle, this.up);
     this.object.quaternion.slerpQuaternions(upright, this.tilt, this.up);
     // The skin is scaled after posing. Measure a step in the same unscaled
@@ -551,8 +579,9 @@ export class Avatar {
       bones.spine.worldToLocal(bones.head.localToWorld(step));
       this.aura.scale.y = step.length() / AURA_HEAD;
       this.aura.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, step.normalize());
-      // The shadow stays on the ground.
-      this.contact.position.set(bones.hips.position.x, 0.009 - aloft - this.saddle.y * this.up, bones.hips.position.z);
+      // The shadow stays on the ground, however they sit.
+      this.contact.position.copy(bones.hips.position).applyQuaternion(this.object.quaternion).add(this.object.position).setY(0.009).sub(this.object.position)
+        .applyQuaternion(this.contact.quaternion.copy(this.object.quaternion).invert());
       this.contact.userData.strength = (1 - Math.min(1, aloft / SHADOW_HEIGHT)) ** 2;
     }
 
@@ -608,12 +637,12 @@ export class Avatar {
     };
     for (const side of SIDES) {
       if (!(side > 0 ? input.right : input.left) && mount.grip(side, step, grasp)) {
-        pole.set(0, -0.6, 0).addScaledVector(rightwards, 0.75 * side).addScaledVector(forwards, -0.2);
+        pole.set(0.75 * side, -0.6, 0.2).applyQuaternion(mount.object.quaternion);
         hold([upperArm(side), lowerArm(side), hand(side)], ARM[side], measure.arm.upper, measure.arm.lower, grasp.multiply(GRIP[side]));
       }
       if (mount.peg(side, step)) {
         mount.knee(side, pole).applyQuaternion(this.object.quaternion);
-        hold([upperLeg(side), lowerLeg(side), foot(side)], LEG, measure.leg.upper, measure.leg.lower, grasp.copy(this.object.quaternion).slerp(upright, mount.still));
+        hold([upperLeg(side), lowerLeg(side), foot(side)], LEG, measure.leg.upper, measure.leg.lower, grasp.copy(this.object.quaternion).slerp(mount.object.quaternion, mount.still));
       }
     }
   }

@@ -9,6 +9,7 @@
 import { Fn, attribute, cameraPosition, cross, float, max, min, mix, normalize, positionGeometry, renderGroup, select, smoothstep, uniform, varying, vec2, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { fogged } from '../world/fog';
+import { land, raised } from '../world/relief';
 import { GLOW } from './glowsOf';
 import { LAMP_HEIGHT } from './lightGrid';
 
@@ -203,7 +204,8 @@ function glowing(hanging: boolean, come: THREE.Node<'float'>): THREE.NodeMateria
     // The higher it is, the less the ground has of it, as of the buildings (../block/OutsideMaterial).
     .mul(hanging ? smoothstep(0, 26, place.y).mul(0.85).oneMinus() : 1)
     // Who looks down on wet ground sees little in it but the ground.
-    .mul(hanging ? smoothstep(0.62, 0.36, eye.y.abs()) : 1);
+    .mul(hanging ? smoothstep(0.62, 0.36, eye.y.abs()) : 1)
+    .mul(hanging ? land.shows(place.xz, place.y, land.up(place.xz, false)) : 1);
   // One that is hardly seen covers as much of the picture as any, so what is dim goes.
   const strength = whole.sub(DIM).max(0).mul(1 / (1 - DIM));
   const corner = positionGeometry;
@@ -237,6 +239,7 @@ function glowing(hanging: boolean, come: THREE.Node<'float'>): THREE.NodeMateria
     face = vec2(corner.z.mul(ends).add(corner.x), corner.y);
   }
   material.positionNode = select(strength.greaterThan(0), where, vec3(0, -9999, 0));
+  raised(material, place.xz as THREE.Node<'vec2'>, false);
   // Across, and along from the middle, with how long it is in the same measure.
   const spot = varying(vec3(face, ends)) as THREE.Node<'vec3'>;
   const light = varying(tint.xyz.mul(strength)) as THREE.Node<'vec3'>;

@@ -6,6 +6,7 @@ import * as THREE from 'three/webgpu';
 import { HORIZON } from '../world/sky';
 import { endingHere, fogged } from '../world/fog';
 import { display } from '../world/display';
+import { footing, raised } from '../world/relief';
 
 /**
  * What the materials read of the box they are drawing. Every box is drawn with the same three
@@ -80,6 +81,7 @@ function surface(isFloor: boolean): THREE.NodeMaterial {
   // Light that is only added looks the same whichever side is drawn first, so both go in one pass.
   material.forceSinglePass = true;
   material.fog = false;
+  raised(material, footing);
   material.fragmentNode = Fn(() => {
     // Gone where the street's fog is whole, at the view distance like everything else outside (../world/fog).
     const far = oneMinus(fogged());
@@ -144,6 +146,7 @@ export const FLOOR_MATERIAL = surface(true);
 // fades everything else, and are not drawn past it.
 export const EDGES_MATERIAL = new THREE.NodeMaterial();
 EDGES_MATERIAL.fog = false;
+raised(EDGES_MATERIAL, footing);
 EDGES_MATERIAL.fragmentNode = Fn(() => {
   const fog = fogged();
   fog.greaterThanEqual(1).discard();

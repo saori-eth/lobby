@@ -10,6 +10,7 @@ import {
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { fogged } from '../world/fog';
+import { land, raised } from '../world/relief';
 import type { Mount } from './Mount';
 
 const STRIDE = 16;
@@ -130,6 +131,7 @@ function stripMaterial(now: THREE.Node<'float'>): THREE.NodeMaterial {
     // Where it has faded all of it is in one point, and costs no pixel.
     return select(now.sub(to.w).lessThan(how.z), edge, vec3(0, -9, 0));
   })();
+  raised(material);
   const across = varying(positionGeometry.x) as THREE.Node<'float'>, far = varying(t) as THREE.Node<'float'>;
   const left = varying(clamp(oneMinus(age.div(max(how.z, 0.001))), 0, 1)) as THREE.Node<'float'>;
   const clear = varying(oneMinus(fogged(mix(from.xyz, to.xyz, t).xz.sub(cameraPosition.xz).length()))) as THREE.Node<'float'>;
@@ -183,6 +185,7 @@ function spriteMaterial(now: THREE.Node<'float'>): THREE.NodeMaterial {
     const round = at.add(right.mul(corner.x).add(up.mul(corner.y)).mul(size)).add(view.mul(select(how.x.greaterThan(LIGHT - 0.5), 0.12, 0)));
     return select(oneMinus(age.div(life)).greaterThan(0), select(spark, long, round), vec3(0, -9, 0));
   })();
+  raised(material, start.xz as THREE.Node<'vec2'>);
   const p = varying(corner) as THREE.Node<'vec2'>;
   const clear = varying(oneMinus(fogged(start.xz.sub(cameraPosition.xz).length()))) as THREE.Node<'float'>;
   material.fragmentNode = Fn(() => {
@@ -266,6 +269,8 @@ export class MountEffects {
     let tail: THREE.Vector3 | undefined;
     for (const lamp of design.lamps.slice(0, LAMPS)) {
       mount.shines(lamp, at);
+      // The mount is raised as one, and its light by the land right under that.
+      at.y += mount.stands - land.at(at.x, at.z);
       const ahead = lamp.at.z + design.joints[lamp.joint].z < 0;
       // One sees a lamp from the side it shines to.
       way.subVectors(eye, at).normalize();

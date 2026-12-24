@@ -8,6 +8,7 @@ import {
 import * as THREE from 'three/webgpu';
 import { surface } from '../world/surface';
 import { display } from '../world/display';
+import { footing, land, lift, raised, standing, stands } from '../world/relief';
 import { blendsLight, ground, over } from './AvatarInside';
 import { SPIRIT } from './AvatarWriter';
 
@@ -64,6 +65,7 @@ function spirit(tint: Color) {
 function bodyMaterial(inside: boolean, custom = false): THREE.NodeMaterial {
   const material = new THREE.NodeMaterial();
   material.side = THREE.DoubleSide;
+  if (!inside) standing(material);
   material.fragmentNode = Fn(() => {
     const stored = attribute('surface', 'vec2');
     const dye = attribute('dye', 'vec3');
@@ -96,19 +98,23 @@ interface AuraSource {
   axis(): THREE.Node<'vec3'>;
   scale(): Scalar;
   tint(): Color;
+  /** How high the land is that they stand on. */
+  stands(): Scalar;
 }
 const ownAura: AuraSource = {
   center: () => modelViewMatrix.mul(vec4(0, 0, 0, 1)),
   axis: () => modelViewMatrix.mul(vec4(0, 1, 0, 0)).xyz,
   scale: () => userData('scale', 'float') as unknown as Scalar,
   tint: () => userData('tint', 'color') as unknown as Color,
+  stands,
 };
-/** The instances of ./AvatarCrowd's veils: `crowdAura0` is the centre in the world and the scale, `crowdAura1` the axis, `crowdAura2` the tint. */
+/** The instances of ./AvatarCrowd's veils: `crowdAura0` is the centre in the world and the scale, `crowdAura1` the axis and how high the land is, `crowdAura2` the tint. */
 const crowdAura: AuraSource = {
   center: () => cameraViewMatrix.mul(vec4(attribute('crowdAura0', 'vec4').xyz, 1)),
   axis: () => cameraViewMatrix.mul(vec4(attribute('crowdAura1', 'vec4').xyz, 0)).xyz,
   scale: () => attribute('crowdAura0', 'vec4').w,
   tint: () => attribute('crowdAura2', 'vec4').xyz,
+  stands: () => attribute('crowdAura1', 'vec4').w,
 };
 function auraMaterial(inside: boolean, from: AuraSource = ownAura): THREE.NodeMaterial {
   const material = new THREE.NodeMaterial();
@@ -126,8 +132,9 @@ function auraMaterial(inside: boolean, from: AuraSource = ownAura): THREE.NodeMa
     const scale = from.scale();
     const y = positionGeometry.y.sub(AURA_HEAD).mul(scale).add(AURA_HEAD);
     auraAway.assign(center.z.add(axis.z.mul(y)).negate());
-    return cameraProjectionMatrix.mul(center.add(vec4(axis.mul(y), 0))
+    const corner = cameraProjectionMatrix.mul(center.add(vec4(axis.mul(y), 0))
       .add(vec4(right.mul(positionGeometry.x.mul(scale)), 0, 0)));
+    return inside ? corner : corner.add(lift(land.over(from.stands(), from === ownAura ? footing : attribute('crowdAura0', 'vec4').xz as THREE.Node<'vec2'>)));
   })();
   material.fragmentNode = Fn(() => {
     const tint = from.tint();
@@ -156,6 +163,7 @@ function contactMaterial(inside: boolean, crowd = false): THREE.NodeMaterial {
     const at = attribute('crowdContact0', 'vec4');
     material.positionNode = positionGeometry.mul(at.w).add(at.xyz);
   }
+  if (!inside) raised(material);
   material.fragmentNode = Fn(() => {
     const color = crowd ? attribute('crowdContact1', 'vec4').xyz : userData('tint', 'color') as unknown as Color;
     const p = crowd ? positionGeometry.xz : positionLocal.xz;

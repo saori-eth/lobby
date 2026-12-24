@@ -60,6 +60,11 @@ const length = (value: Length | undefined, whole: number): number => (Array.isAr
 const toPoint = new Vector3();
 const normal = new Vector3();
 
+/** The place on the ground that the middle of a panel in the world is over. */
+export function placeOf({ corner, right, down, box: { width, height } }: Pick<UI, 'corner' | 'right' | 'down' | 'box'>): [x: number, z: number] {
+  return [corner.x + (right.x * width + down.x * height) / 2, corner.z + (right.z * width + down.z * height) / 2];
+}
+
 /** Where a ray from `origin` along `direction` (of length 1) crosses a panel in the world, or null if it misses it. */
 export function rayPanel(ui: Pick<UI, 'corner' | 'right' | 'down' | 'box'>, origin: Vector3, direction: Vector3): PanelPoint | null {
   const { corner, right, down } = ui;

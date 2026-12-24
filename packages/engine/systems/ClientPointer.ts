@@ -34,8 +34,9 @@
 
 import * as THREE from 'three';
 import { ControlPriorities } from '../extras/world/ControlPriorities';
+import { land } from '../extras/world/relief';
 import {
-  PointerPath, findNodeAt, interactive, rayPanel, screenPanel, screenRect, scrollAt, scrollBox, scrollerOf, styleOf,
+  PointerPath, findNodeAt, interactive, placeOf, rayPanel, screenPanel, screenRect, scrollAt, scrollBox, scrollerOf, styleOf,
   type PanelPoint, type ScreenRect,
 } from '../extras/panels/panelHit';
 import type { UI } from '../nodes/UI';
@@ -106,6 +107,7 @@ export class ClientPointer extends System<PointerEvents> {
 
   // Scratch of `#find`.
   readonly #ray = new THREE.Ray();
+  readonly #low = new THREE.Ray();
   readonly #through = new THREE.Vector3();
 
   start(): void {
@@ -344,14 +346,21 @@ export class ClientPointer extends System<PointerEvents> {
         if (at && rank >= topRank && interactive(ui)) [top, topRank] = [{ ...at, ui }, rank];
       } else {
         ray ??= this.#rayThrough(point);
-        const at = rayPanel(ui, ray.origin, ray.direction);
+        const at = rayPanel(ui, this.#lowered(ray, ui).origin, ray.direction);
         if (at) world.push({ ...at, ui });
       }
     }
     if (top) return top;
     world.sort((a, b) => a.distance - b.distance);
     const nearest = world.find(({ ui }) => interactive(ui));
-    return nearest && ray && !this.#hidden(ray, nearest.distance) ? nearest : null;
+    return nearest && ray && !this.#hidden(this.#lowered(ray, nearest.ui), nearest.distance) ? nearest : null;
+  }
+
+  /** A ray as it meets a panel where that stands: on the street it is drawn as much higher as the land is there, so the ray goes by that much lower. */
+  #lowered({ origin, direction }: THREE.Ray, ui: UI): THREE.Ray {
+    const { origin: from } = this.#low.set(origin, direction);
+    if (!this.#inside) from.y -= land.rise(...placeOf(ui));
+    return this.#low;
   }
 
   /** The ray from the eye through a point of the screen, in the world. */

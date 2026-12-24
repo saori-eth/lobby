@@ -21,6 +21,7 @@ import { AvatarSprites } from '../extras/avatar/AvatarSprites';
 import { AvatarBatches } from '../extras/avatar/AvatarBatches';
 import { AvatarCrowd } from '../extras/avatar/AvatarCrowd';
 import { fogFar } from '../extras/world/fog';
+import { land } from '../extras/world/relief';
 import * as THREE from 'three/webgpu';
 
 /** Beyond each distance in metres, the next rate: as seconds between two times a body is worked out. */
@@ -116,7 +117,9 @@ export class ClientCrowd extends System {
     // needs a live arm. Both should still work away from the camera.
     const crouched = head.position.y - position.y < EYE_HEIGHT - 0.1;
     avatar.batch(distance, this.liveOnly || (this.showcase && this.high) || crouched || !!left || !!right || avatar.gesturing);
-    avatar.inView = this.#frustum.intersectsSphere(avatar.boundsAt(position, this.#bounds));
+    const bounds = avatar.boundsAt(position, this.#bounds);
+    if (avatar.where === 'street') bounds.center.y += land.rise(position.x, position.z);
+    avatar.inView = this.#frustum.intersectsSphere(bounds);
     avatar.aside = avatar.sprite || avatar.baked || !avatar.inView;
     if (!avatar.aside) this.#posed.push(avatar);
     return avatar.inView && !avatar.sprite;

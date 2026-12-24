@@ -8,6 +8,7 @@ import { Fn, abs, float, fract, fwidth, max, min, oneMinus, positionLocal, smoot
 import * as THREE from 'three/webgpu';
 import { BLOCK_MARGIN_M, DISTRICT_SIZE_M, districtOf } from './BlockPlace';
 import { MOST_SIDE_M } from './PlaceBox';
+import { footing, raised } from '../world/relief';
 import type { Floor, Point } from './PlaceBox';
 
 /** The colour of the box, and that of the ground a block may have. */
@@ -27,17 +28,27 @@ function open(): THREE.BufferGeometry {
   return box;
 }
 
-/** A look that is laid over the picture and hides nothing. */
-function sheer(color: number, opacity: number): THREE.MeshBasicNodeMaterial {
-  const material = new THREE.MeshBasicNodeMaterial({ color, opacity, transparent: true, depthWrite: false, side: THREE.DoubleSide });
-  material.fog = false;
-  return material;
+/** The outline of a square metre with a corner at every `share` of a side, so that it can lie on the land as that goes up and down. */
+function outline(share: number): THREE.BufferGeometry {
+  const corners: number[] = [];
+  for (let n = 0; n < share; n++) {
+    const [a, b] = [n / share - 0.5, (n + 1) / share - 0.5];
+    for (const side of [-0.5, 0.5]) corners.push(a, 0, side, b, 0, side, side, 0, a, side, 0, b);
+  }
+  return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(corners, 3));
 }
 
-function line(color: number, opacity = 1): THREE.LineBasicNodeMaterial {
+/** A look that is laid over the picture and hides nothing. What `lies` on the ground is raised with the land corner by corner, and the rest all by its middle. */
+function sheer(color: number, opacity: number, lies = false): THREE.MeshBasicNodeMaterial {
+  const material = new THREE.MeshBasicNodeMaterial({ color, opacity, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+  material.fog = false;
+  return lies ? raised(material) : raised(material, footing);
+}
+
+function line(color: number, opacity = 1, lies = false): THREE.LineBasicNodeMaterial {
   const material = new THREE.LineBasicNodeMaterial({ color, opacity, transparent: opacity < 1 });
   material.fog = false;
-  return material;
+  return lies ? raised(material) : raised(material, footing);
 }
 
 /** The box somebody is placing, to be put into the scene and shown with `show`. */
@@ -48,9 +59,9 @@ export class PlaceGhost {
   readonly #metres = uniform(new THREE.Vector2(1, 1));
   readonly #walls = new THREE.Mesh(open(), sheer(BOX, 0.07));
   readonly #edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)), line(BOX));
-  readonly #floor = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), this.#grid());
-  readonly #ground = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(MOST_SIDE_M, MOST_SIDE_M).rotateX(-Math.PI / 2)), line(GROUND, 0.8));
-  readonly #point = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.34, 28).rotateX(-Math.PI / 2), sheer(0xffffff, 0.9));
+  readonly #floor = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 12, 12).rotateX(-Math.PI / 2), this.#grid());
+  readonly #ground = new THREE.LineSegments(outline(MOST_SIDE_M / 2).scale(MOST_SIDE_M, 1, MOST_SIDE_M), line(GROUND, 0.8, true));
+  readonly #point = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.34, 28).rotateX(-Math.PI / 2), sheer(0xffffff, 0.9, true));
 
   constructor() {
     this.object.name = 'placing';
@@ -61,7 +72,7 @@ export class PlaceGhost {
 
   /** The floor with a line at every metre and a stronger one at every fourth. */
   #grid(): THREE.MeshBasicNodeMaterial {
-    const material = sheer(BOX, 1);
+    const material = sheer(BOX, 1, true);
     material.colorNode = Fn(() => {
       const place = positionLocal.xz.add(0.5).mul(this.#metres);
       const lines = (every: number) => {
