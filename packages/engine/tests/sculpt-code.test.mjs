@@ -6,11 +6,11 @@ import { test } from 'node:test';
 import './resolve-ts.mjs';
 import { figure, joints, paint } from './sculpts.mjs';
 
-const { NumberOdds, Odds, Packer, Unpacker } = await import('../extras/sculpt/SculptBits.ts');
-const { groupNames, groupsOf, packSculpt, SCULPT_BYTES, TRIANGLES, unpackSculpt } = await import('../extras/sculpt/SculptCode.ts');
+const { NumberOdds, Odds, Packer, Unpacker } = await import('../extras/paint/Bits.ts');
+const { groupNames, groupsOf, packSculpt, SCULPT_BYTES, strokesOf, TRIANGLES, unpackSculpt } = await import('../extras/sculpt/SculptCode.ts');
 const { BONES, weights } = await import('../extras/sculpt/SculptBones.ts');
 const { JOINT } = await import('../extras/avatar/AvatarSkeleton.ts');
-const { LIMITS, strokesOf } = await import('../extras/sculpt/SculptStrokes.ts');
+const { LIMITS } = await import('../extras/paint/Strokes.ts');
 
 const made = (around) => { const one = figure(around); return { ...one, paint: strokesOf(paint, groupNames(one.parts)) }; };
 /** The triangles by where their points are and which part they are of, each begun at the same corner, in one order. */

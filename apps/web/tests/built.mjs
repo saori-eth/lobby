@@ -74,8 +74,7 @@ import { FILES_FRAME_PATH, FRAME_PATH, filesFramePolicy, framePolicy, pagePolicy
 import '../../../packages/engine/tests/resolve-ts.mjs';
 import { figure, paint } from '../../../packages/engine/tests/sculpts.mjs';
 
-const { groupNames, packSculpt } = await import('../../../packages/engine/extras/sculpt/SculptCode.ts');
-const { strokesOf } = await import('../../../packages/engine/extras/sculpt/SculptStrokes.ts');
+const { groupNames, packSculpt, strokesOf } = await import('../../../packages/engine/extras/sculpt/SculptCode.ts');
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 

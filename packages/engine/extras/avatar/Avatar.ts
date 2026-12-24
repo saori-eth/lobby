@@ -21,7 +21,7 @@ import { reach, setWorldQuaternion } from './AvatarIK';
 import { Locomotion } from './AvatarLocomotion';
 import { AURA_HEAD, materials } from './AvatarMaterial';
 import { SculptFigure } from '../sculpt/SculptFigure';
-import { rearOf, type Mount } from './Mount';
+import { rearOf, seatUnder, type Mount } from './Mount';
 import { Pose } from './AvatarPose';
 import { RidingPose, sharedRig } from './RidingPose';
 import { EYE_HEIGHT, JOINT, SIDES, createRig, measure, foot, hand, lowerArm, lowerLeg, upperArm, upperLeg, type JointName, type Rig, type Side } from './AvatarSkeleton';
@@ -40,6 +40,8 @@ export interface Drive {
   /** Each hand, if it is tracked. */
   left: Tracked | null;
   right: Tracked | null;
+  /** How fast they go as they are first seen, in metres a second, if that is known. */
+  velocity?: THREE.Vector3;
 }
 
 // A local preview choice shared by the player and peers in this tab.
@@ -144,6 +146,8 @@ export class Avatar {
   /** What the person rides, and how far they are up on it, from 0 to 1: they step up and down over a moment. */
   mount?: Mount;
   private up = 0;
+  /** Whether they ride something that this page cannot show, and float along where they would be on it. */
+  floats = false;
   /** Where their place on it is from their feet, and which way that is turned, in the world. */
   private readonly saddle = new THREE.Vector3();
   private readonly tilt = new THREE.Quaternion();
@@ -292,7 +296,7 @@ export class Avatar {
   /** Whether there are no legs to walk on. Of a ghost one sees the head, the hands and what trails behind, and a stride only shakes them. */
   private get legless(): boolean { return this.drawing ? this.drawing.legless : useGhost; }
   /** Whether they are drawn as a picture of themselves. A rider never is: from the side and from the front a mount is two different things. */
-  get sprite(): boolean { return this.distant && !this.mount; }
+  get sprite(): boolean { return this.distant && !this.mount && !this.floats; }
   /** Whether they ride so far off that a simpler mesh will do. */
   get simpler(): boolean { return this.distant && !!this.mount; }
   /** How they sit, if they are drawn with others who ride. */
@@ -319,11 +323,17 @@ export class Avatar {
     this.showOwn();
   }
 
-  /** Puts the person on `mount`, or on their feet. */
-  ride(mount?: Mount): void {
+  /** Puts the person on `mount`, or on their feet. If it is `settled` they are there at once, and are not seen to step up or down. */
+  ride(mount?: Mount, settled = false): void {
     if (this.mount === mount) return;
     if (this.rig) (this.from = new Pose()).read(this.rig);
     if (this.mount && mount) this.up = 0;
+    if (settled) {
+      this.from = undefined;
+      this.up = mount ? 1 : 0;
+      // It is worked out in the next frame, however far away they are.
+      this.rate = 0;
+    }
     this.mount?.dispose();
     this.mount = mount;
     this.float?.reset();
@@ -435,7 +445,7 @@ export class Avatar {
     const turned = mount ? delta : delta + this.skipped;
     delta += this.skipped;
     this.skipped = 0;
-    const gliding = !mount && (glides || this.legless);
+    const gliding = !mount && (glides || this.floats || this.legless);
     const headYaw = euler.setFromQuaternion(input.head.rotation, 'YXZ').y;
     const aloft = Math.max(0, input.position.y);
     // On a mount they are on their feet or in the saddle, however high it goes.
@@ -449,6 +459,11 @@ export class Avatar {
       this.yaw = headYaw;
       this.last.copy(input.position);
       this.lastHead.copy(input.head.position);
+      if (input.velocity) {
+        // They were on their way before they came into the picture.
+        this.velocity.copy(input.velocity);
+        for (const at of [this.last, this.lastHead]) at.addScaledVector(input.velocity, -delta);
+      }
       locomotion.advance(Infinity, gliding, above);
       // Riders who come together are not all worked out in the same frames from then on.
       if (mount) this.skipped = this.rate * (this.seed % 1);
@@ -489,8 +504,11 @@ export class Avatar {
     const strafe = this.velocity.dot(rightwards);
     const height = input.head.position.y - input.position.y;
     const turning = turn / Math.max(delta, 0.001);
-    this.up = THREE.MathUtils.damp(this.up, mount ? 1 : 0, 11, delta);
-    if (Math.abs(Number(!!mount) - this.up) < 0.002) this.up = Number(!!mount);
+    // What has two legs hangs from its head as it floats. What has four is where its seat would be, as if it flew.
+    const perched = !mount && this.floats && body !== 'humanoid', sits = Number(!!mount || perched);
+    this.up = THREE.MathUtils.damp(this.up, sits, 11, delta);
+    if (Math.abs(sits - this.up) < 0.002) this.up = sits;
+    const flying = perched ? this.up : airborne;
     upright.setFromAxisAngle(UP, this.yaw);
     if (mount) {
       step.subVectors(input.head.position, input.position);
@@ -498,9 +516,11 @@ export class Avatar {
       mount.advance(delta, forward, strafe, turning, this.velocity);
       mount.place(input.position, this.yaw, this.up);
       mount.seat(upright, this.saddle, this.tilt);
-      // The ghost's particles are drawn smaller, towards its head: it sits as low as they do.
-      if (this.ghost) this.saddle.y -= (1 - GHOST_SCALE) * mount.eye;
+      // The ghost's particles are drawn smaller, towards its head: it sits as low as they do. A low seat has walls and a back,
+      // which would hide it, so in one of those its head is as high as anybody's.
+      if (this.ghost) this.saddle.y -= (1 - GHOST_SCALE) * mount.eye * smoothstep(mount.design.seat.y, 0.5, 0.8);
     } else this.tilt.copy(upright);
+    if (perched) this.saddle.set(0, seatUnder(height), 0);
     this.object.position.copy(input.position).addScaledVector(this.saddle, this.up);
     this.object.quaternion.slerpQuaternions(upright, this.tilt, this.up);
     // The skin is scaled after posing. Measure a step in the same unscaled
@@ -521,7 +541,7 @@ export class Avatar {
       this.lift = body === 'humanoid' ? height - EYE_HEIGHT : 0;
       this.steps?.reset();
       sampleRows(this.rows, this.time + this.seed, this.phase, floating >= 0.5 ? speed : pace,
-        floating >= 0.5, airborne >= 0.5, body, along, across);
+        floating >= 0.5, flying >= 0.5, body, along, across);
       return;
     }
     let kept: RidingPose | undefined, since = delta;
@@ -549,7 +569,7 @@ export class Avatar {
       const cycle = (this.time + this.seed) / CYCLE;
       quadrupedPose(whole, 'rest', cycle);
       if (speed > 0.1) whole.blend(quadrupedPose(moving, 'move', this.phase), smoothstep(speed, 0.1, 1));
-      if (airborne > 0) whole.blend(quadrupedPose(moving, 'air', cycle), airborne);
+      if (flying > 0) whole.blend(quadrupedPose(moving, 'air', cycle), flying);
       // Duck the head instead of solving human knees on four paws.
       const duck = smoothstep(EYE_HEIGHT - height, 0.05, 0.7);
       whole.add('neck', -0.45 * duck);
@@ -561,7 +581,7 @@ export class Avatar {
       this.humanoidPose(motion, ground, input, floating, airborne, above, height, delta, turning);
     }
     if (this.from) {
-      const left = mount ? 1 - this.up : this.up;
+      const left = sits ? 1 - this.up : this.up;
       if (left > 0) whole.blend(this.from, left);
       else this.from = undefined;
     }

@@ -1,21 +1,17 @@
 // What sculpted avatars are drawn with, however many of them and however different they are: one material that looks everybody's paint up in the one
-// picture that it is all in (./SculptPictures), and one for the dark line around them.
+// picture that it is all in (../paint/Pool), and one for the dark line around them.
 //
 // They are drawn like a cartoon: in two tones, what the light falls on and what it does not, with an edge of light around the upper side.
 import * as THREE from 'three/webgpu';
 import {
-  Fn, abs, attribute, cameraPosition, cross, dFdx, dFdy, dot, float, int, max, min, mix, normalLocal, normalWorld, oneMinus, positionLocal, positionWorld, pow, reflect, select, smoothstep, texture, userData, uv, vec3, vec4,
+  Fn, abs, attribute, cameraPosition, cross, dFdx, dFdy, dot, float, int, max, min, mix, normalLocal, normalWorld, oneMinus, positionLocal, positionWorld, pow, reflect, select, smoothstep, userData, uv, vec3, vec4,
 } from 'three/tsl';
+import { pictures } from '../paint/Pool';
 import { display } from '../world/display';
 
 type Scalar = THREE.Node<'float'>;
 type Vec3 = THREE.Node<'vec3'>;
 type Vec4 = THREE.Node<'vec4'>;
-
-/** How the picture is looked up. It is the same for all that take each other's place: the renderer keeps to how the first was. */
-export const looked = <Of extends THREE.Texture>(one: Of): Of => Object.assign(one, { colorSpace: THREE.NoColorSpace, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping, magFilter: THREE.LinearFilter, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: 4 });
-/** Everybody's paint. Until the first of them comes by there is next to nothing to it. */
-export const pictures = texture(looked(Object.assign(new THREE.DataArrayTexture(new Uint8Array(4), 1, 1, 1), { generateMipmaps: true, needsUpdate: true })));
 
 /** Where the light comes from: the way all avatars are lit from (../world/surface), a little lower, so that a face has it too. */
 const LIGHT = new THREE.Vector3(0.45, 0.72, -0.55).normalize();

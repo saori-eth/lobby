@@ -29,8 +29,8 @@ import { pictures } from './look.mjs';
 
 // Whoever pipes this into something that stops reading has seen enough.
 process.stdout.on('error', () => process.exit(0));
-const { groupNames, packSculpt, TRIANGLES } = await import('../../packages/engine/extras/sculpt/SculptCode.ts');
-const { LIMITS, strokesOf, UNIT } = await import('../../packages/engine/extras/sculpt/SculptStrokes.ts');
+const { groupNames, packSculpt, strokesOf, TRIANGLES, UNIT } = await import('../../packages/engine/extras/sculpt/SculptCode.ts');
+const { LIMITS } = await import('../../packages/engine/extras/paint/Strokes.ts');
 const { laidOut } = await import('./sets.ts');
 
 const args = process.argv.slice(2), folder = process.cwd(), STEPS = ['sculpt', 'cut', 'creases', 'paint', 'move', 'look'];

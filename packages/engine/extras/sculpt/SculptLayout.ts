@@ -1,6 +1,8 @@
 // Lays the mesh of a sculpted avatar out flat, so that it can be painted: it is cut into pieces that each face one way, and those are put side by side on
 // a square. Nothing about this is ever sent. Whoever looks works it out by themselves (./SculptPlan), and it may be another one on another device, since
 // the strokes are told by where they are on the character and not by where they come to lie here.
+import { shelved } from '../paint/Shelf';
+
 export interface Bare {
   /** Millimetres. */
   place: ArrayLike<number>;
@@ -151,7 +153,7 @@ export function layout({ place, normal, index, part }: Bare, finer: (part: numbe
     return { triangles, points: own, at: flat.map((one) => { const [x, y] = spin(one); return [x - x0, y - y0]; }), wide: x1 - x0, high: y1 - y0 };
   });
 
-  const { spots, scale } = packed(flats), from: number[] = [], spot: number[] = [], corners = new Uint32Array(count * 3), slot = new Int32Array(points);
+  const { at: spots, scale } = shelved(WIDE, flats.map(({ wide, high }) => [wide, high]), (scale) => flats.map(({ wide, high }) => [Math.ceil(wide * scale) + GAP * 2, Math.ceil(high * scale) + GAP * 2])), from: number[] = [], spot: number[] = [], corners = new Uint32Array(count * 3), slot = new Int32Array(points);
   flats.forEach((flat, i) => {
     const { x, y, turned } = spots[i];
     flat.points.forEach((p, k) => {
@@ -168,50 +170,4 @@ export function layout({ place, normal, index, part }: Bare, finer: (part: numbe
     used += Math.abs((spot[b * 2] - spot[a * 2]) * (spot[c * 2 + 1] - spot[a * 2 + 1]) - (spot[b * 2 + 1] - spot[a * 2 + 1]) * (spot[c * 2] - spot[a * 2])) / 2;
   }
   return { from: Uint32Array.from(from), spot: Float32Array.from(spot), index: corners, pieces: pieces.length, used };
-}
-
-interface Spot { x: number; y: number; turned: boolean }
-/** Where each goes on the square, as large as they all fit. The longest are put down first, each at the lowest place there is for it. */
-function packed(flats: readonly Flat[]): { spots: Spot[]; scale: number } {
-  const order = [...flats.keys()].sort((a, b) => Math.max(flats[b].wide, flats[b].high) - Math.max(flats[a].wide, flats[a].high) || a - b);
-  const put = (scale: number): Spot[] | undefined => {
-    // How high what lies there already reaches: the places where that changes, from the left, and how high it is from there on.
-    let starts = [0], heights = [0];
-    const spots: Spot[] = [];
-    for (const i of order) {
-      const wide = Math.ceil(flats[i].wide * scale) + GAP * 2, high = Math.ceil(flats[i].high * scale) + GAP * 2;
-      let best: (Spot & { w: number; h: number; waste: number }) | undefined;
-      for (let turn = 0; turn < (wide === high ? 1 : 2); turn++) {
-        const [w, h] = turn ? [high, wide] : [wide, high];
-        for (let k = 0; k < starts.length; k++) {
-          const x = starts[k], end = x + w;
-          if (end > WIDE) break;
-          let y = 0, under = 0;
-          for (let m = k; m < starts.length && starts[m] < end; m++) if (heights[m] > y) y = heights[m];
-          if (y + h > WIDE || (best && y + h >= best.waste)) continue;
-          for (let m = k; m < starts.length && starts[m] < end; m++) under += (y - heights[m]) * (Math.min(end, starts[m + 1] ?? WIDE) - starts[m]);
-          const waste = y + h + (under / w) * 1.6;
-          if (!best || waste < best.waste) best = { x, y, turned: turn === 1, w, h, waste };
-        }
-      }
-      if (!best) return;
-      const { x, y, w, h } = best, end = x + w, first = starts.findIndex((at) => at >= x);
-      let last = first;
-      while (last < starts.length && starts[last] < end) last++;
-      const after = heights[last - 1], ends = end < WIDE && (last === starts.length || starts[last] !== end);
-      starts = [...starts.slice(0, first), x, ...(ends ? [end] : []), ...starts.slice(last)];
-      heights = [...heights.slice(0, first), y + h, ...(ends ? [after] : []), ...heights.slice(last)];
-      spots[i] = best;
-    }
-    return spots;
-  };
-  let high = Math.sqrt(WIDE ** 2 / flats.reduce((sum, { wide, high }) => sum + wide * high, 1)) * 1.1, low = high * 0.3, spots = put(low);
-  while (!spots && low > 1e-6) spots = put((low *= 0.7));
-  if (!spots) throw new Error('This mesh comes in too many pieces to be laid out.');
-  for (let i = 0; i < 9; i++) {
-    const middle = (low + high) / 2, found = put(middle);
-    if (found) [low, spots] = [middle, found];
-    else high = middle;
-  }
-  return { spots, scale: low };
 }

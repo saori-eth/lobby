@@ -6,10 +6,9 @@ import { figure, joints, paint } from './sculpts.mjs';
 
 globalThis.location ??= new URL('http://localhost/');
 const THREE = await import('three');
-const { groupNames, packSculpt, unpackSculpt } = await import('../extras/sculpt/SculptCode.ts');
-const { strokesOf } = await import('../extras/sculpt/SculptStrokes.ts');
+const { groupNames, packSculpt, strokesOf, unpackSculpt } = await import('../extras/sculpt/SculptCode.ts');
 const { planFile } = await import('../extras/sculpt/SculptPlan.ts');
-const { WIDE } = await import('../extras/sculpt/SculptCanvas.ts');
+const { WIDE } = await import('../extras/paint/Canvas.ts');
 const { SculptModel, STILL } = await import('../extras/sculpt/SculptModel.ts');
 const { posed } = await import('../extras/sculpt/SculptSkeleton.ts');
 const { JOINT, EYE_HEIGHT } = await import('../extras/avatar/AvatarSkeleton.ts');
@@ -20,7 +19,8 @@ const { compileMount } = await import('../extras/avatar/MountDesign.ts');
 const { mountSample } = await import('../extras/avatar/MountSamples.ts');
 
 const made = figure(24), bytes = packSculpt({ ...made, paint: strokesOf(paint, groupNames(made.parts)) }), sculpt = unpackSculpt(bytes), { mesh, sheet } = planFile(bytes);
-const model = new SculptModel(bytes, mesh, new Uint8Array(STILL * STILL * 4).fill(200)), { frame } = model;
+const model = new SculptModel(bytes, mesh), { frame } = model;
+model.colour(new Uint8Array(STILL * STILL * 4).fill(200));
 const design = { body: 'humanoid', scale: new THREE.Vector3().setScalar(frame.scale), legless: false, bytes: bytes.length, code: 'sculpt:test', geometry: model.geometry, triangles: model.triangles, sculpt: model };
 const at = (list, i) => new THREE.Vector3().fromArray(list, i * 3);
 

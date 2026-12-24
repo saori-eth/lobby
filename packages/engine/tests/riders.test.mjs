@@ -20,7 +20,7 @@ const { JOINT, JOINTS } = await import('../extras/avatar/AvatarSkeleton.ts');
 const { animations } = await import('../extras/avatar/AvatarAnimations.ts');
 const { reduceFor, reduced } = await import('../extras/avatar/MeshReduction.ts');
 const { Mount, rearedEye } = await import('../extras/avatar/Mount.ts');
-const { MountBatches } = await import('../extras/avatar/MountBatches.ts');
+const { MountBatches, SIMPLE } = await import('../extras/avatar/MountBatches.ts');
 const { compileMount } = await import('../extras/avatar/MountDesign.ts');
 const { MountEffects } = await import('../extras/avatar/MountEffects.ts');
 const { fogFar } = await import('../extras/world/fog.ts');
@@ -188,13 +188,13 @@ test('a mount goes over to the draw of all and to a simpler mesh with room at ea
   };
   const whole = Math.ceil(design.geometry.index.count / 384);
   assert.deepEqual(at(40), [true, whole], 'it is whole until there is a simpler one');
-  simple(design.geometry, 500);
+  simple(design.geometry, SIMPLE, true);
   for (const [distance, expected] of [
     [4, [false, 0]], [4.9, [false, 0]], [5.1, [true, whole]], [4.7, [true, whole]], [4.4, [false, 0]], [4.7, [false, 0]],
-    [21, [true, whole]], [23, [true, 4]], [21, [true, 4]], [19, [true, whole]], [300, [true, 4]],
+    [21, [true, whole]], [23, [true, 5]], [21, [true, 5]], [19, [true, whole]], [300, [true, 5]],
   ]) assert.deepEqual(at(distance), expected, `${distance} m off`);
   const far = cornersOf((at(40), batches));
-  skinned(mount, simple(design.geometry, 500)).forEach((corner, i) => assert.ok(corner.distanceTo(far[i]) < 0.003));
+  skinned(mount, simple(design.geometry, SIMPLE, true)).forEach((corner, i) => assert.ok(corner.distanceTo(far[i]) < 0.003));
   assert.deepEqual(at(40, { intersectsSphere: () => false }), [true, 0], 'out of the picture');
   assert.deepEqual(at(3, everything, 2), [true, whole], 'where many are close together');
   mount.place(new THREE.Vector3(0, 0, -50), 0, 1);
@@ -218,7 +218,7 @@ test('people who ride the same have one simpler mesh made, and it is made again 
   const dyes = () => Array.from({ length: 3 * 384 }, (_, i) => half(batches.textures.meshes.image.data[batches.object.geometry.attributes.chunk.getX(0) * 384 * 24 * 12 + (batches.object.geometry.attributes.chunk.getY(0) * 3 + 2) * 384 * 4 + i]));
   assert.deepEqual(written(), [0, 1]);
   reduceFor(1000);
-  assert.ok(reduced(geometry, 500) && mounts.slice(1).every((one) => one.geometry === geometry || !reduced(one.geometry, 500)), 'only that of the first has been asked for');
+  assert.ok(reduced(geometry, SIMPLE, true) && mounts.slice(1).every((one) => one.geometry === geometry || !reduced(one.geometry, SIMPLE, true)), 'only that of the first has been asked for');
   assert.deepEqual(written(), [3, 1]);
   assert.deepEqual(written(), [3, 0], 'it is there once and for all');
   const { dye } = geometry.attributes;
@@ -272,10 +272,62 @@ test('where a dye is a place in a picture, the picture stays where it was as cor
   assert.ok(worst < 0.03, `the picture has moved by ${worst} m`);
 });
 
-function simple(geometry, triangles) {
-  while (!reduced(geometry, triangles)) reduceFor(10);
-  return reduced(geometry, triangles);
+function simple(geometry, triangles, thin) {
+  while (!reduced(geometry, triangles, thin)) reduceFor(10);
+  return reduced(geometry, triangles, thin);
 }
+
+test('a bar 24 mm thick is still as thick in the simpler mesh of a mount, beside a large body that has most of the triangles', () => {
+  const pieces = [new THREE.SphereGeometry(0.6, 48, 24), ...[-0.8, 0.8].map((x) => new THREE.CylinderGeometry(0.012, 0.012, 1.6, 8, 12).translate(x, 0, 0))], all = { position: [], normal: [], dye: [], surface: [], skinIndex: [] }, index = [];
+  for (const piece of pieces) {
+    const { position, normal } = piece.attributes, first = all.position.length / 3;
+    index.push(...Array.from(piece.index.array, (i) => i + first));
+    all.position.push(...position.array);
+    all.normal.push(...normal.array);
+    for (let i = 0; i < position.count; i++) { all.dye.push(0.5, 0.5, 0.5); all.surface.push(0, 1); all.skinIndex.push(0, 0, 0, 0); }
+  }
+  // How much is left of the surface of the bars.
+  const left = (thin) => {
+    const geometry = new THREE.BufferGeometry().setIndex(index);
+    for (const [name, values] of Object.entries(all)) geometry.setAttribute(name, new THREE.BufferAttribute(new Float32Array(values), { surface: 2, skinIndex: 4 }[name] ?? 3));
+    const { index: at, attributes: { position } } = simple(geometry, 200, thin), [a, b, c] = [0, 0, 0].map(() => new THREE.Vector3());
+    let area = 0;
+    for (let i = 0; i < at.count; i += 3) {
+      [a, b, c].forEach((corner, k) => corner.fromBufferAttribute(position, at.getX(i + k)));
+      if (Math.abs(a.x) > 0.7) area += new THREE.Triangle(a, b, c).getArea();
+    }
+    assert.ok(at.count <= 600);
+    return area / (2 * 2 * Math.PI * 0.012 * 1.6);
+  };
+  const [thin, not] = [left(true), left()];
+  assert.ok(thin > 0.6, `${thin}`);
+  assert.ok(not < 0.4, `${not}: an avatar is simplified as it always was`);
+});
+
+test('a small lamp is still there in the simpler mesh of a mount, where a box of the same size that does not glow is not', () => {
+  // A round body, and beside it two boxes as large as the tail lamp of a motorbike.
+  const left = [1, 0].map((glows) => {
+    const pieces = [new THREE.SphereGeometry(0.6, 48, 24), ...[-0.8, 0.8].map((x) => new THREE.BoxGeometry(0.18, 0.04, 0.02).translate(x, 0, 0))], index = [], all = { position: [], normal: [], dye: [], surface: [], skinIndex: [] };
+    pieces.forEach((piece, n) => {
+      const { position, normal } = piece.attributes, first = all.position.length / 3;
+      index.push(...Array.from(piece.index.array, (i) => i + first));
+      all.position.push(...position.array);
+      all.normal.push(...normal.array);
+      for (let i = 0; i < position.count; i++) { all.dye.push(0.5, 0.5, 0.5); all.surface.push(n && glows, 1); all.skinIndex.push(0, 0, 0, 0); }
+    });
+    const geometry = new THREE.BufferGeometry().setIndex(index);
+    for (const [name, values] of Object.entries(all)) geometry.setAttribute(name, new THREE.BufferAttribute(new Float32Array(values), { surface: 2, skinIndex: 4 }[name] ?? 3));
+    const { index: at, attributes: { position } } = simple(geometry, 300, true), [a, b, c] = [0, 0, 0].map(() => new THREE.Vector3());
+    let area = 0;
+    for (let i = 0; i < at.count; i += 3) {
+      [a, b, c].forEach((corner, k) => corner.fromBufferAttribute(position, at.getX(i + k)));
+      if (Math.abs(a.x) > 0.65) area += new THREE.Triangle(a, b, c).getArea();
+    }
+    return area / (2 * 2 * (0.18 * 0.04 + 0.18 * 0.02 + 0.04 * 0.02));
+  });
+  assert.ok(left[0] > 0.6, `${left}`);
+  assert.ok(left[1] < left[0] / 2, `${left}`);
+});
 
 test('a simpler mesh has at most as many triangles as asked for, its joints and its dyes, and about its size', () => {
   const box = (geometry) => new THREE.Box3().setFromBufferAttribute(geometry.attributes.position).getSize(new THREE.Vector3());

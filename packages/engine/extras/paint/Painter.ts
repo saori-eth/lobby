@@ -1,21 +1,20 @@
-// THE PAINTER of sculpted avatars: one shader that paints the pictures of all of them, by the numbers that ./SculptCanvas makes of their strokes. It never
-// sees more of an avatar than those. It runs once for each, over its mesh laid out flat, and so may take its time: a picture of the world never pays for it.
+// THE PAINTER: one shader that paints the pictures of all avatars that are sculpted and of all mounts, by the numbers that ./Canvas makes of their strokes.
+// It never sees more of anybody than those. It runs once for each, over what there is of them laid out flat, and so may take its time: a picture of the
+// world never pays for it.
 //
-// Two pictures come of it. The first is the colour, in the numbers of a screen, and how much light comes to a place, up to 0.8. Above that it shines by
-// itself. The second is which way the surface leans off the mesh, how rough it is and how much metal.
+// Two pictures come of it. The first is the colour, in the numbers of a screen, and how much light comes to a place, up to 0.8. Above that it
+// shines by itself. The second is which way the surface leans off the mesh, how rough it is and how much metal. A coat of lacquer is told by its metal,
+// which is 0.3 (../world/finish).
 //
 // A stroke says a colour, a finish and how high it is. What it does not say, and nobody has to, is done here: it is darker where things meet and beside
-// whatever stands out, and each finish has its grain.
-//
-// The recipe of strokes and most of this shader are those of the painted vehicles, which have edges to wear and dirt to gather besides. One painter for
-// both is meant to come of them.
+// whatever stands out, and each finish has its grain. A mount has edges besides, which are rounded and worn, and dirt that lies low down and in what is deep.
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, Loop, abs, array, atan, attribute, dFdx, dFdy, dot, float, floor, fract, int, ivec2, max, min, mix, mrt, oneMinus, property, select, sign, smoothstep, sqrt, texture3D, textureLoad, uniform, vec2, vec3, vec4,
 } from 'three/tsl';
-import { HEAD, KIND, ROW, ROWS, SAYS, SPACE, WIDE, type Sheet } from './SculptCanvas';
-import { Cells } from './SculptCells';
-import { MADE } from './SculptStrokes';
+import { FINEST, HEAD, KIND, ROW, ROWS, SAYS, SPACE, WIDE, type Sheet } from './Canvas';
+import { Cells } from './Cells';
+import { MADE } from './Strokes';
 
 type Scalar = THREE.Node<'float'>;
 type Whole = THREE.Node<'int'>;
@@ -28,8 +27,8 @@ const LOOK: Record<typeof MADE[number], [rough: number, metal: number, grain: nu
   paint: [0.24, 0.3, 0, 0, 0, 0], satin: [0.52, 0, 0, 0, 0, 0.35], metal: [0.36, 1, 0, 0, 1, 0.12], chrome: [0.14, 1, 0, 0, 0.1, 0], rubber: [0.82, 0, 0, 0, 0, 1], leather: [0.58, 0, 1, 0, 0, 0],
   carbon: [0.3, 0.3, 0, 1, 0, 0], glass: [0.1, 0.3, 0, 0, 0, 0], glow: [0.3, 0, 0, 0, 0, 0], cloth: [0.9, 0, 0, 0, 0, 0], skin: [0.6, 0, 0, 0, 0, 0],
 };
-/** The ways that light comes from, spread evenly. */
-const RAYS = 20, WAYS = Array.from({ length: RAYS }, (_, i) => { const y = 1 - (2 * i + 1) / RAYS, out = Math.sqrt(1 - y * y), angle = i * 2.39996; return vec3(Math.cos(angle) * out, y, Math.sin(angle) * out); });
+const STEEL = vec3(0.62, 0.64, 0.68), DUST = vec3(0.4, 0.36, 0.32);
+const RAYS = 20, WAYS = Cells.spread(RAYS).map((way) => vec3(...way));
 
 const scatter = Fn(([at]: [Vec3]) => {
   const p = fract(at.mul(0.1031)).toVar();
@@ -47,13 +46,17 @@ const cloud = (at: Vec3): Scalar => noise(at) as unknown as Scalar;
 /** How it is all looked up while it is painted. */
 class Easel {
   readonly table = Object.assign(new THREE.DataTexture(new Float32Array(ROW * ROWS * 4), ROW, ROWS, THREE.RGBAFormat, THREE.FloatType), { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, needsUpdate: true });
-  readonly cells = Object.assign(new THREE.Data3DTexture(new Uint8Array(Cells.COUNTS[0] * Cells.COUNTS[1] * Cells.COUNTS[2]), ...Cells.COUNTS), { format: THREE.RedFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, unpackAlignment: 1, needsUpdate: true });
+  readonly cells = Object.assign(new THREE.Data3DTexture(new Uint8Array(Cells.COUNTS[0] * Cells.COUNTS[1] * Cells.COUNTS[2] * 2), ...Cells.COUNTS), { format: THREE.RGFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, unpackAlignment: 1, needsUpdate: true });
   readonly low = uniform(new THREE.Vector3());
   readonly size = uniform(16);
+  /** From the ways of the mesh to those of the cells, the longest first. */
+  readonly order = uniform(new THREE.Matrix3());
+  readonly wear = uniform(0);
+  readonly dust = uniform(0);
   /** Which way up a picture is, which the two kinds of renderer do not agree on. */
   readonly up = uniform(-1);
   /** How many pixels wide it is painted. */
-  readonly wide = uniform(1024);
+  readonly wide = uniform(FINEST);
   readonly material = new THREE.NodeMaterial();
 
   constructor() {
@@ -62,7 +65,7 @@ class Easel {
     material.depthTest = material.depthWrite = material.fog = false;
     material.vertexNode = Fn(() => { const uv = attribute('uv', 'vec2'); return vec4(uv.x.mul(2).sub(1), uv.y.mul(2).sub(1).mul(this.up), 0, 1); })();
     // The second picture is written down on the way to the first.
-    const lie = property('vec4', 'sculptLie');
+    const lie = property('vec4', 'paintedLie');
     material.fragmentNode = mrt({ colour: Fn(() => this.#paint(lie as unknown as THREE.PropertyNode<'vec4'>))(), lie });
   }
 
@@ -92,18 +95,21 @@ class Easel {
   }
 
   #paint(second: THREE.PropertyNode<'vec4'>): Vec4 {
-    const place = attribute('place', 'vec3').toVar(), normal = attribute('facing', 'vec3').normalize().toVar(), way = attribute('way', 'vec2').toVar(), ground = attribute('ground', 'vec4').toVar(), list = attribute('list', 'vec2');
-    const fine = attribute('scale', 'float').mul(this.wide).toVar(), pixel = float(1).div(fine).toVar();
+    const at = attribute('place', 'vec4').toVar(), way = attribute('way', 'vec4').toVar(), fine = attribute('fine', 'vec2').mul(this.wide).toVar(), list = attribute('list', 'vec2');
+    const place = at.xyz, normal = attribute('facing', 'vec3').normalize().toVar(), pixel = float(1).div(min(fine.x, fine.y)).toVar();
+    // What it is a tile of: its colour and finish, how far its edges reach in, the outline that it ends at, whether it turns, and how much it falls off at each side.
+    const thing = int(at.w.add(0.5)).toVar(), ground = this.#at(thing).toVar(), more = this.#at(thing.add(1)).toVar(), soft = more.x, turns = more.z.greaterThan(0.5);
     // The last number is whether it is all of one colour where nothing is painted on it: cloth and skin are, and what is made of anything else has a little of a cloud in it.
     const looks = array(MADE.map((name) => vec4(LOOK[name][0], LOOK[name][1], name === 'glow' ? 1 : 0, name === 'cloth' || name === 'skin' ? 1 : 0))), grains = array(MADE.map((name) => vec4(LOOK[name][2], LOOK[name][3], LOOK[name][4], LOOK[name][5])));
     const finish = (which: Scalar): [Vec4, Vec4] => { const i = int(which.add(0.5)); return [looks.element(i) as unknown as Vec4, grains.element(i) as unknown as Vec4]; };
-    const [look0, grain0] = finish(ground.w), colour = ground.rgb.toVar(), look = look0.toVar(), grain = grain0.toVar(), high = float(0).toVar(), open = float(1).toVar();
+    const [look0, grain0] = finish(ground.w), colour = ground.rgb.toVar(), look = look0.toVar(), grain = grain0.toVar(), high = float(0).toVar(), open = float(1).toVar(), deep = float(0).toVar();
     const patch = cloud(place.mul(0.021) as Vec3).mul(0.6).add(cloud(place.mul(0.06).add(9) as Vec3).mul(0.4)).toVar(), start = int(list.x.add(0.5)).toVar();
 
     Loop({ start: int(0), end: int(list.y.add(0.5)), type: 'int', condition: '<' }, ({ i }) => {
-      const head = int(this.#at(start.add(i as unknown as Whole)).x.add(0.5)).toVar(), told = this.#at(head).toVar(), box = this.#at(head.add(1)).toVar();
+      // Four of the list are in each place.
+      const n = i as unknown as Whole, four = this.#at(start.add(n.shiftRight(2))).toVar(), head = int((four as unknown as { element(at: Whole): Scalar }).element(n.bitAnd(3)).add(0.5)).toVar(), told = this.#at(head).toVar(), box = this.#at(head.add(1)).toVar();
       const kind = int(told.x.add(0.5)).toVar(), space = int(told.y.add(0.5)).toVar(), many = int(told.z.add(0.5)).toVar(), flags = int(told.w.add(0.5)).toVar(), round = flags.bitAnd(4).notEqual(0), marked = flags.bitAnd(8).notEqual(0);
-      const p = select(space.equal(SPACE.side), place.zy, select(space.equal(SPACE.top), place.xz, select(space.equal(SPACE.front), place.xy, way))).toVar() as unknown as Vec2;
+      const p = select(space.equal(SPACE.side), place.zy, select(space.equal(SPACE.top), place.xz, select(space.equal(SPACE.front), place.xy, way.xy))).toVar() as unknown as Vec2;
       If(p.x.greaterThan(box.x).and(p.y.greaterThan(box.y)).and(p.x.lessThan(box.z)).and(p.y.lessThan(box.w)), () => {
         const how = this.#at(head.add(2)).toVar(), dye = this.#at(head.add(3)).toVar(), own = this.#at(head.add(4)).toVar(), bars = this.#at(head.add(5)).toVar(), into = this.#at(head.add(6)).toVar(), run = this.#at(head.add(7)).toVar(), last = this.#at(head.add(8)).toVar(), first = head.add(HEAD).toVar();
         // How far it is from its edge, below 0 inside, and where along it and beside it.
@@ -159,6 +165,7 @@ class Easel {
         // Beside what stands out, and at the foot of the walls of what is sunk, it is darker.
         const by = how.y.toVar(), foot = oneMinus(smoothstep(0, abs(by).mul(1.3).add(pixel), abs(far))).toVar();
         open.mulAssign(oneMinus(select(by.greaterThan(0), oneMinus(much).mul(foot).mul(by.div(5).min(1)).mul(0.5), much.mul(by.negate().div(7).clamp(0, 1)).mul(foot.mul(0.6).add(0.08))).mul(seen)));
+        deep.assign(max(deep, much.mul(seen).mul(foot).mul(by.negate().div(4).clamp(0, 1))));
         much.mulAssign(seen);
         high.addAssign(by.mul(much));
         If(dye.x.greaterThanEqual(0), () => { colour.assign(mix(colour, select(into.w.greaterThan(1.5), mix(dye.xyz, into.xyz, gone), dye.xyz), much)); });
@@ -170,33 +177,60 @@ class Easel {
       });
     });
 
+    // ITS EDGES are rounded off, and worn where they stand out.
+    const worn = float(0).toVar(), crease = float(0).toVar();
+    If(soft.greaterThan(0), () => {
+      const off = attribute('off', 'vec4').toVar(), falls = this.#at(thing.add(2)).toVar();
+      If(more.y.greaterThanEqual(0), () => {
+        const rim = int(more.y.add(0.5)).toVar(), found = this.#path(way.zw as Vec2, rim.add(1), int(this.#at(rim).x.add(0.5)), int(1).equal(1));
+        off.x.assign(max(found.x.negate(), 0));
+        falls.x.assign(0.6);
+      });
+      const near = oneMinus(off.div(soft)).clamp(0, 1).toVar(), sharp = near.mul(falls.mul(2).clamp(0, 1)).toVar(), inner = near.mul(falls.mul(-2).clamp(0, 1)).toVar();
+      high.subAssign(dot(near.mul(near).mul(falls), vec4(1)).mul(soft).mul(0.5));
+      worn.assign(max(max(sharp.x, sharp.y), max(sharp.z, sharp.w)));
+      crease.assign(max(max(inner.x, inner.y), max(inner.z, inner.w)));
+    });
+
     // WHAT EACH IS MADE OF shows close by. A coat of lacquer hides most of it.
     const lacquer = smoothstep(0, 0.2, abs(look.y.sub(0.3))).mul(0.8).add(0.2).toVar(), clouded = lacquer.mul(oneMinus(look.w)).toVar();
-    const [small, mid] = [cloud(place.mul(0.42) as Vec3).toVar(), cloud(place.mul(0.11) as Vec3).toVar()], glows = look.z.toVar();
-    const along = way.div(5.2).toVar(), over = fract(along.x.add(along.y).mul(0.5)).toVar(), thread = select(over.lessThan(0.5), fract(along.x), fract(along.y)), light = select(over.lessThan(0.5), float(1), float(0)).toVar();
+    const [small, mid] = [cloud(place.mul(0.42) as Vec3).toVar(), cloud(place.mul(0.11) as Vec3).toVar()], glows = look.z.toVar(), dull = oneMinus(glows);
+    const along = way.xy.div(5.2).toVar(), over = fract(along.x.add(along.y).mul(0.5)).toVar(), thread = select(over.lessThan(0.5), fract(along.x), fract(along.y)), light = select(over.lessThan(0.5), float(1), float(0)).toVar();
     const brush = cloud(vec3(way.x.mul(0.03), way.y.mul(0.9), 3) as Vec3).sub(0.5).toVar(), hide = abs(cloud(place.mul(0.3) as Vec3).sub(0.5)).mul(-1.6).add(small.mul(0.4)).toVar();
     high.addAssign(hide.mul(grain.x).add(small.mul(grain.w).mul(0.45)).add(thread.mul(oneMinus(thread)).mul(grain.y).mul(1.6)));
-    colour.mulAssign(oneMinus(grain.y.mul(oneMinus(light)).mul(0.4)).mul(brush.mul(grain.z).mul(0.22).add(1)).mul(mid.sub(0.5).mul(0.1).mul(oneMinus(glows)).mul(clouded).add(1)));
+    colour.mulAssign(oneMinus(grain.y.mul(oneMinus(light)).mul(0.4)).mul(brush.mul(grain.z).mul(0.22).add(1)).mul(mid.sub(0.5).mul(0.1).mul(dull).mul(clouded).add(1)));
     look.x.addAssign(brush.mul(grain.z).mul(0.16).add(mid.sub(0.5).mul(0.09).mul(clouded)).sub(light.mul(grain.y).mul(0.08)));
 
+    // WEAR AND DUST.
+    If(this.wear.add(this.dust).greaterThan(0), () => {
+      const scratched = cloud(place.mul(vec3(0.05, 0.31, 0.05)) as Vec3).mul(0.5).add(small.mul(0.5)).toVar(), bare = worn.mul(this.wear).mul(dull).toVar();
+      colour.assign(mix(colour, colour.mul(1.2).add(0.09).min(1), bare));
+      const chip = smoothstep(0.55, 0.68, scratched.mul(0.75).add(worn.mul(0.3))).mul(smoothstep(0.25, 0.7, worn)).mul(this.wear.mul(1.3).min(1)).mul(smoothstep(0.12, 0.3, look.y)).mul(dull).toVar();
+      colour.assign(mix(colour, STEEL, chip.mul(0.8)));
+      look.xy.assign(mix(look.xy, vec2(0.34, 0.95), chip));
+      const low = select(turns, float(0.3), smoothstep(620, 40, place.y).mul(0.6).add(max(normal.y, 0).mul(0.14))).add(deep.mul(0.35)).add(crease.mul(0.5)), dirt = low.mul(cloud(place.mul(0.035).add(5) as Vec3).mul(0.8).add(small.mul(0.35)).add(0.1)).mul(this.dust).mul(1.5).mul(dull).clamp(0, 0.85).toVar();
+      colour.assign(mix(colour, DUST, dirt));
+      look.xy.assign(mix(look.xy, vec2(0.85, 0), dirt));
+    });
+
     // HOW MUCH LIGHT COMES TO IT, past everything else that is there.
-    const from = place.sub(this.low).div(this.size).toVar(), sum = float(0).toVar(), all = float(0).toVar(), ways = array(WAYS), counts = vec3(...Cells.COUNTS);
+    const from = this.order.mul(place.sub(this.low).div(this.size).add(normal.mul(1.35))).toVar(), sum = float(0).toVar(), all = float(0).toVar(), ways = array(WAYS), counts = vec3(...Cells.COUNTS);
     Loop({ start: int(0), end: int(RAYS), type: 'int', condition: '<' }, ({ i }) => {
-      const ray = (ways.element(i as unknown as Whole) as unknown as Vec3).toVar(), faces = dot(ray, normal).toVar();
+      const ray = (ways.element(i as unknown as Whole) as unknown as Vec3).toVar(), faces = dot(ray, normal).toVar(), step = this.order.mul(ray).toVar();
       If(faces.greaterThan(0.17), () => {
         const least = float(1).toVar();
         Loop({ start: int(0), end: int(7), type: 'int', condition: '<' }, ({ i: k }) => {
-          const t = float(k).mul(float(k).mul(0.22).add(0.9)).add(0.5).toVar(), spot = from.add(normal.mul(1.35)).add(ray.mul(t)), there = (texture3D(this.cells, spot.zyx.div(counts), 0) as unknown as Vec4).x;
-          least.assign(min(least, oneMinus(there.mul(oneMinus(t.div(15))).mul(1.6).min(1))));
+          const t = float(k).mul(float(k).mul(0.22).add(0.9)).add(0.5).toVar(), spot = from.add(step.mul(t)), there = (texture3D(this.cells, spot.div(counts), 0) as unknown as Vec4).toVar();
+          least.assign(min(least, oneMinus(select(turns, there.y, there.x).mul(oneMinus(t.div(15))).mul(1.6).min(1))));
         });
         sum.addAssign(least.mul(faces));
         all.addAssign(faces);
       });
     });
-    const shade = sum.div(all.max(0.01)).mul(open).toVar();
+    const shade = sum.div(all.max(0.01)).mul(open).mul(oneMinus(crease.mul(0.45))).toVar();
 
     // WHICH WAY IT LEANS is how its height changes from one pixel to the next, both ways of the picture.
-    const down = sign(dFdy(attribute('uv', 'vec2').y)), steep = vec2(dFdx(high), dFdy(high).mul(down)).mul(fine).clamp(-1.6, 1.6), lie = vec3(steep.negate(), 1).normalize();
+    const down = sign(dFdy(attribute('uv', 'vec2').y)), steep = vec2(dFdx(high).mul(fine.x), dFdy(high).mul(down).mul(fine.y)).clamp(-1.6, 1.6), lie = vec3(steep.negate(), 1).normalize();
     second.assign(vec4(lie.xy.mul(0.5).add(0.5), look.x.clamp(0.04, 1), look.y.clamp(0, 1)));
     return vec4(colour.clamp(0, 1), mix(shade.mul(0.8).clamp(0, 0.8), float(1), glows)) as unknown as Vec4;
   }
@@ -204,30 +238,21 @@ class Easel {
 
 const camera = new THREE.OrthographicCamera();
 
-/** One that paints one avatar after the other, each in several steps, so that no picture of the world waits long for it. */
-export class SculptPainter {
+/** One that paints one after the other, each in several steps, so that no picture of the world waits long for it. */
+export class Painter {
   readonly #easel = new Easel();
-  /** What it paints on, as wide as the largest picture there is. */
-  readonly sheet: THREE.RenderTarget;
-  /** Another one for the colours alone, which are read back from the graphics card. */
-  readonly #small: THREE.RenderTarget;
+  /** What it paints on, mostly twice as fine as it will be. Its smaller sizes are the ones that are kept (./Pool). */
+  readonly sheet = new THREE.RenderTarget(FINEST, FINEST, { count: 2, depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
   readonly #scene = new THREE.Scene();
   readonly #mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.#easel.material);
   #steps: Sheet['steps'] = [];
   #next = 0;
 
-  /** `wide` is how many pixels the largest picture is wide, and `still` how many the one is that is read back. */
-  constructor(wide: number, still: number) {
-    const target = (size: number, mipmaps: boolean) => {
-      const made = new THREE.RenderTarget(size, size, { count: 2, depthBuffer: false, generateMipmaps: mipmaps, minFilter: mipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter, magFilter: THREE.LinearFilter });
-      for (const [i, name] of ['colour', 'lie'].entries()) Object.assign(made.textures[i], { name, colorSpace: THREE.NoColorSpace });
-      return made;
-    };
-    this.sheet = target(wide, true);
-    this.#small = target(still, false);
+  constructor() {
+    for (const [i, name] of ['colour', 'lie'].entries()) Object.assign(this.sheet.textures[i], { name, colorSpace: THREE.NoColorSpace });
     this.#mesh.frustumCulled = false;
     this.#scene.add(this.#mesh);
-    this.#lay(new Float32Array(WIDE * 3), new Uint32Array(3));
+    this.end();
   }
 
   #lay(corners: Float32Array, index: Uint32Array): void {
@@ -236,17 +261,18 @@ export class SculptPainter {
     let at = 0;
     for (const [name, count] of SAYS) {
       geometry.setAttribute(name, new THREE.InterleavedBufferAttribute(buffer, count, at));
+      // The renderer counts the corners by this one.
+      if (name === 'place') geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(buffer, 3, at));
       at += count;
     }
-    // The renderer counts the corners by this one.
-    geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(buffer, 3, 4));
     geometry.setIndex(new THREE.BufferAttribute(index, 1));
   }
 
-  /** Lays out what is painted next. */
-  begin({ corners, index, steps, table, cells, low, size }: Sheet): void {
+  /** Lays out what is painted next, `wide` pixels wide. */
+  begin({ corners, index, steps, table, cells, low, size, order, wear, dust }: Sheet, wide: number): void {
     const easel = this.#easel;
     this.#lay(corners, index);
+    this.sheet.viewport.set(0, 0, wide, wide);
     this.#steps = steps;
     this.#next = 0;
     (easel.table.image.data as Float32Array).set(table);
@@ -254,33 +280,33 @@ export class SculptPainter {
     easel.table.needsUpdate = easel.cells.needsUpdate = true;
     easel.low.value.set(...low);
     easel.size.value = size;
+    easel.order.value.set(...order.flatMap((k) => [0, 1, 2].map((n) => (n === k ? 1 : 0))) as Parameters<THREE.Matrix3['set']>);
+    easel.wear.value = wear;
+    easel.dust.value = dust;
+    easel.wide.value = wide;
   }
 
-  /** Paints so much more of it, in thousands of segments. Says whether that was the last of it. */
+  /** Paints so much more of it, in thousands of segments of a line for each pixel. Says whether that was the last of it. */
   step(renderer: THREE.WebGPURenderer, work: number): boolean {
-    const [from] = this.#steps[this.#next], first = this.#next === 0;
-    let count = 0;
-    for (let done = 0; this.#next < this.#steps.length && (!count || done + this.#steps[this.#next][2] <= work); this.#next++) {
+    const { geometry } = this.#mesh, { viewport } = this.sheet, from = this.#steps[this.#next]?.[0] ?? 0, first = !this.#next, part = (viewport.z / FINEST) ** 2;
+    let count = 0, left = work;
+    for (; this.#next < this.#steps.length && (!count || this.#steps[this.#next][2] * part <= left); this.#next++) {
       count += this.#steps[this.#next][1];
-      done += this.#steps[this.#next][2];
+      left -= this.#steps[this.#next][2] * part;
     }
     const last = this.#next === this.#steps.length;
-    // The smaller sizes are made once, of all of it.
-    for (const texture of this.sheet.textures) texture.mipmapsAutoUpdate = last;
-    this.#draw(renderer, this.sheet, from, count, first);
-    return last;
-  }
-
-  #draw(renderer: THREE.WebGPURenderer, to: THREE.RenderTarget, from: number, count: number, clear: boolean): void {
     const before = renderer.getRenderTarget(), color = renderer.getClearColor(new THREE.Color() as never), alpha = renderer.getClearAlpha(), clears = renderer.autoClear;
     const { isWebGLBackend: webgl } = renderer.backend as { isWebGLBackend?: boolean };
     this.#easel.up.value = webgl ? 1 : -1;
-    this.#easel.wide.value = to.width;
-    this.#mesh.geometry.setDrawRange(from, count);
+    // WebGL counts the rows from below. Either way it is the first ones that are painted, however few.
+    viewport.y = webgl ? FINEST - viewport.w : 0;
+    geometry.setDrawRange(from, count);
+    // The smaller sizes are made once, of all of it.
+    for (const texture of this.sheet.textures) texture.mipmapsAutoUpdate = last;
     try {
-      renderer.setRenderTarget(to);
+      renderer.setRenderTarget(this.sheet);
       renderer.autoClear = false;
-      if (clear) {
+      if (first) {
         renderer.setClearColor(0x606060, 0.6);
         renderer.clear();
       }
@@ -290,24 +316,21 @@ export class SculptPainter {
       renderer.setClearColor(color, alpha);
       renderer.autoClear = clears;
     }
+    return last;
   }
 
-  /** The colours of what is laid out, small and painted all at once, for whoever draws it without the graphics card. */
-  async colours(renderer: THREE.WebGPURenderer): Promise<Uint8Array> {
-    const { width } = this.#small, { index } = this.#mesh.geometry;
-    this.#draw(renderer, this.#small, 0, index!.count, true);
-    const read = await renderer.readRenderTargetPixelsAsync(this.#small, 0, 0, width, width, 0);
-    return new Uint8Array(read.buffer as ArrayBuffer, read.byteOffset, width * width * 4).slice();
-  }
+  /** Gives up what was laid out. */
+  end(): void { this.#lay(new Float32Array(WIDE * 3), new Uint32Array(3)); }
 
-  end(): void {
-    this.#lay(new Float32Array(WIDE * 3), new Uint32Array(3));
-    this.#steps = [];
+  /** The colours of what was painted last, which was painted `wide` pixels wide. What is painted next may begin meanwhile. */
+  async colours(renderer: THREE.WebGPURenderer, wide: number): Promise<Uint8Array> {
+    const read = await renderer.readRenderTargetPixelsAsync(this.sheet, 0, 0, wide, wide, 0);
+    return new Uint8Array(read.buffer as ArrayBuffer, read.byteOffset, wide * wide * 4).slice();
   }
 
   /**
-   * Has the renderer build what it paints with, by painting nothing. Building ahead (`compileAsync`) is not for this: that goes on between the frames,
-   * and has the renderer draw the world for the targets of this in the meantime.
+   * Has the renderer build what it paints with, by painting nothing, which is best done before anybody looks. Building ahead (`compileAsync`) is not for this:
+   * that goes on between the frames, and has the renderer draw the world for the targets of this in the meantime.
    */
   prepare(renderer: THREE.WebGPURenderer): void {
     this.#steps = [[0, 3, 0]];
@@ -321,6 +344,5 @@ export class SculptPainter {
     this.#easel.table.dispose();
     this.#easel.cells.dispose();
     this.sheet.dispose();
-    this.#small.dispose();
   }
 }

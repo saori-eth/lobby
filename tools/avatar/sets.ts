@@ -1,4 +1,4 @@
-// What a paint.json has besides strokes (../../packages/engine/extras/sculpt/SculptStrokes): sets, which are strokes that are moved, made larger and
+// What a paint.json has besides strokes (../../packages/engine/extras/paint/Strokes): sets, which are strokes that are moved, made larger and
 // turned as one, such as an eye. A file knows nothing of them. They are laid out here, before anything else is made of the strokes.
 type Fields = Record<string, unknown>;
 type P2 = [number, number];

@@ -25,8 +25,8 @@ import { MOUNT_JOINTS, MOUNT_WHEELS } from './MountDesign';
 /** Triangles to an instance. */
 const CHUNK = 128;
 const CORNERS = CHUNK * 3;
-/** Triangles that a mount has far away. */
-const SIMPLE = 500;
+/** Triangles that a mount has far away: whole instances, for a part of one costs as much. */
+export const SIMPLE = CHUNK * 5;
 /** Instances that one look may come to: 2,000 triangles as it is near, and `SIMPLE` as it is far, each rounded up to whole ones, and some to spare. */
 const CHUNKS = 24;
 /** Three texels for each corner: where it is and the joint it follows, which way it faces and its shade, its dye and what it is made of. */
@@ -236,7 +236,7 @@ export class MountBatches {
   /** Where its simpler mesh is, once there is one. A mesh that is as simple already is its own. */
   #far(look: Look): Range | undefined {
     if (look.far || cornersOf(look.mesh) <= SIMPLE * 3) return look.far;
-    const { layer, near: [, near] } = look, simple = reduced(look.mesh, SIMPLE);
+    const { layer, near: [, near] } = look, simple = reduced(look.mesh, SIMPLE, true);
     if (!simple) return;
     const far = chunksOf(simple);
     // One that there is no room for beside the whole one is drawn whole.

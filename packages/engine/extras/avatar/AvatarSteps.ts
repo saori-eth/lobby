@@ -1,7 +1,7 @@
 // How somebody makes a sculpted avatar (../sculpt) with their coding agent: five prompts, one after the other, that the tablet has them copy, with what they
 // should have after each and what to say if they do not. The same is in the guide of their folder. The tools it speaks of are in tools/avatar.
 import { SCULPT_BYTES, TRIANGLES } from '../sculpt/SculptCode';
-import { LIMITS } from '../sculpt/SculptStrokes';
+import { LIMITS } from '../paint/Strokes';
 
 export interface AvatarStep {
   title: string;

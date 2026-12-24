@@ -5,25 +5,30 @@ import * as THREE from 'three';
 import './resolve-ts.mjs';
 
 globalThis.location = { search: '' };
-const { compileMount, unpackMount, MOUNT_BYTES } = await import('../extras/avatar/MountDesign.ts');
-const { KIT, motorbike, mountText } = await import('../extras/avatar/MountKit.ts');
+const { AXES, DRIVERS, compileMount, unpackMount, MOUNT_BYTES, MOUNT_TRIANGLES } = await import('../extras/avatar/MountDesign.ts');
+const { FINISHES, finishOf, kindOf } = await import('../extras/avatar/MountFinish.ts');
+const { DRAWN_TRIANGLES } = await import('../extras/avatar/MountShape.ts');
+const { calledBy, compileOwn, mountOf, stock } = await import('../extras/avatar/MountStock.ts');
+const { KIT, USUAL, aircraft, motorbike, mountText } = await import('../extras/avatar/MountKit.ts');
 const { Mount, rearOf, rearedEye } = await import('../extras/avatar/Mount.ts');
 const { bend } = await import('../extras/avatar/PoseInterpolation.ts');
 const { gearAt, turnsAt } = await import('../extras/avatar/MountSound.ts');
 const { DESIGN_BYTES } = await import('../extras/avatar/AvatarDesign.ts');
+const { GLOW } = await import('../extras/avatar/AvatarWriter.ts');
 const { deviceDraft, newSecret, sign } = await import('../extras/nostr/nostr.ts');
 
 const box = ['body', '#123abc', 'box', 0, 100, 0, 200, 100, 300];
 
-test('the motorbike packs, and comes out of its bytes as it went in', () => {
-  const made = compileMount(JSON.parse(mountText(motorbike.look)));
-  console.log(made.bytes, 'bytes', made.triangles, 'triangles');
-  assert.ok(made.bytes <= MOUNT_BYTES);
-  const other = unpackMount(made.code);
-  assert.equal(other.code, made.code);
-  for (const key of ['moves', 'joints', 'wheels', 'lamps', 'seat', 'hands', 'feet', 'held']) assert.deepEqual(other[key], made[key], key);
-  assert.deepEqual(other.geometry.attributes.position.array, made.geometry.attributes.position.array);
-  assert.deepEqual([made.wheels.length, made.lamps.length], [2, 2]);
+test('what everybody has is told of by its name, and its look is one that anybody could write', () => {
+  assert.deepEqual([Object.keys(KIT), USUAL], [['aircraft', 'motorbike'], 'aircraft']);
+  for (const [name, { look }] of Object.entries(KIT)) {
+    const written = JSON.parse(mountText(look)), made = compileMount(written);
+    assert.deepEqual(written, JSON.parse(JSON.stringify(look)));
+    assert.deepEqual([compileOwn(written).code, mountOf(name), calledBy(made.code)], [name, stock(name), name]);
+    assert.deepEqual([made.wheels.length, made.lamps.length], name === 'motorbike' ? [2, 2] : [0, 8]);
+  }
+  // Pages of the release before draw their own motorbike by that name, and what they say of theirs is it here.
+  assert.deepEqual([calledBy(BEFORE), calledBy('else'), mountOf(BEFORE)], ['motorbike', 'else', stock('motorbike')]);
 });
 
 test('every shape goes through its bytes, on both sides', () => {
@@ -35,6 +40,100 @@ test('every shape goes through its bytes, on both sides', () => {
   assert.equal(other.code, made.code);
   assert.deepEqual(other.geometry.attributes.position.array, made.geometry.attributes.position.array);
   assert.equal(made.wheels.length, 2);
+});
+
+/** The motorbike as it is packed without its finishes, which is how it was before there were any. */
+const BEFORE = 'AQBWGBkFAAEeDRcAEyseAFrCsBhgBYD9yfGpBAn/iiuMlqbVJzro9P8kOE8cHyf07+Q7QU7/IDgpAADG9CANKAAAIT4hE1kBCcb0CQYGAwMGMQIA6+IMAwDtAhAGMQIAA+wSDwAJBiAXoQMAA+sQCQYIBDEEAA/zDgMAGgMYBlkFBwoIIwkRAgIGMAIAUdIeFABRBRYRcAIORcwGGg00/AYW2AASRM4RNPwBAQQwBgBa0QgEAFkEBgMwBwA21hQeADUYGigYAe80CxE0Cw0NCjAFACXUDgoAHhoaDlgBDioQDiFABQMGMAUAUgQYCQBWLBYHMAIAUBQWCgBeVAoGgAgAXlUSBAJYAREoChQ4TAQGCA==';
+
+test('a mount that names no finish is packed as it always was, and one that names some is no longer for it', () => {
+  const was = unpackMount(BEFORE);
+  assert.deepEqual([was.code, was.triangles, was.bytes], [BEFORE, 1236, 274]);
+  const [plain, is] = [[box, box], [box, [...box, 'chrome']]].map((parts) => compileMount({ parts }));
+  assert.deepEqual([atob(BEFORE).charCodeAt(0), atob(plain.code).charCodeAt(0), atob(is.code).charCodeAt(0), plain.bytes - is.bytes], [1, 1, 3, 0]);
+  // One part is enough, and the others are what their colours make them.
+  const one = unpackMount(compileMount({ parts: [box, [...box, 'chrome'], ['body', '#101010', 'box', 0, 0, 0, 90, 90, 90], ['body', '#808890', 'box', 0, 0, 0, 90, 90, 90]] }).code);
+  assert.deepEqual(one.pieces.map(({ finish }) => finish), ['paint', 'chrome', 'satin', 'metal']);
+});
+
+test('every finish goes through its bytes with every other word, and what is none does not', () => {
+  for (const finish of FINISHES) for (const words of [[], ['mirror'], ['glow'], ['glow', 'mirror']]) {
+    const made = compileMount({ parts: [[...box.slice(0, 2), 'box', 300, 100, 0, 200, 100, 300, finish, ...words]] }), other = unpackMount(made.code);
+    assert.equal(other.code, made.code);
+    assert.ok(other.pieces.length === (words.includes('mirror') ? 2 : 1) && other.pieces.every((piece) => piece.finish === finish && piece.glow === words.includes('glow')));
+    assert.deepEqual(other.geometry.attributes.surface.array, made.geometry.attributes.surface.array);
+    assert.equal(made.geometry.attributes.surface.getX(0), words.includes('glow') ? GLOW : kindOf(finish));
+  }
+  for (const wrong of [['chrome', 'paint'], ['chrome', 'chrome'], ['Chrome'], ['gold']]) assert.throws(() => compileMount({ parts: [[...box, ...wrong]] }), /one finish of paint/);
+  // A number that no finish has, and the fifteenth colour beside the last finish.
+  const bytes = atob(compileMount({ parts: [[...box, 'paint']] }).code), at = bytes.length - 7;
+  assert.equal(bytes.charCodeAt(at) >> 4, 1);
+  assert.equal(unpackMount(btoa(bytes.slice(0, at) + String.fromCharCode((FINISHES.length + 1) << 4) + bytes.slice(at + 1))), undefined);
+  const colors = Array.from({ length: 15 }, (_, i) => ['body', `#0000${(i + 16).toString(16)}`, 'gem', 0, 0, 0, 50, 50, 50, FINISHES.at(-1)]);
+  assert.equal(unpackMount(compileMount({ parts: colors }).code).pieces[14].dye, 30);
+  assert.ok(finishOf(0x15171c) === 'satin' && finishOf(0x8c96a6) === 'metal' && finishOf(0xd5273a) === 'paint' && finishOf(0xffffff) === 'paint');
+});
+
+test('nobody is refused for how round a mount is drawn, and what is drawn has a limit all the same', () => {
+  // As many as fit of each shape, and the most of it: four wheels, and all else in ovals.
+  const most = {
+    tube: (i) => [0, 0, 0, 300, 500, 900, 200, 90, 3 + (i % 10)], pipe: () => [0, 0, 0, 300, 500, 900, 60, 200, 3], oval: () => [100, 100, 100, 300, 300, 300, 3, 2],
+    hull: () => [50, 0, -600, 200, 200, 90, 90, 600, 90, 90], box: () => [50, 0, 0, 90, 90, 90], gem: () => [50, 0, 0, 90, 90, 90], triangle: () => [50, 0, 0, 90, 90, 90, 0, 90, 300],
+  };
+  const wheels = Array(2).fill(['body', '#ffffff', 'wheel', 300, 300, 0, 300, 100, 'mirror']);
+  for (const [name, numbers] of Object.entries(most)) {
+    const parts = [...wheels];
+    for (let made; ; parts.push(['body', '#ffffff', name === 'pipe' ? 'tube' : name, ...numbers(parts.length), 'mirror', 'chrome'])) {
+      try {
+        made = compileMount({ parts });
+      } catch {
+        parts.pop();
+        made = compileMount({ parts });
+        const drawn = made.geometry.index.count / 3;
+        console.log(name.padEnd(8), parts.length, 'parts', made.bytes, 'bytes', made.triangles, 'counted', drawn, 'drawn');
+        assert.ok((made.bytes > MOUNT_BYTES - 14 || made.triangles > MOUNT_TRIANGLES - 100) && drawn <= DRAWN_TRIANGLES, name);
+        assert.ok(unpackMount(made.code).code === made.code);
+        break;
+      }
+    }
+  }
+});
+
+test('what is drawn faces out, stands where its numbers say, and is a number everywhere', () => {
+  const parts = [['body', '#d5273a', 'hull', 0, 810, -460, 300, 200, 0, 810, 50, 220, 170], ['body', '#8c96a6', 'tube', 200, 300, 0, 200, 700, 0, 60, 30, 8], ['body', '#8c96a6', 'tube', 0, 300, 0, 0, 700, 100, 30, 60, 4],
+    ['body', '#ffffff', 'oval', 0, 0, 0, 300, 200, 100, 8, 4], ['body', '#ffffff', 'box', 0, 0, 0, 300, 200, 100], ['body', '#ffffff', 'gem', 0, 0, 0, 300, 200, 100], ['body', '#ffffff', 'wheel', 0, 300, 0, 300, 100]];
+  const sizes = [[0.3, 0.2, 0.51], [0.12, 0.4, 0.12], undefined, [0.3, 0.2, 0.1], [0.3, 0.2, 0.1], [0.3, 0.2, 0.1], [0.1, 0.6, 0.6]];
+  for (const [i, part] of parts.entries()) {
+    const { geometry } = compileMount({ parts: [part] }), { position, normal } = geometry.attributes, name = part[2];
+    for (const { array } of Object.values(geometry.attributes)) assert.ok(array.every(Number.isFinite), name);
+    geometry.computeBoundingBox();
+    const size = geometry.boundingBox.getSize(new THREE.Vector3()).toArray();
+    // A round thing is a little narrower where it has a corner and not a side.
+    if (sizes[i]) for (const [k, most] of sizes[i].entries()) assert.ok(size[k] <= most + 1e-6 && size[k] > most * 0.97, `${name}: ${size}`);
+    // Every triangle is wound the way its corners face, for only fronts are drawn.
+    const [a, b, c, n] = Array.from({ length: 4 }, () => new THREE.Vector3());
+    for (let at = 0; at < geometry.index.count; at += 3) {
+      const [p, q, r] = [0, 1, 2].map((k) => geometry.index.getX(at + k));
+      n.fromBufferAttribute(normal, p).add(b.fromBufferAttribute(normal, q)).add(c.fromBufferAttribute(normal, r));
+      a.fromBufferAttribute(position, p);
+      b.fromBufferAttribute(position, q).sub(a);
+      c.fromBufferAttribute(position, r).sub(a);
+      assert.ok(b.cross(c).dot(n) > 0, name);
+    }
+  }
+});
+
+test('people on the same mount share its mesh, which goes with the last of them', () => {
+  const code = compileMount({ parts: [box, [...box, 'chrome']] }).code, [one, two] = [unpackMount(code), unpackMount(code)].map((design) => new Mount(design));
+  const { geometry } = one.object.children[0];
+  assert.equal(two.object.children[0].geometry, geometry);
+  assert.equal(unpackMount(code).geometry, geometry);
+  let gone = 0;
+  geometry.addEventListener('dispose', () => gone++);
+  one.dispose();
+  assert.equal(gone, 0);
+  two.dispose();
+  assert.equal(gone, 1);
+  assert.notEqual(unpackMount(code).geometry, geometry);
 });
 
 test('the largest mount fits a statement beside an avatar of 740 bytes and the longest name, and its name beside any', async () => {
@@ -59,8 +158,7 @@ test('the largest mount fits a statement beside an avatar of 740 bytes and the l
 test('what is no mount is refused, and nothing a peer sends throws', () => {
   for (const bad of [null, [], {}, { parts: [] }, { parts: [box], fast: 1 }, { parts: [box], ride: {} }, { parts: [box], moves: [['wheel', 'roll', 'turn', 5]] },
     { parts: [box], rider: { joints: { tail: [0, 0, 0] } } }, { parts: Array(40).fill(box) }, { parts: [[...box, 'shiny']] }]) assert.throws(() => compileMount(bad));
-  const { code } = compileMount(motorbike.look);
-  const bytes = atob(code);
+  const bytes = atob(BEFORE);
   for (let length = 0; length < bytes.length; length++) unpackMount(btoa(bytes.slice(0, length)));
   for (let i = 0; i < 1500; i++) {
     const wild = Array.from(bytes);
@@ -99,7 +197,7 @@ test('its wheels stay on the street however it leans and brakes, and the front o
 });
 
 test('how far its front is up goes with the place of the head, for any mount', () => {
-  const looks = { motorbike: motorbike.look, 'no wheels': { parts: [box] }, 'one wheel': { parts: [box, ['body', '#123abc', 'wheel', 0, 300, 100, 300, 80]] } };
+  const looks = { motorbike: motorbike.look, aircraft: aircraft.look, 'no wheels': { parts: [box] }, 'one wheel': { parts: [box, ['body', '#123abc', 'wheel', 0, 300, 100, 300, 80]] } };
   for (const [name, look] of Object.entries(looks)) {
     const design = compileMount(look);
     let off = 0;
@@ -141,6 +239,45 @@ test('what others see of a ride follows from how it goes', () => {
   ridden(0.9, slides, one);
   assert.ok(ridden(0.3, () => ({ ahead: 17 }), one).kick > 0.3);
   assert.ok(ridden(1, () => ({})).still > 0.99 && ridden(1, () => ({ ahead: 5 })).still < 0.01);
+});
+
+test('an engine goes on in the air whether it goes or stands, faster as it climbs, and idles once it stands on something', () => {
+  const look = { parts: [box, ['blade', '#123abc', 'box', 0, 900, 0, 900, 20, 60]], joints: { blade: [0, 900, 0] }, moves: [['blade', 'yaw', 'engine', 90]] };
+  const speeds = (how, y) => {
+    const mount = new Mount(compileMount(look)), at = new THREE.Vector3(0, y, 0), bone = () => mount.object.children[0].skeleton.bones[1].rotation.y;
+    const { climb = 0, ahead = 0 } = how;
+    let was = 0, turned = 0;
+    // The way it goes up and down is in the way it goes.
+    for (let i = 0; i < 180; i++) {
+      at.y += climb / 60;
+      mount.place(at, 0, 1);
+      mount.advance(1 / 60, ahead, 0, 0, new THREE.Vector3(0, climb, -ahead));
+      const by = bone() - was;
+      was = bone();
+      if (i >= 120) turned += Math.abs(by);
+    }
+    mount.dispose();
+    return turned;
+  };
+  const [hangs, goes, climbs, street] = [speeds({}, 0), speeds({ ahead: 12 }, 5), speeds({ climb: 5 }, 5), speeds({}, 0)];
+  console.log('it turns', [hangs, goes, climbs, street].map((by) => by.toFixed(1)).join(' '), 'in a second: standing, going, climbing, on the street');
+  assert.ok(goes > street * 1.3 && climbs > goes && street > 0, `${[hangs, goes, climbs, street]}`);
+});
+
+test('only what has two wheels leans on a stand, with a foot of its rider on the ground', () => {
+  const wheel = (z, x = 0) => ['body', '#123abc', 'wheel', x, 300, z, 300, 80];
+  for (const [parts, leans] of [[[box], false], [[box, wheel(0)], false], [[box, wheel(-600), wheel(600)], true], [[box, wheel(-600), wheel(600, 300), wheel(600, -300)], false]]) {
+    const mount = new Mount(compileMount({ parts, rider: { seat: [0, 800, 0], feet: ['body', 150, 400, 0] } })), foot = new THREE.Vector3(), up = new THREE.Vector3();
+    for (let i = 0; i < 60; i++) {
+      mount.advance(1 / 60, 0, 0, 0, new THREE.Vector3());
+      mount.place(new THREE.Vector3(), 0, 1);
+    }
+    mount.object.updateMatrixWorld(true);
+    mount.peg(-1, foot);
+    mount.object.children[0].skeleton.bones[0].matrixWorld.extractBasis(new THREE.Vector3(), up, new THREE.Vector3());
+    assert.deepEqual([Math.abs(up.x) > 0.05, foot.y < 0.15], [leans, leans], `${parts.length - 1} wheels: ${up.x} ${foot.y}`);
+    mount.dispose();
+  }
 });
 
 test('its rider holds on to it, and puts a foot down when it stands', () => {
@@ -199,12 +336,12 @@ test('their own mount is kept beside the one that everybody has, and a look that
   };
   const mounts = make(), read = () => JSON.parse([...kept.values()][0]);
   mounts.choose('own');
-  assert.equal(mounts.kind, 'motorbike', 'there is none yet');
+  assert.equal(mounts.kind, 'aircraft', 'there is none yet');
   mounts.hear(false);
-  assert.deepEqual(read(), { sounds: false, kind: 'motorbike' });
+  assert.deepEqual(read(), { sounds: false, kind: 'aircraft', chosen: false });
   const code = 'function ride() {}', look = JSON.stringify({ parts: [box] });
   mounts.write({ look, code });
-  assert.deepEqual([read(), mounts.kind, mounts.code, !mounts.design.wheels.length], [{ sounds: false, kind: 'own', own: { look, code } }, 'own', code, true]);
+  assert.deepEqual([read(), mounts.kind, mounts.code, !mounts.design.wheels.length], [{ sounds: false, kind: 'own', chosen: true, own: { look, code } }, 'own', code, true]);
   mounts.write({ look: '{', code: code + ' ' });
   assert.ok(mounts.lookError && !mounts.design.wheels.length);
   assert.deepEqual(mounts.own, { look, code: code + ' ' });
@@ -228,15 +365,53 @@ test('their own mount is kept beside the one that everybody has, and a look that
   delete globalThis.localStorage;
 });
 
-test('the guide\'s example is a mount, and it says of every shape and driver', async () => {
-  const { mountFormat, mountGuide } = await import('../extras/avatar/MountGuide.ts');
-  const example = mountFormat.slice(mountFormat.indexOf('{"parts"'), mountFormat.indexOf('\n\nLengths'));
-  assert.ok(compileMount(JSON.parse(example)).wheels.length === 1);
-  for (const word of ['wheel', 'hull', 'box', 'gem', 'tube', 'oval', 'triangle', 'slide', 'mirror', 'mount-status.txt']) assert.ok(mountGuide.includes(word), word);
-  const bytes = (part) => compileMount({ parts: [['body', '#ffffff', 'box', 0, 0, 0, 100, 100, 100], part] }).bytes - compileMount({ parts: [['body', '#ffffff', 'box', 0, 0, 0, 100, 100, 100]] }).bytes;
-  const sizes = Object.entries({ wheel: [0, 0, 0, 300, 100], box: [0, 0, 0, 100, 100, 100], tube: [0, 0, 0, 100, 0, 0, 50, 50, 6], oval: [0, 0, 0, 100, 100, 100, 8, 4], hull: [0, 0, 0, 100, 100, 0, 0, 200, 100, 100] })
-    .map(([shape, numbers]) => [shape, bytes(['body', '#ffffff', shape, ...numbers])]);
-  assert.deepEqual(Object.fromEntries(sizes), { wheel: 7, box: 8, tube: 11, oval: 10, hull: 12 });
+test('whoever chose nothing has the aircraft, also where a page of before has kept a motorbike, and whoever chose keeps what they chose', async () => {
+  const { ClientMounts } = await import('../systems/ClientMounts.ts');
+  const world = { entities: { player: { body: {} } }, stage: { keep() {}, add() {} } }, own = { look: JSON.stringify({ parts: [box] }), code: 'function ride() {}' };
+  let kept;
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => kept ?? null, setItem: (_, value) => { kept = value; } } });
+  /** A page in a browser that has kept this. */
+  const opens = (what) => {
+    kept = what && JSON.stringify(what);
+    const mounts = new ClientMounts(world);
+    mounts.open = () => ({ step() {}, close() {} });
+    mounts.init();
+    return mounts;
+  };
+  const again = () => opens(JSON.parse(kept));
+  for (const before of [undefined, { sounds: true, kind: 'motorbike' }, { sounds: false, kind: 'motorbike' }]) {
+    const mounts = opens(before);
+    assert.deepEqual([mounts.kind, mounts.design, mounts.code, mounts.sounds], ['aircraft', stock('aircraft'), aircraft.ride, before?.sounds !== false]);
+    // What is kept for another reason is no choice either.
+    mounts.hear(true);
+    assert.equal(again().kind, 'aircraft');
+    mounts.choose('motorbike');
+    assert.deepEqual([mounts.kind, again().kind, again().design], ['motorbike', 'motorbike', stock('motorbike')]);
+    mounts.choose('aircraft');
+    assert.equal(again().kind, 'aircraft');
+  }
+  // Their own is ridden as before. Whoever had one could choose the motorbike, and did.
+  assert.deepEqual([opens({ sounds: true, kind: 'own', own }).kind, opens({ sounds: true, kind: 'own', own }).code], ['own', own.code]);
+  assert.deepEqual([opens({ sounds: true, kind: 'motorbike', own }).kind, opens({ sounds: true, kind: 'motorbike', own }).own], ['motorbike', own]);
+  // One of their own begins with what they ride.
+  const file = new File([own.look], 'mount.json'), rides = async (kind) => { const mounts = opens(); mounts.choose(kind); await mounts.take([file]); return mounts.own.code; };
+  assert.deepEqual([await rides('aircraft'), await rides('motorbike')], [aircraft.ride, motorbike.ride]);
+  delete globalThis.localStorage;
+});
+
+test('the guide\'s example is a mount in which nothing is wasted, and it says of everything there is', async () => {
+  const { MOUNT_FILE_LIMIT, mountExample, mountGuide, mountGuideAlone, mountStages } = await import('../extras/avatar/MountGuide.ts'), { FORMS, MADE, SECTIONS } = await import('../extras/avatar/MountRecipe.ts'), { PLACES, SIDES } = await import('../extras/paint/Strokes.ts');
+  const made = compileMount(JSON.parse(mountExample));
+  assert.equal(made.wheels.length, 3);
+  // Whoever has no folder is told as much, but for the files that Lobby writes into one.
+  for (const text of [mountExample, mountStages]) assert.ok(mountGuide.includes(text) && mountGuideAlone.includes(text));
+  assert.ok(!mountGuideAlone.includes('mount-status.txt'));
+  assert.deepEqual((await made.model.sheet()).notes, []);
+  const fields = ['joints', 'wheels', 'moves', 'lamps', 'rider', 'wear', 'dust', 'parts', 'paint', 'mirror', 'repeat', 'between', 'raise', 'soft', 'strength', 'patchy', 'fade', 'marks', 'every', 'times', 'ribs', 'smooth', 'round', 'bevel', 'cap', 'open', 'straight', 'section'];
+  for (const word of [...FORMS, ...SIDES, ...PLACES.slice(1), ...fields, ...SECTIONS]) assert.ok(mountGuide.includes(`"${word}"`), word);
+  for (const word of [...MADE, ...AXES, ...DRIVERS, 'mount-status.txt']) assert.ok(mountGuide.includes(word), word);
+  // As whoever begins with it finds it in their folder, and with every number on a line of its own.
+  for (const text of [...Object.values(KIT).flatMap(({ look }) => [mountText(look), JSON.stringify(look, null, 1)]), mountGuide]) assert.ok(text.length < MOUNT_FILE_LIMIT, `${text.length}`);
 });
 
 test('what a mount leaves behind while nothing is drawn is uploaded with the next picture, however long that was', async () => {
@@ -263,4 +438,21 @@ test('what a mount leaves behind while nothing is drawn is uploaded with the nex
     assert.deepEqual(uploaded, data.array);
   }
   assert.ok(uploaded.some(Boolean));
+});
+
+test('two tail lamps leave two streaks, and not one that goes to and fro between them', async () => {
+  const { MountEffects } = await import('../extras/avatar/MountEffects.ts');
+  const design = compileMount({ parts: [{ color: '#335577', box: [0, 500, 0, 400, 360, 1000] }], lamps: [['body', 200, 600, 900, '#ff8a2c', 200], ['body', -200, 600, 900, '#ff8a2c', 200]] });
+  const effects = new MountEffects(), mount = new Mount(design), eye = new THREE.Vector3(0, 2, 5);
+  mount.forward = 18;
+  for (let i = 0; i < 12; i++) {
+    mount.object.position.z -= 0.6;
+    mount.object.updateMatrixWorld(true);
+    effects.update([mount], eye, 1 / 30);
+  }
+  // The third draw has only those that hang in the air. Each goes from its first three numbers to its fifth to seventh.
+  const { array } = effects.object.children[2].geometry.attributes.strip0.data, streaks = [];
+  for (let i = 0; i < array.length; i += 16) if (array[i + 12] === 3) streaks.push([array[i], array[i + 4]]);
+  assert.ok(streaks.length >= 20, `${streaks.length}`);
+  for (const [from, to] of streaks) assert.ok(Math.abs(from - to) < 1e-6 && Math.abs(Math.abs(from) - 0.2) < 1e-6, `${from} ${to}`);
 });

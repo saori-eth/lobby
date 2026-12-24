@@ -1,8 +1,8 @@
 // Sculpted avatars (packages/engine/systems/ClientSculpts.ts) in real pages: one person puts one on from its file, and another sees them wear it.
 //
 // It launches headless Chromium, and a node and a dev server of its own, each on a free port of loopback. It checks that the file gets from the one page to
-// the others (ClientAvatarFiles.ts), over the links that the node passes on, also to somebody who comes later; that the graphics card paints the
-// avatar (extras/sculpt/SculptPainter.ts) as the page without one does (SculptPortrait.ts), that it is drawn from its mesh nearby and as a small
+// the others (ClientPersonFiles.ts), over the links that the node passes on, also to somebody who comes later; that the graphics card paints the
+// avatar (extras/paint/Painter.ts) as the page without one does (SculptPortrait.ts), that it is drawn from its mesh nearby and as a small
 // picture far off, that a crowd of them stays within its share of the graphics card and comes to rest, and that the browser has it again the next time.
 // How they walk, run, crouch, jump and ride is for whoever looks at the pictures. The longest frame while one comes is printed and not judged, since it
 // depends on the machine.
@@ -13,7 +13,8 @@
 //   CHROMIUM_ARGS='--enable-unsafe-webgpu --enable-features=Vulkan --use-angle=vulkan --ignore-gpu-blocklist' node apps/web/tests/sculpts.mjs
 //
 // With MV_WEB_QUERY=webgl the pages draw with WebGL 2. MV_SHOTS=<folder> keeps pictures there, and MV_SCULPT=<file> has them wear another avatar than the
-// plain figure of the tests. MV_NODE and MV_WEB_URL are as in page.mjs. Exits 0 if it passes, 1 otherwise.
+// plain figure of the tests. MV_NODE and MV_WEB_URL are as in page.mjs, and CHROMIUM_PATH is the browser if it is not
+// Playwright's own. Exits 0 if it passes, 1 otherwise.
 
 import '../../../packages/engine/tests/resolve-ts.mjs';
 import { spawn } from 'node:child_process';
@@ -27,8 +28,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { TREE } from './web-url.mjs';
 import { figure, paint } from '../../../packages/engine/tests/sculpts.mjs';
 
-const { groupNames, packSculpt, unpackSculpt } = await import('../../../packages/engine/extras/sculpt/SculptCode.ts');
-const { strokesOf } = await import('../../../packages/engine/extras/sculpt/SculptStrokes.ts');
+const { groupNames, packSculpt, strokesOf, unpackSculpt } = await import('../../../packages/engine/extras/sculpt/SculptCode.ts');
 const require = createRequire(import.meta.url);
 const { chromium } = (() => {
   try {
@@ -113,7 +113,7 @@ const painted = (page) => page.waitForFunction(() => window.mv.engine.sculpts.pa
 const CROWD = 40, plain = figure(24);
 const file = process.env.MV_SCULPT ? readFileSync(process.env.MV_SCULPT) : packSculpt({ ...plain, paint: strokesOf(paint, groupNames(plain.parts)) });
 const bytes = [...file], kept = unpackSculpt(file);
-const node = await startNode(), web = await startWeb(), browser = await chromium.launch({ args: (process.env.CHROMIUM_ARGS ?? '').split(' ').filter(Boolean) });
+const node = await startNode(), web = await startWeb(), browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: (process.env.CHROMIUM_ARGS ?? '').split(' ').filter(Boolean) });
 let failed = false;
 try {
   const [one, two] = await Promise.all([open(browser, web.url, node, '0,0', 'one'), open(browser, web.url, node, '0,-4', 'two')]);

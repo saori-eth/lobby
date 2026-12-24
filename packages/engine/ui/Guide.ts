@@ -19,6 +19,10 @@ export class Guide {
   #done = read('tour') === 'done';
   #shown = '';
   #last = 0;
+  /** When they got on the aircraft, and when it first left the ground, until they have been told how it is flown. */
+  #on = 0;
+  #off = 0;
+  #told = read('flight') === 'told';
 
   constructor(readonly world: World) {
     this.#button.addEventListener('click', () => {
@@ -51,14 +55,16 @@ export class Guide {
   }
 
   replay(): void {
-    this.#look = this.#walk = this.#jump = this.#done = false;
+    this.#look = this.#walk = this.#jump = this.#done = this.#told = false;
     this.#last = 0;
     save('tour', 'started');
+    save('flight', '');
   }
 
   update(): void {
     const { interiors, controls, entities: { player }, mounts, time } = this.world;
     if (this.#current && !this.#eligible(this.#current)) this.action();
+    if (this.#fly()) return;
     if (this.#done) return;
     if (interiors.drawn || interiors.steering) {
       this.#show('');
@@ -77,6 +83,28 @@ export class Guide {
       else if (time - this.#last < 8) this.#show(phone ? 'Tap the tablet for settings and controls' : 'Open tablet', 'Tab');
       else this.#finish();
     }
+  }
+
+  /** How to fly the aircraft that everybody has, for as long as it takes to have tried it. Says whether it is there. */
+  #fly(): boolean {
+    if (this.#told) return false;
+    const { mounts, time, entities: { player } } = this.world;
+    if (!mounts?.riding || mounts.kind !== 'aircraft') {
+      if (this.#on) this.#show('');
+      this.#on = this.#off = 0;
+      return false;
+    }
+    this.#on ||= time;
+    if (player.body.position.y > 0.3) this.#off ||= time;
+    if ((this.#off && time - this.#off > 12) || time - this.#on > 30) {
+      this.#told = true;
+      save('flight', 'told');
+      this.#show('');
+      return false;
+    }
+    if (document.body.classList.contains('touch')) this.#show('Hold A to climb. The stick flies where you look: look down to come down');
+    else this.#show('climbs, C comes down, WASD flies, Shift is faster, F gets off', 'Space');
+    return true;
   }
 
   #finish(): void {

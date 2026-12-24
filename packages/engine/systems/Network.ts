@@ -341,7 +341,7 @@ export interface NetworkEvents {
    * It comes only while `peer` is joined, and never from the host of a block.
    */
   peerAbout: [peer: string, statement: Uint8Array];
-  /** The file that was wanted of the person at `peer` (`wantPersonFile`) has come: its name in hex, and its bytes, which are that file. */
+  /** A file that was wanted of the person at `peer` (`wantPersonFile`) has come: its name in hex, and its bytes, which are that file and a stranger's. */
   personFile: [peer: string, name: string, bytes: Uint8Array];
   /** It could not be had of them now, and is not wanted any more. */
   personFileMissed: [peer: string, name: string];
@@ -909,24 +909,25 @@ export class Network extends System<NetworkEvents> {
   }
 
   /**
-   * The file that everybody this client is joined with can have of its person from now on, in place of the one before,
-   * or none: at most 65,536 bytes. Returns its name in hex, by which the person's statement (`setAbout`) names it to them,
-   * or undefined if there is none, it is too long, or the network has not begun or has ended.
+   * The file of this kind that everybody this client is joined with can have of its person from now on, in place of the one
+   * before, or none: at most 4,096 bytes for a mount and 65,536 for an avatar. Returns its name in hex, by which the person's
+   * statement (`setAbout`) names it to them, or undefined if there is none, it is too long, or the network has not begun or
+   * has ended.
    */
-  setPersonFile(file?: Uint8Array): string | undefined {
+  setPersonFile(kind: 'mount' | 'avatar', file?: Uint8Array): string | undefined {
     if (!this.#ready || this.#left || this.#destroyed) return undefined;
-    const name = this.#client.set_person_file(file, Date.now());
+    const name = this.#client.set_person_file(kind, file, Date.now());
     this.#pump();
     return name;
   }
 
   /**
-   * The file of this name in hex and this length is wanted of the person at `peer` from now on, in place of the one before,
+   * The file of this kind, name in hex and length is wanted of the person at `peer` from now on, in place of the one before,
    * or none. `personFile` or `personFileMissed` follows once, unless another is wanted before or the peer leaves.
    */
-  wantPersonFile(peer: string, file?: { name: string; length: number }): void {
+  wantPersonFile(kind: 'mount' | 'avatar', peer: string, file?: { name: string; length: number }): void {
     if (!this.#ready || this.#left || this.#destroyed) return;
-    this.#client.want_person_file(peer, file?.name, file?.length ?? 0, Date.now());
+    this.#client.want_person_file(peer, kind, file?.name, file?.length ?? 0, Date.now());
     this.#pump();
   }
 

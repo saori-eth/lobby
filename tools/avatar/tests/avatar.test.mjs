@@ -11,7 +11,7 @@ import test from 'node:test';
 import '../node.mjs';
 
 const { shapes } = await import('../solid.ts'), { meshed } = await import('../net.ts'), { formOf, jointed, listed } = await import('../sculpt.ts'), { cut } = await import('../cut.ts'), { creases } = await import('../creases.ts'), { laidOut } = await import('../sets.ts');
-const { groupNames, packSculpt, TRIANGLES } = await import('../../../packages/engine/extras/sculpt/SculptCode.ts'), { strokesOf, UNIT } = await import('../../../packages/engine/extras/sculpt/SculptStrokes.ts'), { planFile } = await import('../../../packages/engine/extras/sculpt/SculptPlan.ts');
+const { groupNames, packSculpt, strokesOf, TRIANGLES, UNIT } = await import('../../../packages/engine/extras/sculpt/SculptCode.ts'), { planFile } = await import('../../../packages/engine/extras/sculpt/SculptPlan.ts');
 const { avatarSteps, sculptGuide } = await import('../../../packages/engine/extras/avatar/AvatarSteps.ts');
 const HERE = import.meta.dirname, TOOL = resolve(HERE, '../avatar.mjs'), near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a} is not ${b}`);
 

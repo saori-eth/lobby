@@ -2,15 +2,26 @@
 // (./MountBatches). One edge after the other is drawn together to a point, always the one that takes the surface least far from
 // where it was. How far that is, each corner knows by the sum of the planes it has been part of.
 //
+// WHAT IS THIN would be the first to go by that: a bar comes together to a line for as little as it is thick, and then there is nothing of it, from however far
+// one looks. A mount is made of many pieces, some of them bars, so of one that is to keep them (`thin`) every piece counts by itself (`weigh`). What glows
+// counts for more still.
+//
 // Every corner follows one joint, so only corners of the same joint come together: all of it still bends where it did. Each corner of
 // what is left keeps the surface and the joint that it had. Its dye goes along with it, for that may be a place in a picture: where two corners
 // of a face come together, it is what it was at that spot of the edge between them.
 //
 // It takes longer than a picture has, so it is done a little in each one, and whoever asks has none until it is done.
 import * as THREE from 'three';
+import { GLOW } from './AvatarWriter';
 
 /** An edge that is an end of the mesh, or where its dye changes, is held this much harder than a face. */
 const BORDER = 4;
+/** The same for one that is to keep what is thin: what it has around each of its many pieces of a picture takes no more than its shape does. */
+const SEAM = 1;
+/** What goes less than this around, in metres, counts for more, by the square of how much less it is. */
+const THIN = 0.15;
+/** What glows counts for this many times as much: it is seen from the farthest, and most of it is small. */
+const BRIGHT = 20;
 /** How far a face may turn over as a corner of it moves, as the cosine. */
 const TURN = 0.2;
 /** Edges to go through before the time is looked at. */
@@ -24,14 +35,14 @@ let waiting: { geometry: THREE.BufferGeometry; into: Made; work: Work }[] = [];
 
 /**
  * `geometry` with at most `triangles` triangles, or undefined while it is worked out, which it is again once its dyes have changed. Ask for
- * one number for each alone.
+ * one number for each alone, and either always or never to keep what is `thin` in it.
  */
-export function reduced(geometry: THREE.BufferGeometry, triangles: number): THREE.BufferGeometry | undefined {
+export function reduced(geometry: THREE.BufferGeometry, triangles: number, thin = false): THREE.BufferGeometry | undefined {
   const { version } = geometry.attributes.dye as THREE.BufferAttribute, last = made.get(geometry);
   if (last?.version === version) return last.simple;
   const into: Made = { version };
   made.set(geometry, into);
-  waiting = [...waiting.filter((one) => one.geometry !== geometry), { geometry, into, work: reduce(geometry, triangles) }];
+  waiting = [...waiting.filter((one) => one.geometry !== geometry), { geometry, into, work: reduce(geometry, triangles, thin) }];
   // The small ones first: they take the least time for each triangle that is saved.
   waiting.sort((a, b) => cornersOf(a.geometry) - cornersOf(b.geometry));
   return;
@@ -89,7 +100,7 @@ class Heap {
   }
 }
 
-function* reduce(geometry: THREE.BufferGeometry, most: number): Work {
+function* reduce(geometry: THREE.BufferGeometry, most: number, thin: boolean): Work {
   const { index, attributes } = geometry, { position, skinIndex, dye, surface } = attributes;
   const total = cornersOf(geometry), corners = new Uint32Array(total), at = new Uint32Array(total), dyes = new Float32Array(total * 3);
 
@@ -111,6 +122,8 @@ function* reduce(geometry: THREE.BufferGeometry, most: number): Work {
   const count = joints.length, planes = new Float64Array(count * 10), stamps = new Float64Array(count);
   const faces: number[][] = Array.from({ length: count }, () => []), dead = new Uint8Array(total / 3);
 
+  /** How much more than its surface what is at a point counts for. */
+  const heavy = new Float64Array(count).fill(1), border = thin ? SEAM : BORDER;
   /** Adds the plane through a point, `weight` strong, to what that point knows. */
   const learn = (point: number, x: number, y: number, z: number, weight: number) => {
     const w = -(x * points[point * 3] + y * points[point * 3 + 1] + z * points[point * 3 + 2]), q = point * 10;
@@ -127,6 +140,37 @@ function* reduce(geometry: THREE.BufferGeometry, most: number): Work {
     return Math.hypot(out[0], out[1], out[2]);
   };
 
+  /**
+   * Has each piece, which is what hangs together, count for how long it is by how little there is around it. A step that takes a surface so far from where it
+   * was is seen all along the piece, and the planes know only how much surface that is, which is little on a bar.
+   */
+  function* weigh(): Generator<void> {
+    const next = Int32Array.from({ length: count }, (_, i) => i), first = (i: number): number => { while (next[i] !== i) i = next[i] = next[next[i]]; return i; };
+    for (let i = 0; i < total; i += 3) {
+      next[first(at[i + 1])] = next[first(at[i + 2])] = first(at[i]);
+      if (i % 1536 === 1533) yield;
+    }
+    const pieces = new Map<number, { area: number; bright: number; low: number[]; high: number[] }>();
+    for (let i = 0; i < total; i++) {
+      const at0 = first(at[i]), piece = pieces.get(at0) ?? { area: 0, bright: 1, low: [Infinity, Infinity, Infinity], high: [-Infinity, -Infinity, -Infinity] };
+      pieces.set(at0, piece);
+      if (i % 3 === 0) piece.area += facing(i / 3, -1, faced) / 2;
+      if (surface.getX(corners[i]) === GLOW) piece.bright = BRIGHT;
+      for (let n = 0; n < 3; n++) {
+        const place = points[at[i] * 3 + n];
+        piece.low[n] = Math.min(piece.low[n], place);
+        piece.high[n] = Math.max(piece.high[n], place);
+      }
+      if (i % 512 === 511) yield;
+    }
+    for (let i = 0; i < count; i++) {
+      const { area, bright, low, high } = pieces.get(first(i))!, long = Math.hypot(high[0] - low[0], high[1] - low[1], high[2] - low[2]), around = Math.max(area, 1e-6) / Math.max(long, 1e-3);
+      heavy[i] = bright * (long / around) * Math.max(1, THIN / around) ** 2;
+    }
+    yield;
+  }
+  if (thin) yield* weigh();
+
   // Which faces an edge is between: the first two, and how many.
   const sides = new Map<number, [number, number, number]>();
   let alive = 0;
@@ -139,7 +183,7 @@ function* reduce(geometry: THREE.BufferGeometry, most: number): Work {
     alive++;
     for (const point of [a, b, c]) {
       faces[point].push(face);
-      learn(point, faced[0] / area, faced[1] / area, faced[2] / area, area);
+      learn(point, faced[0] / area, faced[1] / area, faced[2] / area, area * heavy[point]);
     }
     for (const [p, q] of [[a, b], [b, c], [c, a]]) {
       const key = Math.min(p, q) * count + Math.max(p, q), side = sides.get(key);
@@ -163,7 +207,7 @@ function* reduce(geometry: THREE.BufferGeometry, most: number): Work {
     facing(one, -1, faced);
     const [nx, ny, nz] = faced, px = ny * z - nz * y, py = nz * x - nx * z, pz = nx * y - ny * x, long = Math.hypot(px, py, pz);
     if (long < 1e-9) continue;
-    for (const point of [a, b]) learn(point, px / long, py / long, pz / long, BORDER * (x * x + y * y + z * z));
+    for (const point of [a, b]) learn(point, px / long, py / long, pz / long, border * heavy[point] * (x * x + y * y + z * z));
   }
   yield;
 
@@ -253,7 +297,7 @@ function* reduce(geometry: THREE.BufferGeometry, most: number): Work {
   for (let face = 0; face < dead.length; face++) if (!dead[face]) left.push(face);
   // What is made of many small pieces has nothing left to draw together. The smallest go.
   if (left.length > most) {
-    const sized = left.map((face) => [face, facing(face, -1, faced)]).sort((a, b) => b[1] - a[1]);
+    const sized = left.map((face) => [face, facing(face, -1, faced) * heavy[at[face * 3]]]).sort((a, b) => b[1] - a[1]);
     left = sized.slice(0, most).map(([face]) => face);
   }
   return written(geometry, left, corners, at, points, dyes);

@@ -30,10 +30,37 @@ pub const MAX_BLOB_CHUNKS: usize = MAX_BLOB_LEN as usize / BLOB_CHUNK_LEN;
 /// [`PeerBlob::Get`] alike. See [`PeerBlob`].
 pub const MAX_BLOB_REQUESTS: usize = 4;
 
-/// The longest file a person has the people around them fetch, in bytes: what they look like, when that takes more than
-/// fits in what they say of themselves ([`PeerReliable::About`](crate::PeerReliable::About)). See [`PeerBlob`], *Who
-/// sends what*. Nobody serves a longer one or asks for it.
-pub const MAX_PERSON_FILE_LEN: u32 = 64 * 1024;
+/// The longest file of a person's looks, in bytes ([`PersonFile::Avatar`]).
+pub const MAX_AVATAR_FILE_LEN: u32 = 64 * 1024;
+
+/// The longest file of what a person rides, in bytes ([`PersonFile::Mount`]). It is short because who rides is not
+/// drawn before it is there.
+pub const MAX_MOUNT_FILE_LEN: u32 = 4 * 1024;
+
+/// What a person has the people around them fetch, when it takes more than fits in what they say of themselves
+/// ([`PeerReliable::About`](crate::PeerReliable::About)): at most one file of each kind. See [`PeerBlob`], *Who sends
+/// what*. What the bytes say is the engine's to define. The order is the one in which they are asked for and sent: a
+/// person waits for the first, and wears something else until the second is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PersonFile {
+    /// What they ride.
+    Mount,
+    /// What they look like.
+    Avatar,
+}
+
+impl PersonFile {
+    /// Every kind, in their order.
+    pub const ALL: [Self; 2] = [Self::Mount, Self::Avatar];
+
+    /// The most bytes a file of this kind has. Nobody serves a longer one or asks for it.
+    pub const fn max_len(self) -> u32 {
+        match self {
+            Self::Mount => MAX_MOUNT_FILE_LEN,
+            Self::Avatar => MAX_AVATAR_FILE_LEN,
+        }
+    }
+}
 
 /// The largest encoded [`PeerBlob`]. It is the size of a [`PeerBlob::Hashes`] for a blob of
 /// [`MAX_BLOB_LEN`]: 32 bytes for each of its [`MAX_BLOB_CHUNKS`] values and 8 bytes before them
@@ -287,11 +314,13 @@ pub fn verify_chunk(index: u32, data: &[u8], expected_value: &[u8; 32], len: u32
 /// * **A block's content.** A host serves the visitors of its block: a visitor can count on
 ///   the manifest the host last named to it in a
 ///   [`PeerReliable::Scene`](crate::PeerReliable::Scene) and on the blobs that manifest lists.
-/// * **A person's file.** Whoever is at a client may have one file of at most
-///   [`MAX_PERSON_FILE_LEN`] bytes, and every peer it is joined with is served it. The person's
-///   statement ([`PeerReliable::About`](crate::PeerReliable::About)) names it, by its hash and
-///   its length, and is sent once the file is there to be served. A client from before there
-///   were such files names none and answers `Missing`, so nothing needs to be known of its version.
+/// * **A person's files.** Whoever is at a client may have one file of each [`PersonFile`], of at most
+///   [`PersonFile::max_len`] bytes, and every peer it is joined with is served them. The person's
+///   statement ([`PeerReliable::About`](crate::PeerReliable::About)) names them, by their hash and
+///   their length, and is sent once the files are there to be served. A file that another took the
+///   place of is served for a while longer, to those who heard of it just before. A client from
+///   before there were such files names none and answers `Missing`, so nothing needs to be known of
+///   its version.
 ///
 /// A peer asks only for what it was named in one of these two ways. Both are sent only once the
 /// sender has the peer's [`PeerReliable::Hello`](crate::PeerReliable::Hello), so

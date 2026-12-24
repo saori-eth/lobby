@@ -1,10 +1,10 @@
-// What a page works out of the file of a sculpted avatar (./SculptCode) to draw and to paint it: numbers alone, so that a worker can do it (./SculptWorker)
+// What a page works out of the file of a sculpted avatar (./SculptCode) to draw and to paint it: numbers alone, so that a worker can do it (../paint/Crew)
 // while the page goes on. For a file of the most triangles that takes a computer a quarter of a second.
 import { weights, type Joints, type Place } from './SculptBones';
-import { canvas, type Group, type Painted, type Sheet } from './SculptCanvas';
-import { groupsOf, unpackSculpt, type Part, type Sculpt } from './SculptCode';
+import type { Sheet } from '../paint/Canvas';
+import { canvas, type Group, type Painted } from './SculptCanvas';
+import { UNIT, groupsOf, unpackSculpt, type Part, type Sculpt } from './SculptCode';
 import { layout } from './SculptLayout';
-import { UNIT } from './SculptStrokes';
 
 /** The mesh as it is drawn: each piece of its picture has points of its own. */
 export interface SculptMesh {

@@ -70,21 +70,23 @@
 //!
 //! A client that hosts a block serves its visitors on the same channel, and what it serves
 //! leaves as `send-blob` outputs like its own requests (see *Hosting*). A client with no scene
-//! of its own in force and no file of its person's has nothing to serve: a peer that asks it for a blob is
+//! of its own in force and no files of its person's has nothing to serve: a peer that asks it for a blob is
 //! answered that it is missing.
 //!
-//! # A person's file
+//! # A person's files
 //!
-//! What a person looks like may take more than fits in what they say of themselves
-//! ([`WebClient::set_about`]). It is then one file of up to `mv_proto::MAX_PERSON_FILE_LEN` bytes, 65,536, which
-//! goes from each page to the others on the links between them, and is kept by no node:
+//! What a person looks like and what they ride may take more than fits in what they say of themselves
+//! ([`WebClient::set_about`]). Each is then a file of its own, `avatar` of up to `mv_proto::MAX_AVATAR_FILE_LEN` bytes,
+//! 65,536, and `mount` of up to `mv_proto::MAX_MOUNT_FILE_LEN`, 4,096. They go from each page to the others on the
+//! links between them, and are kept by no node:
 //!
-//! * the page hands its own person's over with [`WebClient::set_person_file`], and then names it to the others, by
-//!   the name that returned and its length, in the statement: the client does not read either;
+//! * the page hands its own person's over with [`WebClient::set_person_file`], and then names them to the others, by
+//!   the name that returned and the length, in the statement: the client does not read either;
 //! * it asks for somebody else's with [`WebClient::want_person_file`] once their statement has named one, and hears
 //!   what came of it as `person-file` or `person-file-missed`. The bytes have been checked against the name.
 //!
-//! All peers together are sent no more of it in a second than [`ClientOptions::set_upload_bytes_per_s`].
+//! All peers together are sent no more of them in a second than [`ClientOptions::set_upload_bytes_per_s`], every
+//! mount before any avatar.
 //!
 //! # Hosting
 //!
@@ -207,7 +209,7 @@ use mv_proto::mv_identity::{Bytes32, DeviceCert, DeviceIdentity, DeviceKey, Devi
 use mv_proto::{
     Area, BlobRef, BlockBounds, ClaimRefusal, District, GroundRules, MAX_BLOB_LEN, MAX_PROGRAM_FILES,
     MAX_PROGRAM_PAYLOAD_LEN, Manifest, ManifestError, Message, NodeId, NodeToClient, PeerDatagram, PeerKey,
-    PeerReliable, Pose, ProgramFile, SkylineTile, Transform, VisitRefusal, World, WorldError,
+    PeerReliable, PersonFile, Pose, ProgramFile, SkylineTile, Transform, VisitRefusal, World, WorldError,
 };
 use wasm_bindgen::prelude::*;
 
@@ -244,9 +246,9 @@ pub const SCENE_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
 pub const CACHE_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
 
 /// How many bytes of blobs a tab sends in a second to everybody together (`ContentConfig::upload_bytes_per_s`): of
-/// its person's file, which is all it serves. It is one megabit, so that poses and voices keep the larger part of a
+/// its person's files, which is all it serves. It is one megabit, so that poses and voices keep the larger part of a
 /// home's upload, and so that a node which relays the links of a crowd is not sent more than it takes of one peer.
-/// Thirty people who come at once have a file of 18 kB within five seconds.
+/// Thirty people who come at once have a mount of 4 kB within a second, and then an avatar of 18 kB within five.
 pub const UPLOAD_BYTES_PER_S: u32 = 128 * 1024;
 
 /// How long the device certificate of a tab is valid, counted from when its client is made: one
@@ -295,7 +297,7 @@ pub struct ClientOptions {
 impl ClientOptions {
     /// The values of a tab, which are those [`WebClient::new`] uses: it visits up to four blocks
     /// within a metre of its avatar, holds [`SCENE_BUDGET_BYTES`] for one block and
-    /// [`CACHE_BUDGET_BYTES`] beyond the blocks it visits, sends [`UPLOAD_BYTES_PER_S`] of its person's file, and has
+    /// [`CACHE_BUDGET_BYTES`] beyond the blocks it visits, sends [`UPLOAD_BYTES_PER_S`] of its person's files, and has
     /// a certificate for one day.
     #[wasm_bindgen(constructor)]
     pub fn new() -> ClientOptions {
@@ -347,7 +349,7 @@ impl ClientOptions {
     }
 
     /// How many bytes of blobs the client sends in a second to all the visitors of its block, or to all who fetch its
-    /// person's file, together (`ContentConfig::upload_bytes_per_s`). A host sets it below what its upload
+    /// person's files, together (`ContentConfig::upload_bytes_per_s`). A host sets it below what its upload
     /// carries, so that poses keep their share. 0 counts as 1.
     #[wasm_bindgen(setter)]
     pub fn set_upload_bytes_per_s(&mut self, bytes: u32) {
@@ -1601,23 +1603,24 @@ impl WebClient {
         taken
     }
 
-    /// The file that whoever is joined with this client can have of its person from now on, in place of the one
-    /// before, or none (see *A person's file* in the crate docs). Returns its name in hex, or nothing if there is
-    /// none or it is longer than 65,536 bytes. Call it before the statement that names it. Poll the outputs afterwards.
-    pub fn set_person_file(&mut self, file: Option<Vec<u8>>, now_ms: f64) -> Option<String> {
-        let named = self.content.set_file(file, time(now_ms));
+    /// The file of this kind, `mount` or `avatar`, that whoever is joined with this client can have of its person from
+    /// now on, in place of the one of its kind before, or none (see *A person's files* in the crate docs). Returns its
+    /// name in hex, or nothing if there is none, it is too long for its kind or the kind is none. Call it before the
+    /// statement that names it. Poll the outputs afterwards.
+    pub fn set_person_file(&mut self, kind: &str, file: Option<Vec<u8>>, now_ms: f64) -> Option<String> {
+        let named = self.content.set_file(person_file(kind)?, file, time(now_ms));
         self.settle(time(now_ms));
         named.map(|file| hex(&file.hash))
     }
 
-    /// The file with this name in hex and this length is wanted of the person at `peer` from now on, in place of the
-    /// one before, or none. One `person-file` or `person-file-missed` follows, unless another is wanted before or the
-    /// peer leaves. Nothing follows for a peer that is not joined, a name that is none or a length no file has. Poll
-    /// the outputs afterwards.
-    pub fn want_person_file(&mut self, peer: &str, name: Option<String>, len: u32, now_ms: f64) {
-        let Some(peer) = peer_key(peer) else { return };
+    /// The file of this kind, `mount` or `avatar`, with this name in hex and this length is wanted of the person at
+    /// `peer` from now on, in place of the one of its kind before, or none. One `person-file` or `person-file-missed`
+    /// follows, unless another is wanted before or the peer leaves. Nothing follows for a peer that is not joined, a
+    /// name that is none or a length no file of the kind has. Poll the outputs afterwards.
+    pub fn want_person_file(&mut self, peer: &str, kind: &str, name: Option<String>, len: u32, now_ms: f64) {
+        let (Some(peer), Some(kind)) = (peer_key(peer), person_file(kind)) else { return };
         let file = name.and_then(|name| Some(BlobRef { hash: unhex(&name)?, len }));
-        self.content.want_file(peer, file, time(now_ms));
+        self.content.want_file(peer, kind, file, time(now_ms));
         self.settle(time(now_ms));
     }
 
@@ -2333,6 +2336,15 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
 
 fn peer_key(text: &str) -> Option<PeerKey> {
     unhex(text).map(|bytes| DevicePublicKey(Bytes32(bytes)))
+}
+
+/// The kind of a person's file that the page calls by this name.
+fn person_file(kind: &str) -> Option<PersonFile> {
+    match kind {
+        "mount" => Some(PersonFile::Mount),
+        "avatar" => Some(PersonFile::Avatar),
+        _ => None,
+    }
 }
 
 fn pose_to_floats(pose: &Pose) -> [f32; POSE_FLOATS] {
@@ -3901,29 +3913,39 @@ mod tests {
         let file = bytes(3, 18_300);
         let (mut client, peer) = visitor();
         let mut other = Host::new(&client, &peer, 1024 * 1024);
-        let named = other.content.set_file(Some(file.clone()), T as u64).expect("it is short enough");
-        client.want_person_file(&peer, Some(hex(&named.hash)), named.len, T);
+        let named =
+            other.content.set_file(PersonFile::Avatar, Some(file.clone()), T as u64).expect("it is short enough");
+        client.want_person_file(&peer, "avatar", Some(hex(&named.hash)), named.len, T);
         // The other end is a host too, with no scene, and says so.
         let came: Vec<_> = other.carry(&mut client, T, |_| {});
         assert_eq!(came, [("person-file", peer.clone(), hex(&named.hash))]);
-        // They took it off meanwhile.
-        other.content.set_file(None, T as u64);
-        client.want_person_file(&peer, Some(hex(&named.hash)), named.len, T);
-        assert_eq!(other.carry(&mut client, T, |_| {}), [("person-file-missed", peer.clone(), hex(&named.hash))]);
-        // No name, no such peer, and no length a file has: nothing is asked.
-        client.want_person_file(&peer, Some("no name".into()), 10, T);
-        client.want_person_file(&"0".repeat(64), Some(hex(&named.hash)), named.len, T);
-        client.want_person_file(&peer, Some(hex(&named.hash)), 65_537, T);
+        // They never had one that somebody says they have.
+        let never = bytes(4, 10);
+        client.want_person_file(&peer, "avatar", Some(hex(&name(&never).hash)), 10, T);
+        assert_eq!(
+            other.carry(&mut client, T, |_| {}),
+            [("person-file-missed", peer.clone(), hex(&name(&never).hash))]
+        );
+        // No name, no such peer, no such kind and no length a file of the kind has: nothing is asked.
+        client.want_person_file(&peer, "avatar", Some("no name".into()), 10, T);
+        client.want_person_file(&"0".repeat(64), "avatar", Some(hex(&named.hash)), named.len, T);
+        client.want_person_file(&peer, "hat", Some(hex(&named.hash)), named.len, T);
+        client.want_person_file(&peer, "avatar", Some(hex(&named.hash)), 65_537, T);
+        client.want_person_file(&peer, "mount", Some(hex(&named.hash)), 4_097, T);
         assert_eq!(outputs(&mut client).len(), 0);
 
         // The client's own is served the same way, to a peer that is no visitor of anything.
-        assert_eq!(client.set_person_file(Some(file.clone()), T), Some(hex(&named.hash)));
+        assert_eq!(client.set_person_file("avatar", Some(file.clone()), T), Some(hex(&named.hash)));
         client.link_blob(&peer, &PeerBlob::Get { id: 0, blob: named, first: 1 }.encode(), T);
         let sent = blob_messages(&outputs(&mut client));
         assert_eq!(sent, [PeerBlob::Chunk { id: 0, index: 1, data: file[BLOB_CHUNK_LEN..].to_vec() }]);
-        assert_eq!(client.set_person_file(Some(bytes(1, 65_537)), T), None);
-        client.link_blob(&peer, &PeerBlob::Get { id: 1, blob: named, first: 1 }.encode(), T);
-        assert_eq!(blob_messages(&outputs(&mut client)), [PeerBlob::Missing { id: 1 }]);
+        // One that is too long is none, and so is one of no kind. A mount is served beside the avatar.
+        assert_eq!(client.set_person_file("avatar", Some(bytes(1, 65_537)), T), None);
+        assert_eq!(client.set_person_file("mount", Some(bytes(1, 4_097)), T), None);
+        assert_eq!(client.set_person_file("hat", Some(never.clone()), T), None);
+        assert_eq!(client.set_person_file("mount", Some(never.clone()), T), Some(hex(&name(&never).hash)));
+        client.link_blob(&peer, &PeerBlob::Get { id: 1, blob: name(&never), first: 0 }.encode(), T);
+        assert_eq!(blob_messages(&outputs(&mut client)), [PeerBlob::Chunk { id: 1, index: 0, data: never }]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // THE FILE of a sculpted avatar: a mesh of up to `TRIANGLES`, what its parts are made of, eight joints, and the strokes it is painted with
-// (./SculptStrokes). It is some fifteen thousand bytes, and everybody nearby gets it from the world's nodes. There is no picture in it and nothing that can
-// be worked out from the rest: where each piece lies on the picture (./SculptLayout), what the pictures show (./SculptPainter) and what moves with which
+// (../paint/Strokes). It is some fifteen thousand bytes, and everybody nearby gets it from the world's nodes. There is no picture in it and nothing that can
+// be worked out from the rest: where each piece lies on the picture (./SculptLayout), what the pictures show (../paint/Painter) and what moves with which
 // bone (./SculptBones) is the affair of whoever looks.
 //
 // THE MESH is told as it grows. A triangle beside one that is known already needs no more than its third point, which is mostly a new one or the next one
@@ -9,9 +9,9 @@
 //
 // IT COMES FROM STRANGERS. `unpackSculpt` gives nothing for anything that `packSculpt` could not have written, and what it may cost to read is bounded by
 // the limits here, whatever is in it. Both work it out with the same sums, which are exact on every machine: whole numbers, and `Math.sqrt`.
-import { NumberOdds, Odds, Packer, Unpacker, type Bits } from './SculptBits';
+import { NumberOdds, Odds, Packer, Unpacker, type Bits } from '../paint/Bits';
+import { codeStrokes, Dyes, MADE, sound, strokesOf as written, type Made, type Stroke } from '../paint/Strokes';
 import { NEEDED, WITH, type Joints, type Place, type With } from './SculptBones';
-import { codeStrokes, Dyes, MADE, sound, type Made, type Stroke } from './SculptStrokes';
 
 export const TRIANGLES = 5000;
 /** A closed mesh has half as many points as triangles. Where parts end and edges are hard there are more. */
@@ -23,6 +23,8 @@ export const SCULPT_BYTES = 65536;
 const KIND = 1;
 /** Points lie on halves of a millimetre. */
 const HALF = 2;
+/** How many units a millimetre has in the strokes: that is as fine as an eye has to be drawn. */
+export const UNIT = 4;
 /** How finely the way a surface faces is told. */
 const FACING = 63;
 /** How far anything may be from where its wearer stands, in millimetres: to the sides, below and above, ahead and behind. */
@@ -46,6 +48,9 @@ export const sleeved = ({ moves }: Pick<Part, 'moves'>): boolean => moves.includ
 export const groupsOf = (parts: readonly Pick<Part, 'moves'>[]): number[] => [...parts.keys(), ...[...parts.keys()].filter((i) => sleeved(parts[i]))];
 /** The same by name, as an author writes them. */
 export const groupNames = (parts: readonly (Pick<Part, 'moves'> & { name: string })[]): string[] => groupsOf(parts).map((part, i) => (i < parts.length ? parts[part].name : `${parts[part].name}-arms`));
+
+/** The strokes of a paint.json, for groups of these names. `what` is what one of them is called in a mistake. */
+export const strokesOf = (source: unknown, groups: readonly string[], what = (i: number) => `stroke ${i + 1}`): Stroke[] => written(source, groups, { unit: UNIT, made: MADE, what });
 
 type Three = [number, number, number];
 /** Which way a surface faces as two whole numbers: the sphere folded out onto a square. */
@@ -214,7 +219,7 @@ function whole(io: Bits, from?: Sculpt): Sculpt | undefined {
   }
 
   const paint = codeStrokes(io, dyes, from?.paint), groups = groupsOf(parts).length;
-  if (!paint.every((stroke) => sound(stroke, groups))) return;
+  if (!paint.every((stroke) => sound(stroke, groups, UNIT))) return;
   // The last word says that all before it was read as it was written.
   let check = 7;
   for (const n of place) check = (check * 31 + n + 4096) % 65521;

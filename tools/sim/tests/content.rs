@@ -6,7 +6,7 @@
 
 use mv_client_core::VisitStatus;
 use mv_content::{ContentConfig, SceneStatus};
-use mv_proto::{BlockBounds, DISTRICT_SIZE_M, District};
+use mv_proto::{BlockBounds, DISTRICT_SIZE_M, District, PersonFile};
 use mv_sim::{
     Action, Churn, ClientId, ClientSpec, Movement, Report, Rng, Rotten, SceneSpec, Sim, SimConfig, TruthReport, What,
 };
@@ -930,7 +930,9 @@ fn faceless(sim: &Sim, client: ClientId, ms: u64) -> Vec<ClientId> {
         .filter(|other| {
             let of_client = || events.iter().rev().filter(|event| event.client == client);
             let joined = of_client().find(|event| event.what == What::Joined(*other)).map_or(0, |event| event.at_ms);
-            let had = of_client().find(|event| event.what == What::FileReady(*other)).map(|event| event.at_ms);
+            let had = of_client()
+                .find(|event| event.what == What::FileReady(*other, PersonFile::Avatar))
+                .map(|event| event.at_ms);
             now - joined >= ms && had.is_none_or(|at| at < joined)
         })
         .collect()
@@ -954,7 +956,7 @@ fn a_crowd_that_meets_at_once_has_everybodys_file_in_seconds_and_no_pose_waits_f
         let counters = sim.client(*client).counters();
         assert_eq!((counters.files_received, counters.files_missed), (23, 0), "{client:?}:\n{}", sim.report());
     }
-    let last = sim.events().iter().rev().find(|event| matches!(event.what, What::FileReady(_))).unwrap().at_ms;
+    let last = sim.events().iter().rev().find(|event| matches!(event.what, What::FileReady(..))).unwrap().at_ms;
     assert!(last < 6_000, "the last file came after {last} ms");
 
     // Somebody who comes later has all of them sooner, since each of the others sends one alone, and has sent
@@ -969,6 +971,63 @@ fn a_crowd_that_meets_at_once_has_everybodys_file_in_seconds_and_no_pose_waits_f
     assert_clean(&report);
     assert_eq!(report.truth.poses_starved, 0);
     assert!(report.staleness.near.count > 1_000 && report.staleness.near.max < 400.0, "{report}");
+}
+
+/// How long after `client` was joined with each of these it had this file of theirs, in milliseconds: the longest last,
+/// and `u64::MAX` for one it never had.
+fn waits(sim: &Sim, client: ClientId, others: &[ClientId], kind: PersonFile) -> Vec<u64> {
+    let at = |what: What| sim.events().iter().find(|event| event.client == client && event.what == what);
+    let waited = |other: &ClientId| {
+        let joined = at(What::Joined(*other))?.at_ms;
+        Some(at(What::FileReady(*other, kind)).map_or(u64::MAX, |event| event.at_ms - joined))
+    };
+    let mut waits: Vec<u64> = others.iter().filter(|other| **other != client).filter_map(waited).collect();
+    waits.sort();
+    waits
+}
+
+#[test]
+fn in_a_crowd_that_meets_at_once_every_mount_comes_before_the_avatars_and_no_rider_floats() {
+    // Thirty-two people who all ride and wear an avatar, four of them one as large as there may be.
+    let mut config = SimConfig { seed: 73, ..SimConfig::default() };
+    config.content.upload_bytes_per_s = 128 * KIB;
+    let mut sim = Sim::new(config);
+    sim.add_node();
+    let person = |n: usize, avatar: u32| {
+        let at = [5.0 * (n % 6) as f32, 0.0, 5.0 * (n / 6) as f32];
+        ClientSpec::at(at).moving(Movement::Fidget).wearing(avatar).riding(4 * KIB).uplink(192 * KIB)
+    };
+    let is_large = |n: usize| n % 8 == 3;
+    let crowd: Vec<ClientId> =
+        (0..32).map(|n| sim.add_client(person(n, if is_large(n) { 64 * KIB } else { AVATAR }))).collect();
+    // Another comes while the large ones are still being sent.
+    let late = sim.add_client(person(32, AVATAR).joining_at(9_000));
+    sim.run_until(30_000);
+
+    let of_all = |others: &[ClientId], kind| {
+        let mut all: Vec<u64> = crowd.iter().flat_map(|client| waits(&sim, *client, others, kind)).collect();
+        all.sort();
+        all
+    };
+    let (large, small): (Vec<ClientId>, Vec<ClientId>) = crowd.iter().partition(|client| is_large(client.0 as usize));
+    let mounts = of_all(&crowd, PersonFile::Mount);
+    // The node may leave a few of a full crowd without a link: they do not see each other.
+    assert!(mounts.len() > 32 * 31 - 10, "{} pairs", mounts.len());
+    let last = |waits: &[u64]| *waits.last().expect("somebody waited");
+    let (mount, small, large) =
+        (last(&mounts), last(&of_all(&small, PersonFile::Avatar)), last(&of_all(&large, PersonFile::Avatar)));
+    // Everybody has thirty-one mounts to send first, 127 kB: a second at that rate. A rider is hidden for three.
+    assert!(mount < 1_500, "the last mount came {mount} ms after they were joined");
+    assert!(small < 6_000 && large < 20_000, "the last avatars came after {small} and {large} ms");
+    let mounts = waits(&sim, late, &crowd, PersonFile::Mount);
+    assert!(mounts.len() > 25 && last(&mounts) < 1_000, "{mounts:?}");
+    let their_mount = of_all(&[late], PersonFile::Mount);
+    assert!(their_mount.len() > 25 && last(&their_mount) < 1_500, "{their_mount:?}");
+
+    let report = sim.report();
+    assert_clean(&report);
+    assert_eq!(report.truth.poses_starved, 0);
+    assert!(report.staleness.near.count > 1_000 && report.staleness.near.max < 500.0, "{report}");
 }
 
 #[test]

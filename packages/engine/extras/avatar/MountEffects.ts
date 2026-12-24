@@ -7,7 +7,7 @@
 // ones. Only lamps and shadows, at the front of the two, are written anew in every picture.
 import {
   Fn, If, attribute, cameraPosition, cameraWorldMatrix, clamp, cross, dot, exp, float, max, mix, normalize, oneMinus,
-  positionGeometry, positionWorld, pow, select, sin, smoothstep, uniform, varying, vec2, vec3, vec4,
+  positionGeometry, positionWorld, pow, select, sin, smoothstep, uniform, varying, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { fogged } from '../world/fog';
@@ -20,15 +20,19 @@ const LAMPS = 3;
 const STRIPS = 2048;
 const STREAKS = 512;
 const SPRITES = 1024;
-/** Up to so many who slide, who are fast and who make smoke, each writes as much as if they were alone. */
+/** Up to so many who slide, tail lamps that are fast and riders who make smoke, each writes as much as if it were alone. */
 const FEW = { slide: 2, fast: 8, smoke: 5 };
 /** Beyond this from the eye, in metres, nobody sees a mark being made, and beyond the second no lamp shines. */
 const NEAR = 80;
 const FAR = 220;
+/** What flies this high, in metres, throws no shadow any more. */
+const SHADOWLESS = 14;
 
 const SKID = 0, SHADOW = 1, BEAM = 2, STREAK = 3;
 const PUFF = 0, SPARK = 1, LIGHT = 2;
 const SKID_SECONDS = 9;
+/** What lies on the street is this far over it, in metres. */
+const OVER = 0.02;
 
 const { clamp: limit, smoothstep: rise } = THREE.MathUtils;
 type Rgb = readonly [number, number, number];
@@ -170,7 +174,7 @@ function spriteMaterial(now: THREE.Node<'float'>): THREE.NodeMaterial {
   const age = max(now.sub(start.w), 0), life = max(going.w, 0.001);
   const left = varying(clamp(oneMinus(age.div(life)), 0, 1)) as THREE.Node<'float'>;
   const lasts = varying(age) as THREE.Node<'float'>;
-  const corner = positionGeometry.xy;
+  const corner = positionGeometry.xy, corners = varyingProperty('vec3', 'spriteCorners');
   material.positionNode = Fn(() => {
     const spark = how.x.greaterThan(SPARK - 0.5).and(how.x.lessThan(SPARK + 0.5));
     // Smoke is held by the air, and a spark falls.
@@ -184,10 +188,20 @@ function spriteMaterial(now: THREE.Node<'float'>): THREE.NodeMaterial {
     // A spark is drawn as long as the way it goes in a moment.
     const way = going.xyz.sub(vec3(0, age.mul(12), 0)).toVar();
     const long = at.add(way.mul(corner.y.mul(0.014))).add(normalize(cross(way, view).add(vec3(0.0001, 0, 0))).mul(corner.x.mul(size)));
-    const round = at.add(right.mul(corner.x).add(up.mul(corner.y)).mul(size)).add(view.mul(select(how.x.greaterThan(LIGHT - 0.5), 0.12, 0)));
-    return select(oneMinus(age.div(life)).greaterThan(0), select(spark, long, round), vec3(0, -9, 0));
+    const shines = how.x.greaterThan(LIGHT - 0.5);
+    const round = at.add(right.mul(corner.x).add(up.mul(corner.y)).mul(size)).add(view.mul(select(shines, 0.12, 0))).toVar();
+    // The street would cut a light off that reaches under it, in a straight line. So what would be under it lies on it instead: each
+    // corner comes nearer along the line of sight, and from the eye the light is as round as it was.
+    If(shines.and(round.y.lessThan(OVER)), () => {
+      round.assign(mix(cameraPosition, round, max(cameraPosition.y.sub(OVER), 0.01).div(max(cameraPosition.y, OVER + 0.01).sub(round.y))));
+    });
+    const place = select(oneMinus(age.div(life)).greaterThan(0), select(spark, long, round), vec3(0, -9, 0)).toVar();
+    // Its corners are then not equally far off. What is between them goes by the picture all the same, and not by how far off it is.
+    const far = max(dot(place.sub(cameraPosition), cameraWorldMatrix.mul(vec4(0, 0, -1, 0)).xyz), 0.01);
+    corners.assign(vec3(corner.mul(far), far));
+    return place;
   })();
-  const p = varying(corner) as THREE.Node<'vec2'>;
+  const p = corners.xy.div(corners.z);
   const clear = varying(oneMinus(fogged(start.xz.sub(cameraPosition.xz).length()))) as THREE.Node<'float'>;
   material.fragmentNode = Fn(() => {
     const kind = how.x, strength = how.y.mul(clear).toVar();
@@ -217,7 +231,8 @@ function spriteMaterial(now: THREE.Node<'float'>): THREE.NodeMaterial {
 interface Trail {
   /** Where each wheel last left a mark, and when, if it goes on. */
   marks: ({ at: THREE.Vector3; time: number } | undefined)[];
-  streak?: { at: THREE.Vector3; time: number };
+  /** Where the streak of each lamp has got to, and when. */
+  streaks: ({ at: THREE.Vector3; time: number } | undefined)[];
   smoke: number;
   sparks: number;
   flames: number;
@@ -239,7 +254,7 @@ export class MountEffects {
   readonly #sprites = new Ring([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], spriteMaterial(this.#now as unknown as THREE.Node<'float'>), LIT * LAMPS, SPRITES, 'sprite');
   readonly #trails = new WeakMap<Mount, Trail>();
   #lit: [number, number] = [0, 0];
-  /** How many slid and were fast in the last picture, and in this one so far. */
+  /** How many slid and how many tail lamps were fast in the last picture, and in this one so far. */
   #sliding = 0;
   #fast = 0;
   #slides = 0;
@@ -275,12 +290,14 @@ export class MountEffects {
     if (distance > FAR) return;
     object.updateMatrixWorld();
     const sin = Math.sin(object.rotation.y), cos = Math.cos(object.rotation.y), whole = object.scale.x;
-    const low = object.position.y < 0.6;
+    const { y } = object.position, low = y < 0.6, flies = !design.wheels.length;
+    /** How much what flies is out of reach of the street, from 0 to 1. */
+    const high = flies ? limit(y / SHADOWLESS, 0, 1) : 0;
     const shine = (strength: number, size: number, rgb: Rgb) =>
       this.#sprites.light(at.x, at.y, at.z, this.#now.value, 0, 0, 0, 1e9, ...rgb, size, LIGHT, strength, 0, 0);
 
     let tail: THREE.Vector3 | undefined;
-    for (const lamp of design.lamps.slice(0, LAMPS)) {
+    for (const [i, lamp] of design.lamps.slice(0, LAMPS).entries()) {
       mount.shines(lamp, at);
       const ahead = lamp.at.z + design.joints[lamp.joint].z < 0;
       // One sees a lamp from the side it shines to.
@@ -291,37 +308,39 @@ export class MountEffects {
       const strength = whole * seen * (ahead ? 0.85 : 0.45 + 0.75 * braking);
       if (strength > 0.01) shine(strength, lamp.size * (ahead ? 4.2 : 3 + 2 * braking), rgb);
       if (!ahead) (tail ??= new THREE.Vector3()).copy(at);
-      else if (low && distance < NEAR) {
-        const reach = 11;
-        this.#strips.light(at.x - sin * 0.3, 0.013, at.z - cos * 0.3, 0, at.x - sin * reach, 0.013, at.z - cos * reach, 0, ...rgb, 2.6, BEAM, 0.34 * whole * limit(1 - 2.2 * mount.rear, 0, 1), 1e9, 0);
+      else if ((low || (flies && high < 1)) && distance < NEAR) {
+        // From up in the air it falls farther ahead, wide and faint.
+        const from = 0.3 + 6 * high, reach = 11 + 8 * high;
+        this.#strips.light(at.x - sin * from, 0.013, at.z - cos * from, 0, at.x - sin * reach, 0.013, at.z - cos * reach, 0, ...rgb, 2.6 + 3 * high, BEAM, 0.34 * whole * (1 - high) * limit(1 - 2.2 * mount.rear, 0, 1), 1e9, 0);
       }
-      if (!ahead && distance < NEAR) this.#streak(mount, at, rgb, braking, lamp.size);
+      if (!ahead && distance < NEAR) this.#streak(mount, i, at, rgb, braking, lamp.size);
     }
-    if (low) {
-      const long = 1.15 * whole, { x, z } = object.position;
-      this.#strips.light(x + sin * long, 0.011, z + cos * long, 0, x - sin * long, 0.011, z - cos * long, 0, 0, 0, 0, 0.42 * whole, SHADOW, 0.85 * whole, 1e9, 0);
+    // Wide and faint from high up, by which one sees how high it is and where it comes down.
+    if (low || (flies && high < 1)) {
+      const long = (flies ? 1.35 + 1.6 * high : 1.15) * whole, { x, z } = object.position;
+      this.#strips.light(x + sin * long, 0.011, z + cos * long, 0, x - sin * long, 0.011, z - cos * long, 0, 0, 0, 0, flies ? long * 0.92 : 0.42 * whole, SHADOW, 0.85 * whole * (1 - high) ** 1.5, 1e9, 0);
     }
     if (distance < NEAR && whole > 0.9) this.#wear(mount, delta, tail, sin, cos);
   }
 
   #trail(mount: Mount): Trail {
     let trail = this.#trails.get(mount);
-    if (!trail) this.#trails.set(mount, (trail = { marks: [], smoke: 0, sparks: 0, flames: 0 }));
+    if (!trail) this.#trails.set(mount, (trail = { marks: [], streaks: [], smoke: 0, sparks: 0, flames: 0 }));
     return trail;
   }
 
-  /** The light that a tail lamp leaves hanging in the air for a moment. */
-  #streak(mount: Mount, from: THREE.Vector3, rgb: Rgb, braking: number, size: number): void {
+  /** The light that a tail lamp, the mount's `i`th, leaves hanging in the air for a moment: each its own. */
+  #streak(mount: Mount, i: number, from: THREE.Vector3, rgb: Rgb, braking: number, size: number): void {
     const trail = this.#trail(mount), now = this.#now.value;
     const strength = Math.max(rise(Math.abs(mount.forward), 9, 19) * 0.55, braking * rise(Math.abs(mount.forward), 4, 9) * 0.8, mount.kick);
-    if (strength < 0.03) return void (trail.streak = undefined);
+    if (strength < 0.03) return void (trail.streaks[i] = undefined);
     this.#streaked++;
-    const last = trail.streak;
+    const last = trail.streaks[i];
     if (last && last.at.distanceToSquared(from) < (0.2 * Math.max(1, this.#fast / FEW.fast)) ** 2) return;
     if (last && last.at.distanceToSquared(from) < 9) {
       this.#streaks.add(now + 0.5, ...last.at.toArray(), last.time, ...from.toArray(), now, ...rgb, size * 0.26, STREAK, strength, 0.45, 0);
     }
-    trail.streak = { at: from.clone(), time: now };
+    trail.streaks[i] = { at: from.clone(), time: now };
   }
 
   /** What its tyres do to the street. */

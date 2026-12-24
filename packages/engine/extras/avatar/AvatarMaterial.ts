@@ -69,7 +69,8 @@ function bodyMaterial(inside: boolean, custom = false): THREE.NodeMaterial {
     const dye = attribute('dye', 'vec3');
     // Negative surface tags take the wearer's colour on an otherwise shared mesh.
     const paint = custom ? select(stored.x.lessThan(-0.5), userData('coat', 'color') as unknown as Color, dye) : dye;
-    const lit = surface(paint, stored.x, stored.y);
+    // Only the one that wears no look is never a mount.
+    const lit = surface(paint, stored.x, stored.y, custom && !inside);
     const color = custom ? lit : select(stored.x.greaterThan(SPIRIT - 0.5), spirit(dye), lit);
     return vec4(inside ? color.clamp(0, 1) : display(color), 1);
   })();

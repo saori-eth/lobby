@@ -1,14 +1,15 @@
 import type { World } from '../World';
 import { MOUNT_BYTES, MOUNT_TRIANGLES, type MountDesign } from '../extras/avatar/MountDesign';
-import { mountFormat, mountWorkflow } from '../extras/avatar/MountGuide';
+import { mountGuide, mountGuideAlone } from '../extras/avatar/MountGuide';
 import { KIT, type KindName } from '../extras/avatar/MountKit';
-import { mountPortrait } from '../systems/ClientMounts';
+import { RECIPE_BYTES } from '../extras/avatar/MountRecipe';
 import { copyPrompt } from './AvatarPanel';
 
 const get = (id: string) => document.getElementById('mount-' + id)!;
 const NAMES = { ...Object.fromEntries(Object.entries(KIT).map(([kind, { name }]) => [kind, name])), own: 'Yours' };
-const prompt = 'Read MOUNT.md and make my Lobby mount in mount.json and ride.js. ' +
-  'Ask me what I want to ride and how it should feel if I haven\u2019t described it yet.';
+const ask = 'Ask me what I want to ride and how it should feel if I haven\u2019t described it yet. ' +
+  'Go through the five stages of the guide below in order. First sculpt it in high detail, show me the pictures, and wait until I say that it looks right. ' +
+  'Only then reduce it to shapes, paint those, and mend them until they look like the sculpt. Show me the two beside each other at the end.';
 
 /** What the person rides, in the tablet: one that everybody has, or their own from the folder of their avatar. */
 export class MountPanel {
@@ -57,22 +58,22 @@ export class MountPanel {
 
   #copy(): Promise<void> {
     const { folder } = this.world.avatars;
-    return copyPrompt(folder ? 'Work in my Lobby avatar folder ' + JSON.stringify(folder) + '. ' + prompt + '\n\n' + mountWorkflow + '\n\n' + mountFormat
-      : 'Create mount.json and ride.js for me to import into Lobby. Use my description or ask for one.\n\n' + mountFormat, get);
+    // The guide goes with it, for the MOUNT.md in there may be from an earlier Lobby.
+    return copyPrompt(folder ? 'Make my Lobby mount in my avatar folder ' + JSON.stringify(folder) + '. ' + ask + ' The MOUNT.md in that folder is this guide, or an older one: you need not read it.\n\n' + mountGuide
+      : 'Make my Lobby mount: a mount.json and a ride.js for me to import. ' + ask + '\n\n' + mountGuideAlone, get);
   }
 
   /** Draws the picture of the mount if it is another by now, and only where somebody has this page open. */
   show(): void {
     const { design } = this.world.mounts;
     if (design === this.#drawn || get('preview').closest('section')!.hidden) return;
-    get('preview').replaceChildren(mountPortrait(design, Math.PI / 2, 384));
     this.#drawn = design;
+    void this.world.mounts.portraits(design, [Math.PI / 2], 384).then((pictures) => { if (this.#drawn === design) get('preview').replaceChildren(...pictures); });
   }
 
   #draw(): void {
     const { kind, own, design, lookError, codeError, warning, ready } = this.world.mounts;
     const { folder } = this.world.avatars;
-    get('kinds').hidden = this.#buttons.length < 3 && !own;
     for (const [name, button] of this.#buttons) {
       button.hidden = name === 'own' && !own;
       button.setAttribute('aria-pressed', String(name === kind));
@@ -89,7 +90,7 @@ export class MountPanel {
     get('error').textContent = wrong;
     get('error').hidden = !wrong;
     get('state').hidden = kind !== 'own';
-    get('state').textContent = `${design.bytes} / ${MOUNT_BYTES} bytes \u00b7 ${design.triangles} / ${MOUNT_TRIANGLES} triangles \u00b7 ` +
+    get('state').textContent = `${design.bytes} / ${design.model ? RECIPE_BYTES : MOUNT_BYTES} bytes \u00b7 ${design.triangles} / ${MOUNT_TRIANGLES} triangles \u00b7 ` +
       (codeError ? 'ride.js stopped' : ready ? 'ride.js runs' : 'ride.js starts when you get on') + (lookError ? ' \u00b7 last good look' : '');
   }
 

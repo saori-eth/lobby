@@ -2,7 +2,7 @@
 // much room the next answer takes: one that is nearly always the same takes next to nothing. It is a binary range coder with a carry.
 //
 // WRITING AND READING are the same lines wherever something is packed: every call of `Packer` writes the value it is given and gives it back, and the same
-// call of `Unpacker` gives the value that was written. Whoever describes a format so describes it once (./SculptCode).
+// call of `Unpacker` gives the value that was written. Whoever describes a format so describes it once (./Strokes, ../sculpt/SculptCode, ../avatar/MountRecipe).
 //
 // What is read may come from a stranger. A read never fails and never goes on for long, whatever the bytes are: past their end it reads zeros. Whether
 // what came out makes sense is for whoever reads it to say.
@@ -110,6 +110,8 @@ export class Packer extends Bits {
     } else this.#full++;
     this.#low = (this.#low % TOP) * 256;
   }
+  /** How many bytes there are so far, and what part of the next one: what is told by its odds may take less than a bit. */
+  get taken(): number { return this.#bytes.length + this.#full + (this.#held < 0 ? 0 : 1) + (32 - Math.log2(this.#range)) / 8; }
   /** All that was written. */
   bytes(): Uint8Array {
     for (let i = 0; i < 5; i++) this.#shift();

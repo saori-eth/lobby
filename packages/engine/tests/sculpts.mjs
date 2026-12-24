@@ -61,6 +61,6 @@ export const paint = [
 
 /** The file of the plain figure, for whoever only needs an avatar. The sources are to be importable by then (./resolve-ts.mjs). */
 export async function plainFile() {
-  const { groupNames, packSculpt } = await import('../extras/sculpt/SculptCode.ts'), { strokesOf } = await import('../extras/sculpt/SculptStrokes.ts'), plain = figure();
+  const { groupNames, packSculpt, strokesOf } = await import('../extras/sculpt/SculptCode.ts'), plain = figure();
   return packSculpt({ ...plain, paint: strokesOf(paint, groupNames(plain.parts)) });
 }

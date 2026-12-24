@@ -69,9 +69,8 @@ export class ClientAccount extends System<AccountEvents> {
   #relayUrls: readonly string[] = [];
   /** The record of this page's identity, as it was last signed. */
   #device?: NostrEvent;
-  #avatar?: string;
-  #mount?: string;
-  #avatarFile?: string;
+  #avatar: { avatar?: string; avatarFile?: string } = {};
+  #mount: { mount?: string; mountFile?: string } = {};
   /** Who the people nearby are, by peer. */
   readonly #known = new Map<string, Known>();
   /** What a profile of the person said their name was, for an account that has no record here yet. */
@@ -217,34 +216,29 @@ export class ClientAccount extends System<AccountEvents> {
 
   /** A drawing belongs to this peer, even for a guest. It is never an account credential.
    * The optional top-level field is outside the signed fields of the device event.
-   * Older pages still verify the name. Only the original event goes to Nostr. */
-  setAvatar(code?: string): void {
-    this.#avatar = code;
+   * Older pages still verify the name. Only the original event goes to Nostr. `avatarFile` says the file the person's avatar
+   * is in (./ClientPersonFiles), if it is one: the drawing beside it is what a page shows that knows no files, and any page
+   * until the file has come. */
+  setAvatar(code?: string, avatarFile?: string): void {
+    if (this.#avatar.avatar === code && this.#avatar.avatarFile === avatarFile) return;
+    this.#avatar = { avatar: code, avatarFile };
     this.#show();
   }
 
-  /** What the person rides now, beside their drawing: it is there while they ride and gone when they are on foot. */
-  setMount(code?: string): void {
-    if (this.#mount === code) return;
-    this.#mount = code;
-    this.#show();
-  }
-
-  /** The name and length of the file the person's avatar is in (./ClientAvatarFiles), which goes beside their drawing:
-   * that is what a page shows which knows no files, and any page until the file has come. */
-  setAvatarFile(avatarFile?: string): void {
-    if (this.#avatarFile === avatarFile) return;
-    this.#avatarFile = avatarFile;
+  /** What the person rides now, beside their drawing: it is there while they ride and gone when they are on foot. `mountFile`
+   * says the file it is in, if it is one of their own (./ClientPersonFiles). Older pages leave that be and show what `mount` says. */
+  setMount(mount?: string, mountFile?: string): void {
+    if (this.#mount.mount === mount && this.#mount.mountFile === mountFile) return;
+    this.#mount = mount ? { mount, mountFile } : {};
     this.#show();
   }
 
   #show(): void {
-    const { network } = this.world;
+    const { network } = this.world, avatar = this.#avatar, mount = this.#mount;
     const say = (more: object): boolean => network.setAbout(new TextEncoder().encode(JSON.stringify({ ...this.#device, ...more })));
-    const avatar = this.#avatar && { avatar: this.#avatar }, file = this.#avatarFile && { avatarFile: this.#avatarFile };
-    // A large drawing may leave no room for a mount. Then it is the one that every page has.
-    for (const mount of this.#mount ? [this.#mount, 'motorbike' satisfies KindName] : []) if (say({ ...avatar, ...file, mount })) return;
-    if ((avatar || file) && say({ ...avatar, ...file })) return;
+    // A large drawing may leave no room for a mount. Then it is the motorbike, which every page has, those of older releases too.
+    for (const one of mount.mount ? [mount, { mount: 'motorbike' satisfies KindName }] : []) if (say({ ...avatar, ...one })) return;
+    if ((avatar.avatar || avatar.avatarFile) && say(avatar)) return;
     if (!this.#device || !say({})) network.setAbout(new Uint8Array());
   }
 

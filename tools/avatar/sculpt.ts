@@ -1,6 +1,6 @@
 // What is in somebody's sculpt.mjs: its parts, what each is made of and moves with, and the triangles of each in full detail.
 import { NEEDED, WITH, type Joints, type With } from '../../packages/engine/extras/sculpt/SculptBones';
-import { dyeOf, MADE, type Made } from '../../packages/engine/extras/sculpt/SculptStrokes';
+import { dyeOf, MADE, type Made } from '../../packages/engine/extras/paint/Strokes';
 import { meshed } from './net';
 import { shapes, type Form, type Solid } from './solid';
 

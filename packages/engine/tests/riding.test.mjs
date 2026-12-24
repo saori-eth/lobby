@@ -7,9 +7,10 @@ import { openRide } from './ride-link.mjs';
 
 globalThis.location = { search: '' };
 const { Riding, FASTEST } = await import('../extras/world/Riding.ts');
-const { motorbike } = await import('../extras/avatar/MountKit.ts');
+const { aircraft, motorbike } = await import('../extras/avatar/MountKit.ts');
 
 const DEG = 180 / Math.PI;
+const near = (is, should, what) => assert.ok(Math.abs(is - should) < 1e-3, `${is}, not ${should}: ${what ?? ''}`);
 const wrap = (angle) => Math.atan2(Math.sin(angle), Math.cos(angle));
 
 /** Somebody on the motorbike in the open, on the ground or `y` metres up: what they ask for, and where its code takes them. */
@@ -19,7 +20,7 @@ async function rider({ y = 0, late = 0, code = motorbike.ride } = {}) {
   riding.onfail = (text) => (one.failed = text);
   riding.use(code, (text, heard) => openRide(text, heard, late));
   await Promise.resolve();
-  const body = { velocity: new THREE.Vector3(), at: new THREE.Vector3(0, y, 0), yaw: 0, pitch: 0, grounded: y === 0, flying: false, toggleFlying(value) { body.flying = value; } };
+  const body = { velocity: new THREE.Vector3(), at: new THREE.Vector3(0, y, 0), yaw: 0, pitch: 0, grounded: y === 0, flying: false, under(far) { return Math.min(far, body.at.y); }, toggleFlying(value) { body.flying = value; } };
   riding.mount(0);
   one.body = body;
   one.run = (seconds, { throttle = 0, steer = 0, lift = 0, boost = 0, crouch = false, keys = [], wall } = {}, each) => {
@@ -158,6 +159,23 @@ test('code of its own can fly, and look up and down', async () => {
   assert.ok(Math.abs(one.body.at.y - 25) < 0.2 && Math.abs(one.body.pitch - 0.3) < 1e-9);
 });
 
+test('code that flies is told how far down the street is, and comes down on it by that', async () => {
+  const code = 'let down = false; function ride(me, keys) { down ||= keys.down; me.fly = !down || me.over > 0.05; me.velocity.y = down ? -clamp(me.over, 0.3, 4) : 0; me.look.pitch = me.over / 20; }';
+  const one = await rider({ y: 20, code });
+  one.run(0.2);
+  near(one.body.pitch, 12 / 20, 'it is told of 12 m at most');
+  one.body.at.y = 5;
+  one.run(0.1);
+  near(one.body.pitch, 5 / 20);
+  let last = 0;
+  one.run(6, { crouch: true }, () => { if (one.body.at.y) last = one.body.velocity.y; });
+  assert.ok(one.body.grounded && !one.body.flying && last > -0.8, `it lands at ${-last} m/s`);
+  // On the street nothing is under it, and nobody asks.
+  one.body.under = () => assert.fail('it stands');
+  one.run(0.2);
+  assert.equal(one.failed, '');
+});
+
 test('answers that come late change where one gets to by little, and nothing swings', async () => {
   const [soon, late] = [await rider(), await rider({ late: 3 })];
   for (const one of [soon, late]) one.run(3, { throttle: 1 }).run(2, { throttle: 1, steer: 0.3 }).run(3, { throttle: 1, wall: one.body.at.z - 5 });
@@ -212,4 +230,75 @@ test('a key pressed shorter than a step is heard once', async () => {
   for (let i = 0; i < 4; i += 1) slow.riding.step(1 / 50, { x: 0, z: 0, lift: 0, boost: 0, crouch: false }, slow.body);
   slow.run(0.1);
   assert.equal(slow.body.velocity.x, 4);
+});
+
+/** Somebody who has just got on the aircraft, on the street or `y` metres up. */
+const flier = async (options) => {
+  const one = await rider({ code: aircraft.ride, ...options });
+  if (!options?.y) one.run(0.1);
+  one.nose = () => one.riding.rear * DEG;
+  return one;
+};
+
+test('the aircraft tips before it goes, is fast in seconds and level in one, and glides to a halt when it is let go of', async () => {
+  const one = (await flier()).run(2, { lift: 1 });
+  one.run(1);
+  let first;
+  one.run(3, { throttle: 1 }, () => { first ??= one.nose() < -4 ? one.speed() : undefined; });
+  assert.ok(first < 0.5, `it goes ${first} m/s by the time its nose is down`);
+  const cruise = one.speed(), fast = one.run(4, { throttle: 1, boost: 1 }).speed();
+  assert.ok(cruise > 11 && cruise < 14 && fast > 19.5 && fast < 22.5, `${cruise} ${fast}`);
+  one.run(1);
+  assert.ok(Math.abs(one.nose()) < 2 && one.speed() > 3, `level after a second: ${one.nose()}`);
+  let turned = 0, was = one.speed();
+  one.run(5, {}, () => { turned = Math.max(turned, one.speed() - was); was = one.speed(); });
+  console.log('cruises at', cruise.toFixed(1), 'and at most', fast.toFixed(1), 'm/s');
+  assert.ok(one.speed() < 0.2 && turned < 0.02, `it stands: ${one.speed()}`);
+  // It brakes sooner than it glides, and then backs up slowly.
+  const other = (await flier()).run(4, { throttle: 1 }).run(1.9, { throttle: -1 });
+  assert.ok(other.body.velocity.z > -0.5, `${other.body.velocity.z}`);
+  assert.ok(other.run(3, { throttle: -1 }).body.velocity.z > 3 && other.speed() < 5.5);
+});
+
+test('the aircraft holds its height by itself, climbs and comes down by the keys and the look, and lands softly', async () => {
+  const one = (await flier()).run(2, { lift: 1 });
+  one.run(1.5);
+  const { y } = one.body.at;
+  one.run(6);
+  assert.ok(y > 8 && Math.abs(one.body.at.y - y) < 0.15, `${y} ${one.body.at.y}`);
+  one.run(4, { throttle: 1 });
+  assert.ok(Math.abs(one.body.at.y - y) < 0.3, 'nor does it sink as it goes');
+  one.body.pitch = -0.7;
+  const high = one.body.at.y;
+  one.run(1, { throttle: 1 });
+  assert.ok(one.body.at.y < high - 1.5, 'it goes down where they look');
+  one.body.pitch = 0;
+  let touch, falls = 0;
+  one.run(8, { crouch: true }, () => { if (one.body.at.y === 0) touch ??= falls; falls = one.body.velocity.y; });
+  console.log('lands at', (-touch).toFixed(2), 'm/s');
+  assert.ok(one.body.grounded && !one.body.flying && touch > -0.8 && touch < 0, `${touch}`);
+});
+
+test('whoever gets on the aircraft in the air is caught, the tap that got them on lifts nobody, and a W or a Space that is held does', async () => {
+  const falls = await flier({ y: 30 });
+  falls.body.velocity.y = -15;
+  falls.run(3);
+  assert.ok(falls.body.at.y > 15 && Math.abs(falls.body.velocity.y) < 0.2, `${falls.body.at.y}`);
+  const jumped = (await flier({ y: 0.9 })).run(0.3, { lift: 1 });
+  jumped.run(4);
+  assert.ok(jumped.body.grounded, `it comes down with them: ${jumped.body.at.y}`);
+  assert.ok((await rider({ code: aircraft.ride })).run(1.5, { throttle: 1 }).body.at.y > 1);
+  // So does a Space that goes on being held.
+  const held = (await rider({ code: aircraft.ride })).run(0.35, { lift: 1 });
+  assert.ok(held.body.at.y < 0.01, `up at once: ${held.body.at.y}`);
+  assert.ok(held.run(1.5, { lift: 1 }).body.at.y > 3, `${held.body.at.y}`);
+});
+
+test('answers that come late do not swing the aircraft either', async () => {
+  const [sharp, slow] = await Promise.all([0, 3].map((late) => flier({ late })));
+  for (const one of [sharp, slow]) one.run(2, { lift: 1 }).run(3, { throttle: 1, steer: 0.5 }).run(1);
+  let turns = 0, was = 0, nose = slow.nose();
+  slow.run(3, {}, () => { const by = slow.nose() - nose; nose = slow.nose(); if (Math.abs(by) > 0.02) { if (was * by < 0) turns += 1; was = by; } });
+  console.log('late answers put it', sharp.body.at.distanceTo(slow.body.at).toFixed(1), 'm elsewhere, and its nose turns round', turns, 'times as it comes to a halt');
+  assert.ok(turns <= 2 && Math.abs(nose) < 1.5 && !slow.failed, `${turns} ${nose}`);
 });

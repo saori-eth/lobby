@@ -43,7 +43,7 @@ export class ClientOptions {
     /**
      * The values of a tab, which are those [`WebClient::new`] uses: it visits up to four blocks
      * within a metre of its avatar, holds [`SCENE_BUDGET_BYTES`] for one block and
-     * [`CACHE_BUDGET_BYTES`] beyond the blocks it visits, sends [`UPLOAD_BYTES_PER_S`] of its person's file, and has
+     * [`CACHE_BUDGET_BYTES`] beyond the blocks it visits, sends [`UPLOAD_BYTES_PER_S`] of its person's files, and has
      * a certificate for one day.
      */
     constructor() {
@@ -104,7 +104,7 @@ export class ClientOptions {
     }
     /**
      * How many bytes of blobs the client sends in a second to all the visitors of its block, or to all who fetch its
-     * person's file, together (`ContentConfig::upload_bytes_per_s`). A host sets it below what its upload
+     * person's files, together (`ContentConfig::upload_bytes_per_s`). A host sets it below what its upload
      * carries, so that poses keep their share. 0 counts as 1.
      * @param {number} bytes
      */
@@ -1568,24 +1568,35 @@ export class WebClient {
         wasm.webclient_set_inside(this.__wbg_ptr, ptr0, len0, val2);
     }
     /**
-     * The file that whoever is joined with this client can have of its person from now on, in place of the one
-     * before, or none (see *A person's file* in the crate docs). Returns its name in hex, or nothing if there is
-     * none or it is longer than 65,536 bytes. Call it before the statement that names it. Poll the outputs afterwards.
+     * The file of this kind, `mount` or `avatar`, that whoever is joined with this client can have of its person from
+     * now on, in place of the one of its kind before, or none (see *A person's files* in the crate docs). Returns its
+     * name in hex, or nothing if there is none, it is too long for its kind or the kind is none. Call it before the
+     * statement that names it. Poll the outputs afterwards.
+     * @param {string} kind
      * @param {Uint8Array | number[] | null | undefined} file
      * @param {number} now_ms
      * @returns {string | undefined}
      */
-    set_person_file(file, now_ms) {
-        const val2 = +now_ms;
-        var ptr0 = isLikeNone(file) ? 0 : passArray8ToWasm0(file, wasm.__wbindgen_malloc);
-        var len0 = WASM_VECTOR_LEN;
-        const ret = wasm.webclient_set_person_file(this.__wbg_ptr, ptr0, len0, val2);
-        let v3;
+    set_person_file(kind, file, now_ms) {
+        const val3 = +now_ms;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = isLikeNone(file) ? 0 : passArray8ToWasm0(file, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.webclient_set_person_file(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3);
+        let v4;
         if (ret[0] !== 0) {
-            v3 = getStringFromWasm0(ret[0], ret[1]);
+            v4 = getStringFromWasm0(ret[0], ret[1]);
             wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         }
-        return v3;
+        return v4;
     }
     /**
      * The local avatar's latest pose, as [`POSE_FLOATS`] numbers.
@@ -1867,30 +1878,34 @@ export class WebClient {
         return v1;
     }
     /**
-     * The file with this name in hex and this length is wanted of the person at `peer` from now on, in place of the
-     * one before, or none. One `person-file` or `person-file-missed` follows, unless another is wanted before or the
-     * peer leaves. Nothing follows for a peer that is not joined, a name that is none or a length no file has. Poll
-     * the outputs afterwards.
+     * The file of this kind, `mount` or `avatar`, with this name in hex and this length is wanted of the person at
+     * `peer` from now on, in place of the one of its kind before, or none. One `person-file` or `person-file-missed`
+     * follows, unless another is wanted before or the peer leaves. Nothing follows for a peer that is not joined, a
+     * name that is none or a length no file of the kind has. Poll the outputs afterwards.
      * @param {string} peer
+     * @param {string} kind
      * @param {string | null | undefined} name
      * @param {number} len
      * @param {number} now_ms
      */
-    want_person_file(peer, name, len, now_ms) {
-        const val3 = +len;
-        const val4 = +now_ms;
-        let ptr0, len0, ptr1, len1;
+    want_person_file(peer, kind, name, len, now_ms) {
+        const val4 = +len;
+        const val5 = +now_ms;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
         try {
             ptr0 = passStringToWasm0(peer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
-            ptr1 = isLikeNone(name) ? 0 : passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            ptr1 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
+            ptr2 = isLikeNone(name) ? 0 : passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        wasm.webclient_want_person_file(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3, val4);
+        wasm.webclient_want_person_file(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, val4, val5);
     }
     /**
      * The nodes the page is to keep connected, each by its id in hex, sorted: it connects to each that is

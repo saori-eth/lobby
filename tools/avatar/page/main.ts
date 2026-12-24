@@ -6,10 +6,10 @@ import { animations } from '../../../packages/engine/extras/avatar/AvatarAnimati
 import { Pose } from '../../../packages/engine/extras/avatar/AvatarPose';
 import { createRig, type Rig } from '../../../packages/engine/extras/avatar/AvatarSkeleton';
 import { stock } from '../../../packages/engine/extras/avatar/EmoteKit';
+import { Pictures } from '../../../packages/engine/extras/paint/Pictures';
 import { SculptFigure } from '../../../packages/engine/extras/sculpt/SculptFigure';
 import { lineAt, sculptMaterials } from '../../../packages/engine/extras/sculpt/SculptMaterial';
-import { SculptModel } from '../../../packages/engine/extras/sculpt/SculptModel';
-import { SculptPictures } from '../../../packages/engine/extras/sculpt/SculptPictures';
+import { STILL, SculptModel } from '../../../packages/engine/extras/sculpt/SculptModel';
 import { planFile } from '../../../packages/engine/extras/sculpt/SculptPlan';
 import { display } from '../../../packages/engine/extras/world/display';
 
@@ -18,6 +18,12 @@ interface Shot { kind: string; label: string; from: number[]; to: number[]; pose
 
 const served = async (name: string) => (await fetch(`/served/${name}`)).arrayBuffer();
 const info = (await (await fetch('/served/info')).json()) as { parts: { dye: number; points: number; corners: number }[]; bare: boolean; painted: boolean };
+// A headless browser may take a moment to find the graphics card, and what it gave before is lost.
+for (let i = 0; i < 10; i++) {
+  const probe = document.createElement('canvas').getContext('webgl2');
+  await new Promise((done) => setTimeout(done, 400));
+  if (probe && !probe.isContextLost()) break;
+}
 const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: location.search === '?webgl' });
 // As on the street: what a material ends with are the numbers of the screen.
 renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
@@ -61,18 +67,22 @@ if (info.parts.length) {
   things.sculpt = group;
 }
 
+const pictures = new Pictures(false);
 /** An avatar from its file, painted. */
 async function modelOf(bytes: Uint8Array): Promise<SculptModel> {
   const plan = planFile(bytes);
   if (!plan) throw new Error('avatar.sculpt cannot be read. Run the step paint again.');
-  const pool = new SculptPictures(1024, async () => plan.sheet), near = new Map<SculptModel, number>(), wait = () => new Promise((done) => setTimeout(done, 0));
+  const model = new SculptModel(bytes, plan.mesh, plan.sheet), wait = () => new Promise((done) => setTimeout(done, 0));
   let still: Uint8Array | undefined, done = false;
-  void pool.still(plan.sheet).then((colours) => { still = colours; done = true; });
-  for (; !done; await wait()) pool.update(renderer, near);
+  void pictures.colours(model, STILL).then((colours) => { still = colours; done = true; });
+  for (; !done; await wait()) pictures.update(renderer);
   if (!still) throw new Error('This browser cannot paint it.');
-  const model = new SculptModel(bytes, plan.mesh, still);
-  near.set(model, 1);
-  for (; model.spot.w < 0 || !pool.idle; await wait()) pool.update(renderer, near);
+  model.colour(still);
+  do {
+    pictures.near(model, 1);
+    pictures.update(renderer);
+    await wait();
+  } while (model.spot.w < 0 || !pictures.idle);
   return model;
 }
 /** It as it was sculpted, with its line. */
@@ -157,7 +167,11 @@ async function take({ shots, across, wide, high }: { shots: Shot[]; across: numb
     // Bones are sent to the graphics card once in a frame.
     await new Promise(requestAnimationFrame);
     const turned = draw(shot);
-    pen.drawImage(renderer.domElement, x, y);
+    // Some browsers draw nothing if they are given the canvas itself.
+    const image = new Image();
+    image.src = renderer.domElement.toDataURL();
+    await image.decode();
+    pen.drawImage(image, x, y);
     for (const { text, dye, at } of shot.marks ?? []) {
       const spot = new THREE.Vector3().fromArray(at).applyAxisAngle(THREE.Object3D.DEFAULT_UP, turned).project(camera), place = [x + ((spot.x + 1) / 2) * wide + 5, y + ((1 - spot.y) / 2) * high + 7] as const;
       if (Math.abs(spot.x) > 1 || Math.abs(spot.y) > 1) continue;

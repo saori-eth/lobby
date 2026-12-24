@@ -362,7 +362,7 @@
         #emote-slots { --icon: min(14cqw, 62px); gap: 10px 4px; }
       }
       .touch #stick, .touch .pad { display: flex; }
-      .touch #action kbd { display: none; }
+      .touch #action kbd, .touch .by-key, body:not(.touch) .by-touch { display: none; }
       .touch #action { bottom: calc(var(--bottom) + 178px); }
       dialog { position: fixed; margin: 0; inset: 0; width: 100%; max-width: none; height: 100%; max-height: none;
         border: 0; padding: 0; background: transparent; color: inherit; overflow: hidden; }
@@ -939,7 +939,7 @@
             </section>
             <section id="mount" aria-label="Mount" hidden>
               <div id="mount-preview" role="img" aria-label="Your mount"></div>
-              <p>F gets you on and off outside.</p>
+              <p><span class="by-key">F gets</span><span class="by-touch">Two quick taps on A get</span> you on and off outside.</p>
               <div class="pair" id="mount-kinds" role="group" aria-label="What you ride"></div>
               <p id="mount-help"></p>
               <label><input type="checkbox" id="mount-sounds"> Engine sounds</label>

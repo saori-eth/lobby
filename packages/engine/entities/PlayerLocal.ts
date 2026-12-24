@@ -339,7 +339,7 @@ export class PlayerLocal extends Entity {
     // The first person is the person's own head, which nothing trails behind.
     camera.quaternion.slerp(this.#turn, third ? 1 - Math.exp(-CAMERA_TURN * delta) : 1);
     // It goes down as the front of a mount comes up, which one would hardly see from right behind.
-    this.#raised = third ? THREE.MathUtils.damp(this.#raised, this.overlook - (mount ? REAR_LOW * Math.max(0, mount.rear) : 0), CAMERA_OUT, delta) : 0;
+    this.#raised = third ? THREE.MathUtils.damp(this.#raised, this.overlook - (mount?.design.wheels.length ? REAR_LOW * Math.max(0, mount.rear) : 0), CAMERA_OUT, delta) : 0;
     if (third) camera.position.copy(this.pivot).y += this.#raised;
     else camera.position.copy(eye.position).applyQuaternion(rig.quaternion).add(rig.position);
     // Before a door the way that is left gets shorter as the time does, so that both are over at once.
