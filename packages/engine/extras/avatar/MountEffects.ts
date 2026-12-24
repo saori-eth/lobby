@@ -1,9 +1,10 @@
 // What mounts leave behind and throw ahead: tyre marks, smoke, sparks, the light of their lamps and their shadows. All of
 // it follows from how each one moves (./Mount), so every page sees much the same and nobody sends any of it.
 //
-// It is two draws however many ride: strips, which lie on the ground or hang in the air, and sprites, which face the eye.
+// It is three draws however many ride: strips that lie on the ground, those that hang in the air, and sprites, which face the eye.
 // A mark, a puff or a spark is written once, with when it began, and the graphics card has it move, grow and fade; the
-// oldest make room for the newest. Only lamps and shadows, at the front of the two, are written anew in every picture.
+// oldest make room for the newest. So that they are not gone too soon where many ride together, each then writes fewer and longer
+// ones. Only lamps and shadows, at the front of the two, are written anew in every picture.
 import {
   Fn, If, attribute, cameraPosition, cameraWorldMatrix, clamp, cross, dot, exp, float, max, mix, normalize, oneMinus,
   positionGeometry, positionWorld, pow, select, sin, smoothstep, uniform, varying, vec2, vec3, vec4,
@@ -16,8 +17,11 @@ const STRIDE = 16;
 /** Riders whose lamps and shadows are drawn, the first of those handed over. */
 const LIT = 48;
 const LAMPS = 3;
-const STRIPS = 1536;
+const STRIPS = 2048;
+const STREAKS = 512;
 const SPRITES = 1024;
+/** Up to so many who slide, who are fast and who make smoke, each writes as much as if they were alone. */
+const FEW = { slide: 2, fast: 8, smoke: 5 };
 /** Beyond this from the eye, in metres, nobody sees a mark being made, and beyond the second no lamp shines. */
 const NEAR = 80;
 const FAR = 220;
@@ -229,16 +233,24 @@ export class MountEffects {
   /** Put this in the street's scene. */
   readonly object = new THREE.Group();
   readonly #now = uniform(0);
-  readonly #strips = new Ring([-1, 0, 0, 1, 0, 0, 1, 0, 1, -1, 0, 1], stripMaterial(this.#now as unknown as THREE.Node<'float'>), LIT * 2, STRIPS, 'strip');
+  readonly #strips = new Ring([-1, 0, 0, 1, 0, 0, 1, 0, 1, -1, 0, 1], stripMaterial(this.#now as unknown as THREE.Node<'float'>), LIT * (LAMPS + 1), STRIPS, 'strip');
+  /** A streak is gone in half a second, and a mark stays for many. Of their own they do not take the places of marks. */
+  readonly #streaks: Ring;
   readonly #sprites = new Ring([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], spriteMaterial(this.#now as unknown as THREE.Node<'float'>), LIT * LAMPS, SPRITES, 'sprite');
   readonly #trails = new WeakMap<Mount, Trail>();
   #lit: [number, number] = [0, 0];
+  /** How many slid and were fast in the last picture, and in this one so far. */
+  #sliding = 0;
+  #fast = 0;
+  #slides = 0;
+  #streaked = 0;
 
   constructor() {
     this.object.name = 'mount effects';
+    this.#streaks = new Ring([-1, 0, 0, 1, 0, 0, 1, 0, 1, -1, 0, 1], this.#strips.mesh.material, 0, STREAKS, 'strip');
     // On the ground first, under all that is seen through.
     this.#strips.mesh.renderOrder = -5;
-    this.object.add(this.#strips.mesh, this.#sprites.mesh);
+    this.object.add(this.#strips.mesh, this.#sprites.mesh, this.#streaks.mesh);
   }
 
   /** What `ClientStage.keep` has built before anybody rides by. */
@@ -249,7 +261,11 @@ export class MountEffects {
   /** Goes on by `delta` seconds with all the mounts that are to be seen from `eye`. */
   update(mounts: Iterable<Mount>, eye: THREE.Vector3, delta: number): void {
     this.#now.value += delta;
+    this.#slides = this.#streaked = 0;
     for (const mount of mounts) this.#follow(mount, eye, delta);
+    this.#sliding = this.#slides;
+    this.#fast = this.#streaked;
+    this.#streaks.show(this.#now.value, 0);
     this.#lit = [this.#strips.show(this.#now.value, this.#lit[0]), this.#sprites.show(this.#now.value, this.#lit[1])];
   }
 
@@ -299,10 +315,11 @@ export class MountEffects {
     const trail = this.#trail(mount), now = this.#now.value;
     const strength = Math.max(rise(Math.abs(mount.forward), 9, 19) * 0.55, braking * rise(Math.abs(mount.forward), 4, 9) * 0.8, mount.kick);
     if (strength < 0.03) return void (trail.streak = undefined);
+    this.#streaked++;
     const last = trail.streak;
-    if (last && last.at.distanceToSquared(from) < 0.04) return;
+    if (last && last.at.distanceToSquared(from) < (0.2 * Math.max(1, this.#fast / FEW.fast)) ** 2) return;
     if (last && last.at.distanceToSquared(from) < 9) {
-      this.#strips.add(now + 0.5, ...last.at.toArray(), last.time, ...from.toArray(), now, ...rgb, size * 0.26, STREAK, strength, 0.45, 0);
+      this.#streaks.add(now + 0.5, ...last.at.toArray(), last.time, ...from.toArray(), now, ...rgb, size * 0.26, STREAK, strength, 0.45, 0);
     }
     trail.streak = { at: from.clone(), time: now };
   }
@@ -317,13 +334,16 @@ export class MountEffects {
       const z = joints[wheel.joint].z + wheel.at.z;
       if (z > backmost) [back, backmost] = [i, z];
     });
+    if (mount.slip >= 0.12) this.#slides++;
+    // From 26 centimetres each to a metre.
+    const long = 0.07 * limit(this.#sliding / FEW.slide, 1, 4) ** 2, share = Math.min(1, FEW.smoke / Math.max(1, this.#sliding));
     wheels.forEach((wheel, i) => {
       const last = trail.marks[i];
       const slip = i === back ? mount.slip : rise(mount.slip, 0.75, 1) * 0.6 * Math.min(1, Math.abs(mount.slide) * 3);
       if (!mount.touches(i, at) || mount.object.position.y > 0.05 || slip < 0.12) return void (trail.marks[i] = undefined);
       at.y = 0.015;
       if (!last) trail.marks[i] = { at: at.clone(), time: now };
-      else if (last.at.distanceToSquared(at) > 0.07) {
+      else if (last.at.distanceToSquared(at) > long) {
         if (last.at.distanceToSquared(at) < 9) {
           this.#strips.add(now + SKID_SECONDS, ...last.at.toArray(), last.time, ...at.toArray(), now, ...(charged ? CHARGED : WARM), wheel.width * (0.24 + 0.16 * slip), SKID, slip, SKID_SECONDS, 0);
         }
@@ -337,14 +357,14 @@ export class MountEffects {
     // Back along the way it points, and out to the side it slides to.
     way.set(sin, 0, cos);
     side.set(cos, 0, -sin).multiplyScalar(mount.slide * Math.abs(mount.forward) * 0.25);
-    trail.smoke = slipping > 0.25 ? Math.min(3, trail.smoke + slipping * 22 * delta) : 0;
+    trail.smoke = slipping > 0.25 ? Math.min(3, trail.smoke + slipping * 22 * share * delta) : 0;
     for (; trail.smoke >= 1; trail.smoke--) {
       const life = 1 + Math.random() * 0.7;
       this.#sprites.add(now + life, at.x + around() * 0.1, 0.12, at.z + around() * 0.1, now,
         way.x * 0.8 + side.x + around() * 0.5, 0.5 + Math.random() * 0.7, way.z * 0.8 + side.z + around() * 0.5, life, ...SMOKE, 0.2, PUFF, 0.75 * slipping, 0.9, Math.random());
     }
     const sparking = slipping > 0.3 && mount.charge > 0.25 ? (charged ? 90 : 36) : 0;
-    trail.sparks = sparking ? Math.min(6, trail.sparks + sparking * delta) : 0;
+    trail.sparks = sparking ? Math.min(6, trail.sparks + sparking * share * delta) : 0;
     for (; trail.sparks >= 1; trail.sparks--) {
       const life = 0.2 + Math.random() * 0.3, fast = 2 + Math.random() * 4;
       this.#sprites.add(now + life, at.x, 0.05, at.z, now, way.x * fast + side.x + around() * 1.8, 1 + Math.random() * 2.4, way.z * fast + side.z + around() * 1.8, life,

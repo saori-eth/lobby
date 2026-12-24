@@ -6,6 +6,11 @@
 // A body farther off is also worked out less often (`Avatar.rate`): every frame up close, then 30, 15 and 5 times a
 // second. Its particles move on by their clock in between, so it is only the hands and the wake that are slower.
 //
+// WHOEVER RIDES is drawn the same way: by a rig and a mesh of their own nearby, and farther off together, those who ride by
+// AvatarBatches and what they ride by MountBatches. They never become a flat picture, since a mount from the side and from
+// the front is two different things; beyond that distance both have a simpler mesh. A mount and its rider's body are worked out less often by
+// the same tiers as a ghost, and five times a second out of the picture, for the sound of it and so that nothing jumps as it comes back.
+//
 // It also has one node tell of the people on the street out to the view distance who are no peers here
 // (../entities/PlayerFar), from when the network is ready and again whenever the view distance comes to rest.
 //
@@ -20,6 +25,8 @@ import { AvatarDetail } from '../extras/avatar/AvatarDetail';
 import { AvatarSprites } from '../extras/avatar/AvatarSprites';
 import { AvatarBatches } from '../extras/avatar/AvatarBatches';
 import { AvatarCrowd } from '../extras/avatar/AvatarCrowd';
+import type { Mount } from '../extras/avatar/Mount';
+import { MountBatches } from '../extras/avatar/MountBatches';
 import { fogFar } from '../extras/world/fog';
 import * as THREE from 'three/webgpu';
 
@@ -28,6 +35,9 @@ const TIERS = [12, 30, 70];
 const RATES = [0, 1 / 30, 1 / 15, 1 / 5];
 /** A body goes back to a quicker rate only this much inside its edge. */
 const RETURN = 0.85;
+/** Within this many metres riders and mounts have meshes of their own, and only so many of them, the nearest. */
+const NEAR = 5;
+const NEAREST = 8;
 /** How long the view distance has to stay put before the node is asked for another radius, in milliseconds. */
 const WATCH_AFTER_MS = 400;
 
@@ -52,11 +62,17 @@ export class ClientCrowd extends System {
   high = false;
   showcase = false;
   readonly counts = { live: 0, baked: 0, sprites: 0 };
+  /** What draws the mounts that are not among the nearest. */
+  readonly mounts = new MountBatches();
+  readonly #ridden: Mount[] = [];
+  readonly #distances: number[] = [];
+  /** How near riders and mounts have to be to have their own meshes: `NEAR`, or less where many are together. */
+  #near = NEAR;
   readonly #distant: Avatar[] = [];
   readonly #billboards = new THREE.Group();
   readonly #street: Avatar[] = [];
-  /** The avatars hidden from the renderer for this picture alone, to be shown again in `postTick`. */
-  readonly #hidden: Avatar[] = [];
+  /** The avatars and mounts hidden from the renderer for this picture alone, to be shown again in `postTick`. */
+  readonly #hidden: { object: THREE.Object3D }[] = [];
   readonly #posed: Avatar[] = [];
   readonly #frustum = new THREE.Frustum();
   readonly #projection = new THREE.Matrix4();
@@ -71,6 +87,8 @@ export class ClientCrowd extends System {
 
   init(): void {
     this.world.stage.add(this.#billboards);
+    this.world.stage.add(this.mounts.object);
+    this.world.stage.keep(...this.mounts.spares());
     if (!crowdDraws) return;
     Avatar.crowded = true;
     this.crowd = new AvatarCrowd();
@@ -100,26 +118,52 @@ export class ClientCrowd extends System {
     });
   }
 
-  /** PlayerRemote has interpolated this tick's position and controls have settled the view.
-   * Test the same world-space bounds as the skin before solving any joints. */
-  needsPose(avatar: Avatar, input: Drive): boolean {
-    const { position, head, left, right } = input;
+  /** What of the world is in this tick's picture. */
+  #seen(): THREE.Frustum {
     const { graphics: { view }, frame } = this.world;
     if (this.#frame !== frame) {
       this.#frame = frame;
       this.#projection.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse);
       this.#frustum.setFromProjectionMatrix(this.#projection, view.coordinateSystem, view.reversedDepth);
     }
-    const distance = position.distanceTo(view.position);
+    return this.#frustum;
+  }
+
+  /** How often somebody `distance` metres off is worked out, as `Avatar.rate` has it. */
+  #rate(avatar: Avatar, distance: number): number {
+    const next = tier(distance, this.#tiers.get(avatar) ?? 0);
+    this.#tiers.set(avatar, next);
+    return RATES[next];
+  }
+
+  /** PlayerRemote has interpolated this tick's position and controls have settled the view.
+   * Test the same world-space bounds as the skin before solving any joints. */
+  needsPose(avatar: Avatar, input: Drive): boolean {
+    const { position, head, left, right } = input;
+    const distance = position.distanceTo(this.world.graphics.view.position);
     avatar.detail(distance);
+    if (avatar.mount) return this.#needsRide(avatar, position, distance);
+    avatar.rate = 0;
     // Crouching plants the feet with inverse kinematics, just as a tracked wrist
     // needs a live arm. Both should still work away from the camera.
     const crouched = head.position.y - position.y < EYE_HEIGHT - 0.1;
     avatar.batch(distance, this.liveOnly || (this.showcase && this.high) || crouched || !!left || !!right || avatar.gesturing);
-    avatar.inView = this.#frustum.intersectsSphere(avatar.boundsAt(position, this.#bounds));
+    avatar.inView = this.#seen().intersectsSphere(avatar.boundsAt(position, this.#bounds));
     avatar.aside = avatar.sprite || avatar.baked || !avatar.inView;
     if (!avatar.aside) this.#posed.push(avatar);
     return avatar.inView && !avatar.sprite;
+  }
+
+  /** The same for somebody who rides. How they sit follows tracked hands and gestures at any distance, and their mount goes on out of the picture. */
+  #needsRide(avatar: Avatar, position: THREE.Vector3, distance: number): boolean {
+    avatar.batch(distance, this.liveOnly || (this.showcase && this.high), this.#near);
+    const { x, z } = this.world.graphics.view.position, bounds = avatar.boundsAt(position, this.#bounds);
+    // The fog is whole before the view distance ends, and nobody is seen in it.
+    avatar.inView = Math.hypot(position.x - x, position.z - z) < fogFar.value + bounds.radius && this.#seen().intersectsSphere(bounds);
+    avatar.aside = avatar.baked || !avatar.inView;
+    if (!avatar.aside) this.#posed.push(avatar);
+    avatar.rate = this.liveOnly ? 0 : avatar.inView ? this.#rate(avatar, distance) : RATES[RATES.length - 1];
+    return true;
   }
 
   #gathered(inside: boolean): void {
@@ -129,8 +173,9 @@ export class ClientCrowd extends System {
     const own = entities.player.avatar;
     if (own && !own.drawsItself) own.drawsItself = true;
     this.#street.length = this.#distant.length = this.#baked.length = 0;
-    this.counts.live = 0;
+    this.counts.live = this.#ridden.length = this.#distances.length = 0;
     for (const avatar of Avatar.all) {
+      if (avatar.mount?.object.visible && avatar !== own) this.#ridden.push(avatar.mount);
       if (avatar.design) {
         if (avatar === own || (avatar.where === 'inside') !== inside || !avatar.object.visible) continue;
         if (avatar.inView) {
@@ -151,11 +196,9 @@ export class ClientCrowd extends System {
       if (!avatar.ghost) continue;
       // The person's own avatar is always worked out in every frame: it is right in front of them.
       if (avatar !== own) {
-        const distance = avatar.object.position.distanceTo(eye);
-        const was = this.#tiers.get(avatar) ?? 0;
-        const now = tier(distance, was);
-        this.#tiers.set(avatar, now);
-        avatar.rate = RATES[now];
+        const { position } = avatar.object;
+        avatar.rate = this.#rate(avatar, position.distanceTo(eye));
+        if (avatar.mount && !this.#seen().intersectsSphere(avatar.boundsAt(position, this.#bounds))) avatar.rate = RATES[RATES.length - 1];
       }
       // The person's own avatar draws itself, as it does inside: one avatar costs little, and it is the one whose
       // being shown, hidden or held the page goes by.
@@ -172,6 +215,7 @@ export class ClientCrowd extends System {
     this.counts.baked = this.#baked.length;
     this.#batches.draw(this.#baked, eye, this.#billboards);
     this.#sprites.draw(this.#distant, eye, this.#billboards);
+    this.#drawMounts(inside, eye);
     for (const avatar of this.#tiers.keys()) if (!Avatar.all.has(avatar)) this.#tiers.delete(avatar);
     // Inside a block the street is not drawn at all.
     if (this.crowd && !inside) {
@@ -183,9 +227,24 @@ export class ClientCrowd extends System {
     }
   }
 
-  /** Shows the avatars hidden for the picture again, which has been drawn. */
+  /** Inside a block nobody rides, and the street is not drawn. */
+  #drawMounts(inside: boolean, eye: THREE.Vector3): void {
+    if (inside) this.#ridden.length = 0;
+    for (const { object } of this.#ridden) {
+      const distance = object.position.distanceTo(eye);
+      if (distance < NEAR) this.#distances.push(distance);
+    }
+    // Where many are close together the nearest few alone are drawn each by their own.
+    this.#near = this.#distances.length > NEAREST ? this.#distances.sort((a, b) => a - b)[NEAREST - 1] : NEAR;
+    this.mounts.draw(this.#ridden, eye, this.#seen(), this.liveOnly ? Infinity : this.#near, (mount) => {
+      mount.object.visible = false;
+      this.#hidden.push(mount);
+    }, fogFar.value);
+  }
+
+  /** Shows the avatars and the mounts hidden for the picture again, which has been drawn. */
   postTick(): void {
-    for (const avatar of this.#hidden) avatar.object.visible = true;
+    for (const { object } of this.#hidden) object.visible = true;
     this.#hidden.length = 0;
     // Skip the stage's early matrix pass over the previous poses. needsPose enables
     // the renderer's pass once the new view and peer positions are available.
@@ -199,6 +258,8 @@ export class ClientCrowd extends System {
     this.detail.dispose();
     this.#batches.dispose();
     this.#sprites.dispose();
+    this.mounts.dispose();
+    this.world.stage.remove(this.mounts.object);
     this.world.stage.remove(this.#billboards);
   }
 }

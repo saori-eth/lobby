@@ -13,6 +13,11 @@
 //   &crowdset=2            start at quartet 2 of the 32 designs (zero based)
 //   &crowdrigs=live        use live rigs instead of baked poses for all visible avatar meshes
 //   &crowddesigns=unique   vary the 32 designs so every wearer needs a distinct upload
+//   &crowdmounts=same      has them ride round before the eye, all on the same mount (same) or each on another (each):
+//                          with crowdavatars=near all of them within some 15 m, with far all beyond 26 m, with mixed half and half
+//   &crowdahead=22         the middle of the nearer riders is that many metres off (default 8.4)
+//   &crowdsimpler=5        has mounts go over to their simpler mesh so many metres off, and not at 22 (needs the riders above)
+//   &crowdcast=ghosts      riders without a drawing of their own
 //   &crowddraw=each        draws each ghost by its own meshes, as before ./ClientCrowd, to compare
 //   &crowdfar=1            has them come as a node tells of the people out to the view distance, twice a second
 //                          (../entities/PlayerFar), and not as peers
@@ -24,6 +29,8 @@ import { compileAvatar, type Design } from '../extras/avatar/AvatarDesign';
 import type { AvatarArrival } from '../extras/avatar/AvatarArrival';
 import { System } from './System';
 import type { WorldOptions } from '../World';
+import { rearedEye } from '../extras/avatar/Mount';
+import { compileMount, unpackMount, type MountDesign } from '../extras/avatar/MountDesign';
 
 const params = new URLSearchParams(location.search);
 const ARRIVAL = params.get('crowdavatars') === 'arrival';
@@ -33,14 +40,19 @@ export const BENCH_PEOPLE = ARRIVAL ? 1 : SWEEP ? 32 : Math.max(0, Math.min(5000
 const SPREAD = Math.max(5, Number(params.get('crowdspread')) || 150);
 /** Whether they come as people out to the view distance, and not as peers. */
 const FAR = !ARRIVAL && !SWEEP && params.has('crowdfar');
-const AVATARS = ARRIVAL || SWEEP ? 'near' : FAR ? null : params.get('crowdavatars');
+/** Whether they ride: all on the same mount, or no two on the same. */
+const MOUNTS = ARRIVAL || SWEEP || FAR ? undefined : (['same', 'each'] as const).find((which) => which === params.get('crowdmounts'));
+const AVATARS = ARRIVAL || SWEEP ? 'near' : FAR ? null : params.get('crowdavatars') ?? (MOUNTS ? 'near' : null);
+const AHEAD = Math.max(1, Number(params.get('crowdahead')) || 8.4);
+const SIMPLER = Number(params.get('crowdsimpler')) || 0;
+const GHOSTS = !!MOUNTS && params.get('crowdcast') === 'ghosts';
 const BODIES = !SWEEP && params.get('crowdcast') === 'bodies';
 const ANIME = !SWEEP && params.get('crowdcast') === 'anime';
 const SET = Math.max(0, Math.min(7, Math.floor(Number(params.get('crowdset')) || 0)));
-const SHOWCASE = (ANIME || BODIES) && AVATARS === 'near' && BENCH_PEOPLE <= 32;
-const CLOSE = AVATARS === 'near' && BENCH_PEOPLE <= 4;
+const SHOWCASE = !MOUNTS && (ANIME || BODIES) && AVATARS === 'near' && BENCH_PEOPLE <= 32;
+const CLOSE = !MOUNTS && AVATARS === 'near' && BENCH_PEOPLE <= 4;
 const UNIQUE = params.get('crowddesigns') === 'unique';
-const FORMATION = AVATARS === 'near' || AVATARS === 'mixed' || AVATARS === 'far';
+const FORMATION = !MOUNTS && (AVATARS === 'near' || AVATARS === 'mixed' || AVATARS === 'far');
 /** How often a node tells of those, in milliseconds (`Crowd::EVERY_MS` in shared/proto). */
 const FAR_INTERVAL = 500;
 /** How often each of them sends a pose, in milliseconds, as a peer does. */
@@ -58,7 +70,12 @@ interface Walker {
   climb: number;
   sent: number;
   facing: number;
+  /** Where they ride, if they do. */
+  ride?: Ride;
 }
+
+/** Round and round about a point: how far from it, how fast, where from, and how far their front turns in from their way and comes up at most. */
+interface Ride { x: number; z: number; radius: number; speed: number; angle: number; slide: number; rear: number; design: MountDesign }
 
 const pose = new Float32Array(29);
 const turn = new THREE.Quaternion();
@@ -122,11 +139,38 @@ function formation(camera: THREE.PerspectiveCamera, count: number) {
   };
 }
 
+/**
+ * The rides of the bench, on rings before the eye: four lanes from 3 to 14 m off and four from 26 to 62 m. In each lane
+ * they are evenly apart and equally fast, and go in and out a little. One in eight slides now and then, one in eight has the front wheel up now and then,
+ * and one in sixteen stands.
+ */
+function rides(count: number, designs: readonly MountDesign[]): Ride[] {
+  const RINGS = { near: { ahead: AHEAD, wide: 5.4 }, far: { ahead: 44, wide: 18 } };
+  const group = (i: number) => (AVATARS === 'far' || (AVATARS === 'mixed' && i % 2) ? 'far' : 'near');
+  const placed = { near: 0, far: 0 }, all = { near: 0, far: 0 };
+  for (let i = 0; i < count; i++) all[group(i)]++;
+  return Array.from({ length: count }, (_, i) => {
+    const which = group(i), { ahead, wide } = RINGS[which], n = placed[which]++;
+    const lanes = [1, 0.78, 0.56, 0.34], whole = lanes.reduce((sum, lane) => sum + lane, 0);
+    let lane = 0, first = 0, size = Math.round((all[which] * lanes[0]) / whole);
+    while (n >= first + size && lane < lanes.length - 1) {
+      first += size;
+      lane++;
+      size = lane === lanes.length - 1 ? all[which] - first : Math.round((all[which] * lanes[lane]) / whole);
+    }
+    const radius = wide * lanes[lane];
+    return {
+      x: 0, z: -ahead, radius, speed: i % 16 === 7 ? 0 : Math.min(17, Math.sqrt(13 * radius)), angle: ((n - first) / Math.max(1, size)) * Math.PI * 2 + lane,
+      slide: i % 8 === 3 ? 0.6 : 0, rear: i % 8 === 5 ? 0.6 : 0, design: designs[i % designs.length],
+    };
+  });
+}
+
 function choices(key: string, options: string[], current: string): HTMLElement {
   const nav = document.createElement('nav');
   const labels: Record<string, string> = {
     crowd: 'Crowd size', crowdavatars: 'Avatar layout', crowdrigs: 'Animation', crowddesigns: 'Designs',
-    crowdtris: 'Triangles per avatar', crowdquality: 'Mesh detail', crowdcast: 'Cast', outfit: 'Outfit',
+    crowdtris: 'Triangles per avatar', crowdquality: 'Mesh detail', crowdcast: 'Cast', outfit: 'Outfit', crowdmounts: 'Mounts',
   };
   nav.setAttribute('aria-label', labels[key]);
   for (const option of options) {
@@ -150,6 +194,7 @@ export class ClientCrowdBench extends System {
   #panel: HTMLElement | null = null;
   #stats?: HTMLElement;
   #drawings?: Design[];
+  #rides?: Ride[];
   #angle = 0;
   #outfit = 'varied';
   #triangles = 0;
@@ -222,6 +267,13 @@ export class ClientCrowdBench extends System {
       this.#panel.append(levels, rigs);
     } else if (AVATARS) {
       const { crowd } = this.world;
+      if (MOUNTS) {
+        const { mountSample } = await import('../extras/avatar/MountSamples');
+        // Every one is unpacked for itself, as those that peers tell of are.
+        const codes = Array.from({ length: MOUNTS === 'each' ? BENCH_PEOPLE : 1 }, (_, i) => compileMount(mountSample(i)).code);
+        this.#rides = rides(BENCH_PEOPLE, Array.from({ length: BENCH_PEOPLE }, (_, i) => unpackMount(codes[i % codes.length])!));
+        if (SIMPLER) crowd.mounts.far = SIMPLER;
+      }
       const anime = ANIME ? await import('../extras/avatar/AvatarAnime') : null;
       if (anime) {
         const { look, small, detailed, outfits } = anime;
@@ -237,6 +289,8 @@ export class ClientCrowdBench extends System {
           crowd.detail.recipes.set(design, { template, coat: recipe.coat, build: templates[template] });
           return design;
         });
+      } else if (GHOSTS) {
+        this.#drawings = undefined;
       } else if (BODIES) {
         const { bodySample } = await import('../extras/avatar/AvatarBodies');
         this.#drawings = Array.from({ length: UNIQUE ? BENCH_PEOPLE : 32 }, (_, i) => compileAvatar(bodySample(i)));
@@ -281,7 +335,8 @@ export class ClientCrowdBench extends System {
       }
       this.#panel.append(
         choices('crowd', ['32', '50', '100', '250', '500', '1000', '2500', '5000'], String(BENCH_PEOPLE)),
-        choices('crowdavatars', ['near', 'mixed', 'far', 'roam'], AVATARS),
+        choices('crowdavatars', MOUNTS ? ['near', 'mixed', 'far'] : ['near', 'mixed', 'far', 'roam'], AVATARS),
+        choices('crowdmounts', ['none', 'same', 'each'], MOUNTS ?? 'none'),
         compare, cast, sets,
       );
       if (anime) {
@@ -337,9 +392,9 @@ export class ClientCrowdBench extends System {
     };
     const { x, z } = world.graphics.rig.position;
     const grid = FORMATION ? formation(world.graphics.camera, BENCH_PEOPLE) : null;
-    if (grid) {
+    if (grid || MOUNTS) {
       world.entities.player.distance = 0;
-      world.entities.player.face(0, grid.pitch);
+      world.entities.player.face(0, grid ? grid.pitch : AVATARS === 'far' ? 0 : -0.06);
     }
     for (let i = 0; i < BENCH_PEOPLE; i++) {
       // Evenly over the disc, so most are far off, as in a city.
@@ -370,6 +425,13 @@ export class ClientCrowdBench extends System {
         const drawing = this.#drawings[(i + (CLOSE && !UNIQUE ? SET * 4 : 0)) % this.#drawings.length];
         world.entities.people.get(walker.peer)!.avatar.wear(drawing);
       }
+      const ride = this.#rides?.[i];
+      if (ride) {
+        ride.x += x;
+        ride.z += z;
+        walker.ride = ride;
+        world.mounts.put(world.entities.people.get(walker.peer)!.avatar, ride.design);
+      }
     }
   }
 
@@ -396,6 +458,13 @@ export class ClientCrowdBench extends System {
       return;
     }
     for (const walker of this.#walkers) {
+      if (walker.ride) {
+        if (now - walker.sent < INTERVAL) continue;
+        walker.sent = now;
+        this.#rode(walker.ride, now / 1000);
+        this.world.entities.peerPose(walker.peer, pose.slice(), now, INTERVAL);
+        continue;
+      }
       if (walker.radius) walker.angle += (walker.speed / walker.radius) * delta;
       if (now - walker.sent < INTERVAL) continue;
       walker.sent = now;
@@ -422,10 +491,28 @@ export class ClientCrowdBench extends System {
     }
   }
 
+  /** Has `pose` be that of somebody `t` seconds into `ride`. */
+  #rode({ x, z, radius, speed, angle, slide, rear, design }: Ride, t: number): void {
+    const at = angle + (speed / radius) * t, sin = Math.sin(at), cos = Math.cos(at), moves = speed ? 0.09 : 0;
+    // Nobody rides as evenly as on rails. Their lean, and with it how they sit, changes all the time.
+    const beat = 2.3, phase = t * beat + angle * 5, r = radius * (1 + moves * Math.sin(phase)), out = radius * moves * beat * Math.cos(phase);
+    const now = Math.max(0, Math.min(1, 2 * Math.sin(t * 0.9 + angle * 3)));
+    pose.fill(0);
+    pose[0] = x + cos * r;
+    pose[2] = z + sin * r;
+    const vx = (pose[3] = cos * out - sin * speed), vz = (pose[5] = sin * out + cos * speed);
+    // Their front along their way, or turned in from it by `slide`.
+    const yaw = (speed ? Math.atan2(-vx, -vz) : Math.PI - at) - slide * now, [height, behind] = rearedEye(design, rear * now);
+    pose[6] = pose[0] + Math.sin(yaw) * behind;
+    pose[7] = height;
+    pose[8] = pose[2] + Math.cos(yaw) * behind;
+    turn.setFromAxisAngle(UP, yaw).toArray(pose, 9);
+  }
+
   postTick(): void {
     if (!this.#stats) return;
-    if (SWEEP) {
-      if (!this.world.arrival.ready) return;
+    if (SWEEP || MOUNTS) {
+      if (SWEEP && !this.world.arrival.ready) return;
       // Leave mesh construction, upload and shader compilation out of steady-state timing.
       const now = performance.now();
       if (!this.#warm) this.#warm = now + 1500;
@@ -454,14 +541,23 @@ export class ClientCrowdBench extends System {
     const gpu = this.#gpuFrames ? (this.#gpu / this.#gpuFrames).toFixed(2) + ' ms' : 'not measured';
     const { drawCalls, triangles } = renderer.info.render;
     const lines = [];
-    if (SWEEP) {
+    // Of the last three seconds: how long a frame takes, and how long the longest one in twenty takes at least.
+    const samples = this.#times;
+    let ms = 0, first = samples.length;
+    while (first > 0 && ms < 3000) ms += samples[--first];
+    samples.splice(0, first);
+    const p95 = samples.slice().sort((a, b) => a - b)[Math.ceil(samples.length * 0.95) - 1] ?? 0;
+    if (MOUNTS) {
+      const { live, baked } = crowd.counts, { mounts } = crowd as { mounts?: typeof crowd.mounts };
+      lines.push(
+        `frame ${(ms / samples.length).toFixed(1)} ms · p95 ${p95.toFixed(1)} ms · ${fps} FPS`,
+        `CPU ${cpu} · GPU ${gpu} · ${graphics.backend}`,
+        `${drawCalls} draws · ${triangles.toLocaleString()} triangles`,
+        `${live} live · ${baked} together · of ${BENCH_PEOPLE} riders`,
+        mounts ? `${BENCH_PEOPLE - mounts.counts.mounts} mounts live or unseen · ${mounts.counts.mounts} together, ${mounts.counts.far} simpler` : 'mounts each by their own mesh',
+      );
+    } else if (SWEEP) {
       const { live, baked, sprites } = crowd.counts;
-      const samples = this.#times;
-      let ms = 0, first = samples.length;
-      while (first > 0 && ms < 3000) ms += samples[--first];
-      samples.splice(0, first);
-      const sorted = samples.slice().sort((a, b) => a - b);
-      const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1];
       lines.push(
         `${(1000 * samples.length / ms).toFixed(1)} FPS · p95 ${p95.toFixed(1)} ms · ${graphics.backend}`,
         `CPU ${cpu} · GPU ${gpu}`,

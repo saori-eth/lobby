@@ -294,6 +294,17 @@ export class Mount {
     return EYE_HEIGHT - DOWN;
   }
 
+  /** What it is drawn from now. */
+  get geometry(): THREE.BufferGeometry {
+    return this.#skin.geometry;
+  }
+
+  /** Where its joints are from where they rest, in the axes of `object`: what ./MountBatches draws it by while its own mesh is hidden. */
+  matrices(): Float32Array {
+    this.#skeleton.update();
+    return this.#skeleton.boneMatrices!;
+  }
+
   /** Gives up what the renderer made for it. `ClientMounts` takes it out of the scene. */
   dispose(): void {
     this.#skin.dispose();

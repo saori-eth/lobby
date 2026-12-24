@@ -132,8 +132,9 @@ export class MountSound {
 
   /** Has the nearest of `mounts` heard from `eye`, and nobody else. Says whether there is any. */
   update(mounts: Iterable<Mount>, eye: THREE.Matrix4, delta: number): boolean {
+    inverse.copy(eye).invert();
     const near = [...mounts].filter(({ design }) => design.wheels.length)
-      .map((mount) => ({ mount, at: seen.copy(mount.object.position).setY(0.6).applyMatrix4(inverse.copy(eye).invert()).clone() }))
+      .map((mount) => ({ mount, at: seen.copy(mount.object.position).setY(0.6).applyMatrix4(inverse).clone() }))
       .map(({ mount, at }) => ({ mount, far: at.length(), side: at.x / Math.max(4, at.length()) }))
       .filter(({ far }) => far < HEARD).sort((a, b) => a.far - b.far).slice(0, VOICES);
     for (const [mount, voice] of this.#voices) if (!near.some((one) => one.mount === mount)) {
