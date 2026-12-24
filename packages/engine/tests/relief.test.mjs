@@ -196,11 +196,17 @@ test('until there is a country it is the plain', () => {
   assert.deepEqual([land.amount.value, land.at(500, 470), land.rise(500, 470), land.stands(BLOCKS.get('hills'))], [0, 0, 0, 0]);
   assert.deepEqual(land.level(eye, way.clone()), way);
   assert.ok(land.still);
-  // And then it is there at once: that is behind the loading screen.
+  // And then it is there at once around the eye, and the bare country behind that: this is under the loading screen.
   land.become(COUNTRY);
-  land.follow(eye, () => [], [], 0.05);
-  assert.ok(land.settled && land.amount.value === 1);
-  close(land.at(500, 420), bare(500, 420), 6, 'the land');
+  land.follow(eye, () => BLOCKS, [], 1 / 60);
+  assert.ok(land.amount.value === 1 && !land.settled);
+  close(land.at(656, 396), land.stands(BLOCKS.get('hills')), 1e-3, 'under the block');
+  assert.equal(land.at(1100, 420), bare(1100, 420));
+  // What is cut into the rest comes within a second or two.
+  let pictures = 0;
+  while (!land.settled && pictures++ < 120) land.follow(eye, () => BLOCKS, [], 1 / 60);
+  assert.ok(land.settled && pictures > 40, `${pictures}`);
+  close(land.at(4 * SIZE, 420), land.avenue(true, 4, 420), 0.02, 'an avenue');
 });
 
 test('the ground knows how low and how high it gets', () => {

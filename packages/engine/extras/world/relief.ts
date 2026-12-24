@@ -57,8 +57,13 @@ const LANES = 4, COMES = 1.6, CURB = 3;
 /** The paths of a district are found once no block has come or gone there for so long, or after so long at most, both in seconds: as one walks into a street its blocks become known one after the other. */
 const RESTS = 0.6, WAITS = 2.5;
 
-/** From where to where the land around the eye goes over into the bare country, in metres. */
-const BARE = [840, 900] as const;
+/** How far the land around the eye reaches, in metres, and over how many of them it goes over into the bare country. */
+const REACHES = 900, JOINS = 60;
+/**
+ * Who has just arrived, or comes from far off, has none of it. All of it takes a tenth of a second to work out, and half a one on a phone, so the first picture has it as far as `FIRST`, and what
+ * is under the blocks. The pictures after it have so many more tiles each, and once those are there it reaches so many metres farther every second.
+ */
+const FIRST = 256, MORE = 24, GROWS = 900;
 
 /** How fast land that has changed becomes what it is to be, a second, and how often the blocks are looked through, in seconds. */
 const SETTLES = 2.2, LOOKS = 0.25;
@@ -170,6 +175,8 @@ export class Relief {
   readonly under = uniform(0).setGroup(renderGroup);
   readonly amount = uniform(0).setGroup(renderGroup);
   readonly #base = uniform(0).setGroup(renderGroup);
+  /** How far it reaches by now. */
+  readonly #reach = uniform(REACHES).setGroup(renderGroup);
   readonly #eye = new THREE.Vector3();
   readonly #tiles: Tile[] = Array.from({ length: TILES * TILES }, () => ({ tx: NaN, tz: NaN, old: true, goal: new Float32Array(TILE * TILE), lies: new Float32Array(TILE * TILE), built: new Uint8Array(TILE * TILE) }));
   /** The tiles that are to be worked out, and those on the way to what they are to be. */
@@ -221,7 +228,7 @@ export class Relief {
   knows(x: number, z: number): boolean { return !!this.#country || Math.max(Math.abs(x), Math.abs(z)) < DISTRICT_SIZE; }
 
   /** Whether all of it is there as it is to stay. */
-  get settled(): boolean { return !!this.#country && !this.#due.size && !this.#settling.size; }
+  get settled(): boolean { return !!this.#country && !this.#due.size && !this.#settling.size && this.#reach.value === REACHES; }
 
   /** Whether it is as it was in the last picture: that, or still the plain. */
   get still(): boolean { return !this.#country || this.settled; }
@@ -261,18 +268,28 @@ export class Relief {
         anew++;
       }
     }
-    // Who comes from far off, or has just arrived, has none of it: then it is all worked out at once, which takes a twentieth of a second. Else what comes into reach is so far off that nobody sees it yet.
     const all = anew > TILES * 8;
     this.#lead(all, eye, delta);
-    let changed = false, left = all ? Infinity : 1;
-    for (const tile of this.#due) {
-      if (!left--) break;
+    if (all) this.#reach.value = FIRST;
+    const growing = this.#reach.value < REACHES;
+    let changed = false, left = growing ? MORE : 1;
+    const work = (tile: Tile) => {
       this.#due.delete(tile);
       this.#work(tile);
       if (tile.old) this.#settling.add(tile);
       this.#pass(tile, tile.old ? 0 : 1);
       tile.old = true;
-      changed = !this.#due.size;
+      changed ||= all || !this.#due.size;
+    };
+    // Else what comes into reach is so far off that nobody sees it yet.
+    if (all) for (const tile of this.#due) if (Math.max(...[eye.x - tile.tx * TILE_M, eye.z - tile.tz * TILE_M].map((n) => Math.max(-n, n - TILE_M))) < FIRST + TILE_M) work(tile);
+    if (growing) for (const { min, size } of this.#sites.values()) {
+      const [x, z] = [min.x + size.x / 2, min.z + size.z / 2].map((n) => Math.floor(n / TILE_M)), tile = this.#tile(x, z);
+      if (tile.tx === x && tile.tz === z && !tile.old && this.#due.has(tile)) work(tile);
+    }
+    if (!all) for (const tile of this.#due) {
+      if (!left--) break;
+      work(tile);
     }
     if (this.#settling.size) {
       const share = 1 - Math.exp(-SETTLES * delta);
@@ -297,6 +314,7 @@ export class Relief {
     if (sent & 2) this.#rough.needsUpdate = true;
     if (sent) this.#next = sent === 3 ? 1 : 3 - sent;
     this.#owed &= ~sent;
+    if (!all && growing && !this.#due.size && !this.#owed) this.#reach.value = Math.min(REACHES, this.#reach.value + GROWS * delta);
     this.under.value = under;
     this.amount.value = 1;
   }
@@ -312,7 +330,7 @@ export class Relief {
   /** How high the land is at a place, in metres. */
   at(x: number, z: number): number {
     if (!this.#country) return 0;
-    if (Math.max(Math.abs(x - this.#eye.x), Math.abs(z - this.#eye.z)) > BARE[1]) return spread(this.#country.high, CELLS, WIDE, x, z);
+    if (Math.max(Math.abs(x - this.#eye.x), Math.abs(z - this.#eye.z)) > this.#reach.value) return spread(this.#country.high, CELLS, WIDE, x, z);
     const u = x / CELL - 0.5, v = z / CELL - 0.5, i = Math.floor(u), k = Math.floor(v), s = u - i, t = v - k;
     const of = (a: number, b: number) => this.#now[(k + b & SIDE - 1) * SIDE + (i + a & SIDE - 1)];
     return (of(0, 0) * (1 - s) + of(1, 0) * s) * (1 - t) + (of(0, 1) * (1 - s) + of(1, 1) * s) * t;
@@ -320,7 +338,7 @@ export class Relief {
 
   /** The same without a bend from one place of the texture to the next. */
   #round(x: number, z: number): number {
-    if (Math.max(Math.abs(x - this.#eye.x), Math.abs(z - this.#eye.z)) > BARE[1]) return this.at(x, z);
+    if (Math.max(Math.abs(x - this.#eye.x), Math.abs(z - this.#eye.z)) > this.#reach.value) return this.at(x, z);
     const i = Math.floor(x / CELL), k = Math.floor(z / CELL), weights = (part: number) => [0.5 * (0.5 - part) ** 2, 0.75 - part * part, 0.5 * (0.5 + part) ** 2];
     const [across, along] = [weights(x / CELL - i - 0.5), weights(z / CELL - k - 0.5)];
     let high = 0;
@@ -472,7 +490,7 @@ export class Relief {
   /** How much of the land around the eye there is at a place, before it goes over into the bare country. */
   left(place: Vec2): Float {
     const away = place.sub(cameraPosition.xz).abs();
-    return smoothstep(BARE[0], BARE[1], max(away.x, away.y)).oneMinus() as Float;
+    return smoothstep(this.#reach.sub(JOINS), this.#reach, max(away.x, away.y)).oneMinus() as Float;
   }
 
   /** What one of the two textures has at a place, `at` being the place in its pixels: it goes over from one pixel to the next without a bend (`spread`), by four looks between them. */

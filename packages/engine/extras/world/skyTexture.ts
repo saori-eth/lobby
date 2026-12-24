@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { Fn, If, asin, atan, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, dot, float, mix, normalize, oneMinus, positionGeometry, select, sin, smoothstep, texture, time, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, If, atan, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, dot, float, max, mix, normalize, oneMinus, positionGeometry, select, sin, smoothstep, texture, time, varying, vec2, vec3, vec4 } from 'three/tsl';
 import type { Node } from 'three/webgpu';
 import { HORIZON_TOP, SKY_DISC } from './sky';
 import type { Horizon } from './sky';
@@ -37,9 +37,9 @@ export class Ranges {
   /** Puts it before `heaven`, the colour of the sky in a direction that goes up and has a length of 1. */
   before(heaven: Node<'vec3'>, way: Node<'vec3'>): Node<'vec3'> {
     return Fn(() => {
-      const color = vec3(heaven).toVar();
-      If(way.y.lessThan(Math.sin(HORIZON_TOP)), () => {
-        const seen = texture(this.#map, vec2(asin(way.y).div(HORIZON_TOP), atan(way.z, way.x).div(2 * Math.PI))).level(float(0));
+      const color = vec3(heaven).toVar(), rise = way.y.div(max(way.xz.length(), 0.001).mul(HORIZON_TOP)).toVar();
+      If(rise.lessThan(1), () => {
+        const seen = texture(this.#map, vec2(rise, atan(way.z, way.x).div(2 * Math.PI))).level(float(0));
         color.assign(color.mul(seen.a.oneMinus()).add(seen.rgb));
       });
       return color;

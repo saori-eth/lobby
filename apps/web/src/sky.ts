@@ -1,32 +1,55 @@
 // Start the bake alongside the world download. The two renderers upload the same pixels.
-import { bakeSky, bakeView, type Horizon, type SkyPixels } from 'mv-engine/extras/world/sky';
+import { bakeHeaven, bakeStretch, bakeView, type Heaven, type Horizon, type SkyPixels, type Stretch } from 'mv-engine/extras/world/sky';
 import { parseStart } from 'mv-engine/extras/world/parseStart';
 import SkyWorker from './skyWorker?worker&inline';
+import type { Outlook } from './skyWorker';
 
 /** Where the page has one start. */
 export const start = parseStart(new URLSearchParams(location.search).get('at')) ?? { x: 0, z: 0, yaw: 0 };
 
-const workers: Worker[] = [];
+/** What the lens has in view, up and down, as the tangent of half of it: more on a screen that is upright. */
+export const lens = () => Math.tan((innerWidth < innerHeight ? 44 : 35) * Math.PI / 180);
 
-export const sky = new Promise<SkyPixels>((resolve, reject) => {
-  const { port1, port2 } = new MessageChannel();
-  for (const port of [port1, port2]) {
-    const worker = new SkyWorker();
-    workers.push(worker);
-    worker.onmessage = ({ data }) => resolve(data);
-    worker.onerror = reject;
-    worker.postMessage({ start: port === port2 ? { x: start.x, z: start.z } : undefined, port }, [port]);
-  }
-}).then((sky) => {
-  workers[0].terminate();
-  // The one that has the country stays, and paints what is seen of it from elsewhere.
-  const painter = workers[1];
-  return { ...sky, look: (from) => new Promise<Horizon>((resolve, reject) => {
-    painter.onmessage = ({ data }) => resolve(data);
-    painter.onerror = reject;
-    painter.postMessage(from);
-  }) } satisfies SkyPixels;
-}).catch(() => {
-  for (const worker of workers) worker.terminate();
-  return bakeSky(bakeView(start.x, start.z)); // The street still works where workers are disabled, or one of them fails.
+// Enough for the screen however it is held, and a little more on both sides.
+const longest = Math.max(innerWidth / innerHeight, innerHeight / innerWidth) || 1;
+const outlook: Outlook = { x: start.x, z: start.z, middle: Math.atan2(-Math.cos(start.yaw), -Math.sin(start.yaw)), wide: 2 * Math.atan(0.7 * longest) + 0.2 };
+
+type Land = Pick<SkyPixels, 'country' | 'horizon' | 'look'>;
+
+/** What a worker says next. */
+const answer = <T>(worker: Worker) => new Promise<T>((resolve, reject) => {
+  worker.onmessage = ({ data }) => resolve(data);
+  worker.onerror = reject;
 });
+
+/** Has a worker of its own bake the sky. */
+async function bakeAside(): Promise<Heaven> {
+  const worker = new SkyWorker();
+  worker.postMessage({});
+  return answer<Heaven>(worker).finally(() => worker.terminate());
+}
+
+/** Has another one make the country, and paint what the loading screen shows of it. */
+async function raiseAside(): Promise<{ land: Land; stretch: Promise<Stretch> }> {
+  const worker = new SkyWorker();
+  worker.postMessage({ outlook });
+  const land = await answer<Land>(worker), stretch = answer<Stretch>(worker);
+  // It stays, and paints what is seen of the country from elsewhere, once it is done with that.
+  return { stretch, land: { ...land, look: (from) => stretch.then(() => {
+    worker.postMessage(from);
+    return answer<Horizon>(worker);
+  }) } };
+}
+
+// The street still works where workers are disabled, or one of them fails: then the page bakes it.
+let own: ReturnType<typeof bakeView> | undefined;
+const view = () => (own ??= bakeView(start.x, start.z));
+const aside = raiseAside();
+
+/** The sky, and what stands before it. Each comes as soon as it is there. The world has no need of the last, which is for the loading screen. */
+export const heaven = bakeAside().catch(() => bakeHeaven());
+export const land = aside.then(({ land }) => land).catch((): Land => ({ country: view().country, horizon: view().horizon }));
+export const stretch = aside.then(({ stretch }) => stretch).catch(() => bakeStretch(view().painter, view().from, outlook.middle, outlook.wide));
+
+/** All that the world needs. */
+export const sky: Promise<SkyPixels> = Promise.all([heaven, land]).then(([heaven, land]) => ({ ...heaven, ...land }));

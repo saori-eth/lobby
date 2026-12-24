@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import './resolve-ts.mjs';
 
 const { BROAD, BROAD_CELL, CELL, CELLS, CITY, half, LOOK, Painter, raiseCountry, RUGGED, SPAN, spread } = await import('../extras/world/land.ts');
-const { HORIZON } = await import('../extras/world/sky.ts');
+const { bakeStretch, HORIZON, HORIZON_TOP } = await import('../extras/world/sky.ts');
 
 const country = raiseCountry(), painter = new Painter(country);
 const EYE = 1.44, PER = 300, TOP = 0.35, land = painter.paint([0, EYE, 0], PER, TOP, HORIZON);
@@ -62,6 +62,22 @@ test('what near rock is made of is rock all over', () => {
 test('half floats are those that a graphics card reads', () => {
   const read = (h) => { const power = h >> 10 & 31, part = h & 1023; return (h & 0x8000 ? -1 : 1) * (power ? (1 + part / 1024) * 2 ** (power - 15) : part * 2 ** -24); };
   for (const n of [0, 1, -1, 0.5, 901.25, -12.03, 0.1, 1e-3, -3e-5, 6e-8, 65504]) assert.ok(Math.abs(read(half(n)) - n) <= Math.max(Math.abs(n) / 2048, 2 ** -25), `${n}: ${read(half(n))}`);
+});
+
+test('what the loading screen has of the horizon is a stretch of all of it', () => {
+  const eye = [120, 3, -40], some = bakeStretch(painter, eye, 1, 0.1), per = some.height / some.wide, first = Math.round(some.begins * per);
+  const all = painter.paint(eye, per, HORIZON_TOP, HORIZON);
+  assert.ok(some.begins <= 0.95 && some.begins + some.wide >= 1.05 && some.wide < 0.11, `${some.begins} and ${some.wide} more`);
+  assert.equal(some.width, all.height);
+  let land = 0;
+  for (let at = 0; at < some.data.length; at += 4) {
+    const from = first * all.height * 4 + at, hides = all.pixels[from + 3];
+    assert.equal(some.data[at + 3], hides);
+    // Its colours are as much less as it hides less.
+    assert.ok(Math.abs(some.data[at + 2] - all.pixels[from + 2] * hides / 255) <= 1);
+    if (hides) land++;
+  }
+  assert.ok(land > 300, `${land}`);
 });
 
 test('the painted land is what the ground is: as high as it stands before the sky', () => {

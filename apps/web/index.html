@@ -44,7 +44,17 @@
         background: linear-gradient(#050812, #101926 37%, #162538 50%, #080d14 53%, #04070c); transition: opacity .42s ease-in; }
       body:not(.loading) #arrival { opacity: 0; }
       .loading :is(header, #messages, #stick, .pad) { visibility: hidden; }
-      #startup { position: fixed; z-index: 6; bottom: 20%; left: 10%; right: 10%; text-align: center; text-shadow: 0 1px 6px black; }
+      /* A line of light like a curb of the street, as far as the page has come (src/progress.ts). A quick start shows none of it. */
+      #loader { position: fixed; z-index: 6; bottom: 18%; left: 10%; right: 10%; text-align: center; text-shadow: 0 1px 6px black, 0 0 18px black; transition: opacity .3s;
+        animation: loads .5s .35s backwards; }
+      body:not(.loading) #loader { opacity: 0; pointer-events: none; }
+      #loader strong { display: block; font-size: 30px; font-weight: 300; letter-spacing: .42em; margin-right: -.42em; }
+      #loader [role=progressbar] { position: relative; overflow: hidden; width: 220px; max-width: 100%; height: 3px; margin: 18px auto 14px; border-radius: 2px; background: #2bb0f22e; }
+      #loader [role=progressbar]::before { content: ''; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(90deg, #2bb0f2, #d1f7ff);
+        transform: translateX(calc(var(--share, 0) * 100% - 100%)); transition: transform .5s ease-out; animation: shine 1.1s infinite alternate ease-in-out; }
+      #startup { color: #b9c9e4; font-size: 14px; min-height: 1.4em; }
+      @keyframes loads { from { opacity: 0; } }
+      @keyframes shine { from { opacity: .6; } }
       header { position: fixed; top: var(--top); right: var(--right); display: flex; gap: 8px; }
       #quick-mic { padding: 9px; font-size: 13px; }
       #quick-mic[data-mic=open] { color: #83f4c4; border-color: #64e6b3a8; }
@@ -629,7 +639,7 @@
         #avatar-placeholder { width: 88px; height: 88px; }
         #face section :is(input, textarea) { max-width: 100%; }
       }
-      @media (prefers-reduced-motion: reduce) { #arrival { transition: none; } #hint { animation: none; } }
+      @media (prefers-reduced-motion: reduce) { #arrival, #loader, #loader [role=progressbar]::before { transition: none; } #loader, #loader [role=progressbar]::before { animation: none; } #hint { animation: none; } }
       .wallet-sheet[open] { display: grid; place-items: center; }
       .wallet-sheet::backdrop { background: #040b167a; backdrop-filter: blur(6px); }
       .wallet-sheet main { width: min(400px, 94vw); max-height: 94dvh; overflow: auto; padding: 24px;
@@ -676,7 +686,11 @@
   </head>
   <body class="loading">
     <canvas id="arrival" aria-hidden="true"></canvas>
-    <div id="startup" role="status"><span class="sr">Loading Lobby</span></div>
+    <div id="loader">
+      <strong>LOBBY</strong>
+      <div role="progressbar" aria-label="Loading Lobby" aria-valuemin="0" aria-valuemax="100"></div>
+      <div id="startup" role="status">Loading the world</div>
+    </div>
     <header>
       <button id="quick-mic" aria-label="Open voice controls" aria-haspopup="dialog" title="Voice" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/><path class="slash" d="M3 3l18 18"/></svg>

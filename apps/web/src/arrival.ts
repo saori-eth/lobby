@@ -2,10 +2,11 @@
 import './trusted'; // first: the page's Trusted Types policy
 import { DISTRICT_SIZE, GROUND_SIZE } from 'mv-engine/extras/world/grid';
 import type { Start } from 'mv-engine/extras/world/parseStart';
-import { HORIZON, SKY_DISC } from 'mv-engine/extras/world/sky';
+import { HORIZON, HORIZON_TOP, SKY_DISC } from 'mv-engine/extras/world/sky';
 import { HAZE_BEGINS, HAZE_HIDES, HAZE_THICK, LAMP, LAMP_HAZE, LAMP_HAZE_THIN, LAMP_HEIGHT, OPEN } from 'mv-engine/extras/light/lightGrid';
 import { BLUR, BLURS, MIST_FLAT, MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from 'mv-engine/extras/world/wet';
-import { sky, start } from './sky';
+import { came, countFiles, onProgress, progress, silence, waitsFor } from './progress';
+import { heaven, land, lens as lensOf, start, stretch } from './sky';
 import { FOG_BEGINS, FOG_WHOLE, savedViewDistance } from 'mv-engine/extras/world/viewDistance';
 
 /** The view distance the world will start with, so the ground fades into the fog where it will (mv-engine/extras/world/fog). */
@@ -67,9 +68,9 @@ void main() {
 
 const fragment = `#version 300 es
 precision highp float;
-uniform highp sampler2D sky, wet;
+uniform highp sampler2D sky, wet, land;
 uniform float t, front, detail;
-uniform vec2 ground;
+uniform vec2 ground, around;
 in vec3 direction;
 in vec2 point;
 flat in float light;
@@ -91,11 +92,19 @@ vec3 haze(float up) {
   return (vec3(4,7,16) + vec3(18,30,40) * exp(-up * 6.) + vec3(3,6,3) * exp(-air * air)) / 255.;
 }
 
+// The mountains before it (bakeStretch in mv-engine/extras/world/sky), of which there is as much as is in view.
+vec3 behind(vec3 heaven, vec3 ray, float level) {
+  vec2 at = vec2(max(ray.y, 0.) / max(length(ray.xz), .001) / ${HORIZON_TOP.toFixed(3)}, mod(atan(ray.z, ray.x) - around.x, ${(2 * Math.PI).toFixed(6)}) / around.y);
+  if (max(at.x, at.y) >= 1.) return heaven;
+  vec4 seen = textureLod(land, at, level);
+  return heaven * (1. - seen.a) + seen.rgb;
+}
+
 vec3 starlight(vec3 ray) {
   vec4 stars = texture(sky, skyUV(ray));
   float pulse = .17 * sin(dot(ray, vec3(91,147,61)) + t * 3.6)
               + .11 * sin(dot(ray, vec3(-167,83,42)) - t * 5.2);
-  return mix(haze(max(0., ray.y)), stars.rgb + stars.a * (t < 0. ? 0. : pulse), detail) + glow(max(0., ray.y));
+  return mix(haze(max(0., ray.y)), behind(stars.rgb + stars.a * (t < 0. ? 0. : pulse), ray, 0.), detail) + glow(max(0., ray.y));
 }
 
 // createGround in packages/engine/extras/world/ground.ts, in display colours and metres.
@@ -127,7 +136,9 @@ float lamp(float along, float across) {
 vec3 pavement(vec3 ray) {
   float dist = length(direction);
   float close = 1. - smoothstep(14., 68., dist);
-  vec3 mirror = textureLod(sky, skyUV(ray * vec3(1,-1,1)), mix(${BLUR[0].toFixed(1)}, ${BLUR[1].toFixed(1)}, smoothstep(${BLURS[0]}, ${BLURS[1]}, -ray.y))).rgb;
+  vec3 back = ray * vec3(1,-1,1);
+  float dull = mix(${BLUR[0].toFixed(1)}, ${BLUR[1].toFixed(1)}, smoothstep(${BLURS[0]}, ${BLURS[1]}, back.y));
+  vec3 mirror = behind(textureLod(sky, skyUV(back), dull).rgb, back, dull);
   // Evenly wet until the water has been baked, which is with the stars.
   float water = mix(.5, texture(wet, point / ${WET.toFixed(1)}).r, detail);
   float steep = clamp(-ray.y, 0., 1.);
@@ -222,8 +233,9 @@ function draw(canvas: HTMLCanvasElement) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-  const water = gl.createTexture();
+  const water = gl.createTexture(), ranges = gl.createTexture();
   gl.uniform1i(uniform('wet'), 1);
+  gl.uniform1i(uniform('land'), 2);
   gl.enable(gl.DEPTH_TEST);
   gl.depthFunc(gl.LEQUAL);
   let radius = 16, last = performance.now(), starsAt = Infinity;
@@ -245,7 +257,7 @@ function draw(canvas: HTMLCanvasElement) {
     if (!world?.interiors.drawn) {
       const view = world?.frame && world.graphics.view;
       const { x, z } = world?.graphics.rig.position ?? start;
-      const focal = view ? view.projectionMatrix.elements[5] : 1 / Math.tan((innerWidth < innerHeight ? 44 : 35) * Math.PI / 180);
+      const focal = view ? view.projectionMatrix.elements[5] : 1 / lensOf();
       gl.uniform2f(lens, focal * innerHeight / innerWidth, focal);
       gl.uniformMatrix4fv(camera, false, view ? view.matrixWorld.elements : initial);
       gl.uniform2f(ground, x, z);
@@ -257,7 +269,7 @@ function draw(canvas: HTMLCanvasElement) {
     gl.uniform1f(t, still ? -1 : now / 1000);
     gl.uniform1f(detail, Math.min(1, Math.max(0, (now - starsAt) / 260)));
     // Progress moves the front outwards. Once the neighbourhood is ready the far edge settles too.
-    const target = 32 + 80 * (progress / 100) ** 1.5;
+    const target = 32 + 80 * progress() ** 1.5;
     if (still || finished) radius = 170;
     else if (now >= readyAt) radius = Math.min(170, radius + dt * 320);
     else radius += (target - radius) * Math.min(1, dt * 4);
@@ -269,15 +281,23 @@ function draw(canvas: HTMLCanvasElement) {
   };
   frame();
   if (still) window.addEventListener('resize', frame);
-  void sky.then(({ opening, width, height, wet }) => {
+  void Promise.all([heaven, stretch]).then(([{ data, width, height, wet }, { data: seen, width: high, height: columns, begins, wide }]) => {
     if (finished) return;
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, water);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, WET_SIDE, WET_SIDE, 0, gl.RED, gl.UNSIGNED_BYTE, wet);
     gl.generateMipmap(gl.TEXTURE_2D);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, ranges);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, high, columns, 0, gl.RGBA, gl.UNSIGNED_BYTE, seen);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.uniform2f(uniform('around'), begins, wide);
     gl.activeTexture(gl.TEXTURE0);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, opening);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
     gl.generateMipmap(gl.TEXTURE_2D);
     starsAt = still ? -Infinity : performance.now();
     if (still) frame();
@@ -292,6 +312,7 @@ function draw(canvas: HTMLCanvasElement) {
       window.removeEventListener('resize', frame);
       gl.deleteTexture(texture);
       gl.deleteTexture(water);
+      gl.deleteTexture(ranges);
       gl.deleteProgram(program);
       canvas.width = canvas.height = 1;
     },
@@ -299,12 +320,13 @@ function draw(canvas: HTMLCanvasElement) {
 }
 
 const canvas = document.querySelector<HTMLCanvasElement>('#arrival')!;
+const loader = document.getElementById('loader')!, bar = loader.querySelector<HTMLElement>('[role=progressbar]')!;
 const message = document.getElementById('startup')!;
 let world: typeof import('./main').world | undefined;
-let progress = 0;
 let animation = 0;
 let readyAt = Infinity;
 let finished = false;
+let skies = 0;
 let shader: ReturnType<typeof draw>;
 
 // The world ticks and announces its position behind the overlay. Don't
@@ -315,30 +337,45 @@ const guard = (event: KeyboardEvent) => {
 };
 window.addEventListener('keydown', guard, true);
 
+/** After so long without a sign of anything one is offered a way out. */
+const STUCK_MS = 12000;
+
 function finish(failed: boolean) {
   if (finished) return;
   finished = true;
-  clearTimeout(timeout);
+  clearInterval(watch);
   if (failed) {
+    bar.remove();
     message.textContent = 'Lobby could not start. Check your connection and graphics support, then reload.';
   } else {
     document.body.classList.remove('loading');
     canvas.style.pointerEvents = 'none';
     window.removeEventListener('keydown', guard, true);
-    message.remove();
   }
   setTimeout(() => {
+    if (!failed) loader.remove();
     cancelAnimationFrame(animation);
     canvas.remove();
     shader?.release();
   }, 460);
 }
 
+onProgress(() => {
+  const share = progress();
+  bar.ariaValueNow = String(Math.round(share * 100));
+  bar.style.setProperty('--share', String(share));
+  // Not in the place of the links below, which somebody may be about to press.
+  if (!finished && !message.childElementCount) message.textContent = waitsFor();
+});
+
 // No response is different from a confirmed empty neighbourhood. Keep
 // trying, with a way back to the existing plain-box mode if service is down.
-const timeout = setTimeout(() => {
+// Somebody whose connection is slow is told nothing of the kind as long as anything arrives.
+const watch = setInterval(() => {
+  if (silence() < STUCK_MS) return;
+  clearInterval(watch);
   message.textContent = world && !world.network.nodes().some(node => node.ready)
-    ? 'Offline. Trying to reconnect… ' : 'Still loading Lobby… ';
+    ? 'Offline. Trying to reconnect… ' : 'This takes longer than usual. ';
   const retry = document.createElement('a');
   retry.href = location.href;
   retry.textContent = 'Retry';
@@ -351,10 +388,12 @@ const timeout = setTimeout(() => {
     link.textContent = 'Open in safe mode';
     message.append(' · ', link);
   }
-}, 12000);
+}, 500);
 
 function ready() {
   readyAt = performance.now();
+  came('node', 1);
+  came('around', 1);
   // No extra clock or dependency on the loading canvas for reduced
   // motion, software graphics, or a failed or lost WebGL context.
   if (!shader?.animated) {
@@ -365,18 +404,28 @@ function ready() {
 
 window.addEventListener('lobby-failed', () => finish(true), { once: true });
 try { shader = draw(canvas); } catch (error) { console.warn(error); }
+countFiles();
+void heaven.then(() => { skies++; came('land', skies / 2); });
+void land.then(() => { skies++; came('land', skies / 2); });
 void import('./main').then(module => {
   world = module.world;
-  progress = world.arrival.progress;
-  if (world.arrival.ready) return ready();
-  world.arrival.on('progress', percent => { progress = percent; });
-  world.arrival.on('block', () => {
+  came('files', 1);
+  const { arrival, network } = world;
+  if (arrival.ready) return ready();
+  const around = (percent: number) => {
+    if (network.nodes().some(node => node.ready)) came('node', 1);
+    came('around', percent / 100);
+  };
+  around(arrival.progress);
+  network.on('ready', () => around(arrival.progress));
+  arrival.on('progress', around);
+  arrival.on('block', () => {
     // Avoid flashing the label for a quick load or replacing the retry links.
     setTimeout(() => {
       if (!finished && readyAt === Infinity && !message.querySelector('a')) message.textContent = 'Entering block…';
     }, 800);
   });
-  world.arrival.on('ready', ready);
+  arrival.on('ready', ready);
 }).catch(error => {
   finish(true);
   console.error(error);

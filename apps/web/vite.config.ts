@@ -33,10 +33,13 @@ const PHYSX = dirname(createRequire(`${ENGINE}/package.json`).resolve('physx-js-
 // The page imports the engine's WASM, which a fresh checkout does not have yet.
 readyWasm();
 
+/** What the world begins with but asks for only once it runs, one after the other: the client, PhysX and what makes it. */
+const SOON = /^assets\/(mv_client_web_bg-[^/]*\.wasm|physx-js-webidl-[^/]*\.(js|wasm))$/;
+
 /**
  * Names in the built page the files it does not load at once: those that run the blocks' programs, which
  * it needs at the first block. A `link` without a `rel` loads nothing: src/main.ts fetches them once the
- * page has begun.
+ * page has begun. All that it does begin with is asked for right away, the large files behind the scripts.
  */
 const later: Plugin = {
   name: 'mv-later',
@@ -62,6 +65,8 @@ const later: Plugin = {
       // What the world's page may load at all: not what only the check page does.
       const world = new Set<string>();
       reached('src/main.ts', world, true);
+      // How large each is that the loading screen counts (src/progress.ts).
+      const sizeOf = (file: (typeof bundle)[string]) => String(file.type === 'chunk' ? file.code.length : file.source.length);
       return Object.keys(bundle)
         .filter((file) => file.startsWith('assets/') && !html.includes(file) && (world.has(file) || bundle[file].type === 'asset'))
         // Only load the extension picker when a visitor asks for it.
@@ -69,10 +74,16 @@ const later: Plugin = {
         // PhysX's script, which the gate fetches and sends a program that starts physics (sandbox/gate.ts). The page
         // runs its own copy, and a block that wants this one is rare, so nobody fetches it before then.
         .filter((file) => !(bundle[file].type === 'asset' && /\/physx-js-webidl-[^/]*\.m?js$/.test(file)))
-        .map((file) => ({
-          tag: 'link', injectTo: 'head' as const,
-          attrs: early.has(file) ? { rel: 'modulepreload', href: `/${file}` } : { 'data-later': true, href: `/${file}` },
-        }));
+        .map((file) => {
+          const ahead = early.has(file) || SOON.test(file), wasm = file.endsWith('.wasm');
+          return {
+            tag: 'link', injectTo: 'head' as const,
+            attrs: !ahead ? { 'data-later': true, href: `/${file}` } : {
+              ...(wasm ? { rel: 'preload', as: 'fetch', type: 'application/wasm', crossorigin: true } : { rel: 'modulepreload' }),
+              ...(early.has(file) ? {} : { fetchpriority: 'low' }), href: `/${file}`, 'data-bytes': sizeOf(bundle[file]),
+            },
+          };
+        });
     },
   },
 };

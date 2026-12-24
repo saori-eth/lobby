@@ -350,16 +350,19 @@ export class Painter {
     }
   }
 
-  /** What is seen of the land from a place, with `per` pixels to a radian, as high as `top`, in radians, before a haze of this colour. With `coarse` the steps are so many times as long. */
-  paint([eyeX, eye, eyeZ]: From, per: number, top: number, horizon: readonly [number, number, number], coarse = 1): Land {
+  /**
+   * What is seen of the land from a place, with `per` pixels to a radian, as high as `top`, in radians, before a haze of this colour. With `coarse` the steps are so many times as long.
+   * It is all of the horizon, or `width` columns of it from the one numbered `first` on.
+   */
+  paint([eyeX, eye, eyeZ]: From, per: number, top: number, horizon: readonly [number, number, number], coarse = 1, first = 0, width = Math.round(2 * Math.PI * per)): Land {
     const field = this.#high, steepX = this.#steepX, steepZ = this.#steepZ, lit = this.#lit, mask = CELLS - 1;
-    const width = Math.round(2 * Math.PI * per), height = Math.ceil(top * per);
+    const height = Math.ceil(top * per);
     const pixels = new Uint8ClampedArray(width * height * 4), haze = horizon.map((n) => n * 255);
     const { rock, snow, glass, snowy, shadow, fill, airy, clear, air, mist, thick, feet, low, steeper, finer: small, rough, softer } = LOOK;
     const middleX = eyeX / CELL + CELLS / 2 - 0.5 + CELLS * 64, middleZ = eyeZ / CELL + CELLS / 2 - 0.5 + CELLS * 64, below = Math.exp(-Math.max(eye, 0) / mist), hazy = Math.exp(-Math.max(eye, 0) / low);
     const further = FURTHER ** coarse, step = STEP * coarse;
     for (let i = 0; i < width; i++) {
-      const cos = Math.cos((i + 0.5) / per) / CELL, sin = Math.sin((i + 0.5) / per) / CELL, column = i * height * 4;
+      const cos = Math.cos((first + i + 0.5) / per) / CELL, sin = Math.sin((first + i + 0.5) / per) / CELL, column = i * height * 4;
       // How high up it is painted already, in pixels, and the colour at the step before, if that was seen.
       let seen = 0, red = 0, green = 0, blue = 0, fresh = true, before = NEAREST;
       for (let far = NEAREST; far < FARTHEST && (this.#highest - eye) / far * per > seen; before = far, far = Math.max(far * further, far + step)) {

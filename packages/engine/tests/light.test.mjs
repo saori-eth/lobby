@@ -14,7 +14,7 @@ const { FULL, HAZE_FULL, HAZE_SIDE, LAMP_HAZE, LAMP_HAZE_THIN, LAMP_HEIGHT, LAYE
 const { StreetLight } = await import('../extras/light/StreetLight.ts');
 const { ShapeGeometry } = await import('../extras/block/ClientShapeGeometry.ts');
 const { ClientLight } = await import('../systems/ClientLight.ts');
-const { bakeSky, SKY_DISC, HORIZON } = await import('../extras/world/sky.ts');
+const { bakeHeaven, SKY_DISC, HORIZON } = await import('../extras/world/sky.ts');
 const { createLamps, lampsAround } = await import('../extras/world/lamps.ts');
 const { Haze } = await import('../extras/light/Haze.ts');
 const { land } = await import('../extras/world/relief.ts');
@@ -325,7 +325,7 @@ test('what shines glows, letters together and a wall of windows not at all, with
 });
 
 test('the sky is a disc, with the moon where its light comes from and the horizon at the rim', () => {
-  const { data, opening, width, height } = bakeSky();
+  const { data, width, height } = bakeHeaven();
   assert.equal(width, height);
   assert.equal(data.length, width * height * 4);
   const at = ([x, y, z]) => {
@@ -338,15 +338,6 @@ test('the sky is a disc, with the moon where its light comes from and the horizo
     const [low] = [at([Math.cos(turn) * 0.99995, 0.01, Math.sin(turn) * 0.99995])];
     HORIZON.forEach((n, c) => assert.ok(Math.abs(low[c] - n * 255) < 14, `${low} at ${turn}`));
   }
-  // What the loading screen shows is the same with the land before it, which is all at the rim.
-  let before = 0;
-  for (let v = 0; v < height; v += 3) for (let u = 0; u < width; u += 3) {
-    const k = (v * width + u) * 4, far = Math.hypot(u + 0.5 - width / 2, v + 0.5 - height / 2) / (width / 2);
-    if (data[k] === opening[k] && data[k + 1] === opening[k + 1] && data[k + 2] === opening[k + 2]) continue;
-    before++;
-    assert.ok(far > 0.68, `${u}, ${v}`);
-  }
-  assert.ok(before > 2000, `${before}`);
 });
 
 // The system, with workers that answer when they are told to.
