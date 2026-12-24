@@ -13,17 +13,20 @@
 //   nobody who builds beside it ever moves it, and everybody sees it as high. Around it a bank goes up or down to the land.
 // - THE AVENUES are level from side to side, and run through the hills in cuttings and on embankments. Two of them cross on one level plate. Where the mountains begin they
 //   end, but for those around a district with a block in it (`lies`).
+// - THE PATHS between the blocks of a district (./paths) are cut a little into the land, or lie on a low bank, so that they go evenly up and down.
 //
 // All of that is kept in a square texture around the eye whose places always have the same pixel, by their remainder, so that nothing moves when the eye does. It is written
 // tile by tile: one that comes into reach at the far side at once, and one where a block has come or gone by and by. Farther off the land is the bare country, which is one texture for all of it.
 
 import { Fn, If, bitAnd, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, float, floor, fract, int, ivec2, max, mix, modelViewProjection, modelWorldMatrix, positionWorld, renderGroup, select, smoothstep, texture, textureLoad, uniform, userData, vec2, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
-import { rulesAt } from '../block/BlockPlace';
+import { rulesAt, rulesOf } from '../block/BlockPlace';
 import type { AreaGround } from '../block/BlockPlace';
 import { DISTRICT_SIZE } from './grid';
 import { BROAD, BROAD_CELL, CELL as WIDE, CELLS, CITY, LOOK, RANGE, RANGES, SPAN as COUNTRY, spread } from './land';
 import type { Country } from './land';
+import { ACROSS, STEP, pathsOf } from './paths';
+import type { Paths } from './paths';
 
 type Float = THREE.Node<'float'>;
 type Vec2 = THREE.Node<'vec2'>;
@@ -48,6 +51,11 @@ export const STEEPEST = 0.15;
 const ENDS = 110;
 /** A block whose edge is so near to the middle of an avenue, in metres, stands as high as that is, and one that is farther than the other has nothing to do with it. */
 const DOOR = [16, 60] as const;
+
+/** How many districts along each side the paths are at hand of, around the eye, and how long the light in a new one takes to come, in seconds. A `CURB` is as far from the edge of its district as in ./ground. */
+const LANES = 4, COMES = 1.6, CURB = 3;
+/** The paths of a district are found once no block has come or gone there for so long, or after so long at most, both in seconds: as one walks into a street its blocks become known one after the other. */
+const RESTS = 0.6, WAITS = 2.5;
 
 /** From where to where the land around the eye goes over into the bare country, in metres. */
 const BARE = [840, 900] as const;
@@ -95,6 +103,23 @@ function halves(high: Float32Array, base: number, out: Uint16Array): void {
   }
 }
 
+/** What the numbers of the ways that a path leads on (`Paths`) are times for the graphics card, so that they are far enough from each other. */
+const WAY = 100;
+
+/** How high the land is at a crossing with the paths cut into it: on one just as high as that, and beside it halfway to it. */
+function trodden(path: Float32Array, i: number, k: number, is: number): number {
+  const own = path[k * ACROSS + i];
+  if (own === own) return own;
+  let sum = 0, count = 0;
+  for (let side = 0; side < 4; side++) {
+    const [a, b] = [i + (side === 0 ? -1 : side === 1 ? 1 : 0), k + (side === 2 ? -1 : side === 3 ? 1 : 0)];
+    if (a < 0 || b < 0 || a >= ACROSS || b >= ACROSS) continue;
+    const beside = path[b * ACROSS + a];
+    if (beside === beside) { sum += beside; count++; }
+  }
+  return count ? is + (sum / count - is) / 2 : is;
+}
+
 /** How far a place is outside a block, in metres along x or along z, whichever is more. */
 const outside = (x: number, z: number, { min, size }: Site) => Math.max(min.x - x, x - min.x - size.x, min.z - z, z - min.z - size.z, 0);
 
@@ -126,6 +151,21 @@ export class Relief {
   readonly #grades = new Uint8Array(DISTRICTS * DISTRICTS * 2).fill(255);
   readonly #run = new Uint8Array(DISTRICTS * DISTRICTS * 2).fill(255);
   readonly #far = new THREE.DataTexture(this.#run, DISTRICTS, DISTRICTS, THREE.RGFormat, THREE.UnsignedByteType);
+  /**
+   * The paths of the districts around the eye, for each crossing of the slabs: in what way there is light in the joint from it to the next along x and along z (`Paths`, times `WAY`), how many joints it is
+   * from the avenue, and how much of its light has come. A district has its place in it by the remainder of its number.
+   */
+  readonly #lit = new Uint8Array((LANES * ACROSS) ** 2 * 4);
+  readonly lanes = new THREE.DataTexture(this.#lit, LANES * ACROSS, LANES * ACROSS, THREE.RGBAFormat, THREE.UnsignedByteType);
+  /** The paths by their district, with the places of the blocks that they are of, and the districts whose paths are to be found anew. */
+  readonly #paths = new Map<string, { of: string; sites: Site[]; paths?: Paths }>();
+  readonly #astray = new Map<string, { first: number; last: number }>();
+  #time = 0;
+  /** The first of the districts whose paths the graphics card has. */
+  #from = [NaN, NaN];
+  /** Which district each place of the texture has, and those whose light is still to come. */
+  readonly #drawn = new Array<string>(LANES * LANES).fill('');
+  readonly #coming = new Set<number>();
   /** How high the land is under the eye, 1 once there is land, and how high the numbers of `#rough` are to be counted from. */
   readonly under = uniform(0).setGroup(renderGroup);
   readonly amount = uniform(0).setGroup(renderGroup);
@@ -159,7 +199,7 @@ export class Relief {
     this.#wide.generateMipmaps = true;
     this.#far.wrapS = this.#far.wrapT = THREE.RepeatWrapping;
     this.#far.magFilter = this.#far.minFilter = THREE.NearestFilter;
-    this.#far.needsUpdate = true;
+    this.#far.needsUpdate = this.lanes.needsUpdate = true;
     this.#rough.generateMipmaps = this.#fine.generateMipmaps = false;
   }
 
@@ -171,6 +211,7 @@ export class Relief {
     for (let k = 0; k < DISTRICTS; k++) for (let i = 0; i < DISTRICTS; i++) for (const alongZ of [true, false]) this.#grades[(k * DISTRICTS + i) * 2 + Number(!alongZ)] = 255 * Number(this.#gentle(alongZ, alongZ ? i : k, alongZ ? k : i));
     this.#map();
     this.#pads.clear();
+    for (const key of this.#paths.keys()) this.#stray(key);
     this.#at = '';
     for (const tile of this.#tiles) tile.tx = NaN;
     this.version++;
@@ -197,6 +238,7 @@ export class Relief {
       if (areas.length || this.#areas.length) {
         for (const tile of this.#tiles) if (tile.old) this.#due.add(tile);
         this.#pads.clear();
+        for (const key of this.#paths.keys()) this.#stray(key);
         this.version++;
       }
       this.#areas = areas;
@@ -221,6 +263,7 @@ export class Relief {
     }
     // Who comes from far off, or has just arrived, has none of it: then it is all worked out at once, which takes a twentieth of a second. Else what comes into reach is so far off that nobody sees it yet.
     const all = anew > TILES * 8;
+    this.#lead(all, eye, delta);
     let changed = false, left = all ? Infinity : 1;
     for (const tile of this.#due) {
       if (!left--) break;
@@ -474,6 +517,20 @@ export class Relief {
     })() as THREE.Node<'vec3'>;
   }
 
+  /**
+   * The paths at a place, for the joint of the slabs along x that is nearest to it, and for the one along z: how far it is from the avenue along the path, in metres, and how much light there is in it, from 0 to 1.
+   */
+  paths(place: Vec2): readonly [alongX: Vec2, alongZ: Vec2] {
+    const at = place.div(STEP).sub(0.5).toVar(), low = floor(at).toVar(), next = floor(at.add(0.5)).toVar(), part = at.sub(low).toVar();
+    const wrapped = (n: Float) => bitAnd(int(n), int(LANES * ACROSS - 1));
+    const of = (x: Float, z: Float, along: Float, which: 'r' | 'g') => {
+      const is = textureLoad(this.lanes, ivec2(wrapped(x), wrapped(z))).mul(255).toVar(), way = is[which];
+      const far = is.b.add(select(way.greaterThan(WAY * 1.5), along.negate(), along)).mul(STEP);
+      return vec2(far, select(way.greaterThan(WAY / 2), is.a.div(255), 0)) as Vec2;
+    };
+    return [of(low.x as Float, next.y as Float, part.x as Float, 'r'), of(next.x as Float, low.y as Float, part.y as Float, 'g')];
+  }
+
   /** How much of an avenue there is at a place beside one, `lies` being what is known of that around the eye (`lie`). */
   runs(place: Vec2, lies: Float): Float {
     return Fn(() => {
@@ -530,10 +587,11 @@ export class Relief {
 
   /** Marks the land around whatever block has come, gone or moved, and around the districts that have got their first block or lost their last. */
   #look(sites: Iterable<readonly [string, Site]>): void {
-    const before = this.#sites, now = this.#sites = new Map<string, Site>(), other: Site[] = [], districts = new Set<string>();
+    const before = this.#sites, now = this.#sites = new Map<string, Site>(), other: Site[] = [], districts = new Set<string>(), joined = new Map<string, Site[]>();
     for (const [id, { min, size }] of sites) {
       const was = before.get(id);
-      districts.add(`${Math.floor((min.x + size.x / 2) / DISTRICT_SIZE)},${Math.floor((min.z + size.z / 2) / DISTRICT_SIZE)}`);
+      const key = `${Math.floor((min.x + size.x / 2) / DISTRICT_SIZE)},${Math.floor((min.z + size.z / 2) / DISTRICT_SIZE)}`;
+      districts.add(key);
       if (was && was.min.x === min.x && was.min.z === min.z && was.size.x === size.x && was.size.z === size.z) now.set(id, was);
       else {
         const site = { min: { x: min.x, z: min.z }, size: { x: size.x, z: size.z } };
@@ -541,17 +599,17 @@ export class Relief {
         other.push(site);
         if (was) other.push(was);
       }
+      // One that is only being placed has no name yet, and no path leads to it.
+      if (id) (joined.get(key) ?? joined.set(key, []).get(key)!).push(now.get(id)!);
     }
     for (const [id, was] of before) if (!now.has(id)) other.push(was);
-    const mark = ({ min, size }: Site, around: number) => {
-      const [x0, x1, z0, z1] = [min.x - around, min.x + size.x + around, min.z - around, min.z + size.z + around].map((n) => Math.floor(n / TILE_M));
-      if (!(x1 - x0 < TILES && z1 - z0 < TILES)) return;
-      for (let tz = z0; tz <= z1; tz++) for (let tx = x0; tx <= x1; tx++) {
-        const tile = this.#tile(tx, tz);
-        if (tile.tx === tx && tile.tz === tz) this.#due.add(tile);
-      }
-    };
-    for (const site of other) mark(site, REACH);
+    if (other.length) for (const key of new Set([...joined.keys(), ...this.#paths.keys()])) {
+      const sites = joined.get(key) ?? [], of = sites.map(({ min, size }) => `${min.x},${min.z},${size.x},${size.z}`).sort().join(' '), known = this.#paths.get(key);
+      if (known?.of === of) continue;
+      this.#paths.set(key, { of, sites, paths: known?.paths });
+      this.#stray(key);
+    }
+    for (const site of other) this.#mark(site, REACH);
     const of = this.#districts;
     this.#districts = districts;
     const version = this.version;
@@ -559,9 +617,80 @@ export class Relief {
       if (of.has(key) && districts.has(key)) continue;
       this.version++;
       const [x, z] = key.split(',').map((n) => Number(n) * DISTRICT_SIZE);
-      mark({ min: { x, z }, size: { x: DISTRICT_SIZE, z: DISTRICT_SIZE } }, ENDS + 60);
+      this.#mark({ min: { x, z }, size: { x: DISTRICT_SIZE, z: DISTRICT_SIZE } }, ENDS + 60);
     }
     if (this.version !== version) this.#map();
+  }
+
+  /** What is within `around` metres of a place is to be worked out again. */
+  #mark({ min, size }: Site, around: number): void {
+    const [x0, x1, z0, z1] = [min.x - around, min.x + size.x + around, min.z - around, min.z + size.z + around].map((n) => Math.floor(n / TILE_M));
+    if (!(x1 - x0 < TILES && z1 - z0 < TILES)) return;
+    for (let tz = z0; tz <= z1; tz++) for (let tx = x0; tx <= x1; tx++) {
+      const tile = this.#tile(tx, tz);
+      if (tile.tx === tx && tile.tz === tz) this.#due.add(tile);
+    }
+  }
+
+  /** The paths of a district are not what they are to be. */
+  #stray(key: string): void { this.#astray.set(key, { first: this.#astray.get(key)?.first ?? this.#time, last: this.#time }); }
+
+  /** Finds the paths of the districts whose blocks have changed, one of them a picture unless `all` is to be there at once, and has those around the eye at hand for the graphics card. */
+  #lead(all: boolean, eye: THREE.Vector3, delta: number): void {
+    const { high } = this.#country!, now = this.#time += delta;
+    for (const [key, { first, last }] of this.#astray) {
+      if (!all && now - last < RESTS && now - first < WAITS) continue;
+      this.#astray.delete(key);
+      const known = this.#paths.get(key)!, [i, k] = key.split(',').map(Number), [x, z] = [i * DISTRICT_SIZE, k * DISTRICT_SIZE], { margin } = rulesOf(i, k, this.#areas);
+      const before = known.paths;
+      known.paths = pathsOf(x, z, known.sites, margin - CURB, margin, (x, z) => spread(high, CELLS, WIDE, x, z));
+      if (!known.sites.length) this.#paths.delete(key);
+      if (!before && !known.paths) continue;
+      this.#mark({ min: { x, z }, size: { x: DISTRICT_SIZE - 1, z: DISTRICT_SIZE - 1 } }, 0);
+      const slot = this.#drawn.indexOf(key);
+      if (slot >= 0) this.#draw(slot, key, all);
+      if (!all) break;
+    }
+    const x = Math.round(eye.x / DISTRICT_SIZE) - LANES / 2, z = Math.round(eye.z / DISTRICT_SIZE) - LANES / 2, moved = x !== this.#from[0] || z !== this.#from[1];
+    if (moved) this.#from = [x, z];
+    for (let k = 0; moved && k < LANES; k++) for (let i = 0; i < LANES; i++) {
+      const [dx, dz] = [x + i, z + k], slot = (dz & LANES - 1) * LANES + (dx & LANES - 1), key = `${dx},${dz}`;
+      if (this.#drawn[slot] !== key) this.#draw(slot, key, true);
+    }
+    // It comes little by little, wherever there was none before.
+    if (!this.#coming.size) return;
+    const more = Math.max(1, Math.round(255 * delta / COMES));
+    for (const slot of this.#coming) {
+      let left = false;
+      this.#each(slot, (at) => { if (this.#lit[at + 3] < 255) left = (this.#lit[at + 3] = Math.min(255, this.#lit[at + 3] + more)) < 255 || left; });
+      if (!left) this.#coming.delete(slot);
+    }
+    this.lanes.needsUpdate = true;
+  }
+
+  /** Goes over the crossings of one of the districts in the texture of the paths: where each is in that, and its number in the district. */
+  #each(slot: number, what: (at: number, n: number) => void): void {
+    const [i, k] = [(slot % LANES) * ACROSS, Math.floor(slot / LANES) * ACROSS];
+    for (let n = 0; n < ACROSS * ACROSS; n++) what(((k + Math.floor(n / ACROSS)) * LANES * ACROSS + i + n % ACROSS) * 4, n);
+  }
+
+  /** Has a place of the texture show the paths of this district. */
+  #draw(slot: number, key: string, whole: boolean): void {
+    const lit = this.#lit, paths = this.#paths.get(key)?.paths, had = this.#drawn[slot];
+    this.#drawn[slot] = key;
+    // Nothing before and nothing now, as nearly everywhere.
+    if (whole && !paths && !this.#paths.has(had) && !lit[((Math.floor(slot / LANES) * LANES * ACROSS + slot % LANES) * ACROSS) * 4 + 3]) return;
+    this.#each(slot, (at, n) => {
+      const [x, z] = paths ? [paths.alongX[n] * WAY, paths.alongZ[n] * WAY] : [0, 0];
+      if (whole) lit[at + 3] = paths ? 255 : 0;
+      else if (lit[at] !== x || lit[at + 1] !== z) lit[at + 3] = 0;
+      lit[at] = x;
+      lit[at + 1] = z;
+      lit[at + 2] = paths ? paths.far[n] & 255 : 0;
+    });
+    if (whole) this.#coming.delete(slot);
+    else this.#coming.add(slot);
+    this.lanes.needsUpdate = true;
   }
 
   /** Works out what a tile is to be. */
@@ -580,6 +709,8 @@ export class Relief {
     const near: Site[] = [];
     for (const site of this.#sites.values()) if (site.min.x - REACH < x0 + TILE_M && site.min.x + site.size.x + REACH > x0 && site.min.z - REACH < z0 + TILE_M && site.min.z + site.size.z + REACH > z0) near.push(site);
     const stands = near.map((site) => this.stands(site));
+    // The places of the texture are the crossings of the slabs, and a tile is all in one district.
+    const [di, dk] = [x0, z0].map((n) => Math.floor(n / DISTRICT_SIZE)), path = this.#paths.get(`${di},${dk}`)?.paths?.high, [pi, pk] = [(x0 - di * DISTRICT_SIZE) / STEP, (z0 - dk * DISTRICT_SIZE) / STEP];
     // The two avenues nearest to a tile are the same for all of it, and are as high for a whole row or column of it.
     const [lineZ, lineX] = [Math.round((x0 + TILE_M / 2) / DISTRICT_SIZE), Math.round((z0 + TILE_M / 2) / DISTRICT_SIZE)];
     for (let n = 0; n < TILE; n++) {
@@ -593,6 +724,7 @@ export class Relief {
       const alongX = steep[r] * of[0] + steep[r + TILE] * of[1] + steep[r + 2 * TILE] * of[2], alongZ = row[r] * d[0] + row[r + TILE] * d[1] + row[r + 2 * TILE] * d[2];
       const rocky = Math.max(smooth(LOOK.steep[0], LOOK.steep[1], Math.sqrt(alongX * alongX + alongZ * alongZ)), smooth(LOOK.high[0], LOOK.high[1], is));
       if (rocky) is += rocky * ROUGH * (spread(high, CELLS, WIDE, x * FINER, z * FINER) - spread(broad, BROAD, BROAD_CELL, x * FINER, z * FINER)) / FINER;
+      if (path) is = trodden(path, pi + i, pk + k, is);
       // The avenues, of which the nearer has the last word, so that it is what it is to be to the very edge.
       const wide = plate(this.#areas.length ? rulesAt(x, z, this.#areas).margin : 0);
       const offX = Math.abs(x - lineZ * DISTRICT_SIZE) - wide, offZ = Math.abs(z - lineX * DISTRICT_SIZE) - wide;

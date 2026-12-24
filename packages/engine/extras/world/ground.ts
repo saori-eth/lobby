@@ -87,6 +87,9 @@ const CLOSE = 0.045;
 /** How far apart the lights that run along a curb are, in metres, and how fast they go, in metres a second. */
 const RUN = 64, RUNS = 22;
 
+/** How far off the light in the paths is still drawn, in metres, how far apart the sparks are that go along them, and how fast those are, in metres a second: somebody on foot keeps up with them. */
+const PATHS = 420, SPARK = 48, SPARKS = 5;
+
 /** How bright the avenues still are, seen from high up, where the fog hides all else that is on the ground. */
 const BEYOND = 0.3;
 
@@ -394,6 +397,17 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
       If(near.greaterThan(0).and(corner.lessThan(0.2)), () => {
         const pins = grid(seam, 0.012).mul(oneMinus(smoothstep(0.085, 0.2, corner))).mul(near);
         lines.addAssign(vec3(0.82, 0.97, 1).mul(pins.mul(0.66)));
+      });
+
+      // The paths between the blocks: a thread of light in the joints that they go along (./paths), and sparks on their way from the avenue to the doors.
+      const beside = min(abs(seam.x), abs(seam.y));
+      If(beside.lessThan(max(pixel.x, pixel.y).add(0.7)).and(distance.lessThan(PATHS)), () => {
+        const [alongX, alongZ] = land.paths(p as THREE.Node<'vec2'>), dims = smoothstep(PATHS, PATHS * 0.5, distance);
+        for (const [way, off, wide] of [[alongX, seam.y, pixel.y], [alongZ, seam.x, pixel.x]] as const) {
+          const gone = fract(way.x.div(SPARK).sub(time.mul(SPARKS / SPARK))), spark = still ? float(0) : gone.pow(14).mul(smoothstep(1, 0.97, gone));
+          const thread = stroke(off as THREE.Node<'float'>, wide as THREE.Node<'float'>, 0.036, 9), shine = glow(off as THREE.Node<'float'>, 0.16);
+          lines.addAssign(vec3(0.62, 0.93, 1).mul(thread.mul(spark.mul(1.4).add(0.6))).add(vec3(0.2, 0.66, 0.9).mul(shine.mul(spark.mul(1.1).add(0.24)))).mul(way.y).mul(dims));
+        }
       });
 
       // The curb and the light it gives, as far as that reaches: most of the ground has none of it, and where an avenue ends both go out.
