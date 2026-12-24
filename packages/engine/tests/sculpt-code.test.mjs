@@ -9,6 +9,7 @@ import { figure, joints, paint } from './sculpts.mjs';
 const { NumberOdds, Odds, Packer, Unpacker } = await import('../extras/sculpt/SculptBits.ts');
 const { groupNames, groupsOf, packSculpt, SCULPT_BYTES, TRIANGLES, unpackSculpt } = await import('../extras/sculpt/SculptCode.ts');
 const { BONES, weights } = await import('../extras/sculpt/SculptBones.ts');
+const { JOINT } = await import('../extras/avatar/AvatarSkeleton.ts');
 const { LIMITS, strokesOf } = await import('../extras/sculpt/SculptStrokes.ts');
 
 const made = (around) => { const one = figure(around); return { ...one, paint: strokesOf(paint, groupNames(one.parts)) }; };
@@ -118,4 +119,14 @@ test('every point goes with bones near it, and its shares add up', () => {
     if (one.part[i] === 0 && Math.abs(one.place[i * 3]) > 300) assert.equal(arms[i], 1);
     if (one.part[i] !== 0) assert.equal(arms[i], 0);
   }
+});
+
+test('a low sleeve of a long coat goes with the arm alone, and what hangs at the hip with no arm', () => {
+  const joints = { neck: [0, 1262, 15], head: [0, 1347, 10], shoulder: [190, 1165, 8], elbow: [310, 987, 19], wrist: [413, 823, -12], hip: [92, 800, 4], knee: [104, 430, -6], ankle: [112, 105, 12] };
+  const parts = [{ moves: ['body', 'arms', 'legs'] }, { moves: ['body'] }], place = [400, 800, -10, -400, 790, 0, 180, 700, -100, 235, 900, -120, -235, 750, -120], { bones, much, arms } = weights(joints, parts, place, [0, 0, 0, 1, 1]);
+  const shares = (point) => new Map([0, 1, 2, 3].map((k) => [bones[point * 4 + k], much[point * 4 + k]]).filter(([, share]) => share));
+  assert.deepEqual([...arms], [1, 1, 0, 0, 0]);
+  for (const sleeve of [0, 1]) assert.equal([...shares(sleeve)].filter(([bone]) => bone >= JOINT.leftUpperLeg && bone <= JOINT.rightFoot).length, 0, 'a sleeve below the hip');
+  assert.ok((shares(2).get(JOINT.rightUpperLeg) ?? 0) > 150, 'the skirt of the coat goes with the leg');
+  for (const lantern of [3, 4]) assert.equal([...shares(lantern)].filter(([bone]) => bone >= JOINT.leftUpperArm && bone <= JOINT.rightHand).length, 0, 'a lantern at the belt');
 });
