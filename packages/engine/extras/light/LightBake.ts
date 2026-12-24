@@ -15,9 +15,9 @@
 // since a patch has the light of the place on it that was asked for first.
 
 import type { Shape } from '../block/ExteriorShapes';
-import { FULL, HAZE_FULL, HAZE_SIDE, LAMP, LAMP_HEIGHT, LEAST, MOON, OPEN, REACH, RINGS, TILE, heightOf } from './lightGrid';
+import { FULL, HAZE_FULL, HAZE_SIDE, LAMP, LAMP_HEIGHT, MOON, OPEN, REACH, RINGS, TILE, heightOf } from './lightGrid';
 import { HORIZON, SKY_DISC } from '../world/sky';
-import { Building } from './LightSolids';
+import { Building, farthest, work } from './LightSolids';
 import type { Hit, Lamp } from './LightSolids';
 
 /** The rays into the half space before a surface. */
@@ -25,10 +25,10 @@ const RAYS = 12;
 /** How many of the lights that count most at a place are asked for by a ray. The rest are taken to be hidden as much as these are. */
 const ASKED = 10;
 /**
- * How many solids the rays of a tile are tried against before it is finished with fewer of them, one in `FEWER`: more than three times what the
- * densest street asks for. Without an end to it, one block of long crossed beams would hold up the light of all around it.
+ * How much `work` a tile may be before it is finished with fewer rays, one in `FEWER`: three times what the densest street asks for. After `END`
+ * what is left of it stays as in the open. Without an end to it, one block of long crossed beams would hold up the light of all around it.
  */
-const ENOUGH = 3_000_000, FEWER = 4;
+const ENOUGH = 3_000_000, FEWER = 4, END = 6_000_000;
 /** The side of a patch of a surface that is taken to be lit alike when it is seen from elsewhere, in metres. */
 const PATCH = 3;
 /** How much light the haze takes up in a metre, over how many it lets less than half of it through, and how high it lies. */
@@ -86,7 +86,7 @@ export class LightBaker {
   #lights: readonly Lamp[] = [];
   /** Those of the lights that reach each square of `SPOT` cells. */
   readonly #spots: Lamp[][] = Array.from({ length: (TILE / SPOT) ** 2 }, () => []);
-  readonly #hit: Hit = { distance: 0, solid: -1, building: null, nx: 0, ny: 0, nz: 0, tests: 0 };
+  readonly #hit: Hit = { distance: 0, solid: -1, building: null, nx: 0, ny: 0, nz: 0 };
   readonly #away = new Float64Array(3);
   readonly #sum = new Float64Array(3);
   readonly #straight = new Float64Array(3);
@@ -98,9 +98,9 @@ export class LightBaker {
   readonly #most = new Float64Array(ASKED);
   readonly #which = new Int32Array(ASKED);
 
-  /** How many rays there have been, for measuring, and how many solids those of the last tile were tried against. */
+  /** How many rays there have been, for measuring, and how much `work` the last tile was. */
   rays = 0;
-  get tests(): number { return this.#hit.tests; }
+  tests = 0;
 
   /** A building stands around `x`, `z`, or with null none does any more under this name. */
   set(id: string, shapes: readonly Shape[] | null, x = 0, z = 0): void {
@@ -113,7 +113,7 @@ export class LightBaker {
   posts(places: ArrayLike<number>): void {
     this.#posts = [];
     for (let i = 0; i < places.length; i += 2) {
-      this.#posts.push({ x: places[i], y: LAMP_HEIGHT, z: places[i + 1], long: 0, ux: 0, uy: 0, uz: 0, nx: 0, ny: 0, nz: 0, r: LAMP[0], g: LAMP[1], b: LAMP[2], area: 0.3, of: null, solid: -1 });
+      this.#posts.push({ x: places[i], y: LAMP_HEIGHT, z: places[i + 1], long: 0, ux: 0, uy: 0, uz: 0, nx: 0, ny: 0, nz: 0, r: LAMP[0], g: LAMP[1], b: LAMP[2], area: 0.3, far: farthest(...LAMP), of: null, solid: -1 });
     }
     this.#patches.clear();
   }
@@ -121,7 +121,7 @@ export class LightBaker {
   /** The bytes of a tile: `TILE` cells along x, then along z, then up. `tx` and `tz` count tiles from the middle of the world. */
   bake(ringIndex: number, tx: number, tz: number): Uint8Array<ArrayBuffer> {
     const ring = RINGS[ringIndex], { cell, layers } = ring;
-    this.#hit.tests = 0;
+    work.done = 0;
     const bytes = new Uint8Array(TILE * TILE * layers * 4);
     for (let at = 0; at < bytes.length; at += 4) bytes.set(IN_THE_OPEN, at);
     const side = TILE * cell, lowX = tx * side, lowZ = tz * side;
@@ -137,6 +137,7 @@ export class LightBaker {
       if (layer > 0 && height > top + 1.6 * cell) break;
       known = layer + 1;
       for (let k = 0; k < TILE; k++) for (let i = 0; i < TILE; i++) {
+        if (work.done > END) continue;
         let moon = 0, seen = 0;
         let r = 0, g = 0, b = 0, wayX = 0, wayY = 0, wayZ = 0, straightR = 0, straightG = 0, straightB = 0;
         const lights = this.#spots[(k / SPOT | 0) * (TILE / SPOT) + (i / SPOT | 0)];
@@ -166,7 +167,7 @@ export class LightBaker {
           sum.fill(0);
           straight.fill(0);
           moon += this.#light(x, y, z, nx, ny, nz, sum, (i & 1) + (k & 1) * 2 + (layer & 1) * 4);
-          this.#lamps(lights, x, y, z, nx, ny, nz, straight, this.#hit.tests > ENOUGH ? 2 : ASKED);
+          this.#lamps(lights, x, y, z, nx, ny, nz, straight, work.done > ENOUGH ? 2 : ASKED);
           r += sum[0]; g += sum[1]; b += sum[2];
           straightR += straight[0]; straightG += straight[1]; straightB += straight[2];
           wayX += nx; wayY += ny; wayZ += nz;
@@ -181,6 +182,7 @@ export class LightBaker {
         cells[at + 4] = wayX / long; cells[at + 5] = wayY / long; cells[at + 6] = wayZ / long;
       }
     }
+    this.tests = work.done;
     const smooth = this.#smooth(known);
     for (let from = 0, at = 0; at < TILE * TILE * known * 4; from += CELL, at += 4) {
       if (!smooth[from + 4] && !smooth[from + 5] && !smooth[from + 6]) continue;
@@ -277,7 +279,7 @@ export class LightBaker {
     const lights: [Lamp, number][] = [];
     const add = (lamp: Lamp) => {
       const d = Math.max(0, apart(lamp.x, lamp.z) - lamp.long);
-      if (d < REACH && d * d < farthest(lamp)) lights.push([lamp, farthest(lamp) / (d * d + 1)]);
+      if (d < REACH && d * d < lamp.far) lights.push([lamp, Math.max(lamp.r, lamp.g, lamp.b) / (d * d + 1)]);
     };
     for (const building of this.#near) {
       // What stands off the tile by some way is told there by the whole of it.
@@ -291,7 +293,7 @@ export class LightBaker {
       const x = lowX + (i % count) * wide, z = lowZ + Math.floor(i / count) * wide;
       spot.length = 0;
       for (const lamp of this.#lights) {
-        const dx = Math.max(x - lamp.x, 0, lamp.x - x - wide), dz = Math.max(z - lamp.z, 0, lamp.z - z - wide), far = Math.sqrt(farthest(lamp)) + lamp.long;
+        const dx = Math.max(x - lamp.x, 0, lamp.x - x - wide), dz = Math.max(z - lamp.z, 0, lamp.z - z - wide), far = Math.sqrt(lamp.far) + lamp.long;
         if (dx * dx + dz * dz < far * far) spot.push(lamp);
       }
     });
@@ -328,7 +330,7 @@ export class LightBaker {
     // Around, about the way the surface faces.
     const [tx, ty, tz] = Math.abs(ny) > 0.9 ? [1, 0, 0] : [nz, 0, -nx].map((n) => n / Math.hypot(nx, nz));
     const bx = ny * tz - nz * ty, by = nz * tx - nx * tz, bz = nx * ty - ny * tx;
-    const fan = FAN[turn], hit = this.#hit, fewer = hit.tests > ENOUGH ? FEWER : 1, share = fewer / RAYS;
+    const fan = FAN[turn], hit = this.#hit, fewer = work.done > ENOUGH ? FEWER : 1, share = fewer / RAYS;
     for (let i = fewer > 1 ? 3 : 0; i < RAYS * 3; i += 3 * fewer) {
       const u = fan[i], w = fan[i + 1], v = fan[i + 2];
       const dx = tx * u + nx * w + bx * v, dy = ty * u + ny * w + by * v, dz = tz * u + nz * w + bz * v;
@@ -420,7 +422,7 @@ function arrives(lamp: Lamp, x: number, y: number, z: number, nx: number, ny: nu
   const { long, ux, uy, uz } = lamp;
   let dx = lamp.x - x, dy = lamp.y - y, dz = lamp.z - z;
   let square = dx * dx + dy * dy + dz * dz, spread: number, towards = 0;
-  if (square > farthest(lamp) + long * long) return 0;
+  if (square > lamp.far + long * long) return 0;
   if (long > 0 && square < 25 * long * long) {
     // A line of light close by. What each bit of it gives is as the angle it fills, over how far the line goes by. So the parts
     // of a longer one give the same together as the whole, and there is no place where one ends and the next begins.
@@ -438,7 +440,7 @@ function arrives(lamp: Lamp, x: number, y: number, z: number, nx: number, ny: nu
     spread = 2 * long * past / (last - first);
   } else spread = square + lamp.area * 0.35 + 0.08;
   from[0] = x + dx; from[1] = y + dy; from[2] = z + dz;
-  const left = 1 - square / farthest(lamp);
+  const left = 1 - square / lamp.far;
   if (left <= 0) return 0;
   return (towards || turned(lamp, dx, dy, dz, nx, ny, nz)) * left * left / (Math.PI * spread);
 }
@@ -451,11 +453,6 @@ function turned(lamp: Lamp, dx: number, dy: number, dz: number, nx: number, ny: 
   if (facing <= 0) return 0;
   const shown = lamp.nx || lamp.ny || lamp.nz ? -(dx * lamp.nx + dy * lamp.ny + dz * lamp.nz) / far : 0.25;
   return shown > 0 ? facing * shown : 0;
-}
-
-/** The square of how far off a light is nothing any more. */
-function farthest(lamp: Lamp): number {
-  return Math.min(REACH * REACH, Math.max(lamp.r, lamp.g, lamp.b) / (Math.PI * LEAST));
 }
 
 /** Whether a ray, given by its place and one over its direction, comes through a box nearer than `far`. */

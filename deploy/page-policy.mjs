@@ -47,8 +47,8 @@ export function pagePolicy(world) {
     // 'wasm-unsafe-eval': the page compiles its WebAssembly (the client, PhysX), which is no script.
     "script-src 'self' 'wasm-unsafe-eval'",
     "script-src-attr 'none'", // no script in an attribute (`onerror=`), which is how text from a stranger would run one
-    // 'self': the gate and the tab's clock, files of the page's own. blob: the sky's worker, which the page carries in
-    // itself so that the sky is baked before anything else has come (apps/web/src/sky.ts). A worker takes this policy
+    // 'self': the gate, the tab's clock and the light of the street, files of the page's own. blob: the sky's workers, which
+    // the page carries in itself so that the sky is baked before anything else has come (apps/web/src/sky.ts). A worker takes this policy
     // over, so one that a script makes of text reaches nothing that script could not.
     "worker-src 'self' blob:",
     // 'self': the WebAssembly, the list of nodes, and a node behind the page's own server. Then the world's nodes,

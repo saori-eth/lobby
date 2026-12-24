@@ -24,10 +24,10 @@ import type { StreetLight } from '../extras/light/StreetLight';
 import { packSolids } from '../extras/light/lightWire';
 import type { FromBaker, ToBaker } from '../extras/light/lightWire';
 import type { Shape } from '../extras/block/ExteriorShapes';
-import type { Exterior } from '../entities/Exterior';
+import type { Exterior, Site } from '../entities/Exterior';
 import type { WorldOptions } from '../World';
 
-/** How far a change of the street is told in its light, in metres. */
+/** How far a change of the street is told in its light, in metres: that of a building's shadow, and of the light that comes back from it. One that shines is told as far as light goes. */
 const TOLD = 45;
 /**
  * How long a building has to stay as it is before the workers are told of it, and how long it waits at most, both in seconds. For
@@ -38,6 +38,8 @@ const SETTLED = 0.35, LONGEST = 1;
 const REST = 1, LONGEST_REST = 60;
 /** How many cells the light spreads in a second. */
 const SPREAD = 90;
+/** How far past the middle of a tile the camera goes before the tiles move on with it, as a share of one: more than a cell and less than two. */
+const SWAY = 0.1;
 /** How many tiles are handed to the graphics card in a frame at most. */
 const UPLOADS = 1;
 /** How far away a building may be for its lights to glow, how far the camera goes before they are picked anew, both in metres, and how long it takes at least from one time to the next, in seconds. */
@@ -52,25 +54,27 @@ interface Tile {
   tx: number; tz: number;
   /** Whether its cells are there, and whether something of the street has changed since they were asked for. */
   there: boolean; old: boolean;
-  /** The worker that has it, if one does. */
-  by: Baker | null;
+  /** Which of all that the workers were asked for is due for it, or 0 if nothing is. */
+  ask: number;
 }
 
-interface Baker { worker: Worker; busy: number }
+interface Baker { worker: Worker; busy: number; /** What it was last asked for. */ ask: number }
 
 /** What the workers were told of a building. */
 interface Told {
   exterior: Exterior;
   /** Its drawings by their level (../entities/Exterior), those with anything in them. */
   drawings: readonly (readonly Shape[] | undefined)[];
-  x: number; z: number; reach: number;
+  x: number; z: number;
+  /** Half of its longer side, and how far from its middle it makes a difference to the light. */
+  half: number; reach: number;
   /** The solids as the workers have them. */
   solids: Float32Array;
   /** What glows on each of its drawings, once a worker has said so. */
   glows: Map<readonly Shape[], Float32Array | null>;
 }
 
-type Tiled = Extract<FromBaker, { say: 'tile' }> & { by: Baker };
+type Tiled = Extract<FromBaker, { say: 'tile' }> & { ask: number };
 
 export class ClientLight extends System {
   readonly #workers: Baker[] = [];
@@ -88,6 +92,7 @@ export class ClientLight extends System {
   #now = 0;
   #restless: number | undefined;
   readonly #came: Tiled[] = [];
+  #asked = 0;
   /** The lamps of the avenues: x and z in turn. */
   #posts: ArrayLike<number> = [];
   /** What the workers were asked the glows of, in the order they answer. */
@@ -118,13 +123,13 @@ export class ClientLight extends System {
   start(): void {
     if (this.#off) return;
     const { tiles } = this.#light;
-    RINGS.forEach((_, ring) => this.#rings.push({ firstX: NaN, firstZ: NaN, tiles: Array.from({ length: tiles * tiles }, () => ({ ring, tx: NaN, tz: NaN, there: false, old: false, by: null })) }));
+    RINGS.forEach((_, ring) => this.#rings.push({ firstX: NaN, firstZ: NaN, tiles: Array.from({ length: tiles * tiles }, () => ({ ring, tx: NaN, tz: NaN, there: false, old: false, ask: 0 })) }));
     // Half of the machine at most is anybody's guess of what is idle, and past three there is little to gain.
     const count = Math.max(1, Math.min(3, Math.floor((globalThis.navigator?.hardwareConcurrency ?? 2) / 4)));
     try {
       for (let i = 0; i < count; i++) {
         const worker = new Worker(new URL('../extras/light/lightWorker.ts', import.meta.url), { type: 'module', name: 'street light' });
-        const one: Baker = { worker, busy: 0 };
+        const one: Baker = { worker, busy: 0, ask: 0 };
         worker.onmessage = ({ data }: MessageEvent<FromBaker>) => {
           if (data.say === 'glows') return this.#glow(data.glows);
           if (data.say === 'haze') {
@@ -132,7 +137,7 @@ export class ClientLight extends System {
             return this.world.stage.haze.become(data.bytes);
           }
           one.busy--;
-          this.#came.push({ ...data, by: one });
+          this.#came.push({ ...data, ask: one.ask });
         };
         worker.onerror = () => this.#stop();
         this.#workers.push(one);
@@ -194,7 +199,7 @@ export class ClientLight extends System {
     this.#from.copy(eye);
     const near: Float32Array[] = [];
     for (const [id, told] of this.#told) {
-      if (Math.max(Math.abs(told.x - eye.x), Math.abs(told.z - eye.z)) > told.reach - TOLD + GLOWS_REACH) continue;
+      if (Math.max(Math.abs(told.x - eye.x), Math.abs(told.z - eye.z)) > told.half + GLOWS_REACH) continue;
       // As the workers were told of it: what it has changed to since is not asked for before its time.
       const { drawings } = told, shapes = (drawings[told.exterior.level ?? 1] ?? drawings[1] ?? drawings[0] ?? drawings[2])!;
       const glows = told.glows.get(shapes);
@@ -223,10 +228,22 @@ export class ClientLight extends System {
 
   /** Tells the workers of the buildings that have changed and whose time it is, and marks the tiles where that is seen. */
   #tell(): void {
+    if (!this.#changed.size) {
+      this.#restless = undefined;
+      return;
+    }
     const now = this.#now;
     let soon = false;
-    for (const [id, { exterior, first, last }] of this.#changed) {
-      if ((this.#rests.get(id)?.until ?? 0) > now) continue;
+    // Those that the workers do not know come first: one of them may stand where another has just gone (`#instead`).
+    const changed = [...this.#changed].sort(([a], [b]) => Number(this.#told.has(a)) - Number(this.#told.has(b)));
+    for (const [id, { exterior, first, last }] of changed) {
+      if (!this.#changed.has(id)) continue;
+      if ((this.#rests.get(id)?.until ?? 0) > now) {
+        // What is no longer there does not stay in the light. It is only coming back that has to wait.
+        const told = this.#told.get(id);
+        if (told && now - last >= SETTLED && !stands(told, exterior)) this.#gone(id, told);
+        continue;
+      }
       if (now - last < SETTLED && now - first < LONGEST) soon = true;
       else {
         this.#changed.delete(id);
@@ -251,23 +268,21 @@ export class ClientLight extends System {
     const drawings = ([0, 1, 2] as const).map((level) => drawn(exterior, level)), [far, medium, full] = drawings;
     this.#stale = true;
     if (!site || !(far || medium || full)) {
-      if (!was) return false;
-      this.#told.delete(id);
-      this.#say({ say: 'building', id, solids: null, x: 0, z: 0 });
-      this.#dim = true;
-      this.#age(was);
-      return true;
+      if (was) this.#gone(id, was);
+      return !!was;
     }
-    const now: Told = { exterior, drawings, x: site.min.x + site.size.x / 2, z: site.min.z + site.size.z / 2, reach: Math.max(site.size.x, site.size.z) / 2 + TOLD, solids: NOTHING, glows: new Map() };
+    const half = Math.max(site.size.x, site.size.z) / 2;
+    const now: Told = { exterior, drawings, ...middleOf(site), half, reach: half + TOLD, solids: NOTHING, glows: new Map() };
     const here = was && was.x === now.x && was.z === now.z ? was : undefined;
     // Its whole drawing is let go of as the visitor walks off, which changes nothing about the building.
     const left = here?.drawings[2] && !full && here.drawings[1] === medium && here.drawings[0] === far;
     if (left) drawings[2] = here.drawings[2];
-    const shapes = (drawings[2] ?? medium ?? far)!;
-    now.solids = here && shapes === (here.drawings[2] ?? here.drawings[1] ?? here.drawings[0]) ? here.solids : packSolids(shapes);
+    const shapes = whole(now)!;
+    now.solids = here && shapes === whole(here) ? here.solids : packSolids(shapes);
+    if (shapes.some(({ finish }) => finish >= SHINING)) now.reach = half + REACH;
     this.#told.set(id, now);
     if (here) {
-      const same = now.solids.length === here.solids.length && now.solids.every((n, i) => n === here.solids[i]);
+      const same = alike(now.solids, here.solids);
       // The visitor may have come back to it, and it is read anew but no other.
       const before = here.drawings[2], glows = same && before && here.glows.get(before);
       // It is the same list, which an answer that is still to come is written to. What glows on a drawing holds as long as that is there.
@@ -277,10 +292,33 @@ export class ClientLight extends System {
       if (same) return false;
     }
     this.#dim = true;
+    const instead = !was && this.#instead(now);
     this.#say({ say: 'building', id, solids: now.solids, x: now.x, z: now.z });
     if (was) this.#age(was);
-    this.#age(now);
+    if (!instead) this.#age(now);
     return true;
+  }
+
+  /** The workers have a building no more, and the light around it is worked out without it. */
+  #gone(id: string, told: Told, seen = true): void {
+    this.#told.delete(id);
+    this.#say({ say: 'building', id, solids: null, x: 0, z: 0 });
+    this.#stale = this.#dim = true;
+    if (seen) this.#age(told);
+  }
+
+  /** Whether `now` stands where one just like it is about to go, which goes with that: a preview is followed by the block itself, under another name. */
+  #instead(now: Told): boolean {
+    for (const [id, { exterior }] of this.#changed) {
+      const told = this.#told.get(id);
+      if (!told || told.x !== now.x || told.z !== now.z || stands(told, exterior) || !alike(told.solids, now.solids)) continue;
+      const glows = told.glows.get(whole(told)!);
+      if (glows) now.glows.set(whole(now)!, glows);
+      this.#changed.delete(id);
+      this.#gone(id, told, false);
+      return true;
+    }
+    return false;
   }
 
   /** The tiles around a place are of the street as it was. */
@@ -290,7 +328,7 @@ export class ClientLight extends System {
       for (const tile of this.#rings[ring].tiles) {
         if (!(away(tile, side, x, z) < reach)) continue;
         tile.old = true;
-        if (!tile.by) this.#due.add(tile);
+        if (!tile.ask) this.#due.add(tile);
       }
     });
   }
@@ -315,12 +353,12 @@ export class ClientLight extends System {
     this.#ask(x, z);
   }
 
-  #take({ ring, tx, tz, bytes, by }: Tiled): void {
+  #take({ ring, tx, tz, bytes, ask }: Tiled): void {
     const tile = this.#tile(ring, tx, tz);
     this.baked++;
-    // The camera may have gone on meanwhile, and the place of these cells be another tile's, or be asked of another worker since.
-    if (tile.tx !== tx || tile.tz !== tz || tile.by !== by) return;
-    tile.by = null;
+    // The camera may have gone on meanwhile, and the place of these cells be another tile's, or be asked for anew since.
+    if (tile.ask !== ask) return;
+    tile.ask = 0;
     tile.there = true;
     this.#missing.delete(tile);
     // Something has changed since it was asked for.
@@ -339,13 +377,15 @@ export class ClientLight extends System {
     const { tiles, reach } = this.#light;
     for (let ring = 0; ring < RINGS.length; ring++) {
       const { cell } = RINGS[ring], side = cell * TILE, box = this.#rings[ring];
-      const firstX = Math.round(x / side) - tiles / 2, firstZ = Math.round(z / side) - tiles / 2;
+      // It moves on a little after the camera has passed the middle of a tile, so that one who sways there does not have the same tiles baked over and over.
+      const first = (at: number, was: number) => (Math.abs(at / side - tiles / 2 - was) < 0.5 + SWAY ? was : Math.round(at / side) - tiles / 2);
+      const firstX = first(x, box.firstX), firstZ = first(z, box.firstZ);
       if (firstX !== box.firstX || firstZ !== box.firstZ) {
         Object.assign(box, { firstX, firstZ });
         for (let tx = firstX; tx < firstX + tiles; tx++) for (let tz = firstZ; tz < firstZ + tiles; tz++) {
           const tile = this.#tile(ring, tx, tz);
           if (tile.tx === tx && tile.tz === tz) continue;
-          Object.assign(tile, { tx, tz, there: false, old: false, by: null });
+          Object.assign(tile, { tx, tz, there: false, old: false, ask: 0 });
           this.#missing.add(tile);
           this.#due.add(tile);
         }
@@ -373,7 +413,7 @@ export class ClientLight extends System {
       }
       if (!best) return;
       this.#due.delete(best);
-      best.by = one;
+      best.ask = one.ask = ++this.#asked;
       best.old = false;
       one.busy++;
       one.worker.postMessage({ say: 'bake', ring: best.ring, tx: best.tx, tz: best.tz } satisfies ToBaker);
@@ -389,12 +429,29 @@ export class ClientLight extends System {
 }
 
 const NOTHING = new Float32Array(0);
+/** The finishes from this one on shine: what is emissive, and windows (../extras/block/ExteriorShapes). */
+const SHINING = 3;
 
 /** A drawing of a building, if there is anything in it: one with little to show has nothing in the finer of its two previews. */
 function drawn(exterior: Exterior, level: 0 | 1 | 2): readonly Shape[] | undefined {
   const shapes = exterior.drawing(level);
   return shapes?.length ? shapes : undefined;
 }
+
+const middleOf = ({ min, size }: Site) => ({ x: min.x + size.x / 2, z: min.z + size.z / 2 });
+
+/** Whether a building still stands where the workers were told that it does. */
+function stands(told: Told, exterior: Exterior): boolean {
+  const { site } = exterior;
+  if (!site || !([0, 1, 2] as const).some((level) => drawn(exterior, level))) return false;
+  const { x, z } = middleOf(site);
+  return x === told.x && z === told.z;
+}
+
+/** The finest drawing that there is of a building, which is what it is lit by. */
+const whole = ({ drawings }: Pick<Told, 'drawings'>) => drawings[2] ?? drawings[1] ?? drawings[0];
+
+const alike = (a: Float32Array, b: Float32Array) => a.length === b.length && a.every((n, i) => n === b[i]);
 
 /** How far a tile is from a place on the ground, the longer way of the two, in metres. */
 function away({ tx, tz }: Tile, side: number, x: number, z: number): number {

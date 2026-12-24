@@ -42,7 +42,7 @@ A deploy adds its row here. After verifying the deployment, advance `stable` to 
 
 ### Light on the street (API 2)
 
-Existing blocks need no changes, and nothing about how an outside is drawn or checked is different. The page now lights the street from the outsides it already has: signs, lit windows and lamps shine on the ground and on the walls near them, the moon casts shadows, and wet ground mirrors them in long streaks. So an outside looks different than it did, most of all next to its own signs and beside a bright neighbour. Look at it again with `look`. Mountains stand on the horizon all around, dark in the haze. They are part of the sky: nobody gets nearer to them, and the ground is as flat as it was. Pale translucent shapes or bright patches drawn to stand for a glow are no longer needed and can go. An inside looks as it did.
+Existing blocks need no changes, and nothing about how an outside is drawn or checked is different. The page now lights the street from the outsides it already has: signs, lit windows and lamps shine on the ground and on the walls near them, the moon casts shadows, and wet ground mirrors them in long streaks. So an outside looks different than it did, most of all next to its own signs and beside a bright neighbour. Look at it again with `look`. Mountains stand on the horizon all around, dark in the haze. They are part of the sky: nobody gets nearer to them, and the ground is as flat as it was. Pale shapes or bright patches drawn to stand for a glow are no longer needed and can go. An inside looks as it did.
 
 ### Blocks are hosted by mv-host alone (API 2)
 

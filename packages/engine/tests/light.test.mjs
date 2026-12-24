@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import * as T from 'three/webgpu';
 import './resolve-ts.mjs';
 
-const { Building, MOST_LAMPS, MOST_LIGHT } = await import('../extras/light/LightSolids.ts');
+const { Building, MOST_LAMPS, MOST_LIGHT, work } = await import('../extras/light/LightSolids.ts');
 const { shares } = await import('../extras/light/Glows.ts');
 const { LightBaker, moonlight } = await import('../extras/light/LightBake.ts');
 const { GLOW, glowsOf } = await import('../extras/light/glowsOf.ts');
@@ -47,7 +47,7 @@ test('a ray meets a solid where its triangles are, from any side, and finds the 
       const from = new T.Vector3(10 + (random() - 0.5) * 5, 3 + (random() - 0.5) * 5, -7 + (random() - 0.5) * 5).addScaledVector(way, -14);
       caster.set(from, way);
       const [there] = caster.intersectObject(mesh);
-      const hit = { distance: 60, solid: -1, building: null, nx: 0, ny: 0, nz: 0, tests: 0 };
+      const hit = { distance: 60, solid: -1, building: null, nx: 0, ny: 0, nz: 0 };
       const found = building.cast(...from, ...way, hit);
       assert.equal(building.cast(...from, ...way, { ...hit, distance: 60 }, true), found);
       if (there && found) {
@@ -254,16 +254,42 @@ test('however a building is drawn, it has no more lights and gives no more light
   assert.equal(sign.r, same.r);
 });
 
-test('beams that every ray has to be tried against hold up a tile no more than a few times as long as a dense street', () => {
+test('a large sign lights the ground less and less going away from it, with no edge where its light is taken in larger parts', () => {
+  for (const [w, h, finish] of [[14, 8, EMISSIVE], [40, 30, EMISSIVE], [30, 30, WINDOWS]]) {
+    const baker = new LightBaker();
+    baker.set('sign', [box(0, h / 2 + 1, 0, w, h, 0.5, finish)], 0, 0);
+    // From 4 m on, in the finest box and in the next.
+    const along = (ring, tiles) => Array.from({ length: tiles }, (_, tz) => {
+      const bytes = baker.bake(ring, 0, tz);
+      return Array.from({ length: TILE }, (_, k) => bytes[k * TILE * 4]);
+    }).flat();
+    const [fine, coarse] = [along(0, 8), along(1, 3)];
+    for (let k = 9; k < fine.length; k++) assert.ok(fine[k] <= fine[k - 1] + 1 && fine[k] >= fine[k - 1] - 7, `${w} m wide: ${fine[k - 1]} and then ${fine[k]} at ${k / 2} m`);
+    for (let k = 6; k < 31; k++) assert.ok(Math.abs(coarse[k] - fine[k * 4 + 2]) <= 3, `${w} m wide: ${coarse[k]} and ${fine[k * 4 + 2]} at ${k * 2} m`);
+  }
+});
+
+test('beams and footprints that every ray has to be tried against hold up a tile no more than a few times as long as a dense street', () => {
   const beams = Array.from({ length: 512 }, (_, i) => {
     const [x, z, y] = [Math.cos(i * 2.4) * 27, Math.sin(i * 2.4) * 27, 1 + (i % 58)];
     return { kind: 1, finish: i % 2 ? EMISSIVE : MATTE, colour: 0xffffff, values: [x, y, z, -x, 59 - y, -z, 0.3, 0.3] };
   });
-  const baker = new LightBaker();
-  baker.set('beams', beams, 0, 0);
-  const bytes = baker.bake(1, 0, 0);
-  assert.ok(baker.tests > 3e6 && baker.tests < 2e7, `${baker.tests}`);
-  assert.ok(bytes.some((n, at) => at % 4 < 3 && n > 60), 'and it is lit all the same');
+  // Thin ones of 16 corners that all cross in the middle, where there is no room between them.
+  const blades = Array.from({ length: 364 }, (_, i) => {
+    const turn = i / 364 * Math.PI, [x, z] = [Math.cos(turn), Math.sin(turn)];
+    const corners = Array.from({ length: 16 }, (_, k) => [Math.cos(k * Math.PI / 8) * 27, Math.sin(k * Math.PI / 8) * 0.3]).flatMap(([u, w]) => [x * u - z * w, z * u + x * w]);
+    return { kind: 4, finish: i % 2 ? EMISSIVE : MATTE, colour: 0xffffff, values: [0, 58, ...corners] };
+  });
+  for (const [name, shapes] of Object.entries({ beams, blades })) {
+    const before = work.done, baker = new LightBaker();
+    baker.set(name, shapes, 0, 0);
+    assert.ok(work.done - before < 2e6, `${name}: ${work.done - before} for its lights`);
+    for (const ring of [0, 1]) {
+      const bytes = baker.bake(ring, 0, 0);
+      assert.ok(baker.tests > 3e6 && baker.tests < 7e6, `${name}: ${baker.tests} in box ${ring}`);
+      if (name === 'beams') assert.ok(bytes.some((n, at) => at % 4 < 3 && n > 60), 'and it is lit all the same');
+    }
+  }
 });
 
 test('solids come through the wire as they were', () => {
@@ -289,6 +315,11 @@ test('what shines glows, letters together and a wall of windows not at all, with
   const many = glows([box(72, 60, -5, 150, 120, 9), ...crowd]);
   const covered = many.reduce((sum, [, , , reach, , , , , ax, ay, az]) => sum + 4 * (Math.hypot(ax, ay, az) + reach) * reach, 0);
   assert.ok(many.length > 50 && covered <= 2 * (150 + 9.7) * 120 * 0.45 + 80 + 1, `${many.length} cover ${covered}`);
+  // A low garden with a line of light on each side and a bulb in each corner: more than it may cover, so they are narrower, but all there.
+  const sides = [[0, 28, 56, 0.1], [0, -28, 56, 0.1], [28, 0, 0.1, 56], [-28, 0, 0.1, 56]], corners = [[20, 20], [20, -20], [-20, 20], [-20, -20]];
+  const garden = glows([...sides.map(([x, z, w, d]) => box(x, 2.9, z, w, 0.1, d, EMISSIVE)), ...corners.map(([x, z]) => box(x, 1, z, 0.3, 0.3, 0.3, EMISSIVE))]);
+  assert.equal(garden.length, 8);
+  assert.ok(new Set(garden.slice(0, 4).map(([, , , reach]) => reach.toFixed(4))).size === 1, 'the same on every side');
 });
 
 test('the sky is a disc, with the moon where its light comes from and the horizon at the rim', () => {
@@ -438,6 +469,72 @@ test('what is told of a building that is as it was before is nothing, whoever sa
   light.touch(building(0, 0, [box(0, 2, 0, 4, 4, 4)]));
   assert.equal(settle().length, 0);
   assert.ok(workers.length);
+});
+
+test('a preview that the block itself takes the place of, under another name, bakes nothing anew', () => {
+  const { light, settle, workers } = page();
+  const shapes = () => [box(0, 2, 0, 4, 4, 4), box(0, 5, 0, 1, 1, 1, EMISSIVE)], preview = building(0, 0, shapes());
+  light.touch(preview);
+  settle();
+  const handOver = (from, to) => {
+    from.site = null;
+    light.touch(from);
+    light.touch(to);
+    const said = [];
+    for (let i = 0; i < 9; i++) { light.update(0.1); said.push(...workers[0].said.filter(({ say }) => say === 'building')); }
+    return { said, anew: settle().length };
+  };
+  const block = { ...building(0, 0, shapes()), id: 'block' };
+  const { said, anew } = handOver(preview, block);
+  assert.deepEqual([...new Set(said.map(({ id, solids }) => `${id} ${solids ? 'comes' : 'goes'}`))], ['0,0 goes', 'block comes']);
+  assert.equal(anew, 0);
+  assert.ok(handOver(block, { ...building(0, 0), id: 'other' }).anew > 40, 'one that looks different');
+});
+
+test('what has gone leaves the light at once, however often it had changed before', () => {
+  const { light, workers, answer } = page(), busy = building(0, 0);
+  const said = [];
+  const tick = () => {
+    light.update(0.1);
+    for (const worker of workers) for (const m of worker.said.splice(0)) { if (m.say === 'bake') answer(worker, m); if (m.say === 'building') said.push(!!m.solids); }
+  };
+  for (let i = 0; i < 1500; i++) {
+    if (i % 10 === 0) { const shapes = [box(0, 2, 0, 4, 1 + (i / 10 % 7), 4)]; busy.drawing = () => shapes; light.touch(busy); }
+    tick();
+  }
+  const { site } = busy;
+  said.length = 0;
+  busy.site = null;
+  light.touch(busy);
+  for (let i = 0; i < 6; i++) tick();
+  assert.deepEqual(said, [false]);
+  // It is back right away, and has to wait as it would have.
+  busy.site = site;
+  light.touch(busy);
+  for (let i = 0; i < 40; i++) tick();
+  assert.deepEqual(said, [false]);
+  for (let i = 0; i < 600; i++) tick();
+  assert.deepEqual(said, [false, true]);
+});
+
+test('one that shines is told as far as its light goes', () => {
+  const anew = (finish) => {
+    const { light, settle } = page();
+    settle();
+    light.touch(building(0, 0, [box(0, 4, 0, 6, 6, 1, finish)]));
+    return settle().filter(({ ring }) => ring === 1).length;
+  };
+  assert.ok(anew(EMISSIVE) > anew(MATTE));
+});
+
+test('one who sways where the tiles move on has them baked once', () => {
+  const { position, settle } = page();
+  const side = TILE * RINGS[0].cell;
+  position.set(side * 0.5 - 0.1, 2, 1);
+  settle();
+  let more = 0;
+  for (let i = 0; i < 20; i++) { position.x = side * 0.5 + (i % 2 ? -0.15 : 0.15); more += settle().length; }
+  assert.equal(more, 0);
 });
 
 test('a building with nothing in its finer preview stands in the light with what it has', () => {
@@ -591,6 +688,27 @@ test('of two answers for a tile that was left and came back, the one asked for l
   answer(again, first);
   for (let i = 0; i < 4; i++) light.update(0.1);
   assert.equal(written.length, before + slots + 1, 'only the later one is written');
+});
+
+test('of two answers of the same worker for one tile the later one counts, though both have come before either is taken', () => {
+  const { light, position, workers, written, world } = page();
+  light.update(0.1);
+  const [first] = workers[0].said.splice(0).filter(({ say }) => say === 'bake');
+  const filled = (n) => ({ data: { say: 'tile', ...first, say: 'tile', bytes: new Uint8Array(TILE * TILE * RINGS[first.ring].layers * 4).fill(n) } });
+  const wrote = [], { write } = world.stage.light;
+  world.stage.light.write = function (renderer, ring, tx, tz, bytes) { if (ring === first.ring && tx === first.tx && tz === first.tz) wrote.push(bytes[0]); return write.call(this, renderer, ring, tx, tz, bytes); };
+  // It goes and comes back before the answer has been taken, and the same worker is asked again.
+  position.x += 100000;
+  light.update(0.1);
+  workers[0].said.length = 0;
+  position.x -= 100000;
+  workers[0].onmessage(filled(1));
+  for (let i = 0; i < 400 && !wrote.length; i++) {
+    light.update(0.1);
+    for (const m of workers[0].said.splice(0)) if (m.say === 'bake') workers[0].onmessage(m.ring === first.ring && m.tx === first.tx && m.tz === first.tz ? filled(2) : { data: { say: 'tile', ring: m.ring, tx: m.tx, tz: m.tz, bytes: new Uint8Array(TILE * TILE * RINGS[m.ring].layers * 4) } });
+  }
+  assert.deepEqual(wrote, [2]);
+  assert.ok(written.length);
 });
 
 test('halos are picked from the drawing that is seen, once a worker has said what glows on it', () => {

@@ -12,6 +12,7 @@
 //   neighbourhood   Real previews are delayed while the player and the first frame are held.
 //   blockLink  A link into a slow block opens on the interior at the shared position and heading.
 //   arrival   The sky and floor can paint before the world arrives.
+//   bakes     One of the two workers that bake the sky fails, after which the page bakes it and opens all the same.
 //   tablet    Location, clipboard, settings, camera and phone rotation. A second finger presses the buttons
 //             while a thumb is on the stick.
 //   indoors   The tablet inside a block (runtime/programs/steer). The inside stays in view behind it, with the
@@ -3432,6 +3433,29 @@ async function arrival(browser, node) {
   return `painted before the world arrived, ${(changed * 100).toFixed(2)}% of pixels differed from the street`;
 }
 
+async function bakes(browser, node) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  opened.push(context);
+  const page = await context.newPage();
+  // The mountains' worker has nowhere to put them, and throws.
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    window.failed = 0;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (!message?.mountains) return post.call(this, message, transfer);
+      this.addEventListener('error', () => { window.failed += 1; });
+      return post.call(this, { mountains: true });
+    };
+  });
+  const url = new URL(webUrl);
+  url.searchParams.set('node', node);
+  await page.goto(url.href);
+  await page.waitForSelector('#arrival', { state: 'detached', timeout: WAIT_MS });
+  const { failed, painted } = await page.evaluate(() => ({ failed: window.failed, painted: window.mv.engine.stage.painted }));
+  check(failed === 1 && painted, `${failed} workers failed, and the sky was ${painted ? '' : 'not '}painted`);
+  return 'opened with a sky although a worker failed';
+}
+
 /** One tablet for both orientations. Exercise real focus, camera ownership and handoff. */
 async function tablet(browser, node) {
   startHostOf(node, 'tower', '12,12');
@@ -3864,7 +3888,7 @@ async function recovery(browser, node) {
   return 'safe mode and clear preserved position, node and identity';
 }
 
-const cases = { avenues, auras, skyline, neighbourhood, blockLink, arrival, tablet, indoors, microphone, recovery, text, player, fly, arrivals, geometry, reload, cache, returns, stores, safemode, relayed, plate, hidden, away, steer, endings, through, others, unknown, capybaras, wall, spawn: spawnPoint, enclosed, closed, start, address, world };
+const cases = { avenues, auras, skyline, neighbourhood, blockLink, arrival, bakes, tablet, indoors, microphone, recovery, text, player, fly, arrivals, geometry, reload, cache, returns, stores, safemode, relayed, plate, hidden, away, steer, endings, through, others, unknown, capybaras, wall, spawn: spawnPoint, enclosed, closed, start, address, world };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

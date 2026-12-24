@@ -2,19 +2,16 @@
 import { bakeSky, type SkyPixels } from 'mv-engine/extras/world/sky';
 import SkyWorker from './skyWorker?worker&inline';
 
+const workers: Worker[] = [];
+
 export const sky = new Promise<SkyPixels>((resolve, reject) => {
-  const { port1, port2 } = new MessageChannel(), workers = [port1, port2].map((port, i) => {
+  const { port1, port2 } = new MessageChannel();
+  for (const port of [port1, port2]) {
     const worker = new SkyWorker();
-    worker.onmessage = ({ data }) => {
-      stop();
-      resolve(data);
-    };
-    worker.onerror = () => {
-      stop();
-      reject();
-    };
-    worker.postMessage({ mountains: i > 0, port }, [port]);
-    return worker;
-  });
-  const stop = () => workers.forEach((worker) => worker.terminate());
-}).catch(() => bakeSky()); // The street still works where workers are disabled.
+    workers.push(worker);
+    worker.onmessage = ({ data }) => resolve(data);
+    worker.onerror = reject;
+    worker.postMessage({ mountains: port === port2, port }, [port]);
+  }
+}).finally(() => { for (const worker of workers) worker.terminate(); })
+  .catch(() => bakeSky()); // The street still works where workers are disabled, or one of them fails.

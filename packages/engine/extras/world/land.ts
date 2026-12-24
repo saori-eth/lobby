@@ -3,7 +3,7 @@
 // page's own thread: they cost a frame nothing, and the black ground mirrors them with the sky. No three.js here.
 //
 // It is a real landscape and not a painted edge. `relief` raises ranges out of a plain and has rivers cut them, `shadows` finds what the
-// moon does not reach, and `bakeLand` walks outwards from the eye in every direction at once, step by step, and paints whatever rises over
+// moon does not reach, and `bakeLand` walks outwards from the eye in every direction, step by step, and paints whatever rises over
 // what it has already seen. What makes them large is what makes far mountains large: slopes with smaller slopes in them down to a pixel,
 // one range behind the other and each paler than the one before it, and feet that are gone in the haze that the street ends in.
 // They are kept nearly as dark as the ground, so that the lights of the street stay the brightest there is.

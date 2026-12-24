@@ -33,7 +33,7 @@ import type { WorldOptions } from '../World';
 
 /** What `ClientStage` emits. */
 export interface StageEvents {
-  /** The sky or the ground could not be made, and `error` is why. `init` then fails with the same error, so the world is not started. */
+  /** The sky or the ground could not be made, and `error` is why. `init` then fails with the same error, so the world is not started, unless it was the picture of the sky, which may come later. */
   failed: [error: unknown];
   /**
    * `gather` has hung everybody where this tick's picture has them, and the picture is of the inside of a block

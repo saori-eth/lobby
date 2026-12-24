@@ -13,9 +13,10 @@ const NEAR = 2.5, PANES = 5;
 
 /**
  * How much all glows of a building may cover, as a share of its four sides, with something to spare for a small one: a tower with a
- * thousand panes would be painted over many times otherwise. Lines and bulbs come first, and then what is brightest.
+ * thousand panes would be painted over many times otherwise. Lines and bulbs come first, and then what is brightest. Where the lines and
+ * bulbs alone are too much, their glows are narrower, down to `NARROW`, so that a long low house has them on all of its sides.
  */
-const COVER = 0.36, SPARE = 64;
+const COVER = 0.36, SPARE = 64, NARROW = 0.4;
 
 const most = ({ r, g, b }: Bright) => Math.max(r, g, b);
 
@@ -57,6 +58,15 @@ export function glowsOf(bright: readonly Bright[], box: ArrayLike<number>): Floa
   }
   found.sort((a, b) => Number(a.pane) - Number(b.pane) || b.light - a.light);
   let room = 2 * (box[3] - box[0] + box[5] - box[2]) * (box[4] - box[1]) * COVER + SPARE;
-  const all = found.filter(({ cover }) => (room -= cover) > 0).flatMap(({ glow }) => glow);
-  return Float32Array.from(all);
+  const lines = found.reduce((sum, { pane, cover }) => (pane ? sum : sum + cover), 0);
+  // A little less than would just fit, or the last of them may not for a rounding.
+  const size = Math.min(1, Math.max(NARROW, room / lines * 0.999));
+  return Float32Array.from(found.flatMap(({ pane, cover, glow }) => {
+    const share = pane ? 1 : size;
+    // One that does not fit takes no room from those after it.
+    if (cover * share > room) return [];
+    room -= cover * share;
+    glow[3] *= share;
+    return glow;
+  }));
 }

@@ -6,6 +6,7 @@
 // handful of buildings. It is plain arithmetic: it runs in a worker (./lightWorker) and in Node.
 
 import type { Shape } from '../block/ExteriorShapes';
+import { LEAST, REACH } from './lightGrid';
 
 /** What a solid is made of (`finish` in ../block/ExteriorShapes). */
 const METAL = 1, GLASS = 2, EMISSIVE = 3, WINDOWS = 4;
@@ -27,6 +28,8 @@ export interface Lamp {
   r: number; g: number; b: number;
   /** Its area as counted in the light, so that a place right beside it does not get more than its surface gives. */
   area: number;
+  /** The square of how far off it is nothing any more (`farthest`). */
+  far: number;
   /** The building and the solid of it that it is part of, which does not stand in its own light: -1 for one of several, or a lamp of the avenues. */
   of: Building | null;
   solid: number;
@@ -45,16 +48,22 @@ export interface Bright {
   half: number;
 }
 
-/** What a ray found: the solid, how far off, and the way the surface faces there. `Building.cast` writes into one, and counts in `tests` the solids it tried. */
-export interface Hit { distance: number; solid: number; building: Building | null; nx: number; ny: number; nz: number; tests: number }
+/** What a ray found: the solid, how far off, and the way the surface faces there. `Building.cast` writes into one. */
+export interface Hit { distance: number; solid: number; building: Building | null; nx: number; ny: number; nz: number }
+
+/**
+ * How many solids places and rays have been tried against so far, in boxes: a footprint of many corners counts for as many as it takes the
+ * time of. An author may draw what every ray has to be tried against, so whoever asks a lot goes by this and not by how much was asked.
+ */
+export const work = { done: 0 };
 
 /**
  * How much brighter than its colour a shining solid is, in the light it gives. On the screen it is its colour. A bulb or a
  * line of light is much brighter than a lit pane that shows as white as it: from `SHINE` for a pane to `BULB` for a thread.
  */
-const SHINE = 4.5, BULB = 26;
+const SHINE = 4, BULB = 26;
 /** The same for a wall of windows, of which only some are lit (../block/OutsideMaterial). */
-const WINDOW_SHINE = 3.8;
+const WINDOW_SHINE = 3.3;
 /** The longest side of a part of a shining solid that is taken for one place, in metres, on nearly every building. */
 const PART = 4;
 /** About so many parts at most the lights of a building are taken in. One that would have more has larger ones. */
@@ -68,11 +77,17 @@ export const TOGETHER = [2.5, 6, 12] as const;
 export const MOST_LAMPS = [1500, 700, 300] as const;
 /** The most light a building gives, times the area it comes from: a tower lit from top to bottom has a fourth less. One that would give more is dimmer as a whole. */
 export const MOST_LIGHT = 30_000;
-/** The same for the haze. */
+/** Within how many metres they are taken together for the haze. */
 const FAR = 32;
+
+/** After how much `work` a building's lights are no longer looked at for what covers them: more than ten times what any on a real street takes. */
+const COVERED = 1_000_000;
 
 /** Where to look for a part of a face, in halves of its sides from its middle. */
 const BESIDE = [[0, 0], [-0.5, -0.5], [0.5, 0.5], [-0.5, 0.5], [0.5, -0.5]] as const;
+
+/** The square of how far off so much light is nothing any more. */
+export const farthest = (r: number, g: number, b: number) => Math.min(REACH * REACH, Math.max(r, g, b) / (Math.PI * LEAST));
 
 /** How far a light goes from its middle that is `long` and `wide`: nothing for one that is not much of a line. */
 const line = (long: number, wide: number) => (long > 1.7 * wide ? long / 2 : 0);
@@ -108,8 +123,9 @@ export class Building {
   #used = 0;
   readonly #stack = new Int32Array(64);
   readonly #out = new Float64Array(3);
-  /** How many times fewer parts than usual its lights are taken in. */
+  /** How many times fewer parts than usual its lights are taken in, and how much `work` had been done before that. */
   readonly #coarse: number;
+  readonly #begun = work.done;
 
   /** `shapes` about the place `x`, `z` on the ground, as ../../entities/Exterior places them. */
   constructor(shapes: readonly Shape[], x: number, z: number) {
@@ -139,6 +155,12 @@ export class Building {
     shapes.forEach((shape, i) => this.#light(shape, i, parts));
     const light = parts.reduce((sum, { r, g, b }) => sum + Math.max(r, g, b), 0);
     if (light > MOST_LIGHT) for (const one of [...parts, ...this.bright]) for (const c of ['r', 'g', 'b'] as const) one[c] *= MOST_LIGHT / light;
+    // How far a part is seen is up to what shines beside it. By its own light, a sign would reach less far the finer it is taken, and
+    // where that changes from one tile to the next there would be an edge in the light.
+    for (const cell of cellsOf(parts, TOGETHER[1])) {
+      const far = farthest(...(['r', 'g', 'b'] as const).map((c) => cell.reduce((sum, lamp) => sum + lamp[c], 0)) as [number, number, number]);
+      for (const lamp of cell) lamp.far = far;
+    }
     const around = parts.map((lamp) => ({ ...lamp, nx: 0, ny: 0, nz: 0 }));
     this.lamps = TOGETHER.map((side, level) => {
       let lamps = this.#together(parts, side);
@@ -219,9 +241,12 @@ export class Building {
     return node;
   }
 
+  /** Whether so much has been done for its lights that it has to do as it is. */
+  get #spent(): boolean { return work.done - this.#begun > COVERED; }
+
   /** Whether a place is in another solid than `own`, how deep, and then the way out of it in `#out`. */
   #buried(x: number, y: number, z: number, own: number): number {
-    return -this.distance(x, y, z, 0, this.#out, own);
+    return this.#spent ? 0 : -this.distance(x, y, z, 0, this.#out, own);
   }
 
   /**
@@ -265,7 +290,7 @@ export class Building {
             if (this.#buried(x, y, z, i) > 0) continue;
           }
           const size = area * share;
-          into.push({ x, y, z, long: line(2 * length * share, second), ux, uy, uz, nx: 0, ny: 0, nz: 0, r: r * size, g: g * size, b: b * size, area: size, of: this, solid: i });
+          into.push({ x, y, z, long: line(2 * length * share, second), ux, uy, uz, nx: 0, ny: 0, nz: 0, r: r * size, g: g * size, b: b * size, area: size, far: 0, of: this, solid: i });
           seen += size;
           if (share === 1) break;
         }
@@ -298,7 +323,7 @@ export class Building {
         for (const [p, q] of BESIDE) {
           const [su, sw] = [du + p / us, dw + q / ws], [ox, oy, oz] = way(u[0] * su + w[0] * sw, u[1] * su + w[1] * sw, u[2] * su + w[2] * sw);
           if (this.#buried(x + ox, y + oy, z + oz, i) > 0) continue;
-          into.push({ x: x + ox, y: y + oy, z: z + oz, long, ux, uy, uz, nx, ny, nz, r: r * area, g: g * area, b: b * area, area, of: this, solid: i });
+          into.push({ x: x + ox, y: y + oy, z: z + oz, long, ux, uy, uz, nx, ny, nz, r: r * area, g: g * area, b: b * area, area, far: 0, of: this, solid: i });
           seen += area;
           break;
         }
@@ -351,14 +376,7 @@ export class Building {
 
   /** `parts` with those that are within the same `side` metres and face the same way made one, which stands where most of its light is. */
   #together(parts: readonly Lamp[], side: number): Lamp[] {
-    const cells = new Map<string, Lamp[]>();
-    for (const lamp of parts) {
-      const key = [lamp.x, lamp.y, lamp.z].map((n) => Math.floor(n / side)).concat([lamp.nx, lamp.ny, lamp.nz].map((n) => Math.round(n * 1.3))).join();
-      const cell = cells.get(key);
-      if (cell) cell.push(lamp);
-      else cells.set(key, [lamp]);
-    }
-    return [...cells.values()].map((cell) => {
+    return cellsOf(parts, side).map((cell) => {
       if (cell.length === 1) return cell[0];
       const weigh = (lamp: Lamp) => lamp.r + lamp.g + lamp.b;
       const whole = cell.reduce((sum, lamp) => sum + weigh(lamp), 0);
@@ -367,10 +385,10 @@ export class Building {
       const row = this.#row(cell);
       const one: Lamp = {
         ...cell[0], ...row ?? { long: 0, x: mean((l) => l.x), y: mean((l) => l.y), z: mean((l) => l.z) },
-        r: total((l) => l.r), g: total((l) => l.g), b: total((l) => l.b), area: total((l) => l.area),
+        r: total((l) => l.r), g: total((l) => l.g), b: total((l) => l.b), area: total((l) => l.area), far: mean((l) => l.far),
         solid: cell.every((l) => l.solid === cell[0].solid) ? cell[0].solid : -1,
       };
-      if (row || this.distance(one.x, one.y, one.z, 1, new Float64Array(3), one.solid) > 0.02) return one;
+      if (row || this.#spent || this.distance(one.x, one.y, one.z, 1, new Float64Array(3), one.solid) > 0.02) return one;
       // The middle of them is in a wall. Then it is where the nearest of them to it is.
       const away = (l: Lamp) => (l.x - one.x) ** 2 + (l.y - one.y) ** 2 + (l.z - one.z) ** 2;
       const { x, y, z, solid } = cell.reduce((best, lamp) => away(lamp) < away(best) ? lamp : best);
@@ -404,7 +422,7 @@ export class Building {
       }
       for (let k = -1 - left, end = k + this.#right[node]; k < end; k++) {
         const solid = this.#order[k];
-        hit.tests++;
+        work.done++;
         if (solid === skip || !this.#meet(solid, ox, oy, oz, dx, dy, dz, hit)) continue;
         hit.solid = solid;
         hit.building = this;
@@ -519,7 +537,7 @@ export class Building {
    * away from that surface. The distance to a round or a sloping one is near enough and not exact. `skip` is a solid that does not count.
    */
   distance(x: number, y: number, z: number, far: number, out: Float64Array, skip = -1): number {
-    let best = far;
+    let best = far, tried = 0;
     const nodes = this.#nodes, stack = this.#stack;
     if (!this.count) return best;
     let top = 0;
@@ -534,8 +552,15 @@ export class Building {
         stack[top++] = left;
         continue;
       }
-      for (let k = -1 - left, end = k + this.#right[node]; k < end; k++) if (this.#order[k] !== skip) best = this.#apart(this.#order[k], x, y, z, best, out);
+      for (let k = -1 - left, end = k + this.#right[node]; k < end; k++) {
+        const solid = this.#order[k];
+        if (solid === skip) continue;
+        const corners = this.#plans[solid];
+        tried += corners ? corners.length / 4 : 1;
+        best = this.#apart(solid, x, y, z, best, out);
+      }
     }
+    work.done += tried;
     return best;
   }
 
@@ -605,6 +630,18 @@ export class Building {
     out[2] = nx * a[i9 + 2] + ny * a[i9 + 5] + nz * a[i9 + 8];
     return d;
   }
+}
+
+/** Those of `parts` that are within the same `side` metres and face the same way, together. */
+function cellsOf(parts: readonly Lamp[], side: number): Lamp[][] {
+  const cells = new Map<string, Lamp[]>();
+  for (const lamp of parts) {
+    const key = [lamp.x, lamp.y, lamp.z].map((n) => Math.floor(n / side)).concat([lamp.nx, lamp.ny, lamp.nz].map((n) => Math.round(n * 1.3))).join();
+    const cell = cells.get(key);
+    if (cell) cell.push(lamp);
+    else cells.set(key, [lamp]);
+  }
+  return [...cells.values()];
 }
 
 /** Whether a place is within a footprint, however its corners run. */
