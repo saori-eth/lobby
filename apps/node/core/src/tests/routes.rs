@@ -14,7 +14,7 @@ fn world() -> (Node, [DeviceIdentity; 3]) {
         let conn = i as u64 + 1;
         let nonce = connect(&mut node, conn, T0);
         node.received(ConnId(conn), auth(device, node_id(), nonce), T0);
-        assert_eq!(drain(&mut node), [send(conn, NodeToClient::Welcome(config().session))]);
+        assert_eq!(drain(&mut node), welcome(conn));
         announce(&mut node, conn, [i as f32, 0., 0.], T0);
     }
     node.tick(NOW);

@@ -155,6 +155,8 @@ if (Symbol.dispose) ClientOptions.prototype[Symbol.dispose] = ClientOptions.prot
  * | `block-live` | `bounds` | know the block it claimed is its own: the claim with this box and this cap of visitors is granted at both nodes, or at the one that can be had, also when it is won back after `block-suspended` |
  * | `block-refused` | `bounds`, `text` | know the claim of this box with this cap does not stand and the client has stopped asking; `text` is why: `out-of-bounds`, `not-owner`, `identity-hosting` or `taken` |
  * | `block-suspended` | none | know that neither node holds its block any more, as the connection to the last that did has ended; the client claims again by itself when it is signed in to one of the two again |
+ * | `avatar-ready` | `text` | tell the others of its person's avatar file, whose name in hex is `text`: a node has it now, or none will and they can have it of this page alone. It comes once for each file given to [`WebClient::set_avatar`] |
+ * | `avatar-missed` | `text` | know that no place gave the avatar file whose name in hex is `text`, which it wants ([`WebClient::want_avatar`]). The client asks them again after a while |
  * | `visitor-joined` | `peer` | know `peer` is a visitor of its block |
  * | `visitor-left` | `peer` | know `peer` is a visitor of its block no longer |
  * | `peer-program` | `peer`, `bytes` | hand the bytes to the program of the block it shares with `peer`: they are a payload the other end gave [`WebClient::send_program`] |
@@ -166,6 +168,7 @@ if (Symbol.dispose) ClientOptions.prototype[Symbol.dispose] = ClientOptions.prot
  * | `friend-seen` | `peer`, `text`, `cell` | know that somebody who is followed and follows back is in this cell, new or moved; `text` is their identity in hex |
  * | `friend-gone` | `peer` | know it has no such friend at `peer` any more |
  * | `fetch-skyline` | `text`, `cell`, `etag` | fetch a tile of previews over plain HTTP from the node whose id in hex is `text`: `GET` [`skyline_path`] of the tile `cell` (its x and z) on the node's address, `http(s)://` where its WebSocket is `ws(s)://`, sending `If-None-Match: etag` if `etag` is not empty, and hand the answer to [`WebClient::skyline_fetched`], or say it failed with [`WebClient::skyline_fetch_failed`] |
+ * | `fetch-avatar` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one avatar file in `blobs`: `GET` [`avatar_path`] of it below `address`, or, if there is no `address`, on the address of the node whose id in hex is `text`, as for `fetch-skyline`. Take in no more than its length, and hand what came to [`WebClient::avatar_fetched`] with the number `request` |
  * | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
  * | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
  * | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes; `text` is the blob's name in hex |
@@ -262,8 +265,22 @@ export class Output {
         wasm.__wbg_output_free(ptr, 0);
     }
     /**
+     * The `https://` address of the cache to ask in place of the node, for `fetch-avatar`, if there is one to ask. A
+     * node named it, and the client has looked at no more than its form.
+     * @returns {string | undefined}
+     */
+    get address() {
+        const ret = wasm.output_address(this.__wbg_ptr);
+        let v1;
+        if (ret[0] !== 0) {
+            v1 = getStringFromWasm0(ret[0], ret[1]);
+            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        }
+        return v1;
+    }
+    /**
      * The names in hex of the blobs, for `recall-blobs`, `keep-blob`, `used-blob`, `drop-blob` and
-     * `download-blobs`. All but the first and the last have one.
+     * `download-blobs`, and of the file for `fetch-avatar`. All but the first and `download-blobs` have one.
      * @returns {string[]}
      */
     get blobs() {
@@ -365,7 +382,7 @@ export class Output {
         }
     }
     /**
-     * How many bytes each of the `blobs` has, for `download-blobs`.
+     * How many bytes each of the `blobs` has, for `download-blobs` and `fetch-avatar`.
      * @returns {Uint32Array}
      */
     get lengths() {
@@ -429,6 +446,14 @@ export class Output {
             wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
         }
         return v1;
+    }
+    /**
+     * The number of the fetch, for `fetch-avatar`, to answer with.
+     * @returns {number}
+     */
+    get request() {
+        const ret = wasm.output_request(this.__wbg_ptr);
+        return ret >>> 0;
     }
     /**
      * The reason or identity, for the kinds that carry one. See the table on [`Output`].
@@ -668,6 +693,36 @@ export class WebClient {
         wasm.__wbg_webclient_free(ptr, 0);
     }
     /**
+     * What came of the fetch with this number, as a `fetch-avatar` asked: the answer's status and its body, or a
+     * status of 0 and no body if there was no answer or it took too long. Returns whether the body is the file, by its
+     * length and hash: then it is the page's to keep. Every answer is handed back, also one for a file nobody wants
+     * any more. See `Client::avatar_fetched` in `mv-client-core`.
+     * @param {number} request
+     * @param {number} status
+     * @param {Uint8Array | number[]} body
+     * @param {number} now_ms
+     * @returns {boolean}
+     */
+    avatar_fetched(request, status, body, now_ms) {
+        const val2 = +request;
+        const val3 = +status;
+        const val4 = +now_ms;
+        const ptr0 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.webclient_avatar_fetched(this.__wbg_ptr, val2, val3, ptr0, len0, val4);
+        return ret !== 0;
+    }
+    /**
+     * The numbers of the nodes that say they have the file of the page's person now.
+     * @returns {Uint16Array}
+     */
+    avatar_holders() {
+        const ret = wasm.webclient_avatar_holders(this.__wbg_ptr);
+        var v1 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
+        return v1;
+    }
+    /**
      * The bytes of the blob with this name in hex, if the client holds it whole and checked. A
      * blob of a scene that is known stays held for as long as the scene stands, and so does one
      * of the scene in force for the client's own block; any other may be gone at the next call.
@@ -807,6 +862,17 @@ export class WebClient {
             throw e;
         }
         wasm.webclient_downloading(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3, val4);
+    }
+    /**
+     * Nobody needs the avatar file with this name in hex any more. The page may end what it is fetching of it.
+     * @param {string} name
+     * @param {number} now_ms
+     */
+    forget_avatar(name, now_ms) {
+        const val2 = +now_ms;
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.webclient_forget_avatar(this.__wbg_ptr, ptr0, len0, val2);
     }
     /**
      * The block the client hosts or is asking for, as nine whole numbers: the six of
@@ -1480,6 +1546,27 @@ export class WebClient {
         return ret !== 0;
     }
     /**
+     * The avatar file of the page's person from now on, or none any more. Returns its name in hex, or `None` for bytes
+     * that no node would hold, which count as none: there may be 1 to `mv_proto::MAX_AVATAR_LEN` of them, 262,144.
+     * The client keeps them, and sends them to the two nodes that hold the file for others. See `Client::set_avatar`
+     * in `mv-client-core`. Poll the outputs afterwards.
+     * @param {Uint8Array | number[] | null | undefined} bytes
+     * @param {number} now_ms
+     * @returns {string | undefined}
+     */
+    set_avatar(bytes, now_ms) {
+        const val2 = +now_ms;
+        var ptr0 = isLikeNone(bytes) ? 0 : passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        var len0 = WASM_VECTOR_LEN;
+        const ret = wasm.webclient_set_avatar(this.__wbg_ptr, ptr0, len0, val2);
+        let v3;
+        if (ret[0] !== 0) {
+            v3 = getStringFromWasm0(ret[0], ret[1]);
+            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        }
+        return v3;
+    }
+    /**
      * Plays an animation, or stops it with zero.
      * @param {number} id
      * @param {Uint8Array | number[]} clip
@@ -1878,6 +1965,23 @@ export class WebClient {
         return v1;
     }
     /**
+     * The page wants the avatar file with this name in hex and this length, and has no copy: `fetch-avatar` outputs
+     * follow until [`WebClient::avatar_fetched`] has said that it came, or [`WebClient::forget_avatar`] that it is not
+     * wanted any more. Returns whether there can be such a file. Wanting it twice changes nothing.
+     * @param {string} name
+     * @param {number} length
+     * @param {number} now_ms
+     * @returns {boolean}
+     */
+    want_avatar(name, length, now_ms) {
+        const val2 = +length;
+        const val3 = +now_ms;
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.webclient_want_avatar(this.__wbg_ptr, ptr0, len0, val2, val3);
+        return ret !== 0;
+    }
+    /**
      * The file of this kind, `mount` or `avatar`, with this name in hex and this length is wanted of the person at
      * `peer` from now on, in place of the one of its kind before, or none. One `person-file` or `person-file-missed`
      * follows, unless another is wanted before or the peer leaves. Nothing follows for a peer that is not joined, a
@@ -2013,6 +2117,42 @@ export class WebClient {
 if (Symbol.dispose) WebClient.prototype[Symbol.dispose] = WebClient.prototype.free;
 
 /**
+ * The path of the avatar file with this name in hex on a node and below the address of a cache, `/avatars/<name>.bin`,
+ * for `fetch-avatar`. `None` if the name is not 64 hex digits. See `mv_proto::avatar_path`.
+ * @param {string} name
+ * @returns {string | undefined}
+ */
+export function avatar_path(name) {
+    const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.avatar_path(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
+ * The name in hex of the blob with these bytes, or `None` if they are none or more than a blob may have
+ * (`mv_proto::MAX_BLOB_LEN`).
+ * @param {Uint8Array | number[]} bytes
+ * @returns {string | undefined}
+ */
+export function blob_name(bytes) {
+    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.blob_name(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
  * Certifies the device key `device_seed` makes for the person `root_seed` names, until
  * `not_after_ms` (Unix milliseconds), and gives the certificate's bytes. A page that has the
  * person's root seed makes one for a host of theirs, which then acts for them with
@@ -2114,6 +2254,15 @@ export function district_nodes_in(ids, area_numbers, area_names, area_nodes, are
     var v8 = getArrayJsValueFromWasm0(ret[0], ret[1]);
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
     return v8;
+}
+
+/**
+ * The most bytes an avatar file may have (`mv_proto::MAX_AVATAR_LEN`).
+ * @returns {number}
+ */
+export function max_avatar_len() {
+    const ret = wasm.max_avatar_len();
+    return ret >>> 0;
 }
 
 /**

@@ -4,6 +4,7 @@ use mv_proto::mv_identity::{Bytes32, DeviceKey, RootKey};
 use mv_proto::{Message, Transform, district_nodes};
 
 use super::*;
+mod avatars;
 mod skyline;
 
 /// The time the tests start at: a plausible Unix time in milliseconds.

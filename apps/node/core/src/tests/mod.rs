@@ -8,6 +8,7 @@ use mv_proto::{DOMAIN_SIGNAL, DistrictNodes, MAX_NODE_MESSAGE_LEN, Message, dist
 
 use super::*;
 mod areas;
+mod avatars;
 mod skyline;
 
 /// A plausible wall-clock time to start from.
@@ -104,11 +105,27 @@ fn auth_at(version: u16, device: &DeviceIdentity, node: NodeId, nonce: Bytes32) 
     }
 }
 
-/// Connects and signs in, and checks the node says `Welcome` and nothing else.
+/// What a node with the default setup says of avatar files to every session, right after `Welcome`.
+fn told_of_avatars(conn: u64) -> NodeOutput {
+    send(conn, NodeToClient::Avatars(mv_proto::NodeAvatars { holds: true, address: None }))
+}
+
+/// What the node says to a session of this version that signs in on `conn`: that it is welcome, and from version 5 on
+/// how the node holds avatar files.
+fn welcome_at(version: u16, conn: u64) -> Vec<NodeOutput> {
+    let avatars = (version >= mv_proto::AVATARS_VERSION).then(|| told_of_avatars(conn));
+    [send(conn, NodeToClient::Welcome(config().session))].into_iter().chain(avatars).collect()
+}
+
+fn welcome(conn: u64) -> Vec<NodeOutput> {
+    welcome_at(NODE_VERSION, conn)
+}
+
+/// Connects and signs in, and checks the node says that it is welcome and nothing else.
 fn sign_in(node: &mut Node, device: &DeviceIdentity, conn: u64, now: u64) {
     let nonce = connect(node, conn, now);
     node.received(ConnId(conn), auth(device, node_id(), nonce), now);
-    assert_eq!(drain(node), [send(conn, NodeToClient::Welcome(config().session))]);
+    assert_eq!(drain(node), welcome(conn));
 }
 
 fn announce(node: &mut Node, conn: u64, position: Vec3, now: u64) {
@@ -159,7 +176,10 @@ fn a_new_connection_is_challenged_with_the_nodes_name_and_a_nonce_of_its_own() {
     let first = connect(&mut node, 1, T0);
     let second = connect(&mut node, 2, T0);
     assert_ne!(first, second);
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 0, placed: 0, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 2, sessions: 0, placed: 0, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
 }
 
 #[test]
@@ -170,16 +190,22 @@ fn a_valid_auth_is_answered_with_welcome_and_the_session_rules() {
     node.received(ConnId(1), auth(&alice, node_id(), nonce), T0 + 20);
     assert_eq!(
         drain(&mut node),
-        [send(
-            1,
-            NodeToClient::Welcome(SessionParams {
-                announce_min_interval_ms: 500,
-                announce_max_interval_ms: 2_000,
-                session_ttl_ms: 10_000,
-            })
-        )]
+        [
+            send(
+                1,
+                NodeToClient::Welcome(SessionParams {
+                    announce_min_interval_ms: 500,
+                    announce_max_interval_ms: 2_000,
+                    session_ttl_ms: 10_000,
+                })
+            ),
+            told_of_avatars(1),
+        ]
     );
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 0, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 1, sessions: 1, placed: 0, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
 }
 
 #[test]
@@ -254,7 +280,10 @@ fn a_signature_that_is_not_the_devices_over_this_nodes_challenge_is_rejected() {
         let _ = connect(&mut node, conn, T0);
         node.received(ConnId(1), attempt, T0);
         assert_eq!(drain(&mut node), [reject(1, RejectReason::BadSignature), close(1)], "attempt {index}");
-        assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 0, placed: 0, blocks: 0, visits: 0 });
+        assert_eq!(
+            node.stats(),
+            NodeStats { connections: 1, sessions: 0, placed: 0, blocks: 0, visits: 0, ..NodeStats::default() }
+        );
     }
 }
 
@@ -272,9 +301,12 @@ fn a_full_node_rejects_new_devices_but_lets_a_signed_in_device_reconnect() {
     node.received(ConnId(3), auth(&alice, node_id(), nonce), T0);
     assert_eq!(
         drain(&mut node),
-        [bye(1, ByeReason::Replaced), close(1), send(3, NodeToClient::Welcome(config().session))]
+        [bye(1, ByeReason::Replaced), close(1), send(3, NodeToClient::Welcome(config().session)), told_of_avatars(3)]
     );
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 0, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 1, sessions: 1, placed: 0, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
 }
 
 #[test]
@@ -284,7 +316,10 @@ fn several_devices_of_one_person_are_signed_in_side_by_side_and_introduced() {
     let (desktop, headset) = (root.device(&[2; 32], u64::MAX), root.device(&[3; 32], u64::MAX));
     assert_eq!(desktop.id(), headset.id());
     introduce(&mut node, &desktop, &headset);
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 2, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 2, sessions: 2, placed: 2, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
 }
 
 #[test]
@@ -301,13 +336,19 @@ fn a_connection_that_does_not_sign_in_is_closed_at_the_auth_timeout() {
     node.tick(T0 + 10_000);
     // Only the silent connection is closed, and without a word: it never signed in.
     assert_eq!(drain(&mut node), [close(1)]);
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
 
     // An `Auth` that was already on the wire arrives too late and is ignored.
     node.received(ConnId(1), auth(&alice, node_id(), nonce), T0 + 10_001);
     node.disconnected(ConnId(1), T0 + 10_002);
     assert_eq!(drain(&mut node), []);
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -345,7 +386,12 @@ fn a_second_auth_ends_the_session_with_bye_protocol_error() {
     node.received(ConnId(1), auth(&alice, node_id(), nonce), T0);
     assert_eq!(
         drain(&mut node),
-        [send(1, NodeToClient::Welcome(config().session)), bye(1, ByeReason::ProtocolError), close(1)]
+        [
+            send(1, NodeToClient::Welcome(config().session)),
+            told_of_avatars(1),
+            bye(1, ByeReason::ProtocolError),
+            close(1)
+        ]
     );
     assert_eq!(node.stats(), NodeStats::default());
 }
@@ -374,7 +420,10 @@ fn a_position_that_is_not_a_finite_number_ends_the_session_with_bye_protocol_err
 
         announce(&mut node, 1, bad, flushed + 500);
         assert_eq!(drain(&mut node), [bye(1, ByeReason::ProtocolError), close(1)]);
-        assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0 });
+        assert_eq!(
+            node.stats(),
+            NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0, ..NodeStats::default() }
+        );
 
         node.tick(flushed + 750);
         assert_eq!(drain(&mut node), [peers(2, vec![], vec![key(&alice)])]);
@@ -396,15 +445,21 @@ fn a_device_that_signs_in_again_replaces_its_old_session_and_must_announce_again
     node.received(ConnId(3), auth(&alice, node_id(), nonce), now);
     assert_eq!(
         drain(&mut node),
-        [bye(1, ByeReason::Replaced), close(1), send(3, NodeToClient::Welcome(config().session))]
+        [bye(1, ByeReason::Replaced), close(1), send(3, NodeToClient::Welcome(config().session)), told_of_avatars(3)]
     );
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 1, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 2, sessions: 2, placed: 1, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
 
     // The old connection has nothing more to say, and its closing does not hurt the new session.
     announce(&mut node, 1, [1.0, 0.0, 0.0], now);
     node.disconnected(ConnId(1), now);
     assert_eq!(drain(&mut node), []);
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 1, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 2, sessions: 2, placed: 1, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
 
     // Bob hears that the old Alice is gone, and nothing of the new one until she announces.
     node.tick(now + 250);
@@ -460,7 +515,10 @@ fn a_session_without_announces_expires_and_the_survivors_hear_gone() {
     assert_eq!(node.next_deadline_ms(), Some(T0 + 10_000));
     node.tick(T0 + 10_000);
     assert_eq!(drain(&mut node), [bye(1, ByeReason::Expired), close(1)]);
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
 
     // Bob learns at the next flush, not before.
     node.tick(T0 + 10_249);
@@ -491,7 +549,10 @@ fn a_peer_that_says_bye_is_dropped_at_once_and_the_survivors_hear_gone() {
 
     node.received(ConnId(1), ClientToNode::Bye, flushed + 100);
     assert_eq!(drain(&mut node), [close(1)]);
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
     node.tick(flushed + 350);
     assert_eq!(drain(&mut node), [peers(2, vec![], vec![key(&alice)])]);
 }
@@ -505,7 +566,10 @@ fn a_peer_whose_connection_drops_is_forgotten_and_the_survivors_hear_gone() {
     node.disconnected(ConnId(1), flushed + 100);
     node.disconnected(ConnId(1), flushed + 101);
     assert_eq!(drain(&mut node), []);
-    assert_eq!(node.stats(), NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 1, sessions: 1, placed: 1, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
     node.tick(flushed + 350);
     assert_eq!(drain(&mut node), [peers(2, vec![], vec![key(&alice)])]);
 }
@@ -523,7 +587,10 @@ fn two_peers_near_each_other_are_introduced_at_the_flush_and_not_before() {
 
     announce(&mut node, 1, [0.0, 0.0, 0.0], T0 + 40);
     announce(&mut node, 2, [5.0, 0.0, 0.0], T0 + 90);
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 2, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 2, sessions: 2, placed: 2, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
     assert_eq!(drain(&mut node), []);
 
     // The flush comes one interval after the first change.
@@ -588,7 +655,10 @@ fn peers_that_move_apart_hear_gone() {
     assert_eq!(drain(&mut node), []);
     node.tick(flushed + 1_250);
     assert_eq!(by_conn(drain(&mut node)), [peers(1, vec![], vec![key(&bob)]), peers(2, vec![], vec![key(&alice)])]);
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 2, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 2, sessions: 2, placed: 2, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
 }
 
 #[test]
@@ -614,7 +684,10 @@ fn only_where_a_peer_stands_at_the_flush_counts() {
     announce(&mut node, 1, [0.0, 0.0, 0.0], T0 + 2_100);
     node.tick(T0 + 2_250);
     assert_eq!(drain(&mut node), []);
-    assert_eq!(node.stats(), NodeStats { connections: 2, sessions: 2, placed: 2, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 2, sessions: 2, placed: 2, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
 }
 
 #[test]
@@ -685,7 +758,10 @@ fn a_signal_is_passed_on_unchanged_between_introduced_peers_only() {
     send_signal(&mut node, 1, &stranger, &signal(&alice, &stranger, T0, b"offer".to_vec()), T0 + 320);
     send_signal(&mut node, 1, &alice, &signal(&alice, &alice, T0, b"offer".to_vec()), T0 + 320);
     assert_eq!(drain(&mut node), []);
-    assert_eq!(node.stats(), NodeStats { connections: 3, sessions: 3, placed: 3, blocks: 0, visits: 0 });
+    assert_eq!(
+        node.stats(),
+        NodeStats { connections: 3, sessions: 3, placed: 3, blocks: 0, visits: 0, ..NodeStats::default() }
+    );
 }
 
 #[test]
@@ -2332,6 +2408,7 @@ fn a_visitor_of_a_host_that_signed_in_again_and_claimed_again_before_the_flush_i
             bye(1, ByeReason::Replaced),
             close(1),
             send(3, NodeToClient::Welcome(config().session)),
+            told_of_avatars(3),
             claimed(3, b),
             visiting(2, &host),
             visitor_joined(3, &visitor),
@@ -2798,7 +2875,7 @@ impl Crowd {
                     self.nonces.insert(conn, nonce);
                     continue;
                 }
-                NodeToClient::Welcome(_) | NodeToClient::Bye(_) => continue,
+                NodeToClient::Welcome(_) | NodeToClient::Avatars(_) | NodeToClient::Bye(_) => continue,
                 _ => {}
             }
             let index = on.unwrap_or_else(|| panic!("{message:?} for a connection that is not signed in"));

@@ -13,7 +13,8 @@
 //!
 //! On the same port the node serves the previews it holds over plain HTTP, by tiles
 //! (`GET /skyline/<x>/<z>`, see [`SkylineTile`]), from its loop: a tile's body is kept by the state machine,
-//! so answering takes no time. `GET /version` answers with the release it is of and the newest versions of the
+//! so answering takes no time. In the same way it hands out the avatar files it holds
+//! (`GET /avatars/<name>.bin`, see [`mv_proto::avatar_path`]). `GET /version` answers with the release it is of and the newest versions of the
 //! protocol, as JSON, and any other plain request with a page that names the node.
 //!
 //! TLS is left to a reverse proxy in front of the node, as is usual for relays.
@@ -34,11 +35,13 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use mv_node_core::{ConnId, Node, NodeConfig, NodeOutput, NodeStats, RelayLimits, TileAnswer};
+use mv_node_core::{
+    AvatarConfig, AvatarFile, ConnId, Node, NodeConfig, NodeOutput, NodeStats, RelayLimits, TileAnswer,
+};
 use mv_proto::mv_identity::Bytes32;
 use mv_proto::{
-    ClientToNode, MAX_NODE_MESSAGE_LEN, Message, NODE_VERSION, NODE_VERSION_OLDEST, NodeId, PEER_VERSION, RELEASE,
-    SkylineTile, TilePathError, World,
+    AVATARS_PREFIX, ClientToNode, MAX_AVATAR_ADDRESS_LEN, MAX_NODE_MESSAGE_LEN, Message, NODE_VERSION,
+    NODE_VERSION_OLDEST, NodeId, PEER_VERSION, RELEASE, SkylineTile, TilePathError, World, avatar_from_path,
 };
 use mv_ws::{InfoPage, Response, Server, ServerConfig, ServerEvent};
 use tokio::sync::oneshot;
@@ -94,6 +97,14 @@ pub struct NodeCounters {
     /// Bytes of the bodies of tiles answered `200`, without headers. A `HEAD` counts its body, though it is
     /// not sent.
     pub tile_bytes: u64,
+    /// Requests for avatar files over HTTP, answered or not.
+    pub avatar_requests: u64,
+    /// Of those, the ones answered `404`: the node did not have the file.
+    pub avatars_missing: u64,
+    /// Of those, the ones answered `503`: the node had sent as much as it may for then.
+    pub avatars_refused: u64,
+    /// Bytes of the avatar files sent, without headers.
+    pub avatar_bytes_out: u64,
 }
 
 /// A node that is listening but not yet serving. Call [`NodeServer::run`] or
@@ -120,7 +131,7 @@ impl NodeServer {
         let mut server_config = ServerConfig::new(options.bind, MAX_NODE_MESSAGE_LEN);
         server_config.max_connections = options.max_connections;
         server_config.info = Some(info_page(&options.config.id));
-        server_config.routes = vec![SkylineTile::PREFIX.into(), VERSION_PATH.into()];
+        server_config.routes = vec![SkylineTile::PREFIX.into(), AVATARS_PREFIX.into(), VERSION_PATH.into()];
         let server = Server::bind(server_config).await?;
         let stun = tokio::net::UdpSocket::bind(server.local_addr())
             .await
@@ -218,7 +229,8 @@ impl NodeServer {
                 _ = stats.tick(), if self.stats_every.is_some() => {
                     println!(
                         "connections {} sessions {} placed {} blocks {} visits {} | in {} frames {} B | out {} frames {} B \
-                         | tiles {} asked {} unchanged {} B",
+                         | tiles {} asked {} unchanged {} B \
+                         | avatars {} held {} B {} asked {} missing {} refused {} B sent",
                         counters.now.connections,
                         counters.now.sessions,
                         counters.now.placed,
@@ -231,6 +243,12 @@ impl NodeServer {
                         counters.tile_requests,
                         counters.tiles_unchanged,
                         counters.tile_bytes,
+                        counters.now.avatars,
+                        counters.now.avatar_bytes,
+                        counters.avatar_requests,
+                        counters.avatars_missing,
+                        counters.avatars_refused,
+                        counters.avatar_bytes_out,
                     );
                 }
                 () = &mut stop => return,
@@ -288,6 +306,23 @@ fn tile_response(node: &mut Node, path: &str, if_none_match: Option<&str>) -> Re
     Response { status, headers: headers.map(|(name, value)| (name.into(), value.into())).into(), body }
 }
 
+/// What the node answers a request for a path under `/avatars` with: see *The endpoint* in the docs of `avatars.rs` in
+/// [`mv_proto`].
+fn avatar_response(node: &mut Node, path: &str, head: bool, now: u64) -> Response {
+    let Some(hash) = avatar_from_path(path) else { return Response::status(404) };
+    let body = match node.avatar_file(&hash, head, now) {
+        AvatarFile::Found(bytes) => bytes,
+        AvatarFile::Missing => return Response::status(404),
+        AvatarFile::Spent => return Response::status(503),
+    };
+    let headers = [
+        ("Content-Type", "application/octet-stream"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Cache-Control", "public, max-age=31536000, immutable"),
+    ];
+    Response { status: 200, headers: headers.map(|(name, value)| (name.into(), value.into())).into(), body }
+}
+
 /// Tells the state machine of one event of the server.
 fn handle(node: &mut Node, now: u64, event: ServerEvent, counters: &mut NodeCounters) {
     match event {
@@ -304,7 +339,15 @@ fn handle(node: &mut Node, now: u64, event: ServerEvent, counters: &mut NodeCoun
         ServerEvent::Request { path, reply, .. } if path.split('?').next() == Some(VERSION_PATH) => {
             reply.send(version_response());
         }
-        ServerEvent::Request { path, if_none_match, reply } => {
+        ServerEvent::Request { path, head, reply, .. } if path.starts_with(AVATARS_PREFIX) => {
+            let response = avatar_response(node, &path, head, now);
+            counters.avatar_requests += 1;
+            counters.avatars_missing += u64::from(response.status == 404);
+            counters.avatars_refused += u64::from(response.status == 503);
+            counters.avatar_bytes_out += response.body.len() as u64 * u64::from(response.status == 200 && !head);
+            reply.send(response);
+        }
+        ServerEvent::Request { path, if_none_match, reply, .. } => {
             let response = tile_response(node, &path, if_none_match.as_deref());
             counters.tile_requests += 1;
             counters.tiles_unchanged += u64::from(response.status == 304);
@@ -453,6 +496,41 @@ pub fn relay_limits(kilobytes: u64) -> Result<RelayLimits, String> {
     })
 }
 
+/// How the node holds avatar files when it may send `gigabytes` of 1000 000 000 bytes a month, and `address` is where a
+/// cache of them is, as whoever runs the node gave it. What is wrong is said in words for a person.
+pub fn avatar_config(gigabytes: Option<u64>, address: Option<&str>) -> Result<AvatarConfig, String> {
+    let mut config = AvatarConfig::default();
+    if let Some(gigabytes) = gigabytes {
+        let most = u64::MAX / 1_000_000_000;
+        config.traffic =
+            gigabytes.checked_mul(1_000_000_000).ok_or_else(|| format!("--avatar-traffic: at most {most}"))?;
+    }
+    config.address = address.map(avatar_address).transpose().map_err(|error| format!("--avatar-url: {error}"))?;
+    Ok(config)
+}
+
+/// The address of a cache of avatar files as the node names it to pages: without a `/` at its end.
+fn avatar_address(text: &str) -> Result<String, String> {
+    let wrong = |what: &str| Err(format!("{text} {what}. It is like https://avatars.example.com"));
+    let address = text.trim_end_matches('/');
+    let Some(rest) = address.strip_prefix("https://") else {
+        return wrong("does not begin with https://, and a page fetches from nothing else");
+    };
+    if rest.split('/').next().is_some_and(|place| place.contains('@')) {
+        return wrong("has a login in it, which every visitor would be told");
+    }
+    if rest.contains(['?', '#']) {
+        return wrong("has a query or a fragment, and the name of a file is to follow it");
+    }
+    if !world::is_place(rest) {
+        return wrong("is not an address");
+    }
+    if address.len() > MAX_AVATAR_ADDRESS_LEN {
+        return wrong(&format!("is longer than {MAX_AVATAR_ADDRESS_LEN} bytes"));
+    }
+    Ok(address.to_owned())
+}
+
 /// Reads the world from the text of a world file, `world.json`: an object whose `nodes` is a list of
 /// objects, each with its name in `id`, and whose `areas`, if it has any, are as [`world`] reads them. A
 /// node needs no more of the file than that, so everything else in it is left unread. What is wrong with a
@@ -566,6 +644,43 @@ mod tests {
     }
 
     #[test]
+    fn a_months_avatar_traffic_is_given_in_gigabytes_and_a_caches_address_is_checked() {
+        assert_eq!(avatar_config(None, None), Ok(AvatarConfig::default()));
+        assert_eq!(avatar_config(None, None).unwrap().traffic, 100_000_000_000);
+        assert_eq!(avatar_config(Some(0), None).unwrap().traffic, 0);
+        assert_eq!(avatar_config(Some(250), None).unwrap().traffic, 250_000_000_000);
+        assert_eq!(avatar_config(Some(u64::MAX), None).unwrap_err(), "--avatar-traffic: at most 18446744073");
+
+        let address = |text: &str| avatar_config(None, Some(text)).map(|config| config.address.unwrap());
+        for (text, taken) in [
+            ("https://avatars.example.com", "https://avatars.example.com"),
+            ("https://avatars.example.com/", "https://avatars.example.com"),
+            ("https://cdn.example.com:8443/lobby/", "https://cdn.example.com:8443/lobby"),
+        ] {
+            assert_eq!(address(text), Ok(taken.to_owned()));
+            // What the node takes, clients do not refuse.
+            assert!(mv_proto::is_avatar_address(taken));
+        }
+        for (text, what) in [
+            ("http://avatars.example.com", "does not begin with https://"),
+            ("avatars.example.com", "does not begin with https://"),
+            ("", "does not begin with https://"),
+            ("https://me:secret@avatars.example.com", "has a login in it"),
+            ("https://me@avatars.example.com/x", "has a login in it"),
+            ("https://avatars.example.com?key=1", "has a query or a fragment"),
+            ("https://avatars.example.com/#top", "has a query or a fragment"),
+            ("https://", "does not begin with https://"),
+            ("https://avatars example.com", "is not an address"),
+            ("https://avatars.example.com:99999", "is not an address"),
+            ("https://avatars.example.com/a b", "is not an address"),
+        ] {
+            let error = address(text).unwrap_err();
+            assert!(error.starts_with("--avatar-url: ") && error.contains(what), "{text}: {error}");
+        }
+        assert!(address(&format!("https://example.com/{}", "a".repeat(300))).unwrap_err().contains("longer than 256"));
+    }
+
+    #[test]
     fn a_world_file_gives_the_names_of_its_nodes_and_a_bad_one_says_what_is_wrong() {
         let world_nodes = |text: &str| world_file(text).map(|world| world.nodes().to_vec());
         let (one, two) = ("0a".repeat(32), "F7".repeat(32));
@@ -614,28 +729,30 @@ mod tests {
         assert_eq!((seen.now.connections, seen.now.sessions), (1, 0));
         assert_eq!((seen.frames_out, seen.bytes_out), (1, challenge_len));
 
-        // The same for a welcome and the session it tells of.
+        // The same for a welcome and the session it tells of. What the node says of avatar files goes with it.
         let identity = RootKey::from_seed(&[3; 32]).device(&[3; 32], u64::MAX);
         let signature = identity.key.sign(DOMAIN_NODE_AUTH, &auth_message(&named, &nonce));
         let auth = ClientToNode::Auth { version: NODE_VERSION, cert: identity.cert.clone(), signature };
         node.received(ConnId(4), auth, 1_010);
         let seen = pass_at(&mut node, 1_010, &mut due);
+        let told = due.pop().and_then(|(_, frame)| frame).expect("two frames");
+        assert!(matches!(NodeToClient::decode(&told), Ok(NodeToClient::Avatars(_))));
         assert!(matches!(only_frame(&due), NodeToClient::Welcome(_)));
-        assert_eq!((seen.now.sessions, seen.now.blocks, seen.frames_out), (1, 0, 2));
+        assert_eq!((seen.now.sessions, seen.now.blocks, seen.frames_out), (1, 0, 3));
 
         // And for a granted claim and the block it tells of.
         let bounds = BlockBounds { min: [12, 12], size: [10, 10], height: 5 };
         node.received(ConnId(4), ClientToNode::Claim { bounds, max_visitors: 4 }, 1_020);
         let seen = pass_at(&mut node, 1_020, &mut due);
         assert_eq!(only_frame(&due), NodeToClient::Claimed { bounds });
-        assert_eq!((seen.now.sessions, seen.now.blocks, seen.frames_out), (1, 1, 3));
+        assert_eq!((seen.now.sessions, seen.now.blocks, seen.frames_out), (1, 1, 4));
 
         // A connection the node gives up is handed over in the node's order, its goodbye and then its
         // close, and is counted as gone with all it held.
         node.protocol_error(ConnId(4), 1_030);
         let seen = pass_at(&mut node, 1_030, &mut due);
         assert!(matches!(&due[..], [(4, Some(_)), (4, None)]), "{due:?}");
-        assert_eq!((seen.now.connections, seen.now.sessions, seen.now.blocks, seen.frames_out), (0, 0, 0, 4));
+        assert_eq!((seen.now.connections, seen.now.sessions, seen.now.blocks, seen.frames_out), (0, 0, 0, 5));
     }
 
     #[test]

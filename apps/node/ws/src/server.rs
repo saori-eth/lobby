@@ -114,6 +114,8 @@ pub enum ServerEvent {
     Request {
         /// The request target, as it came: the path, and the query if there is one.
         path: String,
+        /// Whether it is a `HEAD`: the answer goes out as for a `GET`, but without its body.
+        head: bool,
         /// The value of the request's `If-None-Match` header, if it has one.
         if_none_match: Option<String>,
         /// Where to answer it.
@@ -127,7 +129,7 @@ enum Event {
     Connected { conn: u64, remote: SocketAddr, handle: Handle },
     Frame { conn: u64, bytes: Vec<u8> },
     Disconnected { conn: u64 },
-    Request { path: String, if_none_match: Option<String>, reply: Reply },
+    Request { path: String, head: bool, if_none_match: Option<String>, reply: Reply },
 }
 
 /// The server's hold on one connection.
@@ -238,7 +240,9 @@ impl Server {
                 self.conns.remove(&conn);
                 ServerEvent::Disconnected { conn }
             }
-            Event::Request { path, if_none_match, reply } => ServerEvent::Request { path, if_none_match, reply },
+            Event::Request { path, head, if_none_match, reply } => {
+                ServerEvent::Request { path, head, if_none_match, reply }
+            }
         }
     }
 
@@ -344,8 +348,8 @@ async fn serve(stream: TcpStream, conn: u64, remote: SocketAddr, shared: Arc<Sha
         match http::opening(&stream).await {
             Opening::WebSocket => accept_async_with_config(stream, Some(config)).await.ok(),
             Opening::Plain(plain) if http::routed(&shared.routes, &plain.path) => {
-                let ask = async |path, if_none_match, reply| {
-                    shared.events.send(Event::Request { path, if_none_match, reply }).await.is_ok()
+                let ask = async |path, head, if_none_match, reply| {
+                    shared.events.send(Event::Request { path, head, if_none_match, reply }).await.is_ok()
                 };
                 http::answer_route(stream, plain, shared.ping_interval, ask).await;
                 None

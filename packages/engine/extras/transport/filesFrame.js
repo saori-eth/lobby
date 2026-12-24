@@ -1,8 +1,9 @@
 // The one script of the frame that connects to blocks' hosts over HTTPS for the page (./FilesFrame.ts): it fetches
-// their files and holds the WebSockets of the links to them.
+// their files and holds the WebSockets of the links to them. It also fetches avatar files from the caches in front of the
+// world's nodes (./AvatarCache.ts).
 //
 // The page may connect to the world's own servers and to nothing else (deploy/page-policy.mjs), and a block's
-// host is anywhere. So it is done here: in a file of its own, /files.html, which the page's
+// host or a cache is anywhere. So it is done here: in a file of its own, /files.html, which the page's
 // build makes of this text and allows it by its hash (apps/web/vite.config.ts), with a policy that lets it connect
 // over HTTPS and do nothing else. The frame has no origin, so no storage, no cookies and nothing of the page's.
 // It is handed an address and gives back bytes. The page checks a file against its name, and who is at the other end
@@ -17,6 +18,7 @@
 //   up    { t: 'some', id, bytes }        so many bytes have come, now and then
 //   up    { t: 'whole', id, buffer }      all `length` bytes, moved and not copied
 //   up    { t: 'none', id }               it could not be had
+//   up    { t: 'status', id, status }     the answer has begun, and this is its status: whatever it is, one of the two follows
 //
 //   down  { t: 'link', id, url, protocols }   open a WebSocket there
 //   up    { t: 'open', id }               it is open
@@ -40,6 +42,7 @@
         // No Referer, no cookies, no other address than the one that was named, and no second copy: the page keeps files itself.
         mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', cache: 'no-store', signal: controller.signal,
       });
+      if (open.has(id)) page.postMessage({ t: 'status', id, status: answer.status }, '*');
       if (answer.status !== 200 || !answer.body) throw new Error();
       const bytes = new Uint8Array(length);
       let held = 0;

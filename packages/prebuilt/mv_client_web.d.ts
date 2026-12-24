@@ -107,6 +107,8 @@ export class ClientOptions {
  * | `block-live` | `bounds` | know the block it claimed is its own: the claim with this box and this cap of visitors is granted at both nodes, or at the one that can be had, also when it is won back after `block-suspended` |
  * | `block-refused` | `bounds`, `text` | know the claim of this box with this cap does not stand and the client has stopped asking; `text` is why: `out-of-bounds`, `not-owner`, `identity-hosting` or `taken` |
  * | `block-suspended` | none | know that neither node holds its block any more, as the connection to the last that did has ended; the client claims again by itself when it is signed in to one of the two again |
+ * | `avatar-ready` | `text` | tell the others of its person's avatar file, whose name in hex is `text`: a node has it now, or none will and they can have it of this page alone. It comes once for each file given to [`WebClient::set_avatar`] |
+ * | `avatar-missed` | `text` | know that no place gave the avatar file whose name in hex is `text`, which it wants ([`WebClient::want_avatar`]). The client asks them again after a while |
  * | `visitor-joined` | `peer` | know `peer` is a visitor of its block |
  * | `visitor-left` | `peer` | know `peer` is a visitor of its block no longer |
  * | `peer-program` | `peer`, `bytes` | hand the bytes to the program of the block it shares with `peer`: they are a payload the other end gave [`WebClient::send_program`] |
@@ -118,6 +120,7 @@ export class ClientOptions {
  * | `friend-seen` | `peer`, `text`, `cell` | know that somebody who is followed and follows back is in this cell, new or moved; `text` is their identity in hex |
  * | `friend-gone` | `peer` | know it has no such friend at `peer` any more |
  * | `fetch-skyline` | `text`, `cell`, `etag` | fetch a tile of previews over plain HTTP from the node whose id in hex is `text`: `GET` [`skyline_path`] of the tile `cell` (its x and z) on the node's address, `http(s)://` where its WebSocket is `ws(s)://`, sending `If-None-Match: etag` if `etag` is not empty, and hand the answer to [`WebClient::skyline_fetched`], or say it failed with [`WebClient::skyline_fetch_failed`] |
+ * | `fetch-avatar` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one avatar file in `blobs`: `GET` [`avatar_path`] of it below `address`, or, if there is no `address`, on the address of the node whose id in hex is `text`, as for `fetch-skyline`. Take in no more than its length, and hand what came to [`WebClient::avatar_fetched`] with the number `request` |
  * | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
  * | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
  * | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes; `text` is the blob's name in hex |
@@ -201,8 +204,13 @@ export class Output {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * The `https://` address of the cache to ask in place of the node, for `fetch-avatar`, if there is one to ask. A
+     * node named it, and the client has looked at no more than its form.
+     */
+    readonly address: string | undefined;
+    /**
      * The names in hex of the blobs, for `recall-blobs`, `keep-blob`, `used-blob`, `drop-blob` and
-     * `download-blobs`. All but the first and the last have one.
+     * `download-blobs`, and of the file for `fetch-avatar`. All but the first and `download-blobs` have one.
      */
     readonly blobs: string[];
     /**
@@ -250,7 +258,7 @@ export class Output {
      */
     readonly kind: string;
     /**
-     * How many bytes each of the `blobs` has, for `download-blobs`.
+     * How many bytes each of the `blobs` has, for `download-blobs` and `fetch-avatar`.
      */
     readonly lengths: Uint32Array;
     /**
@@ -276,6 +284,10 @@ export class Output {
      * `mv_content::Progress`.
      */
     readonly progress: Float64Array | undefined;
+    /**
+     * The number of the fetch, for `fetch-avatar`, to answer with.
+     */
+    readonly request: number;
     /**
      * The reason or identity, for the kinds that carry one. See the table on [`Output`].
      */
@@ -373,6 +385,17 @@ export class WebClient {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * What came of the fetch with this number, as a `fetch-avatar` asked: the answer's status and its body, or a
+     * status of 0 and no body if there was no answer or it took too long. Returns whether the body is the file, by its
+     * length and hash: then it is the page's to keep. Every answer is handed back, also one for a file nobody wants
+     * any more. See `Client::avatar_fetched` in `mv-client-core`.
+     */
+    avatar_fetched(request: number, status: number, body: Uint8Array | number[], now_ms: number): boolean;
+    /**
+     * The numbers of the nodes that say they have the file of the page's person now.
+     */
+    avatar_holders(): Uint16Array;
+    /**
      * The bytes of the blob with this name in hex, if the client holds it whole and checked. A
      * blob of a scene that is known stays held for as long as the scene stands, and so does one
      * of the scene in force for the client's own block; any other may be gone at the next call.
@@ -429,6 +452,10 @@ export class WebClient {
      * blob's name in hex. Poll the outputs afterwards.
      */
     downloading(peer: string, blob: string, bytes: number, now_ms: number): void;
+    /**
+     * Nobody needs the avatar file with this name in hex any more. The page may end what it is fetching of it.
+     */
+    forget_avatar(name: string, now_ms: number): void;
     /**
      * The block the client hosts or is asking for, as nine whole numbers: the six of
      * [`Output::bounds`] (the lowest corner's x and z, the size along x and along z, the
@@ -662,6 +689,13 @@ export class WebClient {
      */
     set_about(statement: Uint8Array | number[], now_ms: number): boolean;
     /**
+     * The avatar file of the page's person from now on, or none any more. Returns its name in hex, or `None` for bytes
+     * that no node would hold, which count as none: there may be 1 to `mv_proto::MAX_AVATAR_LEN` of them, 262,144.
+     * The client keeps them, and sends them to the two nodes that hold the file for others. See `Client::set_avatar`
+     * in `mv-client-core`. Poll the outputs afterwards.
+     */
+    set_avatar(bytes: Uint8Array | number[] | null | undefined, now_ms: number): string | undefined;
+    /**
      * Plays an animation, or stops it with zero.
      */
     set_emote(id: number, clip: Uint8Array | number[], now_ms: number): boolean;
@@ -814,6 +848,12 @@ export class WebClient {
      */
     visits(): string[];
     /**
+     * The page wants the avatar file with this name in hex and this length, and has no copy: `fetch-avatar` outputs
+     * follow until [`WebClient::avatar_fetched`] has said that it came, or [`WebClient::forget_avatar`] that it is not
+     * wanted any more. Returns whether there can be such a file. Wanting it twice changes nothing.
+     */
+    want_avatar(name: string, length: number, now_ms: number): boolean;
+    /**
      * The file of this kind, `mount` or `avatar`, with this name in hex and this length is wanted of the person at
      * `peer` from now on, in place of the one of its kind before, or none. One `person-file` or `person-file-missed`
      * follows, unless another is wanted before or the peer leaves. Nothing follows for a peer that is not joined, a
@@ -878,6 +918,18 @@ export class WebClient {
 }
 
 /**
+ * The path of the avatar file with this name in hex on a node and below the address of a cache, `/avatars/<name>.bin`,
+ * for `fetch-avatar`. `None` if the name is not 64 hex digits. See `mv_proto::avatar_path`.
+ */
+export function avatar_path(name: string): string | undefined;
+
+/**
+ * The name in hex of the blob with these bytes, or `None` if they are none or more than a blob may have
+ * (`mv_proto::MAX_BLOB_LEN`).
+ */
+export function blob_name(bytes: Uint8Array | number[]): string | undefined;
+
+/**
  * Certifies the device key `device_seed` makes for the person `root_seed` names, until
  * `not_after_ms` (Unix milliseconds), and gives the certificate's bytes. A page that has the
  * person's root seed makes one for a host of theirs, which then acts for them with
@@ -902,6 +954,11 @@ export function district_nodes(ids: string[], x: number, z: number): string[];
  * [`world_error`] gives, for a world that is not allowed.
  */
 export function district_nodes_in(ids: string[], area_numbers: Int32Array | number[], area_names: string[], area_nodes: string[], area_node_counts: Uint32Array | number[], x: number, z: number): string[];
+
+/**
+ * The most bytes an avatar file may have (`mv_proto::MAX_AVATAR_LEN`).
+ */
+export function max_avatar_len(): number;
 
 /**
  * Makes the manifest of a program from its files (`mv_proto::Manifest`).
@@ -952,6 +1009,8 @@ export interface InitOutput {
     readonly __wbg_packed_free: (a: number, b: number) => void;
     readonly __wbg_scene_free: (a: number, b: number) => void;
     readonly __wbg_webclient_free: (a: number, b: number) => void;
+    readonly avatar_path: (a: number, b: number) => [number, number];
+    readonly blob_name: (a: number, b: number) => [number, number];
     readonly certify_device: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly clientoptions_host: () => number;
     readonly clientoptions_new: () => number;
@@ -965,6 +1024,8 @@ export interface InitOutput {
     readonly clientoptions_standalone: () => number;
     readonly district_nodes: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly district_nodes_in: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
+    readonly max_avatar_len: () => number;
+    readonly output_address: (a: number) => [number, number];
     readonly output_blobs: (a: number) => [number, number];
     readonly output_bounds: (a: number) => any;
     readonly output_bytes: (a: number) => any;
@@ -980,6 +1041,7 @@ export interface InitOutput {
     readonly output_people: (a: number) => number;
     readonly output_pose: (a: number) => any;
     readonly output_progress: (a: number) => [number, number];
+    readonly output_request: (a: number) => number;
     readonly output_text: (a: number) => [number, number];
     readonly output_time: (a: number) => number;
     readonly output_whole: (a: number) => number;
@@ -996,6 +1058,8 @@ export interface InitOutput {
     readonly scene_paths: (a: number) => [number, number];
     readonly scene_size: (a: number) => [number, number];
     readonly skyline_path: (a: number, b: number) => [number, number];
+    readonly webclient_avatar_fetched: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly webclient_avatar_holders: (a: number) => [number, number];
     readonly webclient_blob: (a: number, b: number, c: number) => any;
     readonly webclient_blob_low_mark: () => number;
     readonly webclient_certificate_expires: (a: number) => number;
@@ -1004,6 +1068,7 @@ export interface InitOutput {
     readonly webclient_direct_only: (a: number, b: number, c: number) => number;
     readonly webclient_downloaded: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly webclient_downloading: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly webclient_forget_avatar: (a: number, b: number, c: number, d: number) => void;
     readonly webclient_hosting: (a: number) => [number, number];
     readonly webclient_id: (a: number) => [number, number];
     readonly webclient_key: (a: number) => [number, number];
@@ -1044,6 +1109,7 @@ export interface InitOutput {
     readonly webclient_send_program: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly webclient_served_blob: (a: number, b: number, c: number) => any;
     readonly webclient_set_about: (a: number, b: number, c: number, d: number) => number;
+    readonly webclient_set_avatar: (a: number, b: number, c: number, d: number) => [number, number];
     readonly webclient_set_emote: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly webclient_set_exterior: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly webclient_set_facade: (a: number, b: number, c: number, d: number) => void;
@@ -1062,6 +1128,7 @@ export interface InitOutput {
     readonly webclient_tick: (a: number, b: number) => void;
     readonly webclient_visitors: (a: number) => [number, number];
     readonly webclient_visits: (a: number) => [number, number];
+    readonly webclient_want_avatar: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly webclient_want_person_file: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly webclient_wanted_nodes: (a: number) => [number, number];
     readonly webclient_watch_crowd: (a: number, b: number, c: number) => void;

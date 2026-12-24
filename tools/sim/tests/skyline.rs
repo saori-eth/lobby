@@ -27,6 +27,7 @@ fn sign_in(node: &mut Node, id: u64, now: u64) {
         now,
     );
     assert!(matches!(node.poll_output(), Some(NodeOutput::Send { message: NodeToClient::Welcome(_), .. })));
+    assert!(matches!(node.poll_output(), Some(NodeOutput::Send { message: NodeToClient::Avatars(_), .. })));
 }
 
 #[test]

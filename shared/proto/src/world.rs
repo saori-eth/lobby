@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     BLOCK_GAP_M, BLOCK_MARGIN_M, BLOCK_MAX_HEIGHT_M, BLOCK_MAX_SIDE_CENTRAL_M, BLOCK_MAX_SIDE_M, BlockBounds,
-    BoundsError, DISTRICT_SIZE_M, District, DistrictNodes, NodeId, district_nodes,
+    BoundsError, DISTRICT_SIZE_M, District, DistrictNodes, NodeId, avatar_nodes, district_nodes,
 };
 
 /// The most areas a world holds.
@@ -261,6 +261,13 @@ impl World {
     /// ones). `None` if the world has no nodes.
     pub fn district_nodes(&self, district: District) -> Option<DistrictNodes> {
         district_nodes(district, self.among(district))
+    }
+
+    /// The nodes that hold the avatar file named `hash` ([`avatar_nodes`], out of the nodes in no area): two, the first
+    /// first, or as many as there are. The nodes of an area are left out: they are there for its ground, and whoever is
+    /// elsewhere has nothing to do with them.
+    pub fn avatar_nodes(&self, hash: &[u8; 32]) -> Vec<NodeId> {
+        avatar_nodes(hash, &self.open)
     }
 
     /// The nodes the arbiters of `district` are chosen from: its area's, or the open ones.

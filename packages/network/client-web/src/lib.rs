@@ -78,7 +78,7 @@
 //! What a person looks like and what they ride may take more than fits in what they say of themselves
 //! ([`WebClient::set_about`]). Each is then a file of its own, `avatar` of up to `mv_proto::MAX_AVATAR_FILE_LEN` bytes,
 //! 65,536, and `mount` of up to `mv_proto::MAX_MOUNT_FILE_LEN`, 4,096. They go from each page to the others on the
-//! links between them, and are kept by no node:
+//! links between them, which is the only way for a mount:
 //!
 //! * the page hands its own person's over with [`WebClient::set_person_file`], and then names them to the others, by
 //!   the name that returned and the length, in the statement: the client does not read either;
@@ -87,6 +87,11 @@
 //!
 //! All peers together are sent no more of them in a second than [`ClientOptions::set_upload_bytes_per_s`], every
 //! mount before any avatar.
+//!
+//! An avatar is held by two of the world's nodes as well, if they hold any (*Avatar files* in the `mv-client-core`
+//! docs), so that its person's page need not send it to everybody. The page hands it over once more, with
+//! [`WebClient::set_avatar`], and names it to the others at `avatar-ready`. Whoever wants it asks the nodes first
+//! ([`WebClient::want_avatar`]), and the person when they give nothing (`avatar-missed`) or take long.
 //!
 //! # Hosting
 //!
@@ -459,6 +464,8 @@ impl ClientOptions {
 /// | `block-live` | `bounds` | know the block it claimed is its own: the claim with this box and this cap of visitors is granted at both nodes, or at the one that can be had, also when it is won back after `block-suspended` |
 /// | `block-refused` | `bounds`, `text` | know the claim of this box with this cap does not stand and the client has stopped asking; `text` is why: `out-of-bounds`, `not-owner`, `identity-hosting` or `taken` |
 /// | `block-suspended` | none | know that neither node holds its block any more, as the connection to the last that did has ended; the client claims again by itself when it is signed in to one of the two again |
+/// | `avatar-ready` | `text` | tell the others of its person's avatar file, whose name in hex is `text`: a node has it now, or none will and they can have it of this page alone. It comes once for each file given to [`WebClient::set_avatar`] |
+/// | `avatar-missed` | `text` | know that no place gave the avatar file whose name in hex is `text`, which it wants ([`WebClient::want_avatar`]). The client asks them again after a while |
 /// | `visitor-joined` | `peer` | know `peer` is a visitor of its block |
 /// | `visitor-left` | `peer` | know `peer` is a visitor of its block no longer |
 /// | `peer-program` | `peer`, `bytes` | hand the bytes to the program of the block it shares with `peer`: they are a payload the other end gave [`WebClient::send_program`] |
@@ -470,6 +477,7 @@ impl ClientOptions {
 /// | `friend-seen` | `peer`, `text`, `cell` | know that somebody who is followed and follows back is in this cell, new or moved; `text` is their identity in hex |
 /// | `friend-gone` | `peer` | know it has no such friend at `peer` any more |
 /// | `fetch-skyline` | `text`, `cell`, `etag` | fetch a tile of previews over plain HTTP from the node whose id in hex is `text`: `GET` [`skyline_path`] of the tile `cell` (its x and z) on the node's address, `http(s)://` where its WebSocket is `ws(s)://`, sending `If-None-Match: etag` if `etag` is not empty, and hand the answer to [`WebClient::skyline_fetched`], or say it failed with [`WebClient::skyline_fetch_failed`] |
+/// | `fetch-avatar` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one avatar file in `blobs`: `GET` [`avatar_path`] of it below `address`, or, if there is no `address`, on the address of the node whose id in hex is `text`, as for `fetch-skyline`. Take in no more than its length, and hand what came to [`WebClient::avatar_fetched`] with the number `request` |
 /// | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
 /// | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
 /// | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes; `text` is the blob's name in hex |
@@ -568,6 +576,8 @@ pub struct Output {
     /// The people of a `crowd`, [`CROWD_NUMBERS`] numbers each.
     crowd: Option<Vec<f64>>,
     etag: Option<String>,
+    request: u32,
+    address: Option<String>,
 }
 
 #[wasm_bindgen]
@@ -663,13 +673,13 @@ impl Output {
     }
 
     /// The names in hex of the blobs, for `recall-blobs`, `keep-blob`, `used-blob`, `drop-blob` and
-    /// `download-blobs`. All but the first and the last have one.
+    /// `download-blobs`, and of the file for `fetch-avatar`. All but the first and `download-blobs` have one.
     #[wasm_bindgen(getter)]
     pub fn blobs(&self) -> Vec<String> {
         self.blobs.iter().map(|blob| hex(&blob.hash)).collect()
     }
 
-    /// How many bytes each of the `blobs` has, for `download-blobs`.
+    /// How many bytes each of the `blobs` has, for `download-blobs` and `fetch-avatar`.
     #[wasm_bindgen(getter)]
     pub fn lengths(&self) -> Vec<u32> {
         self.blobs.iter().map(|blob| blob.len).collect()
@@ -696,6 +706,19 @@ impl Output {
     pub fn etag(&self) -> String {
         self.etag.clone().unwrap_or_default()
     }
+
+    /// The number of the fetch, for `fetch-avatar`, to answer with.
+    #[wasm_bindgen(getter)]
+    pub fn request(&self) -> u32 {
+        self.request
+    }
+
+    /// The `https://` address of the cache to ask in place of the node, for `fetch-avatar`, if there is one to ask. A
+    /// node named it, and the client has looked at no more than its form.
+    #[wasm_bindgen(getter)]
+    pub fn address(&self) -> Option<String> {
+        self.address.clone()
+    }
 }
 
 impl Output {
@@ -718,6 +741,8 @@ impl Output {
             whole: false,
             crowd: None,
             etag: None,
+            request: 0,
+            address: None,
         }
     }
 
@@ -953,6 +978,26 @@ const NOT_A_NODE_ID: &str = "a node id is 64 hex digits";
 #[wasm_bindgen]
 pub fn skyline_path(x: i32, z: i32) -> String {
     SkylineTile { x, z }.path()
+}
+
+/// The path of the avatar file with this name in hex on a node and below the address of a cache, `/avatars/<name>.bin`,
+/// for `fetch-avatar`. `None` if the name is not 64 hex digits. See `mv_proto::avatar_path`.
+#[wasm_bindgen]
+pub fn avatar_path(name: &str) -> Option<String> {
+    Some(mv_proto::avatar_path(&unhex(name)?))
+}
+
+/// The most bytes an avatar file may have (`mv_proto::MAX_AVATAR_LEN`).
+#[wasm_bindgen]
+pub fn max_avatar_len() -> u32 {
+    mv_proto::MAX_AVATAR_LEN
+}
+
+/// The name in hex of the blob with these bytes, or `None` if they are none or more than a blob may have
+/// (`mv_proto::MAX_BLOB_LEN`).
+#[wasm_bindgen]
+pub fn blob_name(bytes: &[u8]) -> Option<String> {
+    Some(hex(&BlobRef::of(bytes)?.hash))
 }
 
 /// The release of the world's software this client is of, such as "1.1" (`mv_proto::RELEASE`). It is no
@@ -1248,6 +1293,48 @@ impl WebClient {
         self.client.skyline_fetch_failed(NodeId(Bytes32(id)), SkylineTile { x, z }, time(now_ms));
         self.settle(time(now_ms));
         Ok(())
+    }
+
+    /// The avatar file of the page's person from now on, or none any more. Returns its name in hex, or `None` for bytes
+    /// that no node would hold, which count as none: there may be 1 to `mv_proto::MAX_AVATAR_LEN` of them, 262,144.
+    /// The client keeps them, and sends them to the two nodes that hold the file for others. See `Client::set_avatar`
+    /// in `mv-client-core`. Poll the outputs afterwards.
+    pub fn set_avatar(&mut self, bytes: Option<Vec<u8>>, now_ms: f64) -> Option<String> {
+        let file = self.client.set_avatar(bytes, time(now_ms));
+        self.settle(time(now_ms));
+        Some(hex(&file?.hash))
+    }
+
+    /// The numbers of the nodes that say they have the file of the page's person now.
+    pub fn avatar_holders(&self) -> Vec<u16> {
+        self.client.avatar_holders().into_iter().map(|node| node.0).collect()
+    }
+
+    /// The page wants the avatar file with this name in hex and this length, and has no copy: `fetch-avatar` outputs
+    /// follow until [`WebClient::avatar_fetched`] has said that it came, or [`WebClient::forget_avatar`] that it is not
+    /// wanted any more. Returns whether there can be such a file. Wanting it twice changes nothing.
+    pub fn want_avatar(&mut self, name: &str, length: u32, now_ms: f64) -> bool {
+        let Some(hash) = unhex(name) else { return false };
+        let wanted = self.client.want_avatar(BlobRef { hash, len: length }, time(now_ms));
+        self.settle(time(now_ms));
+        wanted
+    }
+
+    /// Nobody needs the avatar file with this name in hex any more. The page may end what it is fetching of it.
+    pub fn forget_avatar(&mut self, name: &str, now_ms: f64) {
+        let Some(hash) = unhex(name) else { return };
+        self.client.forget_avatar(&hash, time(now_ms));
+        self.settle(time(now_ms));
+    }
+
+    /// What came of the fetch with this number, as a `fetch-avatar` asked: the answer's status and its body, or a
+    /// status of 0 and no body if there was no answer or it took too long. Returns whether the body is the file, by its
+    /// length and hash: then it is the page's to keep. Every answer is handed back, also one for a file nobody wants
+    /// any more. See `Client::avatar_fetched` in `mv-client-core`.
+    pub fn avatar_fetched(&mut self, request: u32, status: u16, body: &[u8], now_ms: f64) -> bool {
+        let right = self.client.avatar_fetched(request, status, body, time(now_ms));
+        self.settle(time(now_ms));
+        right
     }
 
     /// A binary frame arrived from node `node`.
@@ -2021,6 +2108,8 @@ impl WebClient {
             | ClientEvent::PeerSaid { .. }
             | ClientEvent::FriendSeen { .. }
             | ClientEvent::FriendGone { .. }
+            | ClientEvent::AvatarReady { .. }
+            | ClientEvent::AvatarMissed { .. }
             | ClientEvent::BlockSuspended => {}
         }
     }
@@ -2164,6 +2253,13 @@ fn output(output: ClientOutput, claimed: Option<(BlockBounds, u16)>) -> Option<O
         ClientOutput::FetchSkyline { node, tile, etag } => {
             Output { text: hex(&node.0.0), cell: Some([tile.x, tile.z]), etag, ..Output::new("fetch-skyline") }
         }
+        ClientOutput::FetchAvatar { fetch, node, cache, file } => Output {
+            request: fetch,
+            text: hex(&node.0.0),
+            address: cache,
+            blobs: vec![file],
+            ..Output::new("fetch-avatar")
+        },
         ClientOutput::Event(ClientEvent::NodeReady { node }) => Output::for_node("node-ready", node),
         ClientOutput::Event(ClientEvent::NodeLost { node, reason }) => {
             Output { text: lost_reason(reason), ..Output::for_node("node-lost", node) }
@@ -2225,6 +2321,12 @@ fn output(output: ClientOutput, claimed: Option<(BlockBounds, u16)>) -> Option<O
             Output { bounds: claim(bounds), text: claim_refusal(reason).into(), ..Output::new("block-refused") }
         }
         ClientOutput::Event(ClientEvent::BlockSuspended) => Output::new("block-suspended"),
+        ClientOutput::Event(ClientEvent::AvatarReady { file }) => {
+            Output { text: hex(&file.hash), ..Output::new("avatar-ready") }
+        }
+        ClientOutput::Event(ClientEvent::AvatarMissed { file }) => {
+            Output { text: hex(&file.hash), ..Output::new("avatar-missed") }
+        }
         ClientOutput::Event(ClientEvent::VisitorJoined { peer }) => Output::for_peer("visitor-joined", &peer),
         ClientOutput::Event(ClientEvent::VisitorLeft { peer }) => Output::for_peer("visitor-left", &peer),
         // The payload is the engine's to read: it crosses as it came.
@@ -4587,6 +4689,53 @@ mod tests {
         assert!(client.skyline_fetch_failed(&"ab".repeat(32), 0, 0, 1_000.0).is_ok());
         assert!(client.skyline_fetched(&"ab".repeat(32), 0, 0, 200, Some(String::new()), &[], 1_000.0).is_ok());
         assert!(client.poll().is_none());
+    }
+
+    #[test]
+    fn a_fetch_of_an_avatar_file_names_the_node_its_cache_and_the_file_and_only_the_file_is_believed() {
+        let node = NodeId(Bytes32([0xab; 32]));
+        let bytes = [7; 300];
+        let file = BlobRef::of(&bytes).unwrap();
+        let name = blob_name(&bytes).unwrap();
+        let fetch = |cache: Option<&str>| {
+            let cache = cache.map(Into::into);
+            output(ClientOutput::FetchAvatar { fetch: 9, node, cache, file }, None).unwrap()
+        };
+        let asked = fetch(Some("https://avatars.example"));
+        assert_eq!((asked.kind, asked.request(), asked.text()), ("fetch-avatar", 9, "ab".repeat(32)));
+        assert_eq!(asked.address.as_deref(), Some("https://avatars.example"));
+        assert_eq!((asked.blobs(), asked.lengths()), (vec![name.clone()], vec![300]));
+        assert_eq!(fetch(None).address(), None);
+        assert_eq!(avatar_path(&name), Some(format!("/avatars/{name}.bin")));
+        assert_eq!((avatar_path("abc"), blob_name(&[])), (None, None));
+
+        // A client that knows the world's list asks its nodes, and takes nothing but the file.
+        let mut client = WebClient::new(&[1; 32], &[2; 32], 1_000.0).unwrap();
+        client.client.set_world(World::plain(vec![node]));
+        assert!(!client.want_avatar("abc", 300, 1_000.0));
+        assert!(!client.want_avatar(&name, mv_proto::MAX_AVATAR_LEN + 1, 1_000.0));
+        assert!(client.want_avatar(&name, 300, 1_000.0));
+        let asked = client.poll().unwrap();
+        assert_eq!((asked.kind, asked.text.as_str()), ("fetch-avatar", "ab".repeat(32).as_str()));
+        assert!(!client.avatar_fetched(asked.request, 404, &[], 1_000.0));
+        let missed = client.poll().unwrap();
+        assert_eq!((missed.kind, missed.text), ("avatar-missed", name.clone()));
+        client.tick(1_000.0 + mv_client_core::AVATAR_RETRY_MS as f64);
+        let again = client.poll().unwrap();
+        assert!(client.avatar_fetched(again.request, 200, &bytes, 7_000.0));
+        client.forget_avatar(&name, 7_000.0);
+        assert!(client.poll().is_none());
+
+        // Its own person's has a name, unless it is none.
+        assert_eq!(client.set_avatar(Some(bytes.to_vec()), 7_000.0), Some(name.clone()));
+        // No node says anything of it, so the others are told after a while to have it of the person.
+        client.tick(6_999.0 + mv_client_core::AVATAR_READY_MS as f64);
+        assert!(client.poll().is_none());
+        client.tick(7_000.0 + mv_client_core::AVATAR_READY_MS as f64);
+        let ready = client.poll().unwrap();
+        assert_eq!((ready.kind, ready.text), ("avatar-ready", name));
+        assert_eq!(client.set_avatar(Some(vec![]), 7_000.0), None);
+        assert!(client.avatar_holders().is_empty());
     }
 
     #[test]

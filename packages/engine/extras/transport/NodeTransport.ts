@@ -34,6 +34,7 @@ import { RTCPeerConnection as LibraryConnection } from 'node-datachannel/polyfil
 import { stunUrl } from './TransportStun';
 import type { PeerOptions } from './TransportStun';
 import { rtcLinks } from './TransportLinks';
+import { fetchAvatar } from './TransportAvatars';
 import { fetchTile } from './TransportSkyline';
 import type { SignalMessage } from './TransportLinks';
 import { nodeSocket } from './TransportSocket';
@@ -367,6 +368,8 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     connectNode,
 
     fetchSkyline: fetchTile,
+
+    fetchAvatar,
 
     nodeConnection: (node) => (openings.has(node) ? 'connecting' : sockets.has(node) ? 'open' : undefined),
 

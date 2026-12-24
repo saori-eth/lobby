@@ -66,6 +66,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub use mv_identity;
 
+mod avatars;
 pub mod blob;
 mod crowd;
 pub mod manifest;
@@ -75,6 +76,7 @@ mod relay;
 mod skyline;
 mod world;
 
+pub use avatars::*;
 pub use blob::*;
 pub use crowd::*;
 pub use manifest::*;
@@ -96,13 +98,13 @@ pub const RELEASE: &str = "1.63";
 /// [`ClientToNode::Auth`]. Version 1 is everything this crate describes as of [`RELEASE`] 1, and version 2,
 /// of release 1.1, adds what says "Version 2": a block's exterior kept and handed out by its nodes.
 /// Version 3 adds direct-only standalone hosts. These hosts require at least version 3.
-/// Version 4 adds the optional page presence message.
+/// Version 4 adds the optional page presence message. Version 5 adds avatar files ([`AVATARS_VERSION`]).
 ///
 /// A node speaks every version from [`NODE_VERSION_OLDEST`] to this one, each with the sessions that
 /// offered it, and rejects the rest with [`RejectReason::UnsupportedVersion`]. A client that is so
 /// rejected connects again and offers one version lower, down to its own oldest, and begins with its
 /// newest again on the next connection. Upgrade nodes before starting a standalone host.
-pub const NODE_VERSION: u16 = 4;
+pub const NODE_VERSION: u16 = 5;
 /// First node version with [`ClientToNode::Presence`].
 pub const PRESENCE_VERSION: u16 = 4;
 /// First node version with [`ClientToNode::DirectHost`] and [`NodeToClient::VisitingDirect`].
@@ -480,6 +482,18 @@ pub enum NodeToClient {
         /// The standalone host that was asked for.
         host: PeerKey,
     },
+    /// Version 5. Whether the node holds avatar files, and where a cache of them is. Sent once, right after
+    /// [`Self::Welcome`], and good beyond the connection: a node that no longer says so says otherwise on the next.
+    Avatars(NodeAvatars),
+    /// Version 5. What the node says of the file named `hash`, which this session offered
+    /// ([`ClientToNode::AvatarOffer`]). One about a file the session does not offer any more comes from before the node
+    /// heard so, and is ignored.
+    AvatarAnswer {
+        /// Which file.
+        hash: [u8; 32],
+        /// What it says.
+        answer: AvatarAnswer,
+    },
 }
 
 /// Where a friend is. See [`NodeToClient::Friends`].
@@ -785,6 +799,33 @@ pub enum ClientToNode {
         #[serde(with = "serde_bytes_vec")]
         statement: Vec<u8>,
     },
+    /// Version 5. The avatar file of the person this session signed in for, which it can send whenever the node asks
+    /// for it, in place of the one it offered before: `None` for none any more. Sent to the nodes that are to hold it
+    /// ([`World::avatar_nodes`]), once each has said that it holds any ([`NodeToClient::Avatars`]).
+    ///
+    /// The node answers an offer with [`NodeToClient::AvatarAnswer`], and `None` with nothing. The offer stands until
+    /// the session makes another, until it ends, until the node refuses it, or until another session of the same
+    /// identity offers another file: an identity has one file at a node, the one it offered last, and what it replaces
+    /// is dropped unless somebody else offers that too. A node may limit how often it asks an identity for a new file
+    /// ([`AvatarRefusal::TooOften`]).
+    AvatarOffer(Option<BlobRef>),
+    /// Version 5. One part of the file this session offered, sent after [`AvatarAnswer::Send`]: the parts one after the
+    /// other from the first on, each of [`BLOB_CHUNK_LEN`] bytes but the last, which has the rest. A part of more bytes
+    /// is a protocol error.
+    ///
+    /// The first part begins the file anew. The node ignores a part it does not wait for, since what it asked for may
+    /// have changed while the part was on its way. It answers the last with [`AvatarAnswer::Have`], or with a refusal
+    /// if length or hash are wrong, and refuses a file whose parts stop coming. A client spreads the parts over a few
+    /// seconds, so that what else it sends does not wait behind them.
+    AvatarPart {
+        /// Which file it is a part of.
+        hash: [u8; 32],
+        /// Which part it is, from 0.
+        index: u8,
+        /// Its bytes.
+        #[serde(with = "serde_bytes_vec")]
+        bytes: Vec<u8>,
+    },
 }
 
 /// Which rooms a peer is in: the street, the inside of one block, both or neither.
@@ -1008,6 +1049,12 @@ pub fn district_nodes(district: District, nodes: &[NodeId]) -> Option<DistrictNo
         input[36..].copy_from_slice(&district.z.to_le_bytes());
         *blake3::keyed_hash(key, &input).as_bytes()
     };
+    two_highest(nodes, rank).map(|(first, second)| DistrictNodes { first, second })
+}
+
+/// The nodes with the highest and the second highest hash of `nodes`, as [`district_nodes`] and [`avatar_nodes`] rank
+/// them. One that is listed twice counts once.
+fn two_highest(nodes: &[NodeId], rank: impl Fn(&NodeId) -> [u8; 32]) -> Option<(NodeId, Option<NodeId>)> {
     let mut best: Option<([u8; 32], NodeId)> = None;
     let mut next: Option<([u8; 32], NodeId)> = None;
     for node in nodes {
@@ -1019,7 +1066,7 @@ pub fn district_nodes(district: District, nodes: &[NodeId]) -> Option<DistrictNo
             next = ranked;
         }
     }
-    best.map(|(_, first)| DistrictNodes { first, second: next.map(|(_, node)| node) })
+    best.map(|(_, first)| (first, next.map(|(_, node)| node)))
 }
 
 /// The first of the two nodes that arbitrate `district` ([`district_nodes`]).
@@ -1796,6 +1843,7 @@ mod section_bytes {
 
 #[cfg(test)]
 mod tests {
+    mod avatars;
     mod packed;
     mod routes;
     mod skyline;
@@ -1899,7 +1947,7 @@ mod tests {
         let visit = NodeToClient::VisitingDirect { host: peer };
         assert_eq!(visit.encode()[0], 24);
         assert_eq!(NodeToClient::decode(&visit.encode()), Ok(visit));
-        assert_eq!(NodeToClient::decode(&[25]), Err(DecodeError::Malformed));
+        assert_eq!(NodeToClient::decode(&[27]), Err(DecodeError::Malformed));
 
         assert_eq!(ClientToNode::Leave { host: peer }.encode()[0], 7);
         let speaks = ClientToNode::Speaks { version: 3, oldest: 1 };
@@ -1920,7 +1968,7 @@ mod tests {
         assert_eq!(presence.encode()[0], 20);
         assert!(presence.encode().len() <= MAX_NODE_MESSAGE_LEN);
         assert_eq!(ClientToNode::decode(&presence.encode()), Ok(presence));
-        assert_eq!(ClientToNode::decode(&[21]), Err(DecodeError::Malformed));
+        assert_eq!(ClientToNode::decode(&[23]), Err(DecodeError::Malformed));
 
         let refused = |reason| NodeToClient::VisitRefused { host: peer, reason }.encode().last().copied();
         assert_eq!(refused(VisitRefusal::Full), Some(2));

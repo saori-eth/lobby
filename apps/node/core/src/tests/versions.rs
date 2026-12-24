@@ -43,7 +43,7 @@ fn every_version_a_node_speaks_is_welcomed_side_by_side() {
         let device = device(conn as u8);
         let nonce = connect(&mut node, conn, T0);
         node.received(ConnId(conn), auth_at(version, &device, node_id(), nonce), T0);
-        assert_eq!(drain(&mut node), [send(conn, NodeToClient::Welcome(config().session))], "version {version}");
+        assert_eq!(drain(&mut node), welcome_at(version, conn), "version {version}");
     }
     assert_eq!(node.stats().sessions, usize::from(NODE_VERSION - NODE_VERSION_OLDEST) + 1);
 }

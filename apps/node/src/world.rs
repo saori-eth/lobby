@@ -229,7 +229,12 @@ fn whole(value: &Value, least: i64, most: i64) -> Option<i64> {
 /// with no digit. Hosts and pages hold the same list to the same form (`packages/engine/extras/world/WorldList.ts`):
 /// a list that some take and others do not would be two lists.
 fn is_address(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("wss://").or_else(|| url.strip_prefix("ws://")) else { return false };
+    url.strip_prefix("wss://").or_else(|| url.strip_prefix("ws://")).is_some_and(is_place)
+}
+
+/// Whether `rest`, what follows the `//` of an address, is a host, then a port and a path if there are any, as
+/// [`is_address`] has them.
+pub(crate) fn is_place(rest: &str) -> bool {
     let (place, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
     let (host, port) = match place.rsplit_once(':') {
         Some((host, port)) if !place.ends_with(']') => (host, port),

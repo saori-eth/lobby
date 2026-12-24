@@ -26,7 +26,7 @@ const BODY_LIMIT = 256 * 1024;
  * The HTTP address of `path` on the node whose WebSocket address is `url`: `http://` for `ws://` and `https://`
  * for `wss://`, on the same host and port, under the same path. Undefined for an address that is neither.
  */
-export function skylineUrl(url: string, path: string): string | undefined {
+export function nodeUrl(url: string, path: string): string | undefined {
   let address: URL;
   try {
     address = new URL(url);
@@ -40,20 +40,20 @@ export function skylineUrl(url: string, path: string): string | undefined {
 }
 
 /**
- * Asks the node at `address` for `path` at the HTTP address of its WebSocket address (`skylineUrl`), sending
+ * Asks the node at `address` for `path` at the HTTP address of its WebSocket address (`nodeUrl`), sending
  * `If-None-Match: etag` if `etag` is not empty: `Transport.fetchSkyline` for the browser and for Node. It fails
  * for a node whose address is neither `ws://` nor `wss://`, and for a request that did not get an answer, was
  * aborted with `signal`, or whose body is longer than `BODY_LIMIT`; an answer with any status is an answer.
  */
 export async function fetchTile(address: NodeAddress, path: string, etag: string, signal: AbortSignal): Promise<SkylineAnswer> {
-  const url = skylineUrl(address.url, path);
+  const url = nodeUrl(address.url, path);
   if (!url) throw new Error(`no HTTP address for the node at '${address.url}'`);
   const response = await fetch(url, { headers: etag ? { 'If-None-Match': etag } : {}, signal });
-  return { status: response.status, etag: response.headers.get('ETag'), body: await bodyOf(response) };
+  return { status: response.status, etag: response.headers.get('ETag'), body: await bodyOf(response, BODY_LIMIT) };
 }
 
-/** The body of `response`, read up to `BODY_LIMIT` bytes; past that it fails. */
-async function bodyOf(response: Response): Promise<Uint8Array> {
+/** The body of `response`, read up to `limit` bytes; past that it fails. `came` is called for each piece. */
+export async function bodyOf(response: Response, limit: number, came?: () => void): Promise<Uint8Array> {
   if (!response.body) return new Uint8Array();
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -62,10 +62,11 @@ async function bodyOf(response: Response): Promise<Uint8Array> {
     const { done, value } = await reader.read();
     if (done) break;
     length += value.length;
-    if (length > BODY_LIMIT) {
-      void reader.cancel();
-      throw new Error(`a tile of more than ${BODY_LIMIT} bytes`);
+    if (length > limit) {
+      void reader.cancel().catch(() => {});
+      throw new Error(`a body of more than ${limit} bytes`);
     }
+    came?.();
     chunks.push(value);
   }
   const body = new Uint8Array(length);

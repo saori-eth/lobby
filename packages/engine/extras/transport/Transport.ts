@@ -41,6 +41,7 @@
 // afterwards copies them.
 
 import type { VoiceChannels } from '../voice/VoiceNetwork';
+import type { AvatarAnswer, AvatarRequest } from './TransportAvatars';
 import type { SkylineAnswer } from './TransportSkyline';
 import type { ReachHost } from './TransportSockets';
 import type { Area } from '../world/WorldList';
@@ -58,13 +59,14 @@ export interface NodeAddress {
  */
 export interface TransportEvents {
   /**
-   * The node to sign in to is found, and `id` is the id it will have to prove. This and the two reports
+   * The node to sign in to is found: `id` is the id it will have to prove, and `url` its WebSocket address, without which
+   * nothing can be fetched from it (`fetchAvatar`). This and the two reports
    * after it are made only by a transport that finds its node by itself. It comes before the
    * transport connects, every time it has looked for the node. The listener may throw to refuse the id:
    * the transport then connects to nothing, reports `nodeNotFound` with the error's message and looks
    * again as after any other failure to find the node.
    */
-  nodeFound(id: string): void;
+  nodeFound(id: string, url?: string): void;
 
   /**
    * The node was not found, `nodeFound` refused its id, or no connection can be made to its address at all
@@ -191,6 +193,18 @@ export interface Transport {
    * connection to the node. A transport without it sees no previews from afar: each request counts as failed.
    */
   fetchSkyline?(address: NodeAddress, path: string, etag: string, signal: AbortSignal): Promise<SkylineAnswer>;
+
+  /**
+   * Asks the node at `address` for an avatar file (`fetch-avatar` of the state machine), as `fetchSkyline` does for a tile
+   * (./TransportAvatars). A transport without it has no file from any node: each request counts as failed.
+   */
+  fetchAvatar?(address: NodeAddress, request: AvatarRequest): Promise<AvatarAnswer>;
+
+  /**
+   * Asks the cache in front of a node for an avatar file. The node named its `address`, which the state machine has looked
+   * at no further than for its form. Without it every file comes from a node itself.
+   */
+  readonly fetchCached?: (address: string, request: AvatarRequest) => Promise<AvatarAnswer>;
 
   /**
    * Sends one binary message to the node at connection `node`. While that connection is not open the

@@ -25,6 +25,9 @@
 //             links are the right block's. The host of one leaves the list, and whoever is in the other stays there.
 //   blocked   In a browser that sends no UDP, as behind some VPNs, a visitor walks into the block of a host with an
 //             address over HTTPS. At one without, the page says what is in the way.
+//   avatars   A node names a cache in front of it, which is this file's, over HTTPS. A visitor's page has the avatar file of
+//             a person in sight from the cache, through the frame that may connect to any address, and asks the node for
+//             nothing. When the cache alters a file, the page asks the node itself next.
 //   headers   A page of another origin cannot show this one in a frame. The page is loaded a second time,
 //             and the server is asked for nothing but whether `/` has changed, and answers that it has not. A script
 //             on it can open no WebSocket and fetch nothing at an address the world file beside it does not name,
@@ -61,9 +64,10 @@
 // Exits 0 if every case passes, 1 otherwise.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, get } from 'node:http';
+import { createServer as createSecureServer } from 'node:https';
 import { createRequire } from 'node:module';
 import { connect, createServer as createTcpServer } from 'node:net';
 import { createServer as createTlsServer } from 'node:tls';
@@ -74,6 +78,7 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { FILES_FRAME_PATH, FRAME_PATH, filesFramePolicy, framePolicy, pagePolicy } from '../../../deploy/page-policy.mjs';
 
+// The engine's sources, which some cases run here, import each other without an extension.
 import '../../../packages/engine/tests/resolve-ts.mjs';
 import { figure, paint } from '../../../packages/engine/tests/sculpts.mjs';
 import { newKey } from '../../host/tests/fixtures/authority.mjs';
@@ -182,8 +187,8 @@ async function build(name, ...options) {
 }
 
 /** Starts the private node on `port` and waits until it listens. */
-async function startNode(port) {
-  const child = spawn(nodeBin, ['--bind', `127.0.0.1:${port}`, '--id', NODE_ID, '--stats', '0'], { stdio: ['ignore', 'pipe', 'inherit'] });
+async function startNode(port, ...words) {
+  const child = spawn(nodeBin, ['--bind', `127.0.0.1:${port}`, '--id', NODE_ID, '--stats', '0', ...words], { stdio: ['ignore', 'pipe', 'inherit'] });
   await new Promise((done, failed) => {
     createInterface({ input: child.stdout }).on('line', (line) => line.includes('listening') && done());
     child.on('exit', (code) => failed(new Error(`the node exited with ${code} before it listened`)));
@@ -195,7 +200,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 
 /**
  * Serves the files of a directory, `dir` of what this gives, which a case may change, with the headers above,
- * and passes every WebSocket upgrade on to the node. `asked` is every request for a file, as `200 /sw.js`.
+ * and passes every WebSocket upgrade and every request for an avatar file on to the node. `asked` is every request for a file, as `200 /sw.js`.
  */
 async function startWeb(dir, nodePort) {
   const web = { dir, asked: [] };
@@ -203,6 +208,13 @@ async function startWeb(dir, nodePort) {
     // A local tool probes loopback ports with a plain GET and publishes those that answer. Its probes get no answer.
     if (request.headers['user-agent'] === 'devhub') return request.socket.destroy();
     const { pathname } = new URL(request.url, 'http://127.0.0.1');
+    if (pathname.startsWith('/avatars/')) {
+      get(`http://127.0.0.1:${nodePort}${pathname}`, (answer) => {
+        web.asked.push(`${answer.statusCode} ${pathname}`);
+        answer.pipe(response.writeHead(answer.statusCode, answer.headers));
+      }).on('error', () => response.destroy());
+      return;
+    }
     const file = join(web.dir, pathname === '/' ? 'index.html' : pathname);
     const found = existsSync(file) && statSync(file).isFile();
     const body = found ? gzipSync(readFileSync(file)) : 'not found\n';
@@ -275,7 +287,7 @@ function startHost({ filesPort, words = [] } = {}) {
 // ---- a page, and what it shows ----
 
 /** Opens the page in a browser of its own, or in `context`. `said` is every error it writes to its console or throws, and every file it did not get. */
-async function open(query, { context, before } = {}) {
+async function open(query, { context, before, url = web.url } = {}) {
   context ??= await browser.newContext({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce' });
   const page = await context.newPage();
   const said = [];
@@ -283,7 +295,7 @@ async function open(query, { context, before } = {}) {
   page.on('console', (message) => message.type() === 'error' && said.push(message.text()));
   page.on('requestfailed', (request) => said.push(`${request.url()} ${request.failure()?.errorText}`));
   if (before) await page.addInitScript(before);
-  await page.goto(`${web.url}?${query}`);
+  await page.goto(`${url}?${query}`);
   return { page, said, context };
 }
 
@@ -568,6 +580,85 @@ async function several() {
   await reads(inside[1].page, 'second', /^program .* host half answers, /m);
   quiet(inside[1]);
   return `two blocks at https://127.0.0.1:${address}/blocks/<name>, and one stays when the other goes`;
+}
+
+/** Somebody with no page, who stands at `at` and looks around: their network, over the node's address `node`. */
+async function startPerson(node, at) {
+  const { World } = await import('../../../packages/engine/World.ts');
+  const { Network } = await import('../../../packages/engine/systems/Network.ts');
+  const { createNodeTransport } = await import('../../../packages/engine/extras/transport/NodeTransport.ts');
+  const world = new World();
+  const network = world.register('network', Network);
+  const transport = createNodeTransport({ bind: '127.0.0.1' });
+  const [id, url] = node.split('@');
+  await world.init({ transport, wasm: readFileSync(resolve(root, 'packages/engine/wasm/mv_client_web_bg.wasm')), identity: { rootSeed: randomBytes(32), deviceSeed: randomBytes(32) }, nodes: [{ id, url }] });
+  const pose = new Float32Array(29);
+  pose.set([at[0], 0, at[1]]);
+  pose.set([at[0], 1.6, at[1]], 6);
+  pose[12] = 1;
+  const standing = setInterval(() => network.setPose(pose), 50);
+  started.push(() => (clearInterval(standing), world.destroy(), transport.close()));
+  return network;
+}
+
+async function avatars() {
+  const [behind, port] = [await freePort(), await freePort()];
+  const own = await startNode(behind, '--avatar-url', `https://127.0.0.1:${port}`);
+  started.push(() => own.kill());
+  const site = await startWeb(page, behind);
+  started.push(site.close);
+
+  // The cache asks the node each time, which is all the same to the page, and alters a byte if it is told to.
+  const cache = { asked: [], altered: false };
+  const key = newKey();
+  const day = 24 * 60 * 60 * 1000;
+  const server = createSecureServer({ key: key.export({ type: 'pkcs8', format: 'pem' }), cert: certificateFor('127.0.0.1', key, key, Date.now() - day, Date.now() + 6 * day) }, async (request, response) => {
+    if (!request.url.startsWith('/avatars/')) return request.socket.destroy();
+    const answer = await fetch(`http://127.0.0.1:${behind}${request.url}`);
+    const body = Buffer.from(await answer.arrayBuffer());
+    if (cache.altered) body[0] ^= 1;
+    cache.asked.push({ line: `${answer.status} ${request.url}`, control: request.headers['cache-control'], origin: request.headers.origin, referer: request.headers.referer });
+    response.writeHead(answer.status, Object.fromEntries(answer.headers)).end(body);
+  });
+  await new Promise((done) => server.listen(port, '127.0.0.1', done));
+  started.push(() => (server.closeAllConnections(), server.close()));
+
+  const ann = await startPerson(site.node, [32, 20]);
+  const until = async (what, met) => {
+    for (const end = Date.now() + WAIT_MS; !met(); await sleep(50)) check(Date.now() < end, `gave up waiting until ${what}: ${JSON.stringify({ cache, direct: direct() })}`);
+  };
+  const direct = () => site.asked.filter((line) => line.includes('/avatars/'));
+  /** Has ann's file be these bytes, and tells the others when a page does (ClientPersonFiles). */
+  const show = async (bytes) => {
+    let ready;
+    ann.on('avatarFileReady', (name) => (ready = name));
+    const name = ann.setAvatarFile(bytes);
+    await until('others can have the file', () => ready === name);
+    ann.setAbout(new TextEncoder().encode(JSON.stringify({ avatarFile: `${name}:${bytes.length}` })));
+    return `200 /avatars/${name}.bin`;
+  };
+  await until('ann is signed in', () => ann.nodes()[0]?.ready);
+  const first = await show(randomBytes(60_000));
+
+  // The certificate is the test's own, which no browser takes by itself.
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, ignoreHTTPSErrors: true });
+  const bob = await open(`node=${site.node}&at=32,24,0`, { context, url: site.url });
+  await until('the cache was asked', () => cache.asked.length === 1);
+  await sleep(1_500);
+  check(cache.asked.length === 1 && cache.asked[0].line === first, `the cache was asked ${JSON.stringify(cache.asked)}`);
+  check(direct().length === 0, `the node was asked for what the cache gave: ${direct()}`);
+  check(site.asked.includes(`200 ${FILES_FRAME_PATH}`), 'the page did not load the frame that fetches files');
+  const { control, origin, referer } = cache.asked[0];
+  check(origin === 'null' && referer === undefined, `the cache was told where the page is: ${JSON.stringify(cache.asked[0])}`);
+
+  cache.altered = true;
+  const second = await show(randomBytes(60_000));
+  await until('the node was asked', () => direct().length === 1);
+  await sleep(1_500);
+  check(cache.asked.at(-1).line === second && cache.asked.length === 2 && direct().length === 1 && direct()[0] === second, `asked for the second file: ${JSON.stringify({ cache: cache.asked, direct: direct() })}`);
+  check(bob.said.length === 0, `the console says:\n${bob.said.join('\n')}`);
+  await bob.context.close();
+  return `a file from the cache, asked with Cache-Control: ${control}, and one from the node when the cache altered it`;
 }
 
 async function blocked() {
@@ -905,7 +996,7 @@ async function agent() {
   return 'the skill and both guides match this release';
 }
 
-const cases = { agent, visit, place, sculpt, files, several, blocked, headers, deploy, list, worker, nobody, first };
+const cases = { agent, visit, place, sculpt, files, several, avatars, blocked, headers, deploy, list, worker, nobody, first };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

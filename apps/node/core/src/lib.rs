@@ -70,6 +70,7 @@
 //!   A claim that changed costs the flush one look at each peer in view of where the block was
 //!   at the last flush or of where it is now, and one that is back to what it was then costs it
 //!   nothing: the work follows what changed, not how many blocks there are.
+//! * an avatar file whose parts stopped coming is given up (see the `avatars` module);
 //! * every peer that watches the people out to its view distance is sent a [`NodeToClient::Crowd`]
 //!   every [`mv_proto::Crowd::EVERY_MS`] (see the `crowd` module).
 //!
@@ -89,12 +90,14 @@ use mv_proto::{
 
 use crate::claims::Claims;
 
+mod avatars;
 mod claims;
 mod crowd;
 mod friends;
 mod relay;
 mod rooms;
 mod skyline;
+pub use avatars::{AvatarConfig, AvatarFile};
 pub use relay::RelayLimits;
 pub use skyline::TileAnswer;
 #[cfg(test)]
@@ -168,6 +171,8 @@ pub struct NodeConfig {
     pub block_view_cells: u16,
     /// Per-session and aggregate relay limits.
     pub relay: RelayLimits,
+    /// How it holds people's avatar files. Default: up to 64 MB of them, and 100 GB sent a month.
+    pub avatars: AvatarConfig,
 }
 
 impl NodeConfig {
@@ -188,6 +193,7 @@ impl NodeConfig {
             world: World::plain(vec![id]),
             block_view_cells: 2,
             relay: RelayLimits::default(),
+            avatars: AvatarConfig::default(),
         }
     }
 }
@@ -223,6 +229,10 @@ pub struct NodeStats {
     pub blocks: usize,
     /// Visits: pairs of a visitor and the block it is admitted to.
     pub visits: usize,
+    /// Avatar files held.
+    pub avatars: usize,
+    /// What they and those on their way here take of [`AvatarConfig::room`], in bytes.
+    pub avatar_bytes: usize,
 }
 
 /// What the node holds for one connection. Until the connection signs in this is all it holds, so
@@ -371,6 +381,8 @@ pub struct Node {
     flush_at_ms: Option<u64>,
     /// Who holds which block. See [`ClientToNode::Claim`].
     claims: Claims,
+    /// People's avatar files. See [`ClientToNode::AvatarOffer`].
+    avatars: avatars::Avatars,
     skyline: skyline::Skyline,
     /// The peers standing in each cell that has any, by `Session::cell`: who to tell when a
     /// block near that cell changes.
@@ -420,6 +432,7 @@ impl Node {
             touched: BTreeSet::new(),
             flush_at_ms: None,
             claims: Claims::default(),
+            avatars: avatars::Avatars::default(),
             skyline: skyline::Skyline::new(boot(&seed)),
             watchers: BTreeMap::new(),
             changed_hosts: BTreeMap::new(),
@@ -498,6 +511,10 @@ impl Node {
             (Conn::SignedIn { peer, .. }, ClientToNode::GetExterior(key, hash)) => {
                 self.skyline.request(peer, key, hash, now)
             }
+            (Conn::SignedIn { peer, .. }, ClientToNode::AvatarOffer(file)) => self.offer_avatar(peer, file, now),
+            (Conn::SignedIn { peer, .. }, ClientToNode::AvatarPart { hash, index, bytes }) => {
+                self.take_avatar_part(peer, hash, index, &bytes, now)
+            }
             (Conn::SignedIn { peer, .. }, ClientToNode::Release) => self.release(peer, now),
             (Conn::SignedIn { peer, .. }, ClientToNode::Visit { host }) => self.visit(conn, peer, host, now),
             (Conn::SignedIn { peer, .. }, ClientToNode::Leave { host }) => {
@@ -572,6 +589,7 @@ impl Node {
         self.tell_friends(now);
         self.keep_alive(now);
         self.skyline.tick(now);
+        self.tick_avatars(now);
     }
 
     /// The next time [`Node::tick`] has work to do, if any: the earliest auth timeout, session
@@ -581,8 +599,8 @@ impl Node {
         let expiry = self.expiries.first().map(|&(at, _)| at);
         let alive = self.alives.first().map(|&(at, _)| at);
         let (counts, friends, skyline) = (self.counts.due_ms(), self.friends.due_ms(), self.skyline.deadline());
-        let crowds = self.crowds.due_ms();
-        [auth, expiry, alive, self.flush_at_ms, counts, friends, self.relay.retry, skyline, crowds]
+        let (crowds, avatars) = (self.crowds.due_ms(), self.avatars.due_ms());
+        [auth, expiry, alive, self.flush_at_ms, counts, friends, self.relay.retry, skyline, crowds, avatars]
             .into_iter()
             .flatten()
             .min()
@@ -601,6 +619,8 @@ impl Node {
             placed: self.placed,
             blocks: self.claims.len(),
             visits: self.visits,
+            avatars: self.avatars.held(),
+            avatar_bytes: self.avatars.taken(),
         }
     }
 
@@ -669,6 +689,9 @@ impl Node {
             },
         );
         self.send(conn, NodeToClient::Welcome(self.config.session));
+        if version >= mv_proto::AVATARS_VERSION {
+            self.send(conn, self.avatars_told());
+        }
     }
 
     /// The checks of [`ClientToNode::Auth`], in the order it gives. The certificate's root
@@ -712,6 +735,10 @@ impl Node {
             }
             ClientToNode::Route { route, .. } => route < MAX_ROUTES,
             ClientToNode::PublishExterior(..) | ClientToNode::GetExterior(..) => session.version >= 2,
+            ClientToNode::AvatarOffer(_) => session.version >= mv_proto::AVATARS_VERSION,
+            ClientToNode::AvatarPart { ref bytes, .. } => {
+                session.version >= mv_proto::AVATARS_VERSION && bytes.len() <= mv_proto::BLOB_CHUNK_LEN
+            }
             _ => true,
         }
     }
@@ -1262,6 +1289,7 @@ impl Node {
         }
         self.skyline.forget(peer);
         self.crowds.forget(peer);
+        self.avatars.leave(session.identity, peer, now);
         self.relay.remember(peer, session.quota, now);
         self.members.remove(&session.id);
         self.friends.leave(session.id);

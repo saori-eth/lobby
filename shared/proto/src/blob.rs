@@ -318,7 +318,8 @@ pub fn verify_chunk(index: u32, data: &[u8], expected_value: &[u8; 32], len: u32
 ///   [`PersonFile::max_len`] bytes, and every peer it is joined with is served them. The person's
 ///   statement ([`PeerReliable::About`](crate::PeerReliable::About)) names them, by their hash and
 ///   their length, and is sent once the files are there to be served. A file that another took the
-///   place of is served for a while longer, to those who heard of it just before. A client from
+///   place of is served for a while longer, to those who heard of it just before. An avatar is held
+///   by two nodes as well (see `avatars.rs`), and a peer is asked for it when they do not give it. A client from
 ///   before there were such files names none and answers `Missing`, so nothing needs to be known of
 ///   its version.
 ///

@@ -335,10 +335,11 @@ const DRAIN_LOOK_MS = 2;
  * them: nothing is reported for a link that was closed with `closeLink`, a signal that fits no link is
  * ignored, and a `blob` message that is not taken ends the link before `sendBlob` returns.
  *
- * Tiles of previews come from the real node over HTTP too.
+ * Tiles of previews and avatar files come from the real node over HTTP too. A test that has a cache in front of a node gives
+ * `fetchCached`.
  *
  * `log` has what it was asked about nodes and its end: `['connectNode', node, url]`, `['sendNode', node,
- * bytes]`, `['disconnectNode', node]`, `['fetchSkyline', id, path]`, `['drained']` when the promise of
+ * bytes]`, `['disconnectNode', node]`, `['fetchSkyline', id, path]`, `['fetchAvatar', id, path]`, `['drained']` when the promise of
  * `drained` is done, and `['stop']`.
  */
 export class FakeTransport {
@@ -414,6 +415,14 @@ export class FakeTransport {
   fetchSkyline(address, path, etag, signal) {
     this.log.push(['fetchSkyline', address.id, path]);
     return fetchTile(address, path, etag, signal);
+  }
+
+  /** Fetches an avatar file from a real node, over HTTP, as the transports of the page and of Node do. */
+  async fetchAvatar(address, request) {
+    this.log.push(['fetchAvatar', address.id, request.path]);
+    // It imports another source, which works only once the test has imported ./resolve-ts.mjs.
+    const { fetchAvatar } = await import('../extras/transport/TransportAvatars.ts');
+    return fetchAvatar(address, request);
   }
 
   sendNode(bytes, node = 0) {

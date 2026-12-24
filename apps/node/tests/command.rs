@@ -191,3 +191,38 @@ fn a_node_that_is_asked_to_stop_ends_at_once_whatever_is_connected() {
         assert_eq!(out.next().unwrap().unwrap(), "mv-node stopping");
     }
 }
+
+#[test]
+fn a_bad_address_for_avatar_files_is_refused_at_the_start_with_the_reason() {
+    let run = |arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mv-node"));
+        command.args(["--bind", "127.0.0.1:0", "--stats", "0"]).args(arguments);
+        let mut node = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let (mut out, mut err) = (String::new(), String::new());
+        BufReader::new(node.stdout.take().unwrap()).read_line(&mut out).unwrap();
+        // One that listens goes on until it is ended, and one that refused has ended by itself.
+        let ended = out.is_empty().then(|| node.wait().unwrap().code());
+        let _ = node.kill();
+        node.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+        node.wait().unwrap();
+        (out, err, ended.flatten())
+    };
+    for (address, what) in [
+        ("http://avatars.example.com", "does not begin with https://"),
+        ("https://me:secret@avatars.example.com", "has a login in it"),
+        ("https://avatars.example.com/?key=1", "has a query or a fragment"),
+        ("https://avatars_/ example.com", "is not an address"),
+    ] {
+        let (out, err, code) = run(&["--avatar-url", address]);
+        assert_eq!((out.as_str(), code), ("", Some(2)), "{address}");
+        let first = err.lines().next().unwrap();
+        assert!(first.starts_with("error: --avatar-url: ") && first.contains(what), "{first}");
+    }
+    let (_, err, code) = run(&["--avatar-traffic", "-5"]);
+    assert!(code == Some(2) && err.starts_with("error: --avatar-traffic: "), "{err}");
+
+    let (out, err, _) = run(&["--avatar-traffic", "250", "--avatar-url", "https://avatars.example.com"]);
+    assert!(out.starts_with("mv-node listening on ") && err.is_empty(), "{out}{err}");
+    let (out, err, _) = run(&["--avatar-traffic", "0", "--avatar-url", "https://avatars.example.com"]);
+    assert!(out.starts_with("mv-node listening on ") && err.starts_with("warning: --avatar-url is of no use"), "{err}");
+}

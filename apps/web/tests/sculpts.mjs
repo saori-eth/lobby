@@ -1,7 +1,7 @@
 // Sculpted avatars (packages/engine/systems/ClientSculpts.ts) in real pages: one person puts one on from its file, and another sees them wear it.
 //
 // It launches headless Chromium, and a node and a dev server of its own, each on a free port of loopback. It checks that the file gets from the one page to
-// the others (ClientPersonFiles.ts), over the links that the node passes on, also to somebody who comes later; that the graphics card paints the
+// the others (ClientPersonFiles.ts), by way of the node, which holds it, also to somebody who comes later; that the graphics card paints the
 // avatar (extras/paint/Painter.ts) as the page without one does (SculptPortrait.ts), that it is drawn from its mesh nearby and as a small
 // picture far off, that a crowd of them stays within its share of the graphics card and comes to rest, and that the browser has it again the next time.
 // How they walk, run, crouch, jump and ride is for whoever looks at the pictures. The longest frame while one comes is printed and not judged, since it

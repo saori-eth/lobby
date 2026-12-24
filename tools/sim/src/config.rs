@@ -684,6 +684,11 @@ pub enum Action {
     Claim(ClientId, BlockBounds),
     /// A client stops hosting (`Client::release`).
     Release(ClientId),
+    /// A client's person has this avatar file from now on, or none any more (`Client::set_avatar`). It keeps it through
+    /// going offline and coming back.
+    SetAvatar(ClientId, Option<Vec<u8>>),
+    /// A client wants this avatar file of somebody else's (`Client::want_avatar`). An offline client does nothing.
+    WantAvatar(ClientId, BlobRef),
     /// A node dies: all its connections drop at once and everything it held is lost.
     KillNode(NodeHandle),
     /// A node's machine vanishes, as when it loses power or its network: everything the node held

@@ -88,16 +88,17 @@ export const nodeId = (index) => (0xa0 + index).toString(16).repeat(32);
 /**
  * Starts a private node on 127.0.0.1 and resolves once it listens. `id` is its id in hex, `world` the ids
  * of the other nodes on its world's list, `file` a world file whose published list it follows and reads every second,
- * `port` the port to listen on, or a free one, and `bin` the program, where it is to be another than the built one.
+ * `port` the port to listen on, or a free one, `bin` the program, where it is to be another than the built one, and `args`
+ * whatever else it is to be started with.
  * It gives the node's `id`, `port` and `url`, its `address` as a network's `nodes` option takes it, the lines it
  * wrote so far as `out`, `stop()`, which ends the process and resolves once it is gone,
  * and `again()`, which starts a node with the same id on the same port once this one has been stopped, also
  * with another `world`, `file` or `bin`. The node is killed when the test `t` is over.
  */
-export async function startNode(t, { id = nodeId(0), world = [], file, port, bin = NODE_BIN } = {}) {
+export async function startNode(t, { id = nodeId(0), world = [], file, port, bin = NODE_BIN, args: more = [] } = {}) {
   if (!bin) throw new Error(NODE_MISSING);
   const listening = port ?? (await freePort());
-  const args = ['--bind', `127.0.0.1:${listening}`, '--id', id, '--stats', '0'];
+  const args = ['--bind', `127.0.0.1:${listening}`, '--id', id, ...(more.includes('--stats') ? [] : ['--stats', '0']), ...more];
   for (const other of world) args.push('--world', other);
   if (file) args.push('--world-file', file, '--list-every', '1');
   const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -128,6 +129,6 @@ export async function startNode(t, { id = nodeId(0), world = [], file, port, bin
       child.kill('SIGKILL');
       return gone;
     },
-    again: (changed = {}) => startNode(t, { id, world, file, bin, ...changed, port: listening }),
+    again: (changed = {}) => startNode(t, { id, world, file, bin, args: more, ...changed, port: listening }),
   };
 }

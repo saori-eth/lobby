@@ -38,7 +38,7 @@ export class ClientAvatars extends System<{ changed: [] }> {
   looked: Promise<void> = Promise.resolve();
 
   start(): void {
-    const { network, entities, personFiles, userFolder } = this.world;
+    const { network, entities, account, personFiles, userFolder } = this.world;
     userFolder.on('changed', () => { this.looked = this.#follow(userFolder.opened?.parts.avatar); });
     // About is replaced as a whole, including when the name or avatar is removed.
     network.on('peerAbout', (peer, statement) => {
@@ -50,6 +50,7 @@ export class ClientAvatars extends System<{ changed: [] }> {
     });
     network.on('peerLeft', (peer) => { this.#said.delete(peer); });
     personFiles.on('changed', (kind, peer) => { if (kind === 'avatar') void this.#dress(peer); });
+    personFiles.on('ready', (file) => account.setAvatar(undefined, file));
     network.on('ready', () => {
       entities.player.avatar?.wear(this.#worn);
       this.#tell();
@@ -82,11 +83,10 @@ export class ClientAvatars extends System<{ changed: [] }> {
     this.emit('changed');
   }
 
-  /** Has the others hear what they wear. A file is there for them before they are told of it, which is once the network has begun. */
+  /** Has the others hear what they wear. Of a file they hear when they can have it (`ready`), and see what was worn before until then. */
   #tell(): void {
     const { account, personFiles } = this.world, { sculpt, code } = this.#worn ?? {};
-    const file = personFiles.set('avatar', sculpt?.bytes);
-    account.setAvatar(sculpt ? undefined : code, file);
+    if (!personFiles.set('avatar', sculpt?.bytes)) account.setAvatar(sculpt ? undefined : code);
   }
 
   /** Has somebody wear their file if it is here and any good, and else what they say. */

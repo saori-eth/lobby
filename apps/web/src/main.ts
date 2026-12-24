@@ -3,6 +3,7 @@
 import './trusted'; // first: the page's Trusted Types policy
 import { createBlobStore } from 'mv-engine/extras/stores/BlobStore';
 import { createFileDownloads } from 'mv-engine/extras/transport/FileDownloads';
+import { avatarCache } from 'mv-engine/extras/transport/AvatarCache';
 import { createFilesFrame, hostReach } from 'mv-engine/extras/transport/FilesFrame';
 import { createClientWorld } from 'mv-engine/createClientWorld';
 import { parseStart } from 'mv-engine/extras/world/parseStart';
@@ -37,9 +38,10 @@ if (asked.has('forget')) {
 // The page's own I/O to the node and the peers.
 // `?direct` in the address also tries every link directly, which tells the peers this machine's addresses: for tests
 // and for comparing the two ways. By default only standalone hosts use direct links.
-// The hosts of blocks are reached through a frame of their own, as the page itself may connect to the world's servers alone.
+// The hosts of blocks, and the caches of avatar files, are reached through a frame of their own, as the page itself may
+// connect to the world's servers alone.
 const hosts = createFilesFrame();
-const transport = browserTransport({ nodes: devWorld ? undefined : nodes, areas, reachHost: hostReach(hosts), ...(asked.has('direct') ? { direct: true } : {}) });
+const transport = browserTransport({ nodes: devWorld ? undefined : nodes, areas, reachHost: hostReach(hosts), fetchCached: avatarCache(hosts), ...(asked.has('direct') ? { direct: true } : {}) });
 
 export const world = createClientWorld();
 // The built page fetches the rest of its files into the browser's cache (`later` in ../vite.config.ts) once

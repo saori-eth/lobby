@@ -34,9 +34,12 @@ pub async fn offer(url: &str, seed: u8, version: u16) -> (Client, Option<NodeToC
     (client, answer)
 }
 
-/// Signs a peer in: a connection on which the node has sent its challenge and its welcome.
+/// Signs a peer in: a connection on which the node has sent its challenge, its welcome and what it says of avatar
+/// files.
 pub async fn sign_in(url: &str, seed: u8) -> Client {
-    let (client, answer) = offer(url, seed, NODE_VERSION).await;
+    let (mut client, answer) = offer(url, seed, NODE_VERSION).await;
     assert!(matches!(answer, Some(NodeToClient::Welcome(_))), "{answer:?}");
+    let told = next_message(&mut client).await;
+    assert!(matches!(told, Some(NodeToClient::Avatars(_))), "{told:?}");
     client
 }

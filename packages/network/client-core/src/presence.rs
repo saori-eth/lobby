@@ -33,7 +33,8 @@ impl Client {
     /// [`Client::set_pose`] has been called. The previews of districts farther away come by tiles over HTTP
     /// ([`ClientOutput::FetchSkyline`](crate::ClientOutput)), never by a session. In either kind of world it also
     /// holds the nodes the client needs whatever its pose: the two that arbitrate the district of the
-    /// block it hosts or asks to host, and each node that holds that block; the nodes of the blocks it
+    /// block it hosts or asks to host, and each node that holds that block; the two that hold its person's avatar
+    /// file ([`Client::set_avatar`]), which may have to be sent to them again; the nodes of the blocks it
     /// visits, asks to visit or waits to ask for, and each node at which it holds such a visit; each node
     /// that carries an open relay; and each node it is connected to that is off the world's list, whose
     /// connection the client ends itself ([`NodeLostReason::Removed`](crate::NodeLostReason)). With
@@ -67,6 +68,7 @@ impl Client {
             needed.insert(wanted.nodes.first);
             needed.extend(wanted.nodes.second);
         }
+        needed.extend(self.avatars.own().into_iter().flat_map(|file| self.world.avatar_nodes(&file.hash)));
         for host in self.visits.keys() {
             let block = self.blocks.get(host);
             if let Some(both) = block.and_then(|block| self.world.district_nodes(block.bounds.district())) {

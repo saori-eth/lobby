@@ -36,9 +36,11 @@ async function looked(t, search, nodes, protocol = 'http:') {
   }
   const transport = browserTransport({ nodes });
   t.after(() => transport.stop());
-  let found;
-  transport.start({ nodeFound: (id) => (found = id), nodeNotFound: (why) => (found = why), nodeConnecting() {} }, { blobLowMark: 1 });
+  let found, where;
+  transport.start({ nodeFound: (id, url) => ([found, where] = [id, url]), nodeNotFound: (why) => (found = why), nodeConnecting() {} }, { blobLowMark: 1 });
   await new Promise((done) => setTimeout(done, 5));
+  // Whoever hears of a node hears where it is, and that is where it is connected to.
+  assert.deepEqual(sockets, where === undefined ? [] : [where]);
   return { listed: transport.nodes, found, sockets };
 }
 

@@ -1228,13 +1228,13 @@ test('a node that does not speak the version the client offers refuses it, and i
   // Each version down to 1 at once, then a wait before starting again at the newest.
   signing(t, 0);
   const { network, transport, log } = await client(t, { nodes: [OLD_NODE], n: 0, options: { reconnect: { minMs: 300, maxMs: 300 } } });
-  await until('all four versions were refused twice', () => heard(log, 'nodeLost').length === 8);
-  assert.deepEqual(SigningSocket.offered, [4, 3, 2, 1, 4, 3, 2, 1]);
-  const refused = ['older', 'older', 'older', 'rejected: UnsupportedVersion'];
+  await until('all five versions were refused twice', () => heard(log, 'nodeLost').length === 10);
+  assert.deepEqual(SigningSocket.offered, [5, 4, 3, 2, 1, 5, 4, 3, 2, 1]);
+  const refused = ['older', 'older', 'older', 'older', 'rejected: UnsupportedVersion'];
   assert.deepEqual(heard(log, 'nodeLost').map(([why]) => why), [...refused, ...refused]);
   const gaps = SigningSocket.opened.slice(1).map((at, index) => at - SigningSocket.opened[index]);
-  assert.ok(gaps[3] >= 225, `${gaps}`);
-  assert.deepEqual(transport.connects(), [8]);
+  assert.ok(gaps[4] >= 225, `${gaps}`);
+  assert.deepEqual(transport.connects(), [10]);
   assert.equal(network.nodes()[0].ready, false);
 });
 
@@ -1273,7 +1273,7 @@ test('a node that is off the list is left five minutes later, with a reason of i
 });
 
 test('a node that falls silent is lost after fifteen seconds, and connected to again after the usual wait', async (t) => {
-  signing(t, 4);
+  signing(t, 5);
   const pass = stopped(t);
   const { network, transport, log } = await client(t, { nodes: [OLD_NODE], n: 0, options: { reconnect: { minMs: 1_000, maxMs: 10_000 } } });
   await pass(500);

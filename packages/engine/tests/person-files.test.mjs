@@ -1,6 +1,7 @@
 // The files of people, what they ride and what they look like, from one page to the others (../systems/ClientPersonFiles.ts): the
 // real network, signed in to a real `mv-node` on loopback (./node.mjs) and linked by the transport of ./fakes.mjs, and then the
-// choice of whom to ask next, with a network that only writes down what it is asked. Files are random bytes: nobody looks into
+// choice of whom to ask next, with a network that only writes down what it is asked. The nodes here hold no avatars, so that
+// everything goes from page to page: what they hold is for ./avatar-files.test.mjs. Files are random bytes: nobody looks into
 // them here.
 //
 // `MV_OLD_TREE` names a checkout of an earlier version with its WASM in place (packages/engine/wasm): then a page of that
@@ -90,7 +91,7 @@ async function page(t, node, hub, x = 0, of = { World, Network, ClientAccount, C
 }
 
 test('whoever is joined with somebody gets their file from them, once, and has it for as long as they say so', opts, async (t) => {
-  const node = await startNode(t), hub = new FakeHub(), [first, second] = [file(), file(AVATAR)];
+  const node = await startNode(t, { args: ['--avatar-traffic', '0'] }), hub = new FakeHub(), [first, second] = [file(), file(AVATAR)];
   const one = await page(t, node, hub), two = await page(t, node, hub, 1);
   one.wears(first);
   const me = one.network.key;
@@ -127,7 +128,7 @@ test('whoever is joined with somebody gets their file from them, once, and has i
 });
 
 test('what somebody rides is there before what they look like, and whoever changes mounts again and again is seen on the last', opts, async (t) => {
-  const node = await startNode(t), hub = new FakeHub(), one = await page(t, node, hub), me = one.network.key, looks = file(AVATAR), mounts = Array.from({ length: 4 }, () => file(MOUNT));
+  const node = await startNode(t, { args: ['--avatar-traffic', '0'] }), hub = new FakeHub(), one = await page(t, node, hub), me = one.network.key, looks = file(AVATAR), mounts = Array.from({ length: 4 }, () => file(MOUNT));
   one.rides(mounts[0]);
   one.wears(looks);
   const two = await page(t, node, hub, 1);
@@ -148,7 +149,7 @@ test('what somebody rides is there before what they look like, and whoever chang
 });
 
 test('a file that is too long is told to nobody, and what a statement has no room for gives way', opts, async (t) => {
-  const node = await startNode(t), one = await page(t, node, new FakeHub()), said = [], setAbout = one.network.setAbout.bind(one.network);
+  const node = await startNode(t, { args: ['--avatar-traffic', '0'] }), one = await page(t, node, new FakeHub()), said = [], setAbout = one.network.setAbout.bind(one.network);
   one.network.setAbout = (statement) => {
     const taken = setAbout(statement);
     if (taken) said.push(statement.length ? JSON.parse(new TextDecoder().decode(statement)) : {});
@@ -183,8 +184,11 @@ test('what a statement says of a file is a name and a length, or nothing', () =>
   }
 });
 
-/** The system alone, among people who stand at these distances and each say they have a file, with a clock that is set by hand. */
-function alone(t, metres, field = 'avatarFile') {
+/**
+ * The system alone, among people who stand at these distances and each say they have a file, with a clock that is set by
+ * hand. With `nodes` they are asked for avatars and say nothing before the test does, and else they give none.
+ */
+function alone(t, metres, { field = 'avatarFile', nodes = false } = {}) {
   let now = 1_000;
   const clock = mock.method(performance, 'now', () => now);
   t.after(() => clock.mock.restore());
@@ -192,8 +196,16 @@ function alone(t, metres, field = 'avatarFile') {
   class Fake extends System {
     setPersonFile = (_, bytes) => bytes && 'ff'.repeat(32);
     wantPersonFile = (kind, peer, file) => void asked.push(`${file ? '' : 'not '}${kind === 'mount' ? 'mount of ' : ''}${peer}`);
+    setAvatarFile = (bytes) => bytes && 'ff'.repeat(32);
+    wantAvatarFile = (name) => {
+      if (nodes) asked.push(`nodes for ${was(name)}`);
+      else this.emit('avatarFileMissed', name);
+      return true;
+    };
+    forgetAvatarFile = (name) => void (nodes && asked.push(`nodes not for ${was(name)}`));
     tell = (...said) => this.emit(...said);
   }
+  const was = (name) => Buffer.from(name, 'hex').toString().replace(/\.+$/, '');
   world.register('graphics', Graphics);
   const network = world.register('network', Fake), people = world.register('entities', People).people;
   const files = world.register('personFiles', ClientPersonFiles);
@@ -217,6 +229,9 @@ function alone(t, metres, field = 'avatarFile') {
     },
     comes: (peer, of = peer) => network.tell('personFile', peer, name(of), Uint8Array.of(of.charCodeAt(0))),
     misses: (peer) => network.tell('personFileMissed', peer, name(peer)),
+    /** What the nodes say of the file with this name. */
+    nodesGive: (of) => network.tell('avatarFile', name(of), Uint8Array.of(of.charCodeAt(0))),
+    nodesMiss: (of) => network.tell('avatarFileMissed', name(of)),
   };
 }
 
@@ -321,10 +336,68 @@ test('of several who wear the same one is asked, and one that another is worn in
   assert.deepEqual([it.heard, it.files.of('avatar', 'b'), it.files.of('avatar', 'c')], [['a', 'b', 'c'], undefined, undefined]);
 });
 
+test('the nodes are asked for an avatar first, and its person when they do not give it or take long', (t) => {
+  const it = alone(t, {}, { nodes: true });
+  for (const peer of ['a', 'b', 'c', 'd']) it.tell('peerJoined', peer, peer);
+  // What somebody rides is nothing to the nodes.
+  it.tells('d', { mountFile: it.text('m') });
+  it.says('a', 'x');
+  assert.deepEqual(it.after(0), ['mount of d', 'nodes for x']);
+  it.nodesGive('x');
+  assert.deepEqual([it.heard, [...it.files.of('avatar', 'a')], it.after(9)], [['a'], ['x'.charCodeAt(0)], ['nodes not for x']]);
+  it.heard.length = 0;
+
+  // They have none, so one of the two who wear it is asked, and the other when that one has none either.
+  for (const peer of ['b', 'c']) it.says(peer, 'y');
+  assert.deepEqual(it.after(0), ['nodes for y']);
+  it.nodesMiss('y');
+  assert.deepEqual(it.after(0), ['nodes not for y', 'b']);
+  it.tell('personFileMissed', 'b', it.name('y'));
+  assert.deepEqual(it.after(0), ['nodes not for y', 'nodes for y']);
+  it.nodesMiss('y');
+  it.comes('c', 'y');
+  assert.deepEqual([it.after(0), it.heard], [['nodes not for y', 'c', 'nodes not for y'], ['b', 'c']]);
+  // A file that nobody was asked for is somebody else's affair.
+  it.nodesMiss('q');
+  assert.deepEqual(it.after(0), []);
+
+  // They say nothing for three seconds: then the person is asked too, and whichever gives it first is enough.
+  it.heard.length = 0;
+  it.says('a', 'z');
+  assert.deepEqual([it.after(0), it.after(2.9), it.after(0.2), it.after(5)], [['nodes for z'], [], ['a'], []]);
+  it.nodesGive('z');
+  assert.deepEqual([it.after(0), it.heard], [['nodes not for z', 'not a'], ['a']]);
+  it.says('a', 'w');
+  it.after(0);
+  assert.deepEqual(it.after(3), ['a']);
+  it.comes('a', 'w');
+  assert.deepEqual([it.after(0), it.heard], [['nodes not for w'], ['a', 'a']]);
+
+  // Whoever puts on another is not waited for, unless somebody else wears the same and was asked for it.
+  it.says('a', 'v');
+  assert.deepEqual(it.after(0), ['nodes for v']);
+  it.says('a', 'u');
+  assert.deepEqual(it.after(0), ['nodes not for v', 'nodes for u']);
+  it.tell('peerLeft', 'a');
+  assert.deepEqual(it.after(0), ['nodes not for u']);
+});
+
+test('the others are to be told of an avatar when the network says so, and only of the one that is worn', (t) => {
+  const it = alone(t, {}), told = [];
+  it.files.on('ready', (text) => told.push(text));
+  const text = it.files.set('avatar', Uint8Array.of(1, 2));
+  assert.deepEqual([text, told], [`${'ff'.repeat(32)}:2`, []]);
+  it.tell('avatarFileReady', 'ee'.repeat(32));
+  it.tell('avatarFileReady', 'ff'.repeat(32));
+  it.files.set('avatar');
+  it.tell('avatarFileReady', 'ff'.repeat(32));
+  assert.deepEqual(told, [text]);
+});
+
 test('a page of an earlier version is not troubled by a file, and nobody waits for one of theirs', { ...opts, skip: opts.skip || (OLD_TREE ? false : 'MV_OLD_TREE names no checkout of an earlier version') }, async (t) => {
   const from = (path) => import(pathToFileURL(join(OLD_TREE, 'packages/engine', path)));
   const old = { ...await from('World.ts'), ...await from('systems/Network.ts'), ...await from('systems/ClientAccount.ts'), wasm: join(OLD_TREE, 'packages/engine/wasm/mv_client_web_bg.wasm') };
-  const node = await startNode(t), hub = new FakeHub(), one = await page(t, node, hub), two = await page(t, node, hub, 1, old), three = await page(t, node, hub, 2);
+  const node = await startNode(t, { args: ['--avatar-traffic', '0'] }), hub = new FakeHub(), one = await page(t, node, hub), two = await page(t, node, hub, 1, old), three = await page(t, node, hub, 2);
   const said = [], left = [];
   two.network.on('peerAbout', (peer, statement) => said.push(peer));
   for (const { network } of [one, two, three]) network.on('peerLeft', (peer) => left.push(peer));

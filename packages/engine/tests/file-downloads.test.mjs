@@ -87,6 +87,10 @@ test('files are fetched by one frame with no origin, 64 at a time, and each is h
   assert.equal(first.length, 64);
   assert.deepEqual({ ...first[0], id: 0 }, { t: 'get', id: 0, url: `${ADDRESS}/${name(0)}`, length: 4 });
 
+  // What a later frame says besides is nothing to a page that does not know it: a page may be older than its frame.
+  it.say({ t: 'status', id: first[0].id, status: 200 });
+  it.say({ t: 'status', id: first[1].id, status: 404 });
+  it.say({ t: 'something new', id: first[0].id });
   it.say({ t: 'some', id: first[0].id, bytes: 2 });
   it.say({ t: 'whole', id: first[0].id, buffer: Uint8Array.of(1, 2, 3, 4).buffer });
   it.say({ t: 'whole', id: first[0].id, buffer: Uint8Array.of(9, 9, 9, 9).buffer });

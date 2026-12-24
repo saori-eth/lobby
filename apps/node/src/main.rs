@@ -5,9 +5,10 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use mv_node::{
-    NodeOptions, NodeServer, PublishedList, bind_address, hex, node_id, parse_hex32, random32, relay_limits, world_file,
+    NodeOptions, NodeServer, PublishedList, avatar_config, bind_address, hex, node_id, parse_hex32, random32,
+    relay_limits, world_file,
 };
-use mv_node_core::RelayLimits;
+use mv_node_core::{AvatarConfig, RelayLimits};
 use mv_proto::World;
 
 const USAGE: &str = "\
@@ -16,6 +17,7 @@ mv-node: a metaverse node
 USAGE:
     mv-node [--bind <addr:port>] [--id <64 hex digits>] [--world-file <path>]
             [--world <64 hex digits> ...] [--max-relay <kB a second>]
+            [--avatar-traffic <GB a month>] [--avatar-url <https address>]
             [--max-connections <n>] [--stats <seconds>]
 
 Set DISCORD_WEBHOOK_URL on one node for Discord notifications when players enter and leave.
@@ -53,6 +55,17 @@ OPTIONS:
                              260 GB sent in a month of 30 days, so 1000 to 2600 GB and the default to
                              43 500 GB. What the node itself says to people comes on top. At least 100
                              [default: 16777, which is 16 MiB]
+    --avatar-traffic <GB>    The most to send of people's avatar files in 30 days, in GB (1 000 000 000 bytes).
+                             It is spread evenly over the month: 100 are 139 MB an hour, or some 750 avatars.
+                             What is not used is saved up for a day at most. When it is used up, people
+                             fetch from the file's other node. The files take up to 64 MB of memory. 0 to
+                             hold none [default: 100]
+    --avatar-url <address>   Where a CDN of this node's avatar files is, such as
+                             https://avatars.example.com. Set the CDN up to fetch from this node's own
+                             address: people then ask it first, and it asks this node once for each file.
+                             It sees the internet address of everybody who looks at an avatar. The address
+                             begins with https:// and has no login, query or fragment. See docs/node.md
+                             [default: none]
     --max-connections <n>    Connections accepted at once. Each takes about 30 kB of memory, and up to 90 kB
                              if it means harm: 500 for a computer with 256 MB [default: 20000]
     --stats <seconds>        Print a line of counters this often; 0 turns it off [default: 10]
@@ -65,6 +78,7 @@ struct Args {
     world_file: Option<String>,
     list_every: Option<NonZeroU32>,
     relay: RelayLimits,
+    avatars: AvatarConfig,
     max_connections: usize,
     stats: u64,
 }
@@ -77,9 +91,11 @@ fn parse_args() -> Result<Args, String> {
         world_file: None,
         list_every: None,
         relay: RelayLimits::default(),
+        avatars: AvatarConfig::default(),
         max_connections: 20_000,
         stats: 10,
     };
+    let (mut avatar_traffic, mut avatar_url) = (None, None);
     let mut words = std::env::args().skip(1);
     while let Some(flag) = words.next() {
         let mut value = || words.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -93,12 +109,15 @@ fn parse_args() -> Result<Args, String> {
                 let kilobytes = value()?.parse().map_err(|e| format!("{flag}: {e}"))?;
                 args.relay = relay_limits(kilobytes).map_err(|e| format!("{flag}: {e}"))?;
             }
+            "--avatar-traffic" => avatar_traffic = Some(value()?.parse().map_err(|e| format!("{flag}: {e}"))?),
+            "--avatar-url" => avatar_url = Some(value()?),
             "--max-connections" => args.max_connections = value()?.parse().map_err(|e| format!("{flag}: {e}"))?,
             "--stats" => args.stats = value()?.parse().map_err(|e| format!("--stats: {e}"))?,
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    args.avatars = avatar_config(avatar_traffic, avatar_url.as_deref())?;
     Ok(args)
 }
 
@@ -152,6 +171,10 @@ async fn main() {
         eprintln!("error: {error}");
         std::process::exit(1);
     });
+    if args.avatars.traffic == 0 && args.avatars.address.is_some() {
+        eprintln!("warning: --avatar-url is of no use with --avatar-traffic 0, and nobody is told of it");
+    }
+    options.config.avatars = args.avatars;
     options.config.relay = args.relay;
     options.max_connections = args.max_connections;
     options.stats_every = (args.stats > 0).then(|| Duration::from_secs(args.stats));

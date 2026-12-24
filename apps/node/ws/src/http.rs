@@ -33,11 +33,15 @@ pub struct Response {
 }
 
 impl Response {
-    /// An answer with this status and no headers, and a short text body if it is not a `304`.
+    /// An answer with this status: without headers and body for a `304`, and else a short text that no cache may
+    /// keep. It says how things are now, and a cache in front of the server would go on saying it.
     pub fn status(status: u16) -> Self {
-        let body: &[u8] = if status == 304 { b"" } else { reason(status).as_bytes() };
-        let text = ("Content-Type".to_owned(), "text/plain; charset=utf-8".to_owned());
-        Self { status, headers: if body.is_empty() { Vec::new() } else { vec![text] }, body: Arc::from(body) }
+        if status == 304 {
+            return Self { status, headers: Vec::new(), body: Arc::from(&b""[..]) };
+        }
+        let headers = [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")];
+        let headers = headers.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+        Self { status, headers, body: Arc::from(reason(status).as_bytes()) }
     }
 }
 
@@ -176,12 +180,12 @@ pub(crate) fn routed(routes: &[String], path: &str) -> bool {
 
 /// Answers a request for one of the caller's routes and closes the connection: a preflight and a method
 /// other than `GET` and `HEAD` here, and the rest by asking the caller through `ask`, which hands it the
-/// request's path, its `If-None-Match` and where to answer.
+/// request's path, whether it is a `HEAD`, its `If-None-Match` and where to answer.
 pub(crate) async fn answer_route<F: Future<Output = bool>>(
     mut stream: TcpStream,
     plain: Plain,
     wait: Duration,
-    ask: impl FnOnce(String, Option<String>, Reply) -> F,
+    ask: impl FnOnce(String, bool, Option<String>, Reply) -> F,
 ) {
     let mut head = vec![0u8; plain.head_len];
     if stream.read_exact(&mut head).await.is_err() {
@@ -207,7 +211,7 @@ pub(crate) async fn answer_route<F: Future<Output = bool>>(
         Method::Get | Method::Head => {
             let (reply, answer) = oneshot::channel();
             let answered = async {
-                match ask(plain.path, plain.if_none_match, Reply(reply)).await {
+                match ask(plain.path, plain.method == Method::Head, plain.if_none_match, Reply(reply)).await {
                     true => answer.await.ok(),
                     false => None,
                 }
@@ -215,11 +219,14 @@ pub(crate) async fn answer_route<F: Future<Output = bool>>(
             timeout(wait, answered).await.ok().flatten().unwrap_or_else(|| Response::status(503))
         }
     };
-    write(stream, &response, plain.method == Method::Head).await;
+    write(stream, response, plain.method == Method::Head).await;
 }
 
+/// How much of a body is written together with the head.
+const BODY_WITH_HEAD: usize = 4096;
+
 /// Writes `response`, closes the connection and waits until the other side has closed it too.
-async fn write(mut stream: TcpStream, response: &Response, head_only: bool) {
+async fn write(mut stream: TcpStream, response: Response, head_only: bool) {
     let mut text = format!("HTTP/1.1 {} {}\r\n", response.status, reason(response.status));
     if !matches!(response.status, 204 | 304) {
         text.push_str(&format!("Content-Length: {}\r\n", response.body.len()));
@@ -232,13 +239,17 @@ async fn write(mut stream: TcpStream, response: &Response, head_only: bool) {
         }
     }
     text.push_str("\r\n");
+    let has_body = !head_only && !matches!(response.status, 204 | 304);
     let mut bytes = text.into_bytes();
-    if !head_only && !matches!(response.status, 204 | 304) {
-        bytes.extend_from_slice(&response.body);
-    }
-    if stream.write_all(&bytes).await.is_err() {
+    // A short body goes out with the head, in one write. A longer one is sent from where it lies, since many may be
+    // sent the same one at once, slowly.
+    let (with_head, rest) = response.body.split_at(if has_body { response.body.len().min(BODY_WITH_HEAD) } else { 0 });
+    bytes.extend_from_slice(with_head);
+    if stream.write_all(&bytes).await.is_err() || (has_body && stream.write_all(rest).await.is_err()) {
         return;
     }
+    // The caller may be waiting for nobody to need the body any more.
+    drop(response);
     let _ = stream.shutdown().await;
     let mut rest = [0u8; 512];
     while matches!(stream.read(&mut rest).await, Ok(read) if read > 0) {}

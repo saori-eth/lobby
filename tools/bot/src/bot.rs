@@ -1108,6 +1108,10 @@ impl Driver {
                 ClientOutput::FetchSkyline { node, tile, .. } => {
                     self.client.skyline_fetch_failed(node, tile, self.clock.now_ms());
                 }
+                // It draws nobody, so it wants no avatar files.
+                ClientOutput::FetchAvatar { fetch, .. } => {
+                    self.client.avatar_fetched(fetch, 0, &[], self.clock.now_ms());
+                }
                 ClientOutput::OpenLink { peer, initiator } => {
                     self.stats.link_opens += 1;
                     if self.config.direct || self.client.direct_only(peer) {
@@ -1217,6 +1221,8 @@ impl Driver {
             | ClientEvent::BlockLive { .. }
             | ClientEvent::BlockRefused { .. }
             | ClientEvent::BlockSuspended
+            | ClientEvent::AvatarReady { .. }
+            | ClientEvent::AvatarMissed { .. }
             | ClientEvent::PeerEmote { .. }
             | ClientEvent::PeerAbout { .. }
             | ClientEvent::PeerSaid { .. }
@@ -1312,6 +1318,8 @@ impl Driver {
             | ClientEvent::PeerSaid { .. }
             | ClientEvent::FriendSeen { .. }
             | ClientEvent::FriendGone { .. } => return,
+            // It has no avatar file and wants none.
+            ClientEvent::AvatarReady { .. } | ClientEvent::AvatarMissed { .. } => return,
             ClientEvent::BlockLive { bounds } => {
                 self.stats.claims_granted += 1;
                 if let Some(host) = &mut self.host {

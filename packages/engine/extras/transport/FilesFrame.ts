@@ -1,6 +1,7 @@
 // The page's way to the addresses of blocks' hosts: a hidden frame with no origin, which may connect to any of them over
 // HTTPS where the page may not (./filesFrame.js says why, and what goes between the two). It is made when it is first
-// needed and kept. Blocks' files go through it (./FileDownloads), and a visitor's link to a host (./TransportSockets).
+// needed and kept. Blocks' files go through it (./FileDownloads), a visitor's link to a host (./TransportSockets), and
+// avatar files that a cache in front of a node has (./AvatarCache): that address the node names, to everybody signed in.
 //
 // Only the host of a block the person stands at names an address, and only to whoever visits it, so an address learns
 // nothing of the person that its host does not know.
@@ -14,7 +15,7 @@ export const FILES_FRAME_PATH = '/files.html';
 const FRAME_MS = 3_000;
 
 /** What the frame says of one thing it does: what it is, and what comes with it. */
-export type FrameSaid = { t: string; bytes?: unknown; buffer?: unknown };
+export type FrameSaid = { t: string; bytes?: unknown; buffer?: unknown; status?: unknown };
 
 export interface FilesFrame {
   /** The frame could not be loaded, and nothing is done in it for as long as the page is open. */

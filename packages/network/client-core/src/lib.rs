@@ -154,7 +154,7 @@
 //! The caller keeps connected the nodes of [`Client::wanted_nodes`], and only those, give or take a while.
 //! In a world with no areas that is every node, as it always was. In one with areas it is the nodes of the
 //! districts around the avatar, within [`PRESENCE_M`], which tell it of the people and blocks it may meet,
-//! besides the nodes of its own block and of its visits. When the caller closes a connection because its node
+//! besides the nodes of its own block, of its avatar file and of its visits. When the caller closes a connection because its node
 //! is no longer wanted it reports that with [`Client::node_disconnected`], and the node is lost as any other:
 //! what it listed goes, unless another lists it too.
 //!
@@ -182,6 +182,38 @@
 //!   word about a block counts*, and [`NodeToClient::Skyline`].
 //!
 //! In a world with no areas the client keeps a session with every node, and asks for no tile.
+//!
+//! # Avatar files
+//!
+//! A person's avatar may be a file, held for others by two nodes that its name chooses
+//! ([`World::avatar_nodes`]; see `avatars.rs` in `mv_proto`). What the peers are told of it is the application's
+//! affair ([`Client::set_about`]).
+//!
+//! **The person's own** ([`Client::set_avatar`]). The client offers it to the two nodes as soon as each has said that
+//! it holds any ([`NodeToClient::Avatars`]), on every new connection, and whenever the file or the world's list
+//! changes. It keeps the file, and sends it to a node that asks for it, at once or at any time later: a node may lose
+//! it. The parts go out one every [`AVATAR_PART_EVERY_MS`], to one node after the other. A refusal that may pass is
+//! followed by another offer, and one that will not ends the matter for that connection. The two are among
+//! [`Client::wanted_nodes`]. When to tell the others of the file [`ClientEvent::AvatarReady`] says: whoever hears of it
+//! before a node has it finds it at none. A node that is no longer one of the two keeps the file it has, for those who
+//! still go by the old list, but another file is not left there.
+//!
+//! **Somebody else's** ([`Client::want_avatar`]). The client says from where to fetch it
+//! ([`ClientOutput::FetchAvatar`]), and checks what comes ([`Client::avatar_fetched`]).
+//!
+//! * It asks one place after another, the next as soon as one has failed: the first node's cache if it named one, the
+//!   first node, the second node's cache, the second node. A node that said it holds none, or that is of a version
+//!   without avatar files, is left out. One the client was never connected to is asked itself.
+//! * When none gave the file it says so ([`ClientEvent::AvatarMissed`]), since the application may have another way to it.
+//!   It begins again after [`AVATAR_RETRY_MS`], doubling up to [`AVATAR_RETRY_MAX_MS`], and at
+//!   once when the world's list changes or one of the two nodes welcomes the client.
+//! * A place that gives no answer, or an error that is not about the one file, is asked for nothing for
+//!   [`AVATAR_REST_MS`], doubling up to [`AVATAR_REST_MAX_MS`], so that one that is down does not hold up every file.
+//!   One that gives other bytes than the file's, as many as the file has, rests that longest time at once. One that
+//!   gives more or fewer is only passed over: whoever named the file may have said a wrong length. A node that welcomes the client is
+//!   asked again, and its cache too.
+//! * At most [`AVATAR_FETCHES`] are under way at once, those that have waited longest first, and one that is not
+//!   answered in [`AVATAR_FETCH_TIMEOUT_MS`] counts as failed.
 //!
 //! # Visiting
 //!
@@ -536,9 +568,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use mv_proto::mv_identity::{DeviceIdentity, IdentityId};
 use mv_proto::{
-    BLOCK_MAX_HEIGHT_M, BlobRef, Block, BlockBounds, ByeReason, ClaimRefusal, ClientToNode, DATAGRAM_BURST_MS,
-    DATAGRAMS_PER_S, DOMAIN_NODE_AUTH, DOMAIN_SIGNAL, District, DistrictNodes, FILES_VERSION, Friend,
-    MAX_FILES_ADDRESS_LEN, MAX_PROGRAM_PAYLOAD_LEN, MAX_SECTION_LEN, MAX_SIGNAL_PAYLOAD_LEN, MAX_VISITS,
+    AVATARS_VERSION, BLOCK_MAX_HEIGHT_M, BlobRef, Block, BlockBounds, ByeReason, ClaimRefusal, ClientToNode,
+    DATAGRAM_BURST_MS, DATAGRAMS_PER_S, DOMAIN_NODE_AUTH, DOMAIN_SIGNAL, District, DistrictNodes, FILES_VERSION,
+    Friend, MAX_FILES_ADDRESS_LEN, MAX_PROGRAM_PAYLOAD_LEN, MAX_SECTION_LEN, MAX_SIGNAL_PAYLOAD_LEN, MAX_VISITS,
     NODE_SILENT_MS, NODE_VERSION, NODE_VERSION_OLDEST, NodeId, NodeToClient, PEER_VERSION, PEER_VERSION_OLDEST,
     POSE_INTERVAL_SLOWEST_MS, PROGRAM_BURST_MS, PROGRAM_BYTES_PER_S, PROGRAM_MESSAGES_PER_S, PROGRAM_SLACK_MS,
     PeerDatagram, PeerKey, PeerReliable, PeerUpdate, PeerVersion, Pose, Posed, RejectReason, Rooms, SessionParams,
@@ -546,12 +578,17 @@ use mv_proto::{
     sequence_newer, signal_message,
 };
 
+mod avatars;
 mod crowd;
 mod friends;
 mod hosting;
 mod presence;
 mod relay;
 mod rooms;
+pub use avatars::{
+    AVATAR_ANSWER_MS, AVATAR_FETCH_TIMEOUT_MS, AVATAR_FETCHES, AVATAR_OFFER_MAX_MS, AVATAR_OFFER_MS,
+    AVATAR_PART_EVERY_MS, AVATAR_READY_MS, AVATAR_REST_MAX_MS, AVATAR_REST_MS, AVATAR_RETRY_MAX_MS, AVATAR_RETRY_MS,
+};
 use hosting::{Asked, Claim, Refused, Wanted};
 pub use hosting::{CLAIM_AWAY_MS, CLAIM_CONTESTED_MS, CLAIM_NOT_OWNER_RETRY_MS, CLAIM_RETRY_MS, CLAIM_UNANSWERED_MS};
 pub use presence::PRESENCE_M;
@@ -747,6 +784,20 @@ pub enum ClientOutput {
         tile: SkylineTile,
         /// The tag of what the client holds of the tile, if it holds any.
         etag: Option<String>,
+    },
+    /// Fetch an avatar file over HTTPS or plain HTTP: `GET` its path ([`mv_proto::avatar_path`]) on the address of the
+    /// `node`, as for [`ClientOutput::FetchSkyline`], or below that of the node's `cache` if one is named here. Take in
+    /// no more than the file's length, and hand what came to [`Client::avatar_fetched`]. See the crate docs under
+    /// *Avatar files*.
+    FetchAvatar {
+        /// The number of the fetch, to answer with.
+        fetch: u32,
+        /// The node to ask, by name.
+        node: NodeId,
+        /// The address of the cache to ask in place of the node: one that [`mv_proto::is_avatar_address`] takes.
+        cache: Option<String>,
+        /// The file.
+        file: BlobRef,
     },
     /// Something the application should know.
     Event(ClientEvent),
@@ -956,6 +1007,20 @@ pub enum ClientEvent {
     /// what the client claims again is the change. Emitted only after `BlockLive`, and once for each run of
     /// them.
     BlockSuspended,
+    /// It is time to tell the others of the file of the client's person ([`Client::set_avatar`]). The first of its nodes
+    /// has it, or the second has it and the first is not being given it; or neither will take it, or neither has asked
+    /// for it after [`AVATAR_READY_MS`], and whoever wants it has to have it of the person. Emitted once for each time
+    /// another file is set, whatever becomes of the nodes after that.
+    AvatarReady {
+        /// The file.
+        file: BlobRef,
+    },
+    /// No place gave this file, which the application wants ([`Client::want_avatar`]). Emitted each time that all have
+    /// been asked. The client asks them again after a while, unless the application wants the file no more.
+    AvatarMissed {
+        /// The file.
+        file: BlobRef,
+    },
     /// A node admitted the client to the block `host` hosts, and none had before: it is a visitor now.
     VisitStarted {
         /// The block's host.
@@ -1176,6 +1241,7 @@ pub struct Client {
     relay_events: VecDeque<RelayEvent>,
     relay_upload: relay::Upload,
     tiles: tiles::State,
+    avatars: avatars::State,
 }
 
 /// The section of a [`PeerDatagram::PoseWith`] and the peers it goes to.
@@ -1745,6 +1811,7 @@ impl Client {
             friends: friends::State::default(),
             relay_events: VecDeque::new(),
             tiles: tiles::State::default(),
+            avatars: avatars::State::default(),
             relay_upload: relay::Upload::default(),
         }
     }
@@ -1824,6 +1891,7 @@ impl Client {
                 };
                 self.outputs.push_back(ClientOutput::SendNode { node, message });
                 self.outputs.push_back(ClientOutput::Event(ClientEvent::NodeReady { node }));
+                self.avatars_welcomed(node);
                 // Before the first announce, so that nobody is introduced from another room.
                 self.service_rooms(now_ms);
                 self.begin_following(node);
@@ -1837,6 +1905,12 @@ impl Client {
                 // A node holds a claim only for the session that made it, so on a new session the
                 // claim is made again.
                 self.service_claim(now_ms);
+            }
+            (NodeToClient::Avatars(said), Stage::Ready(_)) if state.version >= AVATARS_VERSION => {
+                self.avatars_told(node, said, now_ms);
+            }
+            (NodeToClient::AvatarAnswer { hash, answer }, Stage::Ready(_)) if state.version >= AVATARS_VERSION => {
+                self.avatar_answered(node, hash, answer, now_ms);
             }
             (NodeToClient::Versions { peers }, Stage::Ready(_)) => state.told = peers,
             (NodeToClient::Alive, Stage::Ready(_)) => {}
@@ -1925,7 +1999,9 @@ impl Client {
                 | NodeToClient::Versions { .. }
                 | NodeToClient::Alive
                 | NodeToClient::Inside { .. }
-                | NodeToClient::Friends { .. },
+                | NodeToClient::Friends { .. }
+                | NodeToClient::Avatars(_)
+                | NodeToClient::AvatarAnswer { .. },
                 _,
             ) => self.lose_node(node, NodeLostReason::ProtocolError, true, now_ms),
         }
@@ -2264,6 +2340,7 @@ impl Client {
         self.world = world;
         self.world_due = !self.nodes.is_empty();
         self.tiles.touch();
+        self.avatars_moved();
         self.retarget_claim();
         let listed: BTreeSet<PeerKey> = self.nodes.values().flat_map(|node| node.blocks.keys()).copied().collect();
         for host in listed {
@@ -2422,8 +2499,9 @@ impl Client {
     /// for each block, an empty [`ClientEvent::Facade`] for each preview, [`ClientEvent::VisitOver`] for each visit the application was told of and
     /// [`ClientEvent::VisitorLeft`] for each visitor. Afterwards the client holds no node
     /// connection, no peer, no block and no visit. It keeps its pose, its section, what it wants
-    /// to host, and what it and each peer have left to send each other of [`PeerReliable::Program`] where that is not
-    /// everything (see the crate docs under *Programs*), and can be connected again.
+    /// to host, its person's avatar file, and what it and each peer have left to send each other of
+    /// [`PeerReliable::Program`] where that is not everything (see the crate docs under *Programs*), and can be
+    /// connected again.
     pub fn leave(&mut self, now_ms: u64) {
         self.ran(now_ms);
         let mut visitors = BTreeSet::new();
@@ -2439,6 +2517,7 @@ impl Client {
         let friends: Vec<PeerKey> = self.friends.peers().collect();
         friends.into_iter().for_each(|peer| self.reconcile_friend(peer));
         self.forget_tiles();
+        self.leave_avatars();
         self.reconcile_previews_in(BTreeSet::new(), self.previews.keys().copied().collect());
         self.visitors_left(visitors);
         self.unsettle_claim();
@@ -2517,6 +2596,7 @@ impl Client {
         self.service_about(now_ms);
         self.service_emotes(now_ms);
         self.service_tiles(now_ms);
+        self.service_avatars(now_ms);
         for node in self.nodes.values_mut() {
             node.ask_at_ms.retain(|_, at_ms| *at_ms > now_ms);
         }
@@ -2569,6 +2649,7 @@ impl Client {
             .chain(self.about_due_ms())
             .chain(self.emote_due_ms())
             .chain(self.tiles_due_ms())
+            .chain(self.avatars_due_ms())
             .min()
     }
 
@@ -2671,6 +2752,7 @@ impl Client {
             buckets.at_ms = buckets.at_ms.min(now_ms);
         }
         self.rooms.set_back(back_ms);
+        self.avatars.set_back(back_ms);
         self.relay_upload.set_back(now_ms, back_ms);
     }
 
@@ -2699,6 +2781,7 @@ impl Client {
     fn lose_node(&mut self, slot: NodeSlot, reason: NodeLostReason, disconnect: bool, now_ms: u64) {
         let Some(mut node) = self.nodes.remove(&slot) else { return };
         self.tiles.touch();
+        self.avatars_lost(slot, now_ms);
         self.outputs.push_back(ClientOutput::Event(ClientEvent::NodeLost { node: slot, reason }));
         if disconnect {
             self.outputs.push_back(ClientOutput::DisconnectNode { node: slot });

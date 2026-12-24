@@ -117,14 +117,18 @@ async fn whatever_a_peer_has_heard_from_a_node_its_counters_already_tell_of() {
     let mut first = sign_in(&node.url(), 1).await;
     let counters = node.counters();
     assert_eq!((counters.now.connections, counters.now.sessions, counters.now.placed), (1, 1, 0));
-    assert_eq!((counters.frames_in, counters.frames_out), (1, 2), "one Auth in, a Challenge and a Welcome out");
+    assert_eq!(
+        (counters.frames_in, counters.frames_out),
+        (1, 3),
+        "one Auth in; a Challenge, a Welcome and Avatars out"
+    );
 
     let bounds = BlockBounds { min: [12, 12], size: [10, 10], height: 5 };
     assert!(first.send(ClientToNode::Claim { bounds, max_visitors: 4 }.encode()));
     assert_eq!(next_message(&mut first).await, Some(NodeToClient::Claimed { bounds }));
     let counters = node.counters();
     assert_eq!((counters.now.sessions, counters.now.blocks, counters.now.visits), (1, 1, 0));
-    assert_eq!((counters.frames_in, counters.frames_out), (2, 3));
+    assert_eq!((counters.frames_in, counters.frames_out), (2, 4));
 
     // Two peers a few metres apart are introduced to each other in one flush, which sends two frames. The
     // first to read its own finds both counted, and the block it is told of with them.
@@ -137,9 +141,9 @@ async fn whatever_a_peer_has_heard_from_a_node_its_counters_already_tell_of() {
     }
     let counters = node.counters();
     assert_eq!((counters.now.sessions, counters.now.placed, counters.now.blocks), (2, 2, 1));
-    // Out so far: three frames to the first peer and two to sign the second in, then at the flush the
+    // Out so far: four frames to the first peer and three to sign the second in, then at the flush the
     // block to the second peer and each peer to the other.
-    assert_eq!((counters.frames_in, counters.frames_out), (5, 8), "the second peer was told {told:?}");
+    assert_eq!((counters.frames_in, counters.frames_out), (5, 10), "the second peer was told {told:?}");
     node.stop().await;
 }
 

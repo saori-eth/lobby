@@ -800,7 +800,7 @@ async fn an_upgrade_request_that_arrives_in_pieces_still_becomes_a_websocket() {
 /// The next event, which must be a request for a route.
 async fn expect_request(server: &mut Server) -> (String, Option<String>, mv_ws::Reply) {
     match next_event(server).await {
-        ServerEvent::Request { path, if_none_match, reply } => (path, if_none_match, reply),
+        ServerEvent::Request { path, if_none_match, reply, .. } => (path, if_none_match, reply),
         other => panic!("expected a request, got {other:?}"),
     }
 }
@@ -843,15 +843,26 @@ async fn a_request_for_a_route_is_the_callers_to_answer_and_never_becomes_a_conn
     assert!(answer.starts_with("HTTP/1.1 304 Not Modified\r\n") && answer.ends_with("\r\n\r\n"), "{answer}");
     assert!(!answer.contains("Content-Length"), "{answer}");
     let asking = tokio::spawn(plain_request(addr, "HEAD /skyline/1/2 HTTP/1.1\r\nHost: x\r\n\r\n"));
-    let (_, _, reply) = expect_request(&mut server).await;
+    let ServerEvent::Request { head: true, reply, .. } = next_event(&mut server).await else { panic!("a HEAD") };
     reply.send(Response { status: 200, headers: Vec::new(), body: vec![7; 10].into() });
     let answer = within(asking).await.unwrap();
     assert!(answer.contains("Content-Length: 10\r\n") && answer.ends_with("\r\n\r\n"), "{answer}");
 
-    // A request dropped unanswered is told the service is not there.
+    // A long body arrives whole, and is let go of once it is sent.
+    let body: std::sync::Arc<[u8]> = (0..200_000u32).map(|n| b'a' + (n % 23) as u8).collect();
+    let asking = tokio::spawn(plain_request(addr, "GET /skyline/1/2 HTTP/1.1\r\nHost: x\r\n\r\n"));
+    let ServerEvent::Request { head: false, reply, .. } = next_event(&mut server).await else { panic!("a GET") };
+    reply.send(Response { status: 200, headers: Vec::new(), body: body.clone() });
+    let answer = within(asking).await.unwrap();
+    assert!(answer.contains("Content-Length: 200000\r\n"));
+    assert!(answer.split_once("\r\n\r\n").unwrap().1.as_bytes() == &body[..]);
+    assert_eq!(std::sync::Arc::strong_count(&body), 1);
+
+    // A request dropped unanswered is told the service is not there, which no cache may go on saying.
     let asking = tokio::spawn(plain_request(addr, "GET /skyline/1/2 HTTP/1.1\r\nHost: x\r\n\r\n"));
     drop(expect_request(&mut server).await);
-    assert!(within(asking).await.unwrap().starts_with("HTTP/1.1 503 "));
+    let answer = within(asking).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 503 ") && answer.contains("Cache-Control: no-store\r\n"), "{answer}");
 
     // The server answers a preflight and other methods itself, and other paths with the info page.
     let options = plain_request(addr, "OPTIONS /skyline/1/2 HTTP/1.1\r\nHost: x\r\n\r\n").await;

@@ -21,7 +21,7 @@ import { NO_NODE, freePort, nodeId, startNode } from './node.mjs';
 const { World } = await import('../World.ts');
 const { Network } = await import('../systems/Network.ts');
 const { createBlockFormat } = await import('../extras/host/HostFolder.ts');
-const { skylineUrl } = await import('../extras/transport/TransportSkyline.ts');
+const { nodeUrl } = await import('../extras/transport/TransportSkyline.ts');
 const clientModule = await import('../wasm/mv_client_web.js');
 
 const WASM = new Uint8Array(readFileSync(new URL('../wasm/mv_client_web_bg.wasm', import.meta.url)));
@@ -78,11 +78,11 @@ async function client(t, { nodes, areas, n, at, host = false }) {
 }
 
 test('the http address of a tile is that of the node\'s websocket, under the same path', () => {
-  assert.equal(skylineUrl('ws://127.0.0.1:7/', '/skyline/0/-1'), 'http://127.0.0.1:7/skyline/0/-1');
-  assert.equal(skylineUrl('wss://node.example', '/skyline/3/4'), 'https://node.example/skyline/3/4');
-  assert.equal(skylineUrl('wss://example.org:8443/node/', '/skyline/3/4'), 'https://example.org:8443/node/skyline/3/4');
-  assert.equal(skylineUrl('https://node.example', '/skyline/3/4'), undefined);
-  assert.equal(skylineUrl('not an address', '/skyline/3/4'), undefined);
+  assert.equal(nodeUrl('ws://127.0.0.1:7/', '/skyline/0/-1'), 'http://127.0.0.1:7/skyline/0/-1');
+  assert.equal(nodeUrl('wss://node.example', '/skyline/3/4'), 'https://node.example/skyline/3/4');
+  assert.equal(nodeUrl('wss://example.org:8443/node/', '/skyline/3/4'), 'https://example.org:8443/node/skyline/3/4');
+  assert.equal(nodeUrl('https://node.example', '/skyline/3/4'), undefined);
+  assert.equal(nodeUrl('not an address', '/skyline/3/4'), undefined);
 });
 
 test('a page in one area sees a block of another over http from the node that holds it, with no session to it, and asks again with its tag', { skip: NO_NODE, timeout: 150_000 }, async (t) => {

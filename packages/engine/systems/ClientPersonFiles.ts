@@ -1,9 +1,14 @@
 // The files of people: what somebody rides and what they look like, each as one file, too large for what a person says of
 // themselves (`Network.setAbout`), which carries only the files' names and lengths (./ClientAccount). This page has its own
-// person's for whoever it is linked with, and asks the others for theirs (`Network.setPersonFile`, `Network.wantPersonFile`).
-// A file goes on the links between the pages, like all that players tell each other: a node passes it on and keeps nothing of
-// it, and a page sends it once to each person met. It is kept here by its name and its length, as a statement says them, so
-// nothing is fetched twice, and whoever says a wrong length for somebody else's file has none.
+// person's for whoever it is linked with, and asks the others for theirs (`Network.setPersonFile`, `Network.wantPersonFile`):
+// a file then goes on the links between the pages, like all that players tell each other, once to each person met. It is kept
+// here by its name and its length, as a statement says them, so nothing is fetched twice, and whoever says a wrong length for
+// somebody else's file has none.
+//
+// AN AVATAR COMES FROM THE NODES if they have it, so that nobody's page sends theirs to a whole crowd: two of them hold it
+// for everybody (`Network.setAvatarFile`, `Network.wantAvatarFile`). Its person is asked when the nodes do not give it, or
+// take long: they may be of a version without files, have sent as much as they may, or be down. So the others are told of
+// an avatar only once a node has it, or none will (`ready`).
 //
 // WHAT SOMEBODY RIDES COMES FIRST. A mount is a twentieth of the largest avatar, and its rider is not in the picture before it
 // is there (../extras/avatar/MountRiders), while whoever wears an avatar looks some other way until that has come. So everybody
@@ -45,11 +50,21 @@ interface Named extends Said {
   /** How often it could not be had of them, and until when they are not asked again. */
   missed: number;
   rests: number;
+  /** Whether the nodes were asked for it, and not yet the person. */
+  nodes?: boolean;
   /** The one they had before, until this one is here or cannot be had. */
   before?: Uint8Array;
 }
 
-export class ClientPersonFiles extends System<{ changed: [kind: FileKind, peer: string] }> {
+interface PersonFilesEvents {
+  /** The file of this kind that the person at `peer` has is here (`of`), or another one, or none any more. */
+  changed: [kind: FileKind, peer: string];
+  /** It is time to tell the others of the person's own avatar, which was `set`: this is what their statement is to say of it.
+   * It may come before `set` has returned. */
+  ready: [text: string];
+}
+
+export class ClientPersonFiles extends System<PersonFilesEvents> {
   /** The person's own. */
   readonly #own: Partial<Record<FileKind, { text: string; bytes: Uint8Array }>> = {};
   /** What the people around say they have, by peer. */
@@ -66,19 +81,27 @@ export class ClientPersonFiles extends System<{ changed: [kind: FileKind, peer: 
       for (const kind of EVERY) this.#names(kind, peer, readFileText(kind, said?.[KINDS[kind].field]));
     });
     network.on('peerLeft', (peer) => { for (const kind of EVERY) this.#names(kind, peer); });
-    network.on('personFile', (from, name, bytes) => {
-      // Whoever else was asked for the same is not waited for any more.
-      const text = fileText(name, bytes.length);
-      for (const kind of EVERY) for (const [peer, file] of this.#named[kind]) {
-        if (file.text === text && file.asked !== undefined && peer !== from) network.wantPersonFile(kind, peer);
-      }
-      this.take(name, bytes);
+    network.on('personFile', (from, name, bytes) => this.#came(name, bytes, from));
+    network.on('avatarFile', (name, bytes) => this.#came(name, bytes));
+    network.on('avatarFileMissed', (name) => {
+      const asked = [...this.#named.avatar].filter(([, file]) => file.name === name && file.asked !== undefined);
+      if (!asked.length) return;
+      network.forgetAvatarFile(name);
+      const [first, ...more] = asked.filter(([, file]) => file.nodes);
+      if (first) this.#askPerson('avatar', ...first);
+      // Whoever has the same has their turn again if this one does not give it.
+      for (const [, file] of more) file.asked = undefined;
+    });
+    network.on('avatarFileReady', (name) => {
+      const own = this.#own.avatar;
+      if (own && own.text === fileText(name, own.bytes.length)) this.emit('ready', own.text);
     });
     network.on('personFileMissed', (peer, name) => {
       for (const kind of EVERY) {
         const file = this.#named[kind].get(peer);
         if (file?.name !== name || file.asked === undefined) continue;
         file.asked = undefined;
+        if (kind === 'avatar') this.#forget(name);
         file.rests = performance.now() + Math.min(AGAIN_MS * 2 ** file.missed++, AGAIN_MOST_MS);
         if (!file.before) continue;
         file.before = undefined;
@@ -90,6 +113,8 @@ export class ClientPersonFiles extends System<{ changed: [kind: FileKind, peer: 
   update(): void {
     const now = performance.now();
     for (const kind of EVERY) this.#ask(kind, now);
+    // Whichever is the first to give it.
+    for (const [peer, file] of this.#named.avatar) if (file.nodes && file.asked !== undefined && now - file.asked >= KINDS.avatar.slow) this.#askPerson('avatar', peer, file);
   }
 
   /** Asks the next ones for their files: who has let nobody down first, and of those the nearest. */
@@ -108,15 +133,44 @@ export class ClientPersonFiles extends System<{ changed: [kind: FileKind, peer: 
       if (coming.has(file.text)) continue;
       coming.add(file.text);
       file.asked = now;
-      this.world.network.wantPersonFile(kind, peer, file);
+      file.nodes = kind === 'avatar';
+      if (!file.nodes || !this.world.network.wantAvatarFile(file.name, file.length)) this.#askPerson(kind, peer, file);
     }
   }
 
+  #askPerson(kind: FileKind, peer: string, file: Named): void {
+    file.nodes = false;
+    this.world.network.wantPersonFile(kind, peer, file);
+  }
+
+  /** This file of theirs, which was asked for, is not waited for any more. */
+  #leave(kind: FileKind, peer: string, { name, nodes }: Named): void {
+    if (kind === 'avatar') this.#forget(name);
+    if (!nodes) this.world.network.wantPersonFile(kind, peer);
+  }
+
+  /** The nodes are asked for this avatar no longer, unless somebody else who wears it was asked for it as well. */
+  #forget(name: string): void {
+    if (![...this.#named.avatar.values()].some((file) => file.name === name && file.asked !== undefined)) this.world.network.forgetAvatarFile(name);
+  }
+
+  /** A file has come, from this person or from a node. Whoever else was asked for the same is not waited for any more. */
+  #came(name: string, bytes: Uint8Array, from?: string): void {
+    const { network } = this.world, text = fileText(name, bytes.length);
+    for (const kind of EVERY) for (const [peer, file] of this.#named[kind]) {
+      if (file.text !== text || file.asked === undefined) continue;
+      if (kind === 'avatar') network.forgetAvatarFile(name);
+      if (!file.nodes && peer !== from) network.wantPersonFile(kind, peer);
+    }
+    this.take(name, bytes);
+  }
+
   /** The person's own file of this kind from now on, or none any more. Returns what their statement is to say of it: nothing if there is none, it is too long,
-   * or the network has not begun. */
+   * or the network has not begun. A mount can be told of at once, and an avatar at `ready`. */
   set(kind: FileKind, bytes?: Uint8Array): string | undefined {
-    const before = this.#own[kind], name = this.world.network.setPersonFile(kind, bytes), text = name && bytes && fileText(name, bytes.length);
+    const { network } = this.world, before = this.#own[kind], name = network.setPersonFile(kind, bytes), text = name && bytes && fileText(name, bytes.length);
     this.#own[kind] = text ? { text, bytes } : undefined;
+    if (kind === 'avatar') network.setAvatarFile(this.#own.avatar?.bytes);
     // Somebody else may have it.
     if (before && before.text !== text) this.#keep(before.text, before.bytes);
     return text;
@@ -160,7 +214,7 @@ export class ClientPersonFiles extends System<{ changed: [kind: FileKind, peer: 
     const had = this.of(kind, peer);
     if (file) named.set(peer, { ...file, missed: 0, rests: 0, before: had });
     else named.delete(peer);
-    if (before?.asked !== undefined) this.world.network.wantPersonFile(kind, peer);
+    if (before?.asked !== undefined) this.#leave(kind, peer, before);
     const kept = file && this.#files.get(file.text);
     if (kept) this.#keep(file.text, kept);
     else this.#trim();

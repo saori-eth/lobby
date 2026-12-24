@@ -30,7 +30,7 @@ import type { NodeAddress, Transport, TransportEvents } from '../extras/transpor
 import { areaArgs, sameAreas, worldError } from '../extras/world/WorldList';
 import type { Area } from '../extras/world/WorldList';
 import type { VoiceChannels, VoiceChannelEvents } from '../extras/voice/VoiceNetwork';
-import init, { ClientOptions, WebClient, skyline_path } from '../wasm/mv_client_web';
+import init, { ClientOptions, WebClient, avatar_path, blob_name, max_avatar_len, skyline_path } from '../wasm/mv_client_web';
 
 /**
  * Why the nodes refused a visit to a block (`mv_proto::VisitRefusal`), as packages/network/client-web spells it.
@@ -96,7 +96,7 @@ export interface SceneProgress {
  *
  * `owner` is the identity in hex the block belongs to for which a blob is wanted or kept, as the host's own
  * certificate proved it. What was kept for one owner is never given for another: packages/network/client-web says
- * why, under *Content*.
+ * why, under *Content*. For avatar files, which come from the world's nodes and from no host, it is `AVATAR_FILES`.
  */
 export interface KeptBlobs {
   /** Called once, before every other: `person` is the identity this client acts for, in hex. What was kept for somebody else is not given. */
@@ -113,6 +113,9 @@ export interface KeptBlobs {
   /** Drops what is kept under this name: it was not the blob. */
   drop(owner: string, blob: string): void;
 }
+
+/** What avatar files are kept for in place of an owner (`KeptBlobs`). It is no identity. */
+export const AVATAR_FILES = 'avatars';
 
 /** What a `BlobDownloads` says of the blobs it fetches, each named in hex. */
 export interface DownloadHears {
@@ -295,6 +298,12 @@ export interface NetworkEvents {
    * `blockRefused` follows then.
    */
   blockSuspended: [];
+  /**
+   * It is time to tell the others of the person's avatar file with this name in hex (`setAvatarFile`): a node has it, or
+   * none will and they can have it of this page alone. It comes once for each file, and may come before `setAvatarFile`
+   * has returned.
+   */
+  avatarFileReady: [name: string];
   /** `peer` has become a visitor of the block this client hosts. */
   visitorJoined: [peer: string];
   /** `peer` is no longer a visitor of the block this client hosts. It comes once for each `visitorJoined`, after it. */
@@ -346,6 +355,17 @@ export interface NetworkEvents {
   /** It could not be had of them now, and is not wanted any more. */
   personFileMissed: [peer: string, name: string];
   peerEmote: [peer: string, id: number, elapsed: number, clip: Uint8Array];
+  /**
+   * The avatar file with this name in hex is here, after `wantAvatarFile`: from what this browser keeps, or from a node or
+   * its cache. `bytes` are the file, by their length and hash, and nothing else is known of them: whoever made the file is
+   * a stranger. It comes once for each time a file was wanted, and may come before `wantAvatarFile` has returned.
+   */
+  avatarFile: [name: string, bytes: Uint8Array];
+  /**
+   * No node gave the avatar file with this name in hex, which is wanted (`wantAvatarFile`). They are asked again after a
+   * while, and this comes again, until the file is here or forgotten. It may come before `wantAvatarFile` has returned.
+   */
+  avatarFileMissed: [name: string];
   /**
    * The person at `peer` wrote `text` to whoever sees what they see, and this person does: it is to be shown as text and
    * nothing else. It comes only while `peer` is joined.
@@ -426,6 +446,14 @@ const WANTED_EVERY_MS = 250;
  * well within the time after which the state machine takes it for failed by itself.
  */
 const SKYLINE_FETCH_MS = 12_000;
+
+/**
+ * How long a fetch of an avatar file may go on with nothing coming before the next place is asked, and how long it may
+ * take in all, in milliseconds: both less than the state machine waits by itself. The frame a cache is asked through may
+ * take three seconds to load the first time.
+ */
+const AVATAR_SILENT_MS = 5_000;
+const AVATAR_FETCH_MS = 25_000;
 
 /** One node as `Network.nodes` gives it. */
 export interface NodeStatus {
@@ -653,6 +681,10 @@ export class Network extends System<NetworkEvents> {
    */
   readonly #skylineFetches = new Map<string, AbortController>();
 
+  /** The avatar files that are wanted and have not come, by name, and the fetches under way, each with its file and what ends it. */
+  readonly #avatarsWanted = new Set<string>();
+  readonly #avatarFetches = new Map<number, { name: string; controller: AbortController }>();
+
   /** What `counters` gives, but for what the state machine counts itself. */
   #blobBytesSent = 0;
   #linkBytesSent = 0;
@@ -695,13 +727,13 @@ export class Network extends System<NetworkEvents> {
    * machine, `nodeNotFound` and `nodeConnecting`, only change the words `stats` gives.
    */
   readonly #events: TransportEvents = {
-    nodeFound: (id) => {
+    nodeFound: (id, url = '') => {
       // The node the transport found is taken to be the world's whole list, as tools/bot does with the nodes
       // it is given. With the list the state machine believes a block only from a node that arbitrates
       // its cell (see packages/network/client-web); an id that is not one is refused here, with a throw, which the
       // transport takes for a node that was not found.
       this.#client.set_world([id], ...areaArgs([]), Date.now());
-      this.#nodes[NODE] = this.#newLink(id, '');
+      this.#nodes[NODE] = this.#newLink(id, url);
       this.#pump();
     },
     nodeNotFound: (reason) => {
@@ -929,6 +961,70 @@ export class Network extends System<NetworkEvents> {
   wantPersonFile(kind: 'mount' | 'avatar', peer: string, file?: { name: string; length: number }): void {
     if (!this.#ready || this.#left || this.#destroyed) return;
     this.#client.want_person_file(peer, kind, file?.name, file?.length ?? 0, Date.now());
+    this.#pump();
+  }
+
+  /**
+   * The avatar file of the person from now on, or none any more: 1 to 262,144 bytes, which two of the world's nodes hold
+   * for the others (`avatars.rs` in shared/proto), beside `setPersonFile`, by which this page has it for them itself.
+   * Returns its name in hex, or undefined for none, which bytes of another length are too, and before `ready` and after
+   * `leave`. What the others are told of it is for `setAbout`, once `avatarFileReady` says that it is time.
+   */
+  setAvatarFile(bytes?: Uint8Array): string | undefined {
+    if (!this.#ready || this.#left || this.#destroyed) return undefined;
+    const name = this.#client.set_avatar(bytes, Date.now());
+    this.#pump();
+    return name;
+  }
+
+  /** The ids of the nodes that say they have the person's avatar file now. */
+  avatarFileHolders(): string[] {
+    if (!this.#ready || this.#left || this.#destroyed) return [];
+    return [...this.#client.avatar_holders()].map((node) => this.#nodes[node]?.address.id ?? '');
+  }
+
+  /**
+   * Has the avatar file with this name in hex and this length found, for `avatarFile` to tell of: among what this browser
+   * keeps, then at its two nodes, again and again until it comes or `forgetAvatarFile` is called. Returns whether there can
+   * be such a file; before `ready` and after `leave` it finds none. Wanting it twice changes nothing.
+   */
+  wantAvatarFile(name: string, length: number): boolean {
+    if (!this.#ready || this.#left || this.#destroyed || !avatar_path(name) || !(length >= 1 && length <= max_avatar_len())) return false;
+    if (this.#avatarsWanted.has(name)) return true;
+    this.#avatarsWanted.add(name);
+    /** Whether the state machine was asked, or the file was here: whichever comes first of the store and the wait for it. */
+    let settled = false;
+    const fetching = (): boolean => {
+      if (settled || !this.#avatarsWanted.has(name)) return true;
+      settled = true;
+      const can = this.#client.want_avatar(name, length, Date.now());
+      if (!can) this.#avatarsWanted.delete(name);
+      this.#pump();
+      return can;
+    };
+    if (!this.#kept) return fetching();
+    const wait = setTimeout(fetching, RECALL_WAIT_MS);
+    this.#kept.recall(AVATAR_FILES, [name], (_, bytes) => {
+      clearTimeout(wait);
+      if (settled || !this.#avatarsWanted.has(name)) return;
+      if (bytes?.length === length && blob_name(bytes) === name) {
+        settled = true;
+        this.#avatarsWanted.delete(name);
+        this.emit('avatarFile', name, bytes);
+        return;
+      }
+      // The store is believed no more than a stranger is.
+      if (bytes) this.#kept?.drop(AVATAR_FILES, name);
+      fetching();
+    });
+    return true;
+  }
+
+  /** Nobody needs this avatar file any more: it is looked for no longer. */
+  forgetAvatarFile(name: string): void {
+    if (!this.#avatarsWanted.delete(name) || this.#left || this.#destroyed) return;
+    this.#client.forget_avatar(name, Date.now());
+    for (const fetching of this.#avatarFetches.values()) if (fetching.name === name) fetching.controller.abort();
     this.#pump();
   }
 
@@ -1377,11 +1473,14 @@ export class Network extends System<NetworkEvents> {
 
   /**
    * Gives up the timer of the state machine's next deadline, every wait before connecting to a node again and
-   * every limit on a sign-in, and every fetch of a tile of previews or a blob.
+   * every limit on a sign-in, and every fetch of a tile of previews, an avatar file or a blob.
    */
   #stopTimers(): void {
     for (const fetching of this.#skylineFetches.values()) fetching.abort();
     this.#skylineFetches.clear();
+    for (const { controller } of this.#avatarFetches.values()) controller.abort();
+    this.#avatarFetches.clear();
+    this.#avatarsWanted.clear();
     this.#downloads?.leave();
     clearTimeout(this.#timer);
     this.#timerAt = undefined;
@@ -1688,6 +1787,9 @@ export class Network extends System<NetworkEvents> {
         case 'fetch-skyline':
           if (output.cell) this.#fetchSkyline(output.text, output.cell[0]!, output.cell[1]!, output.etag);
           break;
+        case 'fetch-avatar':
+          this.#fetchAvatar(output.request, output.text, output.address, output.blobs[0]!, output.lengths[0]!);
+          break;
         case 'skyline-progress':
           this.emit('skylineProgress', this.#nodes[output.node]?.address.id ?? '', output.bytes[0]);
           break;
@@ -1747,6 +1849,12 @@ export class Network extends System<NetworkEvents> {
           break;
         case 'block-suspended':
           this.emit('blockSuspended');
+          break;
+        case 'avatar-ready':
+          this.emit('avatarFileReady', output.text);
+          break;
+        case 'avatar-missed':
+          if (this.#avatarsWanted.has(output.text)) this.emit('avatarFileMissed', output.text);
           break;
         case 'visitor-joined':
           this.emit('visitorJoined', peer);
@@ -1867,6 +1975,41 @@ export class Network extends System<NetworkEvents> {
       (answer) => settle((now) => this.#client.skyline_fetched(node, x, z, answer.status, answer.etag, answer.body, now)),
       failed,
     );
+  }
+
+  /**
+   * Has the transport fetch an avatar file, as the `fetch-avatar` with this number asks, from the cache at `cache` or else
+   * from the node with the id `node`, and hands what came to the state machine. A file that is right is kept for the next
+   * time and told of. A node with no address the network knows, and a transport that does not fetch so, fail at once.
+   */
+  #fetchAvatar(request: number, node: string, cache: string | undefined, name: string, length: number): void {
+    const controller = new AbortController();
+    this.#avatarFetches.set(request, { name, controller });
+    const { signal } = controller;
+    const whole = setTimeout(() => controller.abort(), AVATAR_FETCH_MS);
+    let silence: ReturnType<typeof setTimeout> | undefined;
+    const came = (): void => {
+      clearTimeout(silence);
+      silence = setTimeout(() => controller.abort(), AVATAR_SILENT_MS);
+    };
+    came();
+    const settle = (status: number, body: Uint8Array): void => {
+      clearTimeout(whole);
+      clearTimeout(silence);
+      if (!this.#avatarFetches.delete(request) || this.#left || this.#destroyed) return;
+      if (this.#client.avatar_fetched(request, status, body, Date.now()) && this.#avatarsWanted.delete(name)) {
+        this.#kept?.keep(AVATAR_FILES, name, () => body);
+        this.emit('avatarFile', name, body);
+      }
+      this.#pump();
+    };
+    const failed = (): void => settle(0, new Uint8Array());
+    const wanted = { path: avatar_path(name)!, length, most: max_avatar_len(), signal, came };
+    const address = this.#nodes.find((link) => link.address.id === node && link.address.url)?.address;
+    const fetching = cache === undefined ? address && this.#transport.fetchAvatar?.(address, wanted) : this.#transport.fetchCached?.(cache, wanted);
+    // Never at once: this is called while the state machine's outputs are carried out.
+    if (!fetching) return void queueMicrotask(failed);
+    fetching.then(({ status, body }) => settle(status, body), failed);
   }
 
   /**

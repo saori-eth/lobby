@@ -16,6 +16,8 @@
 import { stunUrl } from './TransportStun';
 import type { PeerOptions } from './TransportStun';
 import { rtcLinks } from './TransportLinks';
+import type { FetchCached } from './AvatarCache';
+import { fetchAvatar } from './TransportAvatars';
 import { fetchTile } from './TransportSkyline';
 import { nodeSocket } from './TransportSocket';
 import type { NodeSocket, SocketEvents } from './TransportSocket';
@@ -37,9 +39,10 @@ const RECONNECT_MS = 2000;
  * `nodes` is the world's list of nodes, and `areas` its areas. `?node=<id>@<ws url>` in the page's address, once or
  * several times, goes before it, and then the world has no areas, but on a page that came over https a node of the
  * list stays where the list says it is (see `namedNode`). An empty list is a world without a node, which is said like a node that was not found. Left
- * out, this is the development world (see `findNode`). `reachHost` opens the WebSockets to blocks' hosts (./FilesFrame).
+ * out, this is the development world (see `findNode`). `reachHost` opens the WebSockets to blocks' hosts (./FilesFrame), and
+ * `fetchCached` fetches avatar files from the caches in front of nodes (./AvatarCache).
  */
-export function browserTransport(options: PeerOptions & { nodes?: readonly NodeAddress[]; areas?: readonly Area[]; reachHost?: ReachHost } = {}): Transport {
+export function browserTransport(options: PeerOptions & { nodes?: readonly NodeAddress[]; areas?: readonly Area[]; reachHost?: ReachHost; fetchCached?: FetchCached } = {}): Transport {
   const names = new URLSearchParams(globalThis.location?.search).getAll('node');
   const listed = names.length > 1 ? names.map((name) => namedNode(name, options.nodes)) : names.length === 0 ? options.nodes : undefined;
   const nodes = listed?.length ? listed : undefined;
@@ -71,7 +74,7 @@ export function browserTransport(options: PeerOptions & { nodes?: readonly NodeA
       const address = await findNode(options.nodes);
       if (stopped) return;
       // The listener refuses the id by throwing, which ends here like a node that was not found.
-      events.nodeFound(address.id);
+      events.nodeFound(address.id, address.url);
       if (stopped) return;
       connect(address, 0);
     } catch (error) {
@@ -127,6 +130,8 @@ export function browserTransport(options: PeerOptions & { nodes?: readonly NodeA
     ...(options.reachHost ? { reachHost: options.reachHost } : {}),
     nodeBuffered: (node) => sockets.get(node)?.queued() ?? 0,
     fetchSkyline: fetchTile,
+    fetchAvatar,
+    ...(options.fetchCached ? { fetchCached: options.fetchCached } : {}),
     start(listener, settings) {
       events = listener;
       links.start(listener, settings);

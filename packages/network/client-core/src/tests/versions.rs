@@ -275,9 +275,9 @@ fn presence_only_goes_to_capable_nodes_with_the_chosen_statement() {
         message: ClientToNode::Presence { statement: statement.to_vec() },
     };
     assert_eq!(drain(&mut client), [presence(&[])]);
-    assert_eq!(offered(&mut client, N1, T), NODE_VERSION);
-    reject(&mut client, N1, RejectReason::UnsupportedVersion);
-    assert_eq!(offered(&mut client, N1, T), 3);
+    while offered(&mut client, N1, T) >= mv_proto::PRESENCE_VERSION {
+        reject(&mut client, N1, RejectReason::UnsupportedVersion);
+    }
     client.node_received(N1, NodeToClient::Welcome(PARAMS), T);
     assert!(
         !drain(&mut client)
