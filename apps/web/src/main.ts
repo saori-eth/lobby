@@ -51,7 +51,7 @@ world.network.on('ready', () => {
   }
 });
 await world.init({
-  sky: await sky,
+  sky,
   // The person this browser remembers being. Who that
   // is is read as the network begins: in a browser that refuses its storage the network fails to start
   // and says so in the panel, and the world is drawn all the same.

@@ -22,14 +22,13 @@ import { createGround } from '../extras/world/ground';
 import type { Ground } from '../extras/world/ground';
 import { createLamps } from '../extras/world/lamps';
 import type { Lamps } from '../extras/world/lamps';
-import { HORIZON, type SkyPixels } from '../extras/world/sky';
+import { HORIZON, bakeSky, type SkyPixels } from '../extras/world/sky';
 import { VIEW_DISTANCE } from '../extras/world/viewDistance';
 import { FOG_BEGINS, FOG_WHOLE, fogFar, fogNear } from '../extras/world/fog';
 import { Glows } from '../extras/light/Glows';
 import { Haze } from '../extras/light/Haze';
 import { StreetLight } from '../extras/light/StreetLight';
-import { createSky, makeSky } from '../extras/world/skyTexture';
-import { bakeWet } from '../extras/world/wet';
+import { createSky, paint, unpainted } from '../extras/world/skyTexture';
 import type { WorldOptions } from '../World';
 
 /** What `ClientStage` emits. */
@@ -64,12 +63,6 @@ export class ClientStage extends System<StageEvents> {
   /** The halos and the streaks of its lights, which ./ClientLight picks. */
   readonly glows = new Glows();
 
-  /** The water that stands on the ground (../extras/world/wet). */
-  water!: Uint8Array<ArrayBuffer>;
-  /** The sky's picture (../extras/world/skyTexture), for what mirrors it, and the water again, as a texture. */
-  sky!: THREE.DataTexture;
-  get wet(): THREE.Texture { return this.#ground.wet; }
-
   /** The spares of `keep`. It is in no scene, so nothing of it is ever drawn. */
   readonly spares = new THREE.Group();
 
@@ -85,10 +78,16 @@ export class ClientStage extends System<StageEvents> {
   /** What the people inside the visitor's block hang under, while the visitor is in one. */
   #inside: THREE.Object3D | null = null;
 
-  /** Gives the scene its sky and its fog, and puts the rig and the ground in it. If that fails it emits `failed` and fails with the same error. */
+  /** Whether the sky and the water on the ground have been baked. The loading screen stays until they are (./ClientArrival). */
+  painted = false;
+
+  /**
+   * Gives the scene its sky and its fog, and puts the rig and the ground in it. If that fails it emits `failed` and fails with the same error.
+   * It does not wait for the picture of the sky if that is still being baked: the rest of the world gets on meanwhile.
+   */
   init(options: WorldOptions = {}): void {
     try {
-      this.#make(options.sky);
+      this.#make(options.sky ?? bakeSky());
     } catch (error) {
       this.emit('failed', error);
       throw error;
@@ -96,17 +95,24 @@ export class ClientStage extends System<StageEvents> {
   }
 
   /** The work of `init`. */
-  #make(pixels?: SkyPixels): void {
+  #make(baked: SkyPixels | Promise<SkyPixels>): void {
     const { scene } = this;
     // Only a material that asks for the scene's fog gets it (the avatars' does). The ground, the sky
     // and the blocks fade by themselves.
     scene.fog = new THREE.Fog(new THREE.Color(...HORIZON), fogNear.value, fogFar.value);
-    const sky = this.sky = makeSky(pixels);
+    const sky = unpainted();
     this.geometry = new StageGeometry(this, facadeMaterial(sky, this.light, this.haze, false), facadeMaterial(sky, this.light, this.haze, true));
     this.keep(...this.geometry.spares());
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.add(createSky(sky, this.haze, { still, reversed: this.world.graphics.renderer?.reversedDepthBuffer === true, far: this.world.graphics.view?.far }));
-    this.#ground = createGround(sky, this.light, this.haze, this.water = pixels?.wet ?? bakeWet(), still);
+    this.#ground = createGround(sky, this.light, this.haze, still);
+    const show = ({ data, width, height, wet }: SkyPixels) => {
+      paint(sky, data, width, height);
+      this.#ground.rain(wet);
+      this.painted = true;
+    };
+    if (baked instanceof Promise) baked.then(show, (error) => this.emit('failed', error));
+    else show(baked);
     this.#lamps = createLamps();
     this.add(this.world.graphics.rig);
     this.add(this.#ground.mesh);
@@ -249,8 +255,8 @@ export class ClientStage extends System<StageEvents> {
 
 declare module '../World' {
   interface WorldOptions {
-    /** The page may have already baked the sky for its loading screen. */
-    sky?: SkyPixels;
+    /** The page bakes the sky for its loading screen, off its own thread. */
+    sky?: SkyPixels | Promise<SkyPixels>;
   }
 
   interface Systems {

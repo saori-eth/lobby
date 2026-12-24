@@ -4,17 +4,27 @@
 /** After how many metres the water repeats, and how many pixels its map has along each side. */
 export const WET = 37, WET_SIDE = 256;
 
+/** The stone where nothing shines on it, and what the moon adds, as they are shown: next to nothing, so that whatever shines stands on black. */
+export const STONE = [0.002, 0.004, 0.008] as const, MOONLIT = [0.006, 0.0095, 0.017] as const;
+
 /** What the stone gives back of the light on it: so much of its square, and so much of it. The less of the second, the darker it is from one lamp to the next. */
-export const POOL = [0.92, 0.13] as const;
+export const POOL = [1.05, 0.02] as const;
+
+/**
+ * How far the sky is out of focus in the glass, in steps of its picture: at the horizon, where the land has to be told in it, and overhead, where the
+ * stars run together; and from where to where it passes from the one to the other, as the height of what is mirrored.
+ */
+export const BLUR = [0.5, 2.6] as const, BLURS = [0.1, 0.4] as const;
 
 /** How much light the wet stone throws on towards who looks over it flatly. */
 export const SHEEN = 0.9;
 
 /**
  * The mist that lies on the ground, whose drifts are the water's map drawn larger: how high it is and after how many metres it repeats, how
- * much of what is behind a metre of it it hides where it is thickest, how much of the light around it shows, and how far it drifts in a second, in repeats.
+ * much of what is behind a metre of it it hides where it is thickest, how much of the light around it and of the horizon shows in it, and how far it drifts
+ * in a second, in repeats.
  */
-export const MIST_HIGH = 0.7, MIST_WIDE = 100, MIST_THICK = 0.05, MIST_LIGHT = 0.8, WIND = [0.0021, 0.0013] as const;
+export const MIST_HIGH = 0.7, MIST_WIDE = 100, MIST_THICK = 0.035, MIST_LIGHT = 0.8, MIST_SKY = 0.25, WIND = [0.0021, 0.0013] as const;
 
 /** How much of what the mist hides of the stone it hides of the lines on it: they shine, and people go by them. */
 export const MIST_LINES = 0.4;

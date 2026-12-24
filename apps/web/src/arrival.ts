@@ -4,7 +4,7 @@ import { DISTRICT_SIZE, GROUND_SIZE } from 'mv-engine/extras/world/grid';
 import { parseStart, type Start } from 'mv-engine/extras/world/parseStart';
 import { HORIZON, SKY_DISC } from 'mv-engine/extras/world/sky';
 import { HAZE_BEGINS, HAZE_HIDES, HAZE_THICK, LAMP, LAMP_HAZE, LAMP_HAZE_THIN, LAMP_HEIGHT, OPEN } from 'mv-engine/extras/light/lightGrid';
-import { MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_THICK, MIST_WIDE, POOL, SHEEN, WET, WET_SIDE, WIND } from 'mv-engine/extras/world/wet';
+import { BLUR, BLURS, MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from 'mv-engine/extras/world/wet';
 import { sky } from './sky';
 import { FOG_BEGINS, FOG_WHOLE, savedViewDistance } from 'mv-engine/extras/world/viewDistance';
 
@@ -127,7 +127,7 @@ float lamp(float along, float across) {
 vec3 pavement(vec3 ray) {
   float dist = length(direction);
   float close = 1. - smoothstep(14., 68., dist);
-  vec3 mirror = textureLod(sky, skyUV(ray * vec3(1,-1,1)), 2.6).rgb;
+  vec3 mirror = textureLod(sky, skyUV(ray * vec3(1,-1,1)), mix(${BLUR[0].toFixed(1)}, ${BLUR[1].toFixed(1)}, smoothstep(${BLURS[0]}, ${BLURS[1]}, -ray.y))).rgb;
   // Evenly wet until the water has been baked, which is with the stars.
   float water = mix(.5, texture(wet, point / ${WET.toFixed(1)}).r, detail);
   float steep = clamp(-ray.y, 0., 1.);
@@ -150,7 +150,7 @@ vec3 pavement(vec3 ray) {
     + (lamp(next, street - 9.) + lamp(next, street + 9.)) * (1. - far * step(along, 32.));
   vec3 spill = max(sqrt(${vec3(OPEN)} + ${vec3(LAMP)} * shine) - .2, 0.);
   vec3 pool = spill * (spill * ${POOL[0]} + ${POOL[1]});
-  vec3 stone = (pool * (.75 * steep + .55) + vec3(.014,.021,.034)) * (1. - .6 * through) * (.9 - .18 * water) + vec3(.004,.007,.013)
+  vec3 stone = (pool * (.75 * steep + .55) + ${vec3(MOONLIT)}) * (1. - .6 * through) * (.9 - .18 * water) + ${vec3(STONE)}
     + pool * (pow(1. - steep, 4.) * (.45 * water + .48) * ${SHEEN});
   vec3 glass = stone + above;
   vec3 slab = glass * (1. - .85 * joint) + vec3(.15,.28,.38) * (.72 * rim);
@@ -176,7 +176,7 @@ vec3 pavement(vec3 ray) {
   // The mist on the ground, evenly thick until there is the map that has its drifts.
   float drift = mix(.5, texture(wet, point / ${MIST_WIDE.toFixed(1)} + vec2(${WIND.join(', ')}) * max(t, 0.)).r, detail);
   float mist = 1. - exp(-${MIST_THICK} * min(${MIST_HIGH} / max(steep, .004), 60.) * smoothstep(.24, .07, steep) * (drift * drift + .12));
-  vec3 seen = mix(mix(glass, slab, power), pool * ${MIST_LIGHT} + (horizon + glow(0.)) * .6, mist) + lines * power * (1. - ${MIST_LINES} * mist);
+  vec3 seen = mix(mix(glass, slab, power), pool * ${MIST_LIGHT} + (horizon + glow(0.)) * ${MIST_SKY}, mist) + lines * power * (1. - ${MIST_LINES} * mist);
   return mix(seen, horizon + glow(0.), fog);
 }
 

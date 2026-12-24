@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { PerspectiveCamera } from 'three';
+import { Object3D, PerspectiveCamera } from 'three';
 import './resolve-ts.mjs';
 
 // The tablet and its panels are no systems, and are written in what Node does not run of TypeScript.
@@ -96,4 +96,21 @@ test('a sky or a ground that cannot be made is said, and ends the start of the w
   globalThis.window = { matchMedia() { throw error; } };
   assert.throws(() => stage.init(), error);
   assert.deepEqual(heard, [error]);
+});
+
+test('the world does not wait for the sky: the stage is made without it and painted once when it has been baked', async () => {
+  globalThis.window = { matchMedia: () => ({ matches: false }) };
+  const stage = new ClientStage({ graphics: { rig: new Object3D() } });
+  let baked;
+  stage.init({ sky: new Promise((resolve) => { baked = resolve; }) });
+  assert.ok(stage.scene.getObjectByName('Sky'));
+  assert.equal(stage.painted, false);
+  baked({ data: new Uint8Array(4 * 4 * 4), width: 4, height: 4, wet: new Uint8Array(256 * 256) });
+  await Promise.resolve();
+  assert.equal(stage.painted, true);
+  const failing = new ClientStage({ graphics: { rig: new Object3D() } }), heard = [], error = new Error('no memory');
+  failing.on('failed', (one) => heard.push(one));
+  failing.init({ sky: Promise.reject(error) });
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual([heard, failing.painted], [[error], false]);
 });

@@ -32,11 +32,11 @@ const ENOUGH = 3_000_000, FEWER = 4;
 /** The side of a patch of a surface that is taken to be lit alike when it is seen from elsewhere, in metres. */
 const PATCH = 3;
 /** How much light the haze takes up in a metre, over how many it lets less than half of it through, and how high it lies. */
-const HAZE = 0.00014, HAZE_FAR = 420, HAZE_HIGH = 17;
+const HAZE = 0.0001, HAZE_FAR = 420, HAZE_HIGH = 17;
 /** How far away the lamps of the avenues count for it. It is that of the ones around that it begins with (`LAMP_HAZE`). */
 const HAZE_POSTS = 520;
 /** How much of their light it takes, so that the night stays blue and black. */
-const POSTS_SHARE = 0.5;
+const POSTS_SHARE = 0.18;
 /** The most it adds to a colour on the screen, and its own colour: it throws more of the blue about. */
 const HAZE_MOST = 0.26, HAZE_TINT = [0.8, 0.95, 1.3] as const;
 const CELL = 7;

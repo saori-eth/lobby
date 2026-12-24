@@ -1,4 +1,4 @@
-// The first picture includes the initial neighbourhood and, for a link
+// The first picture includes the sky, the initial neighbourhood and, for a link
 // into a block, the first frame of its interior.
 // Later edits, movement and reconnections stream into the running world.
 import type { WorldOptions } from '../World';
@@ -57,6 +57,7 @@ export class ClientArrival extends System<{ progress: [percent: number]; block: 
         if (this.world.time - this.#blockSince < BLOCK_WAIT_SECONDS) percent = 99;
       }
     }
+    if (percent === 100 && this.world.stage?.painted === false) percent = 99;
     // The set of reporting nodes may change without moving the animation backwards.
     if (percent > this.progress) {
       this.progress = percent;

@@ -26,8 +26,8 @@ import type { AreaGround } from '../block/BlockPlace';
 import { coverageGrain } from '../block/OutsideMaterial';
 import { DISTRICT_SIZE, GROUND_SIZE } from './grid';
 import { fogFar, fogged } from './fog';
-import { skyUV } from './skyTexture';
-import { MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_THICK, MIST_WIDE, POOL, SHEEN, WET, WET_SIDE, WIND, bakeWet } from './wet';
+import { blurred, paint, skyUV, unpainted } from './skyTexture';
+import { MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from './wet';
 import type { Haze } from '../light/Haze';
 import type { StreetLight } from '../light/StreetLight';
 
@@ -70,8 +70,8 @@ export interface Ground {
   mesh: THREE.Mesh;
   /** Whether it lets through what hangs under it, or is solid and mirrors the sky alone. */
   mirrors: boolean;
-  /** The water on it (./wet), for what is made of the same stone. */
-  wet: THREE.Texture;
+  /** Has this water stand on it (./wet). Until then it is dry. */
+  rain(water: Uint8Array<ArrayBuffer>): void;
   /** Has the curbs go by `areas` around the place `x`, `z`. Cheap while neither the district there nor the areas change. */
   follow(x: number, z: number, areas: readonly AreaGround[]): void;
 }
@@ -96,19 +96,8 @@ function glow(distance: THREE.Node<'float'>, width: number) {
   return exp(abs(distance).mul(-1 / width));
 }
 
-/** The water on the ground (./wet) for the graphics card. */
-function wetness(data: Uint8Array<ArrayBuffer>): THREE.DataTexture {
-  const map = new THREE.DataTexture(data, WET_SIDE, WET_SIDE, THREE.RedFormat, THREE.UnsignedByteType);
-  map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.magFilter = THREE.LinearFilter;
-  map.minFilter = THREE.LinearMipmapLinearFilter;
-  map.generateMipmaps = true;
-  map.needsUpdate = true;
-  return map;
-}
-
 /** Slabs of dark, wet stone, four metres wide, that mirror the street, and the avenues between the districts of 256 m. `still` keeps the mist from drifting. */
-export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze, water = bakeWet(), still = false): Ground {
+export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze, still = false): Ground {
   // How far the curb is from the middle of the avenue in each district known, in whole metres, the row of the
   // districts with the lowest z first; and the numbers of the district in the first column of the first row.
   const curbs = new Uint8Array(KNOWN * KNOWN).fill(CURB);
@@ -116,7 +105,8 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
   known.minFilter = known.magFilter = THREE.NearestFilter;
   known.generateMipmaps = false;
   known.needsUpdate = true;
-  const wet = wetness(water);
+  const wet = unpainted(THREE.RedFormat);
+  wet.wrapS = wet.wrapT = THREE.RepeatWrapping;
   const first = uniform(new THREE.Vector2(-HALF, -HALF));
   // 1 where the texture says anything but the curb of open ground. It is not read otherwise.
   const varied = uniform(0);
@@ -170,7 +160,7 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
       const pool = spill.mul(spill.mul(POOL[0]).add(POOL[1])).toVar();
       // Wet stone throws light on the way it goes: the flatter one looks over a pool of it, the brighter that is.
       const sheen = flat2.mul(flat2).mul(water.mul(0.45).add(0.48)).mul(SHEEN);
-      const stone = pool.mul(steep.mul(0.75).add(0.55)).add(vec3(0.014, 0.021, 0.034).mul(lit.a)).mul(dull).add(pool.mul(sheen)).add(vec3(0.004, 0.007, 0.013));
+      const stone = pool.mul(steep.mul(0.75).add(0.55)).add(vec3(...MOONLIT).mul(lit.a)).mul(dull).add(pool.mul(sheen)).add(vec3(...STONE));
       const color = stone.mul(whole).add(vec3(0.15, 0.28, 0.38).mul(rim.mul(0.72))).toVar();
       // What shines on it by itself: the pins, the curbs and the paint.
       const lines = vec3(0).toVar(), beyond = float(0).toVar();
@@ -245,12 +235,12 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
         const drift = clear ? texture(wet, p.div(MIST_WIDE).add(vec2(...WIND).mul(still ? 0 : time))).level(distance.div(40).min(5)).r : water;
         const through = min(float(MIST_HIGH).div(max(steep, 0.004)), 60).mul(smoothstep(0.24, 0.07, steep));
         mist.assign(oneMinus(exp(through.mul(drift.mul(drift).add(0.12)).mul(-MIST_THICK))));
-        color.assign(mix(color, pool.mul(MIST_LIGHT).add(horizon.mul(0.6)), mist));
+        color.assign(mix(color, pool.mul(MIST_LIGHT).add(horizon.mul(MIST_SKY)), mist));
       });
       color.addAssign(lines.mul(oneMinus(mist.mul(MIST_LINES))));
       const far = vec3(0.17, 0.69, 0.95).mul(beyond);
       if (clear) return vec4(mix(color, horizon, fog).add(far), oneMinus(mirror.mul(whole).mul(oneMinus(fog)).mul(oneMinus(mist))));
-      const above = texture(sky, skyUV(ray.normalize().mul(vec3(1, -1, 1)))).level(float(2.6)).rgb.add(haze.above(horizon, steep));
+      const above = texture(sky, skyUV(ray.normalize().mul(vec3(1, -1, 1)))).level(blurred(steep)).rgb.add(haze.above(horizon, steep));
       return vec4(mix(color.add(above.mul(mirror).mul(whole).mul(oneMinus(mist))), horizon, fog).add(far), 1);
     })();
     return material;
@@ -266,7 +256,7 @@ export function createGround(sky: THREE.Texture, light: StreetLight, haze: Haze,
   mesh.renderOrder = CLEAR;
   return {
     mesh,
-    wet,
+    rain(water) { paint(wet, water, WET_SIDE); },
     get mirrors() { return mirrors; },
     set mirrors(on) {
       if (on === mirrors) return;

@@ -1,8 +1,8 @@
 // The light of the street as the materials read it: one texture of three boxes of cells around the camera (./lightGrid),
 // which ../../systems/ClientLight has filled by workers. A surface looks up the cell just in front of it and has all
 // the light that comes there: the glow of the signs, windows and lamps around, what their light does on its way from wall
-// to wall, the open sky, and whether the moon is seen from there. It costs a wall one lookup a pixel, and the ground three flat
-// ones, however many lights and buildings there are, since all of the work is done before, once, off the frame.
+// to wall, the open sky, and whether the moon is seen from there. It costs a wall one lookup a pixel, and the ground one flat
+// one, or three far from the camera, however many lights and buildings there are, since all of the work is done before, once, off the frame.
 //
 // There is no branch in what the walls read: these lines are in the shaders that fill the picture, which have to be short (../block/OutsideMaterial).
 //

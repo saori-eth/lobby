@@ -1,8 +1,8 @@
 import * as THREE from 'three/webgpu';
-import { Fn, If, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, dot, float, mix, normalize, positionGeometry, select, sin, step, texture, time, varying, vec3, vec4 } from 'three/tsl';
+import { Fn, If, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, dot, float, mix, normalize, positionGeometry, select, sin, smoothstep, texture, time, varying, vec3, vec4 } from 'three/tsl';
 import type { Node } from 'three/webgpu';
-import { SKY_DISC, bakeSky } from './sky';
-import type { SkyPixels } from './sky';
+import { SKY_DISC } from './sky';
+import { BLUR, BLURS } from './wet';
 import type { Haze } from '../light/Haze';
 
 /** Where in the sky's texture the light from `direction` is, which goes up and has a length of 1 (THE MAP in ./sky). */
@@ -10,13 +10,23 @@ export function skyUV(direction: Node<'vec3'>) {
   return direction.xz.div(direction.y.add(1)).mul(SKY_DISC / 2).add(0.5);
 }
 
-export function makeSky({ data, width, height }: SkyPixels = bakeSky()): THREE.DataTexture {
-  const map = new THREE.DataTexture(data, width, height);
+/** Which of the smaller pictures of the sky's texture the ground mirrors in the direction that goes up by `up`. */
+export function blurred(up: Node<'float'>): Node<'float'> {
+  return mix(float(BLUR[0]), float(BLUR[1]), smoothstep(BLURS[0], BLURS[1], up)) as Node<'float'>;
+}
+
+/** A texture without its picture, which `paint` gives it once. Until then it is drawn as nothing. */
+export function unpainted(format: THREE.PixelFormat = THREE.RGBAFormat): THREE.DataTexture {
+  const map = new THREE.DataTexture(null, 1, 1, format);
   map.magFilter = THREE.LinearFilter;
   map.minFilter = THREE.LinearMipmapLinearFilter;
   map.generateMipmaps = true;
-  map.needsUpdate = true;
   return map;
+}
+
+export function paint(map: THREE.DataTexture, data: Uint8Array<ArrayBuffer>, width: number, height = width): void {
+  map.image = { data, width, height };
+  map.needsUpdate = true;
 }
 
 /**
@@ -38,11 +48,11 @@ export function createSky(map: THREE.Texture, haze: Haze, { still = false, rever
   const looking = varying(positionGeometry) as Node<'vec3'>;
   // The haze changes slowly from place to place, so it is looked up at the corners.
   const glow = varying(haze.at(skyUV(vec3(positionGeometry.x, positionGeometry.y.abs(), positionGeometry.z)))) as Node<'vec3'>;
-  const end = varying(haze.horizon(positionGeometry.xz, positionGeometry.xz.length())) as Node<'vec3'>;
   material.fragmentNode = Fn(() => {
     const straight = normalize(looking);
     const ray = vec3(straight.x, straight.y.abs(), straight.z);
-    const light = texture(map, skyUV(ray)).bias(select(straight.y.lessThan(0), 3.2, 0)).mul(vec4(1, 1, 1, straight.y.sign())).toVar();
+    // On a common screen a pixel of the sky's picture is a little larger than one of the screen, which the bias is on top of.
+    const light = texture(map, skyUV(ray)).bias(select(straight.y.lessThan(0), blurred(ray.y).add(0.6), 0)).mul(vec4(1, 1, 1, straight.y.sign())).toVar();
     const color = light.rgb.add(glow).toVar();
     // Only the star contribution flickers, and only in the sky itself. Two slow waves keep nearby stars
     // out of sync while their positions stay fixed when the camera turns.
@@ -54,14 +64,39 @@ export function createSky(map: THREE.Texture, haze: Haze, { still = false, rever
         color.addAssign(light.a.mul(pulse));
       });
     }
-    // A little beyond where the ground ends, which is all haze by then.
-    const under = step(straight.y, 0).mul(step(cameraPosition.y.div(far * -0.9), straight.y));
-    return vec4(mix(color, end, under), 1);
+    return vec4(color, 1);
   })();
   const mesh = new THREE.Mesh(ball(), material);
   mesh.name = 'Sky';
   mesh.frustumCulled = false;
   mesh.renderOrder = 1;
+  mesh.add(createRim(haze, reversed, far));
+  return mesh;
+}
+
+/** The haze between the horizon and where the ground ends, drawn over the sky. From the street it is thinner than a pixel. */
+function createRim(haze: Haze, reversed: boolean, far: number): THREE.Mesh {
+  const around = 40, geometry = new THREE.BufferGeometry(), corners: number[] = [], index: number[] = [];
+  for (let k = 0; k <= around; k++) {
+    const turn = (k % around) * 2 * Math.PI / around;
+    for (const below of [0, 1]) corners.push(Math.cos(turn), below, Math.sin(turn));
+    if (k < around) index.push(k * 2, k * 2 + 1, k * 2 + 2, k * 2 + 2, k * 2 + 1, k * 2 + 3);
+  }
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(corners, 3));
+  geometry.setIndex(index);
+  const material = new THREE.NodeMaterial();
+  material.fog = false;
+  material.depthWrite = false;
+  material.side = THREE.DoubleSide;
+  // A little farther down than the ground ends, which is all haze by then.
+  const direction = vec3(positionGeometry.x, positionGeometry.y.mul(cameraPosition.y.max(0)).div(far * -0.9), positionGeometry.z);
+  const corner = cameraProjectionMatrix.mul(vec4(cameraViewMatrix.mul(vec4(direction, 0)).xyz, 1));
+  material.vertexNode = vec4(corner.xy, reversed ? float(0) : corner.w, corner.w);
+  material.fragmentNode = vec4(varying(haze.horizon(positionGeometry.xz, float(1))) as Node<'vec3'>, 1);
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = 'Rim';
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 1.25;
   return mesh;
 }
 

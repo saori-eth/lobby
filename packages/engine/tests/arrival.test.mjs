@@ -20,7 +20,7 @@ function page(connections, options = {}) {
     world.time = time;
     arrival.postTick();
   };
-  return { nodes, network, arrival, interiors: world.interiors, heard, tick };
+  return { nodes, network, arrival, world, interiors: world.interiors, heard, tick };
 }
 
 test('a link into a block waits through the first interior frame, once', () => {
@@ -103,4 +103,16 @@ test('safe mode can paint without subscribing while ordinary startup needs an ac
   assert.equal(safe.ready, false);
   safe.postTick();
   assert.equal(safe.ready, true);
+});
+
+test('the street is shown when the sky has been baked, however early the neighbourhood is there', () => {
+  const { world, network, heard, tick } = page([true]);
+  world.stage = { painted: false };
+  network.emit('skylineProgress', 'node0', 100);
+  tick(0);
+  tick(5);
+  assert.deepEqual(heard, [99]);
+  world.stage.painted = true;
+  tick(6);
+  assert.deepEqual(heard, [99, 100, 'ready']);
 });

@@ -5,6 +5,7 @@
 // it is stretched, so a star is round wherever it stands, there is no seam, and where to look something up is
 // a division (`skyUV` in ./skyTexture). It has twice as much room for what is low as for what is overhead.
 import { bakeLand } from './land';
+import type { Land } from './land';
 import { bakeWet } from './wet';
 import { MOON } from '../light/lightGrid';
 
@@ -66,7 +67,13 @@ function clouds(random: () => number) {
 /** The moon's radius, six times the real one: it is looked at through a wide lens. */
 const MOON_RADIUS = 0.028;
 
-export function bakeSky(): SkyPixels {
+/** The mountains all around, for `bakeSky`. */
+export function bakeMountains(): Land {
+  return bakeLand(REACH, LAND_TOP, HORIZON);
+}
+
+/** All of the sky that is behind the mountains, for `bakeSky`. */
+export function bakeOpenSky(): Uint8ClampedArray<ArrayBuffer> {
   let seed = 117;
   const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
   const noise = clouds(random);
@@ -274,9 +281,14 @@ export function bakeSky(): SkyPixels {
       pixels[k + 3] *= 1 - hides;
     }
   }
+  return pixels;
+}
 
-  // The mountains all around, before everything else. Of the map they take the rim.
-  const { pixels: land, width: columns, height: rows } = bakeLand(REACH, LAND_TOP, HORIZON), inside = Math.tan((Math.PI / 2 - LAND_TOP) / 2);
+/** The whole picture. What stands before the sky and the sky itself have nothing to do with each other until here, so they may be baked side by side. */
+export function bakeSky({ pixels: land, width: columns, height: rows } = bakeMountains(), pixels = bakeOpenSky()): SkyPixels {
+  // Of the map the mountains take the rim.
+  const inside = Math.tan((Math.PI / 2 - LAND_TOP) / 2);
+  let dice = 733;
   for (let y = 0; y < SIDE; y++) {
     const v = (y + 0.5 - HALF) / REACH;
     for (let x = 0; x < SIDE; x++) {
