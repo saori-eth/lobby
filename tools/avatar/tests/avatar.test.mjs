@@ -106,6 +106,8 @@ test('what is worn close under something else gives way by what the two are off,
   let deepest = 0;
   for (const v of new Set(index)) if (part[v] === 0) deepest = Math.max(deepest, 100 - Math.hypot(place[v * 3], place[v * 3 + 1] - 1500, place[v * 3 + 2]));
   assert.ok(report[0].hidden > 0.3, 'what the hair covers is gone');
+  const skin = [...new Set(index)].filter((v) => part[v] === 0), highest = Math.max(...skin.map((v) => place[v * 3 + 1]));
+  assert.ok(highest > 1501 && highest < 1525, `the skin goes on under the edge of the hair at 1500, but only to ${highest}`);
   assert.ok(deepest < Math.max(1.5, most + 0.5), `the skin at the edge of the hair lies ${deepest.toFixed(1)} mm deep, and the two are ${most.toFixed(1)} mm off`);
 });
 

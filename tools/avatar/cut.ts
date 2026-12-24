@@ -8,6 +8,8 @@ import type { Form } from './solid';
 const CELL = 3, REACH = 18;
 /** A triangle that sees less than this of what is around it is hidden. */
 const HIDDEN = 0.014;
+/** How far a part goes on under what covers it, in millimetres. */
+const UNDER = 8;
 /** What it counts that a surface faces the other way than it did: as much as if it were off by so many millimetres. */
 const FACING = 15;
 /** What is thinner than this many millimetres keeps more of its shape, or straps, rims and buttons would crumble first. */
@@ -198,8 +200,21 @@ export async function cut(parts: Part[], forms: Form[], most: number, nods: numb
       }
       return s;
     };
-    const kept: number[] = [];
-    for (let t = 0; t < mid.length; t += 3) if (Math.max(sees(mid[t]), sees(mid[t + 1]), sees(mid[t + 2])) > HIDDEN) kept.push(mid[t], mid[t + 1], mid[t + 2]);
+    // How far each point is from what is seen, along the surface. What covers it gives up a little of its edge too, so it goes on under that for `UNDER`.
+    const far = new Map<number, number>(), kept: number[] = [];
+    for (const v of mid) if (!far.has(v)) far.set(v, sees(v) > HIDDEN ? 0 : Infinity);
+    for (let round = 0, more = true; more && round < 12; round++) {
+      more = false;
+      for (let t = 0; t < mid.length; t++) {
+        const a = mid[t], b = mid[t % 3 === 2 ? t - 2 : t + 1], [p, q] = [far.get(a)!, far.get(b)!];
+        if (p === q) continue;
+        const next = Math.min(p, q) + Math.hypot(form.at[a * 3] - form.at[b * 3], form.at[a * 3 + 1] - form.at[b * 3 + 1], form.at[a * 3 + 2] - form.at[b * 3 + 2]);
+        if (next >= Math.max(p, q) || next > UNDER) continue;
+        far.set(p > q ? a : b, next);
+        more = true;
+      }
+    }
+    for (let t = 0; t < mid.length; t += 3) if (Math.min(far.get(mid[t])!, far.get(mid[t + 1])!, far.get(mid[t + 2])!) < Infinity) kept.push(mid[t], mid[t + 1], mid[t + 2]);
     report[i].hidden = 1 - kept.length / mid.length;
     return Uint32Array.from(kept);
   });

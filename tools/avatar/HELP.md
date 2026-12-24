@@ -44,6 +44,7 @@ band(low, high, out)                               all the way around between tw
 
 What stands out less than 6 millimetres is gone when the sculpt has been cut down. Paint it instead: seams, belt holes, the bars of a lantern, lips. What is
 small and round, such as buttons, buckles and beads, costs much for what one sees of it. Paint it, or make it plain: a ball or a box, and no smaller than 20.
+Where one part ends on another, such as a hairline, a hem or a cuff, it ends in a real edge some 8 above the other: what runs out flat into it is ragged once it is cut down.
 Hair, beards and fur are few large locks. Many thin ones that lie over each other take the triangles of a whole coat, and look torn.
 
 onto(solid, from, [x,y], out)                      where the surface of a solid is, as seen from 'front', 'back', 'right', 'left' or 'top': [x,y,z] for a button that

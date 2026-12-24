@@ -16,8 +16,9 @@ export default ({ part, ball, limb, box, join, cut, keep, grow, shell, mirror, t
   const neck = join(20, limb([0, 1345, 30], [0, 1505, 14], 47, 41));
   part('head', '#d9a184', 'skin', { with: ['head', 'body'], fine: 1.2, keep: 2.5 }, join(18, join(12, cut(14, face, mirror(ball([36, 1560, -126], [30, 20, 34]))), nose, mirror(ear)), neck));
 
-  // THE HAIR. A cap that covers the scalp, and over it flat locks that begin at the crown and end in a point. Locks look best large, few and overlapping.
-  part('scalp', '#3a2a26', 'cloth', { with: 'head' }, keep(6, ball([0, 1608, 14], [92.5, 99, 104]), join(0, above(1650), keep(0, behind(-30), above(1560)), keep(0, behind(20), above(1500)))));
+  // THE HAIR. A cap that covers the scalp and ends in a real edge, some 10 mm above the skin: what runs out flat into it is ragged when it is cut down.
+  // Over it flat locks that begin at the crown and end in a point. Locks look best large, few and overlapping.
+  part('scalp', '#3a2a26', 'cloth', { with: 'head' }, keep(4, ball([0, 1608, 16], [95, 101, 108]), join(0, above(1650), keep(0, behind(-30), above(1566)), keep(0, behind(20), above(1532)))));
   const locks = [];
   for (const [x, tipX, tipY, wide] of [[-.62, -80, 1545, 24], [-.36, -52, 1556, 25], [-.1, -18, 1562, 25], [.16, 20, 1566, 24], [.42, 52, 1556, 24], [.66, 82, 1545, 22]])
     locks.push(lock([[...out(x * .4, 1, -.1, 101), wide * .6, 8], [...out(x * .8, .8, -.55, 107), wide, 13], [...out(x, .4, -.85, 110), wide, 13], [tipX, tipY, -112 + Math.abs(tipX) * .35, 1, 1]], HEAD));
