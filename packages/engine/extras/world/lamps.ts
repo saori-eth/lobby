@@ -31,6 +31,8 @@ const LIT = 960;
 const STEP = 32;
 
 const HEIGHT = 5;
+/** A place that nobody comes to, in metres. */
+const NOWHERE = 1e7;
 const WIDTH = 0.12;
 
 /** The lamps and what keeps them around the camera. */
@@ -121,7 +123,11 @@ export function createLamps(): Lamps {
   let by: readonly AreaGround[] | undefined;
   let version = NaN;
   const lies: Lies = (alongZ, line, along) => land.lies(alongZ, line, along);
-  let places = new THREE.InstancedBufferAttribute(new Float32Array(0), 2);
+  // Room for as many as there are anywhere on open ground, so that they are told the graphics card once. Where there is none there is one that is nowhere,
+  // so that what draws them is built with the first picture, and not when the first one comes near.
+  let places = new THREE.InstancedBufferAttribute(new Float32Array(512).fill(NOWHERE), 2);
+  geometry.setAttribute('place', places);
+  geometry.instanceCount = 1;
   return {
     mesh,
     get mirrors() { return mirrors; },
@@ -142,15 +148,13 @@ export function createLamps(): Lamps {
       version = land.version;
       const found = lampsAround(x, z, areas, reach.value + STEP, lies);
       if (found.length > places.array.length) {
-        // Room for as many as there are anywhere on open ground, so that this is done once.
-        if (places.array.length) geometry.dispose();
-        places = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(found.length, 512)), 2);
+        geometry.dispose();
+        places = new THREE.InstancedBufferAttribute(new Float32Array(found.length), 2);
         geometry.setAttribute('place', places);
       }
-      (places.array as Float32Array).set(found);
+      (places.array as Float32Array).set(found.length ? found : [NOWHERE, NOWHERE]);
       places.needsUpdate = true;
-      geometry.instanceCount = found.length / 2;
-      mesh.visible = found.length > 0;
+      geometry.instanceCount = Math.max(1, found.length / 2);
       return true;
     },
   };

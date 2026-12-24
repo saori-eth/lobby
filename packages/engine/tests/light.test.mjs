@@ -15,7 +15,7 @@ const { StreetLight } = await import('../extras/light/StreetLight.ts');
 const { ShapeGeometry } = await import('../extras/block/ClientShapeGeometry.ts');
 const { ClientLight } = await import('../systems/ClientLight.ts');
 const { bakeSky, SKY_DISC, HORIZON } = await import('../extras/world/sky.ts');
-const { lampsAround } = await import('../extras/world/lamps.ts');
+const { createLamps, lampsAround } = await import('../extras/world/lamps.ts');
 const { Haze } = await import('../extras/light/Haze.ts');
 const { land } = await import('../extras/world/relief.ts');
 const { raiseCountry } = await import('../extras/world/land.ts');
@@ -608,6 +608,15 @@ test('the light of lamps is where they stand: at the start, after a leap, and wh
     const side = RINGS[ring].cell * TILE;
     return Math.max(tx * side - places[at], places[at] - (tx + 1) * side, tz * side - places[at + 1], places[at + 1] - (tz + 1) * side) < 70;
   }));
+});
+
+test('the lamps can be drawn before anybody knows where they stand, and where there is none', () => {
+  const { mesh: { geometry }, follow } = createLamps(), drawn = () => [geometry.instanceCount, geometry.attributes.place.count >= geometry.instanceCount, Math.abs(geometry.attributes.place.getX(0)) > 1e6];
+  assert.deepEqual(drawn(), [1, true, true]);
+  assert.equal(follow(-3300, -600, []), true);
+  assert.deepEqual(drawn(), [1, true, true], 'on the mountains');
+  follow(0, 40, []);
+  assert.ok(drawn()[0] > 20 && drawn()[1] && !drawn()[2]);
 });
 
 test('the haze is worked out for where the eye is, and again when it has gone some way or something shines anew', () => {
