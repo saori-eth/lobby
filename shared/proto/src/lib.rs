@@ -90,7 +90,7 @@ pub use world::*;
 ///
 /// It is no protocol version, and no message carries it. Each release's node, peer and program API
 /// versions are listed in `docs/versions.md`.
-pub const RELEASE: &str = "1.62";
+pub const RELEASE: &str = "1.63";
 
 /// The newest version of what a client and a node say to each other, which a client offers in
 /// [`ClientToNode::Auth`]. Version 1 is everything this crate describes as of [`RELEASE`] 1, and version 2,
