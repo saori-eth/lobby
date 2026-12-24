@@ -131,10 +131,10 @@ try {
 
   // The graphics card's picture is that of the page without one, or nearly.
   const same = await one.evaluate(async () => {
-    const { avatars, sculpts } = window.mv.engine, { portrait } = await import(performance.getEntriesByType('resource').map(({ name }) => name).find((name) => /AvatarPortrait\.ts/.test(name)));
+    const { avatars, sculpts } = window.mv.engine, { portrait, PORTRAIT_METRES: metres, PORTRAIT_TOP: top } = await import(performance.getEntriesByType('resource').map(({ name }) => name).find((name) => /AvatarPortrait\.ts/.test(name)));
     const size = 512, out = [];
     for (const yaw of [0, Math.PI / 2, Math.PI]) {
-      const [drawn, plain] = [await sculpts.picture(avatars.worn, yaw, size), portrait(avatars.worn, yaw, size)].map((canvas) => ({ canvas, data: canvas.getContext('2d').getImageData(0, 0, size, size).data }));
+      const [drawn, plain] = [await sculpts.picture(avatars.worn, yaw, size, metres, top), portrait(avatars.worn, yaw, size, metres, top)].map((canvas) => ({ canvas, data: canvas.getContext('2d').getImageData(0, 0, size, size).data }));
       let [both, either, apart] = [0, 0, 0];
       for (let i = 0; i < drawn.data.length; i += 4) {
         const [a, b] = [drawn.data[i + 3] > 127, plain.data[i + 3] > 127];

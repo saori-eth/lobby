@@ -12,6 +12,8 @@ export class SculptModel {
   readonly frame: SculptFrame;
   readonly geometry = new THREE.BufferGeometry();
   readonly triangles: number;
+  /** How high it reaches as it is worn, in metres. */
+  readonly tall: number;
   /** Where it is on the pictures that everybody's are on (./SculptPictures): the corner and the size, in parts of a layer, and which pair of layers. Below 0 it is on none, and each point has a colour of its own. */
   readonly spot = new THREE.Vector4(0, 0, 0, -1);
   /** The colours of its picture, `STILL` pixels wide, and how much light comes there. */
@@ -23,6 +25,7 @@ export class SculptModel {
     this.still = still;
     this.frame = new SculptFrame(mesh.joints);
     this.triangles = mesh.index.length / 3;
+    this.tall = mesh.place.reduce((most, n, i) => (i % 3 === 1 && n > most ? n : most), 0) * this.frame.scale;
     const { place, normal, spot, bones, much, index, part } = mesh, count = part.length, { geometry } = this, put = (name: string, data: THREE.TypedArray, wide: number, whole = false) => geometry.setAttribute(name, new THREE.BufferAttribute(data, wide, whole));
     const facing = new Int8Array(count * 4), dye = new Uint8Array(count * 4);
     for (let i = 0; i < count; i++) {

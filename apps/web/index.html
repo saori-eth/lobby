@@ -90,7 +90,19 @@
       #avatar-preview:not([hidden]) + #avatar-placeholder { display: none; }
       #avatar-state { display: block; font-size: 1.25em; text-wrap: balance; }
       #avatar-preview:not([hidden]) ~ #avatar-state { font-size: 1em; }
+      #avatar-preview.sculpted { width: min(72%, 270px); }
       #avatar p { margin: 10px 0 16px; overflow-wrap: anywhere; text-wrap: pretty; }
+      #avatar h3 { font-size: 1.08em; margin: 24px 0 0; padding-top: 18px; border-top: 1px solid var(--edge); align-self: stretch; }
+      #avatar-make { background: #ffffff08; border: 1px solid var(--edge); border-radius: 16px; padding: 16px; margin: 14px 0; }
+      #avatar-make label { display: block; margin-bottom: 8px; }
+      #avatar-who { display: block; width: 100%; resize: vertical; font: inherit; font-size: 14px; color: inherit; background: #00000040;
+        border: 1px solid var(--edge); border-radius: 12px; padding: 10px 12px; }
+      #avatar-steps { display: flex; justify-content: center; gap: 8px; margin: 18px 0 12px; }
+      #avatar-steps button { width: 36px; height: 36px; padding: 0; border-radius: 50%; }
+      #avatar-steps [aria-pressed=true] { background: #87efda; color: #04201e; }
+      #avatar-step { display: block; margin-bottom: 12px; }
+      #avatar-make p { font-size: 14px; color: var(--muted); }
+      #avatar-quick { background: none; color: var(--ice); font-size: 14px; }
       #avatar .pair { justify-content: center; margin: 10px 0; }
       #avatar-error { color: #ffae9f; }
       #avatar-said { color: var(--ice); font-size: 14px; }
@@ -869,22 +881,35 @@
                 <g fill="url(#portrait)"><circle cx="50" cy="38" r="18"/><path d="M14 86c0-34 72-34 72 0a51 51 0 0 1-72 0Z"/></g>
               </svg>
               <strong id="avatar-state"></strong>
-              <p id="avatar-note"></p>
-              <div class="pair">
-                <button id="avatar-folder"></button>
-                <button id="avatar-copy" hidden>Copy for your agent</button>
-                <input type="file" id="avatar-file" accept=".json" hidden />
-              </div>
-              <textarea id="avatar-message" aria-label="Prompt for your coding agent" rows="4" readonly hidden></textarea>
               <p id="avatar-error" role="alert" hidden></p>
               <div class="pair">
                 <button id="avatar-wear" class="primary" hidden>Wear</button>
                 <button id="avatar-turn" hidden>Turn</button>
                 <button id="avatar-reset" hidden>Use default</button>
+              </div>
+              <h3>Make your own</h3>
+              <p id="avatar-note"></p>
+              <div class="pair">
+                <button id="avatar-folder"></button>
                 <button id="avatar-disconnect" hidden>Close folder</button>
+                <input type="file" id="avatar-file" accept=".sculpt,.json" hidden />
+              </div>
+              <div id="avatar-make">
+                <label for="avatar-who">Who is it?</label>
+                <textarea id="avatar-who" rows="2" maxlength="1000" placeholder="An old lighthouse keeper with a white beard, a yellow oilskin hat and a brass lantern"></textarea>
+                <div id="avatar-steps" role="group" aria-label="Steps"></div>
+                <strong id="avatar-step"></strong>
+                <button id="avatar-copy">Copy this prompt</button>
+                <p id="avatar-see"></p>
+                <div class="pair">
+                  <button id="avatar-fix">Not right yet? Copy a fix</button>
+                  <button id="avatar-next">Next step</button>
+                </div>
               </div>
               <p id="avatar-said" role="status"></p>
-              <small>Wear saves your avatar in this browser. Nearby players see the drawing. Your folder stays private.</small>
+              <textarea id="avatar-message" aria-label="Prompt for your coding agent" rows="4" readonly hidden></textarea>
+              <button id="avatar-quick">Rather a quick, simple drawing? Copy that prompt</button>
+              <small id="avatar-shared"></small>
             </section>
             <section id="emotes" aria-label="Emotes" hidden>
               <div class="emote-editor">

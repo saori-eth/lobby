@@ -1,0 +1,102 @@
+// What people sculpt avatars with (../): its shapes, how what is wrong is told, and the way of the starter from millions of triangles to a file that
+// Lobby takes. The pictures need a browser and are not looked at here.
+//
+//   node --test tools/avatar/tests/*.test.mjs
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import '../node.mjs';
+
+const { shapes } = await import('../solid.ts'), { meshed } = await import('../net.ts'), { formOf, jointed, listed } = await import('../sculpt.ts'), { cut } = await import('../cut.ts'), { creases } = await import('../creases.ts');
+const { groupNames, packSculpt, TRIANGLES } = await import('../../../packages/engine/extras/sculpt/SculptCode.ts'), { strokesOf } = await import('../../../packages/engine/extras/sculpt/SculptStrokes.ts'), { planFile } = await import('../../../packages/engine/extras/sculpt/SculptPlan.ts');
+const { avatarSteps, sculptGuide } = await import('../../../packages/engine/extras/avatar/AvatarSteps.ts');
+const HERE = import.meta.dirname, TOOL = resolve(HERE, '../avatar.mjs'), near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a} is not ${b}`);
+
+test('a solid becomes a closed surface where it is', () => {
+  const { at, normal, index } = meshed(shapes.ball([10, 100, 0], 40), 2), edges = new Map();
+  for (let i = 0; i < at.length; i += 3) {
+    const out = [at[i] - 10, at[i + 1] - 100, at[i + 2]], far = Math.hypot(...out);
+    near(far, 40, 0.5, 'how far out a point is');
+    assert.ok(out.reduce((sum, n, k) => sum + (n / far) * normal[i + k], 0) > 0.99, 'a point faces outwards');
+  }
+  for (let t = 0; t < index.length; t += 3) for (let k = 0; k < 3; k++) {
+    const [a, b] = [index[t + k], index[t + ((k + 1) % 3)]];
+    edges.set(`${a} ${b}`, (edges.get(`${a} ${b}`) ?? 0) + 1);
+  }
+  assert.ok([...edges].every(([edge, count]) => count === 1 && edges.has(edge.split(' ').reverse().join(' '))), 'every edge has a triangle on each side');
+});
+
+test('what grow is handed stands out where it says, and on both sides', () => {
+  const { wrinkles, panel, patch, onto, ball, grow } = shapes, high = wrinkles([100, 1000, 0], [100, 600, 0], [[200, 10, 8, 0, 90]]);
+  near(high(100, 800, -60), 8, 0.1, 'a wrinkle in its middle');
+  near(high(-100, 800, -60), 8, 0.1, 'and on the left');
+  assert.equal(high(100, 800, 60), 0, 'and behind');
+  assert.ok(high(160, 800, -1) < 1 && high(140, 800, -40) > 2, 'it runs out to the sides');
+  assert.ok(high(100, 750, -60) < 0.1, 'and is only so wide');
+  const lapel = panel('front', [[-5, 1300], [60, 1300], [-5, 1100]], 4);
+  near(lapel(20, 1270, -50), 4, 0.01, 'inside an outline');
+  near(lapel(-20, 1270, -50), 4, 0.01, 'and on the left');
+  assert.equal(lapel(55, 1120, -50), 0, 'outside of it');
+  assert.equal(lapel(20, 1270, 50), 0, 'and on the back');
+  near(patch('side', [0, 500], [40, 60], 3)(80, 500, 0), 3, 0.01, 'a patch from the side');
+  assert.deepEqual(onto(ball([0, 1000, 0], 100), 'front', [0, 1000], 2).map(Math.round), [0, 1000, -102]);
+  near(onto(grow(ball([0, 1000, 0], 100), 10), 'right', [0, 1000])[0], 110, 0.6, 'the surface of what was grown');
+  assert.throws(() => onto(ball([0, 1000, 0], 100), 'front', [300, 1000]), /nothing at 300, 1000/);
+});
+
+test('what is wrong with a sculpt is told in words', () => {
+  const one = (...rest) => () => listed(({ part, ball }) => part('hat', '#d5273a', ...rest, ball([0, 1000, 0], 100)));
+  assert.throws(one('wool', { with: 'head' }), /Choose the finish of hat from/);
+  assert.throws(one('cloth', {}), /Say what hat moves with/);
+  assert.throws(one('cloth', { with: 'tail' }), /from head, body, arms, legs/);
+  assert.throws(one('cloth', { with: 'head', size: 3 }), /has no option size/);
+  assert.throws(() => listed(({ part }) => part('hat', 'red', 'cloth', { with: 'head' }, shapes.ball([0, 0, 0], 1))), /colour like #d5273a/);
+  assert.throws(() => listed(({ part }) => part('hat', '#d5273a', 'cloth', { with: 'head' })), /solids or locks/);
+  assert.throws(() => jointed({ neck: [0, 1400, 0] }), /no head in it/);
+  assert.doesNotThrow(one('cloth', { with: 'head' }));
+});
+
+test('the starter goes all the way to a file that Lobby takes', async () => {
+  const { default: make, joints } = await import('../starter.mjs'), parts = listed(make).map((part) => ({ ...part, fine: 4 })), forms = parts.map(formOf);
+  const { report, ...mesh } = await cut(parts, forms, TRIANGLES, jointed(joints).head[1]);
+  assert.ok(mesh.index.length / 3 <= TRIANGLES && mesh.index.length / 3 > TRIANGLES * 0.7, `${mesh.index.length / 3} triangles are left`);
+  assert.ok(report.every(({ after, off }) => after > 100 && off < 12), 'every part is still there, and nearly where it was');
+  for (let t = 0; t < mesh.index.length; t += 3) {
+    const three = [0, 1, 2].map((k) => mesh.index[t + k]), [a, b, c] = three.map((v) => mesh.place.subarray(v * 3, v * 3 + 3)), [u, v] = [b, c].map((one) => [0, 1, 2].map((k) => one[k] - a[k]));
+    const way = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    for (const corner of three) assert.ok(way.reduce((sum, n, k) => sum + n * mesh.normal[corner * 3 + k], 0) >= -0.01 * Math.hypot(...way), 'a corner faces the way of its triangle, also where something is thin');
+  }
+  const lost = creases(parts, forms, 20, () => false), paint = JSON.parse(readFileSync(resolve(HERE, '../starter-paint.json'), 'utf8'));
+  assert.ok(lost.length > 3 && lost.every(({ on, line }) => parts.some(({ name }) => name === on) && line.length > 1), 'there are folds to paint');
+  const file = packSculpt({ joints, parts, ...mesh, paint: strokesOf([...lost, ...paint], groupNames(parts)) }), plan = planFile(file);
+  assert.ok(file.length < 20000, `${file.length} bytes`);
+  assert.equal(plan.mesh.index.length, mesh.index.length);
+  assert.ok(plan.sheet.missed.every((stroke) => stroke < lost.length), 'every stroke of the starter paints something');
+});
+
+test('the command says what it takes, and what is missing', () => {
+  mkdirSync(tmpdir(), { recursive: true });
+  const folder = mkdtempSync(join(tmpdir(), 'avatar-')), run = (...args) => {
+    try { return execFileSync(process.execPath, [TOOL, ...args], { cwd: folder, encoding: 'utf8' }); } catch (error) { return error.stdout; }
+  };
+  try {
+    assert.match(run(), /avatar\.mjs sculpt/);
+    for (const page of ['sculpt', 'joints', 'paint']) assert.match(run('--help', page), new RegExp(`^# ${page}`, 'i'));
+    assert.match(run('sculpt'), /WRONG: There is no sculpt\.mjs in this folder/);
+    assert.match(run('bake'), /WRONG: There is no step bake/);
+    writeFileSync(join(folder, 'sculpt.mjs'), 'export const joints = {};\nexport default ({ part, ball }) => {\n  part("hat", "red", "cloth", { with: "head" }, ball([0, 0, 0], 9));\n};\n');
+    assert.match(run('sculpt'), /WRONG: sculpt\.mjs, line 3: The colour of hat/);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('the help has every shape, and the steps speak of what there is', () => {
+  const help = readFileSync(resolve(HERE, '../HELP.md'), 'utf8'), usage = readFileSync(TOOL, 'utf8').split('\nimport ')[0];
+  for (const name of Object.keys(shapes)) assert.ok(help.includes(`${name}(`), `${name} is not in HELP.md`);
+  const said = [sculptGuide, ...avatarSteps.map(({ prompt }) => prompt)].join('\n');
+  for (const [, step] of said.matchAll(/\bstep (sculpt|cut|creases|paint|move|look)\b/g)) assert.ok(usage.includes(`avatar.mjs ${step}`), `there is no step ${step}`);
+  for (const [, views] of said.matchAll(/--view ([a-z,-]+)/g)) for (const view of views.split(',')) assert.ok(usage.includes(view), `there is no view ${view}`);
+  for (const file of ['HELP.md', 'starter.mjs', 'starter-paint.json']) assert.ok(said.includes(file) && readFileSync(resolve(HERE, '..', file)).length, `${file} is not spoken of`);
+});

@@ -58,3 +58,9 @@ export const paint = [
   { on: 'boots', color: '#2a1a10', ribs: [12, 3, 0], raise: -0.5 },
   { from: 'back', text: ['K-7', -60, 1250, 60], color: '#f0f0f0' },
 ];
+
+/** The file of the plain figure, for whoever only needs an avatar. The sources are to be importable by then (./resolve-ts.mjs). */
+export async function plainFile() {
+  const { groupNames, packSculpt } = await import('../extras/sculpt/SculptCode.ts'), { strokesOf } = await import('../extras/sculpt/SculptStrokes.ts'), plain = figure();
+  return packSculpt({ ...plain, paint: strokesOf(paint, groupNames(plain.parts)) });
+}

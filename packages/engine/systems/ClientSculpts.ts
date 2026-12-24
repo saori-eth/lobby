@@ -8,7 +8,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { System } from './System';
 import type { Avatar } from '../extras/avatar/Avatar';
 import type { Design } from '../extras/avatar/AvatarDesign';
-import { PORTRAIT_METRES, PORTRAIT_TOP, portrait } from '../extras/avatar/AvatarPortrait';
+import { portrait } from '../extras/avatar/AvatarPortrait';
 import { createRig } from '../extras/avatar/AvatarSkeleton';
 import type { Sheet } from '../extras/sculpt/SculptCanvas';
 import { SculptFigure } from '../extras/sculpt/SculptFigure';
@@ -126,10 +126,12 @@ export class ClientSculpts extends System {
     this.#near.set(figure.model, Math.min(metres, this.#near.get(figure.model) ?? Infinity));
   }
 
-  /** A picture of somebody as they are drawn up close, with the arms down, turned by `yaw`. `size` is a multiple of 64. */
-  async picture(design: Design, yaw = 0, size = 256, metres = PORTRAIT_METRES, top = PORTRAIT_TOP): Promise<HTMLCanvasElement> {
+  /** A picture of somebody as they are drawn up close, with the arms down, turned by `yaw`. `size` is a multiple of 64. It shows `metres` from `top` down, or all of a sculpted one. */
+  async picture(design: Design, yaw = 0, size = 256, metres?: number, top?: number): Promise<HTMLCanvasElement> {
     const { sculpt: model } = design;
     if (!model) return portrait(design, yaw, size, metres, top);
+    metres ??= model.tall * 1.1;
+    top ??= model.tall * 1.05;
     const { renderer, backend } = this.world.graphics, rig = createRig(model.frame.measure), figure = new SculptFigure(model, rig, 'street'), root = new THREE.Group().add(figure.object), studio = new THREE.Scene().add(root), into = new THREE.RenderTarget(size, size, { samples: 4 });
     for (const [side, sign] of [['left', 1], ['right', -1]] as const) {
       rig.bones[`${side}UpperArm`].rotation.z = 1.3 * sign;

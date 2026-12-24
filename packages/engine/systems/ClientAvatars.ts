@@ -42,6 +42,8 @@ export class ClientAvatars extends System<{ changed: [] }> {
   get opened(): OpenedFolder | undefined { return this.#folder; }
   get worn(): Design | undefined { return this.#worn; }
   get #files(): Files | undefined { return (this.world as unknown as { avatarFiles?: Files }).avatarFiles; }
+  /** Whether others get the files of sculpted avatars, or only see what is drawn in a few hundred bytes. */
+  get shares(): boolean { return !!this.#files; }
 
   start(): void {
     const { network, entities } = this.world;
