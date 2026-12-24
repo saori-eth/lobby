@@ -359,7 +359,7 @@ async function hostile() {
   await until(bob, 'they float', (key) => watched.get(key).seen.at(-1).on === 'floating', key);
   check((await watched(bob, key)).seen.at(-1).from < at + LATE_MS, 'whoever says they do not have it is waited for');
   await goes(eve, 3, 43);
-  for (const peer of [key, hers]) await until(bob, 'they float', (key) => watched.get(key)?.seen.at(-1).on === 'floating', peer);
+  for (const peer of [key, hers]) await until(bob, 'they float', (key) => watched.get(key)?.seen.at(-1)?.on === 'floating', peer);
   const [walked, came] = [await watched(bob, key), await watched(bob, hers)];
   saw(walked, 'no answer, on foot', ['on foot', 'floating', 'on foot', 'floating', 'on foot', 'floating']);
   saw(came, 'no answer, riding', ['nobody', 'floating']);

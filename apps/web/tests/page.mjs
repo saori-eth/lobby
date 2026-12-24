@@ -2621,7 +2621,7 @@ async function others(browser, node) {
   await entered(bob);
   const standing = { x: await xOf(bob), z: await zOf(bob) };
   await sees(ann, 'bob is not drawn inside where he stands', { inside: true, visible: true, ...standing });
-  await sees(bob, 'ann is not drawn inside where she stands', { inside: true, visible: true, x: 0, z: -2.5 });
+  await sees(bob, 'ann is not drawn inside where she stands', { inside: true, visible: true, x: await xOf(ann), z: await zOf(ann) });
   const after = await programs();
   check(after[0] === before[0], `the first to come in had ann's renderer hold ${after[0]} programs in place of ${before[0]}`);
 
