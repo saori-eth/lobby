@@ -15,6 +15,9 @@ const { posed } = await import('../extras/sculpt/SculptSkeleton.ts');
 const { JOINT, EYE_HEIGHT } = await import('../extras/avatar/AvatarSkeleton.ts');
 const { paintPortrait } = await import('../extras/avatar/AvatarPortrait.ts');
 const { Avatar } = await import('../extras/avatar/Avatar.ts');
+const { Mount, rearedEye } = await import('../extras/avatar/Mount.ts');
+const { compileMount } = await import('../extras/avatar/MountDesign.ts');
+const { mountSample } = await import('../extras/avatar/MountSamples.ts');
 
 const made = figure(24), bytes = packSculpt({ ...made, paint: strokesOf(paint, groupNames(made.parts)) }), sculpt = unpackSculpt(bytes), { mesh, sheet } = planFile(bytes);
 const model = new SculptModel(bytes, mesh, new Uint8Array(STILL * STILL * 4).fill(200)), { frame } = model;
@@ -106,6 +109,35 @@ test('whoever wears it stands, crouches and looks out of the same eyes as everyb
   assert.ok(!avatar.sprite && !avatar.baked && avatar.figure);
   avatar.wear();
   assert.equal(avatar.figure, undefined);
+  avatar.dispose();
+});
+
+test('whoever wears it rides as themselves, near and far off, with their hands on the grips', () => {
+  const avatar = new Avatar('34'.repeat(32), 0, true), look = compileMount(mountSample(1)), mount = new Mount(look), [height, behind] = rearedEye(look, 0), grip = new THREE.Vector3(), turn = new THREE.Quaternion();
+  avatar.wear(design);
+  avatar.ride(mount);
+  for (const [metres, rate] of [[3, 0], [40, 1 / 15], [200, 1 / 5]]) {
+    avatar.detail(metres, 8, 7);
+    avatar.batch(metres, false);
+    avatar.rate = rate;
+    // Round a wide bend, and so far that they are carried on for a while since they were last worked out.
+    for (let i = 0; i < 200; i++) {
+      const yaw = i / 200, feet = new THREE.Vector3(i / 20, 0, 0), head = feet.clone().add(new THREE.Vector3(Math.sin(yaw) * behind, height, Math.cos(yaw) * behind));
+      avatar.drive({ position: feet, head: { position: head, rotation: turn.clone().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw) }, left: null, right: null }, 1 / 60, false);
+    }
+    assert.ok(!avatar.sprite && !avatar.baked && !avatar.riding && avatar.figure.object.visible, `${metres} m off they have their own mesh and bones`);
+    avatar.object.updateMatrixWorld(true);
+    mount.object.updateMatrixWorld(true);
+    const { bones } = avatar.figure.object.children[0].skeleton;
+    for (const [side, hand] of [[-1, 'leftHand'], [1, 'rightHand']]) {
+      assert.ok(mount.grip(side, grip, turn));
+      const short = avatar.figure.object.localToWorld(bones[JOINT[hand]].getWorldPosition(new THREE.Vector3())).distanceTo(grip);
+      assert.ok(short < 0.1, `${metres} m off the ${hand} is ${short.toFixed(2)} m from its grip`);
+    }
+  }
+  avatar.ride();
+  avatar.detail(40, 8, 7);
+  assert.ok(avatar.sprite, 'and are a picture again once they got off');
   avatar.dispose();
 });
 
