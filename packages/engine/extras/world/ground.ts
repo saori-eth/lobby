@@ -86,9 +86,10 @@ const HIDES = 700;
 
 /**
  * When the ground is drawn: before everything else that is seen through, the lowest of the panels (../panels/PanelMesh) among it; or, when it is solid,
- * after the buildings and before the sky (./skyTexture), which then is not drawn under it. The part that is far off always is, and has a material of its own.
+ * after the buildings and before the sky (./skyTexture), which then is not drawn under it. The part that is far off is always solid. It comes right after the near one,
+ * which hides much of it on a slope.
  */
-const CLEAR = -10, SOLID = 0.5, FAR = 0.6;
+const CLEAR = -10, SOLID = 0.5, FAR = -9.5;
 
 /** So near, in metres, the corners stand at most two metres apart, and none of them moves yet to where it is four (`cornerOf`). */
 const CLOSELY = 66;
@@ -365,6 +366,11 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
     const clear = kind === CLEAR, material = laid(new THREE.NodeMaterial());
     material.fog = false;
     if (clear) letThrough(material);
+    if (kind === FAR) {
+      // It hides all that is behind it, but takes its turn among what is seen through.
+      material.transparent = true;
+      material.blending = THREE.NoBlending;
+    }
     // What the ground ends in, worked out at its corners: it changes little from one to the next where any of it is seen.
     const horizon = varying(haze.horizon(across, across.length())) as THREE.Node<'vec3'>;
     material.fragmentNode = Fn(() => {
@@ -376,7 +382,11 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
       // 1 straight down and 0 along the ground, for one who looks at the land as it lies here, and against the horizon.
       const bare = land.country(place).toVar() as unknown as THREE.Node<'vec4'>, rocky = rocks(bare).toVar();
       const lies = vec3(bare.yz, 0).toVar();
-      If(rocky.lessThan(1).or(land.left(place).greaterThan(0)), () => { lies.assign(lying(distance)); });
+      If(rocky.lessThan(1).or(land.left(place).greaterThan(0)), () => {
+        // Far off the bare country will do, which has been looked up already.
+        if (kind === FAR) If(land.left(place).greaterThan(0), () => { lies.assign(land.lie(place)); });
+        else lies.assign(lying(distance));
+      });
       const n = upright(lies as unknown as THREE.Node<'vec3'>).toVar(), way = ray.div(max(distance, 0.01)).toVar();
       const steep = way.dot(n).negate().clamp(0, 1).toVar(), below = way.y.negate().clamp(0, 1).toVar();
       const flat = oneMinus(steep);
@@ -527,7 +537,7 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
       const on = thrown(way, n).toVar(), at = texture(sky, skyUV(on));
       const above = ranges.before((kind === FAR ? at.bias(blurred(on.y).add(0.6)) : at.level(blurred(on.y))).rgb as THREE.Node<'vec3'>, on as unknown as THREE.Node<'vec3'>).add(haze.above(horizon, on.y));
       const all = color.add(above.mul(through)).add(distant).toVar();
-      // At the very end it goes over into the sky, which comes after it and is not drawn where it is.
+      // At the very end it goes over into the sky.
       if (kind === FAR) If(distance.greaterThan(GONE[0]), () => {
         const behind = vec3(way.x, way.y.abs(), way.z).toVar() as unknown as THREE.Node<'vec3'>;
         all.assign(mix(all, texture(sky, skyUV(behind)).level(float(0)).rgb.add(haze.above(horizon, behind.y as THREE.Node<'float'>)), smoothstep(GONE[0], GONE[1], distance)));
@@ -544,7 +554,7 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
   mesh.renderOrder = CLEAR;
   // Before the streaks of the lights (../light/Glows), which come upon it.
   mirror.renderOrder = CLEAR - 2;
-  rest.renderOrder = SOLID;
+  rest.renderOrder = FAR;
   return {
     mesh,
     under(view) {
