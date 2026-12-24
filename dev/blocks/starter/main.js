@@ -48,7 +48,7 @@ const light = (part, on = [0, 0, 0]) => [16, 8, 0].reduce((colour, bits, i) => c
 //
 // From afar, people see a preview of up to 36 solids on a grid of 31 steps along each side of the box.
 // Align large shapes to that grid so they stay put as people approach. The host refuses an exterior
-// over 2,048 compressed bytes. Run mv-host validate to check.
+// over 16,384 compressed bytes. Run mv-host validate to check.
 export function outside(mesh, block) {
   const { lamp } = measure(block.size), [w, h, d] = block.size, STEPS = 31;
   const [X, Z] = [(14.5 / STEPS) * w, (14.5 / STEPS) * d];          // half the body's width and depth

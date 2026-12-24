@@ -41,7 +41,8 @@ pub struct NodeAvatars {
     /// Whether it holds any. One that does not refuses every offer and answers `404` to every fetch, so nobody need
     /// ask it.
     pub holds: bool,
-    /// Where a cache of its files is, if it has one: an `https://` address with no login, query or fragment and no `/`
+    /// Where a cache of its files is, if it has one, and of the exterior drawings it keeps (`exteriors.rs`), also if it
+    /// holds no avatar files: an `https://` address with no login, query or fragment and no `/`
     /// at its end, of at most [`MAX_CACHE_ADDRESS_LEN`](crate::MAX_CACHE_ADDRESS_LEN) bytes. See *A cache in front* in
     /// the docs of [`blob`](crate::blob).
     ///

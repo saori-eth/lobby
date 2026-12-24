@@ -30,7 +30,7 @@ import type { NodeAddress, Transport, TransportEvents } from '../extras/transpor
 import { areaArgs, sameAreas, worldError } from '../extras/world/WorldList';
 import type { Area } from '../extras/world/WorldList';
 import type { VoiceChannels, VoiceChannelEvents } from '../extras/voice/VoiceNetwork';
-import init, { ClientOptions, WebClient, blob_name, blob_path, max_avatar_len, skyline_path } from '../wasm/mv_client_web';
+import init, { ClientOptions, WebClient, blob_name, blob_path, max_avatar_len, max_exterior_len, skyline_path } from '../wasm/mv_client_web';
 
 /**
  * Why the nodes refused a visit to a block (`mv_proto::VisitRefusal`), as packages/network/client-web spells it.
@@ -448,12 +448,19 @@ const WANTED_EVERY_MS = 250;
 const SKYLINE_FETCH_MS = 12_000;
 
 /**
- * How long a fetch of an avatar file may go on with nothing coming before the next place is asked, and how long it may
- * take in all, in milliseconds: both less than the state machine waits by itself. The frame a cache is asked through may
- * take three seconds to load the first time.
+ * How long a fetch of an avatar file or of a block's exterior may go on with nothing coming before the next place is
+ * asked, and how long either may take in all, in milliseconds: both less than the state machine waits for an avatar file
+ * by itself. The frame a cache is asked through may take three seconds to load the first time.
  */
-const AVATAR_SILENT_MS = 5_000;
+const FILE_SILENT_MS = 5_000;
 const AVATAR_FETCH_MS = 25_000;
+const EXTERIOR_FETCH_MS = 10_000;
+
+/** A fetch of a file under way: its name in hex, and what ends it. */
+interface FileFetch { name: string; controller: AbortController }
+
+/** Where a file is asked for: at the cache at `cache`, or else at the node with the id `node`. */
+interface FilePlace { node: string; cache: string | undefined }
 
 /** One node as `Network.nodes` gives it. */
 export interface NodeStatus {
@@ -681,9 +688,12 @@ export class Network extends System<NetworkEvents> {
    */
   readonly #skylineFetches = new Map<string, AbortController>();
 
-  /** The avatar files that are wanted and have not come, by name, and the fetches under way, each with its file and what ends it. */
+  /** The avatar files that are wanted and have not come, by name, and the fetches under way by their numbers. */
   readonly #avatarsWanted = new Set<string>();
-  readonly #avatarFetches = new Map<number, { name: string; controller: AbortController }>();
+  readonly #avatarFetches = new Map<number, FileFetch>();
+
+  /** The fetches of blocks' exteriors under way, by their numbers. */
+  readonly #exteriorFetches = new Map<number, FileFetch>();
 
   /** What `counters` gives, but for what the state machine counts itself. */
   #blobBytesSent = 0;
@@ -1325,6 +1335,11 @@ export class Network extends System<NetworkEvents> {
     this.#pump();
   }
 
+  /**
+   * Has the whole exterior of the block at this corner looked for, by the name that came with `facade`, for `exterior` to
+   * tell of: at its nodes over HTTP and at their caches, and then on a node's connection. Nothing says that it did not
+   * come. Asking again gives up the place that is asked now, and `retry` has the other node send it.
+   */
   requestExterior(x: number, z: number, hash: string, retry: boolean): void {
     this.#machine().request_exterior(x, z, hash, retry, Date.now());
     this.#pump();
@@ -1473,13 +1488,15 @@ export class Network extends System<NetworkEvents> {
 
   /**
    * Gives up the timer of the state machine's next deadline, every wait before connecting to a node again and
-   * every limit on a sign-in, and every fetch of a tile of previews, an avatar file or a blob.
+   * every limit on a sign-in, and every fetch of a tile of previews, an avatar file, an exterior or a blob.
    */
   #stopTimers(): void {
     for (const fetching of this.#skylineFetches.values()) fetching.abort();
     this.#skylineFetches.clear();
-    for (const { controller } of this.#avatarFetches.values()) controller.abort();
-    this.#avatarFetches.clear();
+    for (const fetches of [this.#avatarFetches, this.#exteriorFetches]) {
+      for (const { controller } of fetches.values()) controller.abort();
+      fetches.clear();
+    }
     this.#avatarsWanted.clear();
     this.#downloads?.leave();
     clearTimeout(this.#timer);
@@ -1788,7 +1805,10 @@ export class Network extends System<NetworkEvents> {
           if (output.cell) this.#fetchSkyline(output.text, output.cell[0]!, output.cell[1]!, output.etag);
           break;
         case 'fetch-avatar':
-          this.#fetchAvatar(output.request, output.text, output.address, output.blobs[0]!, output.lengths[0]!);
+          this.#fetchAvatar(output.request, { node: output.text, cache: output.address }, output.blobs[0]!, output.lengths[0]!);
+          break;
+        case 'fetch-exterior':
+          this.#fetchExterior(output.request, { node: output.text, cache: output.address }, output.blobs[0]!, output.lengths[0]!);
           break;
         case 'skyline-progress':
           this.emit('skylineProgress', this.#nodes[output.node]?.address.id ?? '', output.bytes[0]);
@@ -1978,33 +1998,54 @@ export class Network extends System<NetworkEvents> {
   }
 
   /**
-   * Has the transport fetch an avatar file, as the `fetch-avatar` with this number asks, from the cache at `cache` or else
-   * from the node with the id `node`, and hands what came to the state machine. A file that is right is kept for the next
-   * time and told of. A node with no address the network knows, and a transport that does not fetch so, fail at once.
+   * Has an avatar file fetched, as the `fetch-avatar` with this number asks, and hands what came to the state machine. A
+   * file that is right is kept for the next time and told of.
    */
-  #fetchAvatar(request: number, node: string, cache: string | undefined, name: string, length: number): void {
+  #fetchAvatar(request: number, place: FilePlace, name: string, length: number): void {
+    const file = { path: blob_path(name)!, length, most: max_avatar_len() };
+    this.#fetchFile(this.#avatarFetches, request, name, place, file, AVATAR_FETCH_MS, (status, body) => {
+      if (this.#client.avatar_fetched(request, status, body, Date.now()) && this.#avatarsWanted.delete(name)) {
+        this.#kept?.keep(AVATAR_FILES, name, () => body);
+        this.emit('avatarFile', name, body);
+      }
+    });
+  }
+
+  /** The same for a block's exterior, as `fetch-exterior` asks. The state machine tells of one that is right (`exterior`). */
+  #fetchExterior(request: number, place: FilePlace, name: string, length: number): void {
+    const file = { path: blob_path(name)!, length, most: max_exterior_len() };
+    this.#fetchFile(this.#exteriorFetches, request, name, place, file, EXTERIOR_FETCH_MS, (status, body) =>
+      this.#client.exterior_fetched(request, status, body, Date.now()));
+  }
+
+  /**
+   * Has the transport fetch a file, and hands `report` what came: the status and the body, or 0 and nothing if no answer
+   * came within `fetchMs`. `report` is not called for a fetch that is no longer among `fetches`. A node with no address the
+   * network knows, and a transport that does not fetch so, fail at once.
+   */
+  #fetchFile(
+    fetches: Map<number, FileFetch>, request: number, name: string, { node, cache }: FilePlace,
+    file: { path: string; length: number; most: number }, fetchMs: number, report: (status: number, body: Uint8Array) => void,
+  ): void {
     const controller = new AbortController();
-    this.#avatarFetches.set(request, { name, controller });
+    fetches.set(request, { name, controller });
     const { signal } = controller;
-    const whole = setTimeout(() => controller.abort(), AVATAR_FETCH_MS);
+    const whole = setTimeout(() => controller.abort(), fetchMs);
     let silence: ReturnType<typeof setTimeout> | undefined;
     const came = (): void => {
       clearTimeout(silence);
-      silence = setTimeout(() => controller.abort(), AVATAR_SILENT_MS);
+      silence = setTimeout(() => controller.abort(), FILE_SILENT_MS);
     };
     came();
     const settle = (status: number, body: Uint8Array): void => {
       clearTimeout(whole);
       clearTimeout(silence);
-      if (!this.#avatarFetches.delete(request) || this.#left || this.#destroyed) return;
-      if (this.#client.avatar_fetched(request, status, body, Date.now()) && this.#avatarsWanted.delete(name)) {
-        this.#kept?.keep(AVATAR_FILES, name, () => body);
-        this.emit('avatarFile', name, body);
-      }
+      if (!fetches.delete(request) || this.#left || this.#destroyed) return;
+      report(status, body);
       this.#pump();
     };
     const failed = (): void => settle(0, new Uint8Array());
-    const wanted = { path: blob_path(name)!, length, most: max_avatar_len(), signal, came };
+    const wanted = { ...file, signal, came };
     const address = this.#nodes.find((link) => link.address.id === node && link.address.url)?.address;
     const fetching = cache === undefined ? address && this.#transport.fetchAvatar?.(address, wanted) : this.#transport.fetchCached?.(cache, wanted);
     // Never at once: this is called while the state machine's outputs are carried out.

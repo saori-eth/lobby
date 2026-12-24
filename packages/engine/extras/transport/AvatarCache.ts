@@ -1,7 +1,7 @@
 // Avatar files from the cache in front of a node, for a page: what `Transport.fetchCached` is there. A node names the
 // address of its cache, and the page may connect to nothing but the world's own servers, so the fetching is done in the
 // frame that may connect to any host over HTTPS (./FilesFrame). Whether what comes is the file is for the state machine to
-// say, which asks the node itself next if it is not.
+// say, which asks the node itself next if it is not. A cache has the exteriors of blocks too, which come the same way.
 
 import { hostAddress } from './FilesFrame';
 import type { FilesFrame } from './FilesFrame';

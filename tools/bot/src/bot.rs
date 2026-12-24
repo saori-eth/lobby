@@ -1112,6 +1112,9 @@ impl Driver {
                 ClientOutput::FetchAvatar { fetch, .. } => {
                     self.client.avatar_fetched(fetch, 0, &[], self.clock.now_ms());
                 }
+                ClientOutput::FetchExterior { fetch, .. } => {
+                    self.client.exterior_fetched(fetch, 0, &[], self.clock.now_ms());
+                }
                 ClientOutput::OpenLink { peer, initiator } => {
                     self.stats.link_opens += 1;
                     if self.config.direct || self.client.direct_only(peer) {

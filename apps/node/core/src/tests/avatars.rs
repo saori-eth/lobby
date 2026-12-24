@@ -413,11 +413,16 @@ fn traffic_is_a_steady_rate_with_an_hours_share_at_the_start_and_a_days_at_most(
 #[test]
 fn a_node_with_no_traffic_for_them_holds_none_and_says_so() {
     let address = Some("https://cdn.example.com".to_owned());
-    for (traffic, told) in [
-        (0, NodeAvatars { holds: false, address: None }),
-        (1_000_000_000, NodeAvatars { holds: true, address: address.clone() }),
+    // The cache at that address has the exteriors of blocks too, so it is told of where the node gives those.
+    for (traffic, exteriors, told) in [
+        (0, 0, NodeAvatars { holds: false, address: None }),
+        (0, 1_000_000_000, NodeAvatars { holds: false, address: address.clone() }),
+        (1_000_000_000, 0, NodeAvatars { holds: true, address: address.clone() }),
     ] {
-        let mut node = node_with(AvatarConfig { traffic, address: address.clone(), ..Default::default() });
+        let mut setup = NodeConfig::new(node_id());
+        setup.avatars = AvatarConfig { traffic, address: address.clone(), ..Default::default() };
+        setup.exteriors.traffic = exteriors;
+        let mut node = Node::new(setup, [7; 32]);
         let nonce = connect(&mut node, 1, T0);
         node.received(ConnId(1), auth(&device(1), node_id(), nonce), T0);
         let welcome = send(1, NodeToClient::Welcome(config().session));

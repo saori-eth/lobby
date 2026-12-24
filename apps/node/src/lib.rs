@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mv_node_core::{
-    AvatarConfig, AvatarFile, ConnId, Node, NodeConfig, NodeOutput, NodeStats, RelayLimits, TileAnswer,
+    AvatarConfig, AvatarFile, ConnId, ExteriorConfig, Node, NodeConfig, NodeOutput, NodeStats, RelayLimits, TileAnswer,
 };
 use mv_proto::mv_identity::Bytes32;
 use mv_proto::{
@@ -97,14 +97,18 @@ pub struct NodeCounters {
     /// Bytes of the bodies of tiles answered `200`, without headers. A `HEAD` counts its body, though it is
     /// not sent.
     pub tile_bytes: u64,
-    /// Requests for avatar files over HTTP, answered or not.
-    pub avatar_requests: u64,
-    /// Of those, the ones answered `404`: the node did not have the file.
-    pub avatars_missing: u64,
-    /// Of those, the ones answered `503`: the node had sent as much as it may for then.
+    /// Requests for avatar files and the exteriors of blocks over HTTP, answered or not.
+    pub blob_requests: u64,
+    /// Of those, the ones answered `404`: the node had neither of that name.
+    pub blobs_missing: u64,
+    /// Of those, the ones for an avatar file answered `503`: the node had sent as much as it may for then.
     pub avatars_refused: u64,
     /// Bytes of the avatar files sent, without headers.
     pub avatar_bytes_out: u64,
+    /// Requests for an exterior answered `503`.
+    pub exteriors_refused: u64,
+    /// Bytes of the exteriors sent over HTTP, without headers.
+    pub exterior_bytes_out: u64,
 }
 
 /// A node that is listening but not yet serving. Call [`NodeServer::run`] or
@@ -230,7 +234,9 @@ impl NodeServer {
                     println!(
                         "connections {} sessions {} placed {} blocks {} visits {} | in {} frames {} B | out {} frames {} B \
                          | tiles {} asked {} unchanged {} B \
-                         | avatars {} held {} B {} asked {} missing {} refused {} B sent",
+                         | blobs {} asked {} missing \
+                         | avatars {} held {} B {} refused {} B sent \
+                         | exteriors {} held {} B {} refused {} B sent",
                         counters.now.connections,
                         counters.now.sessions,
                         counters.now.placed,
@@ -243,12 +249,16 @@ impl NodeServer {
                         counters.tile_requests,
                         counters.tiles_unchanged,
                         counters.tile_bytes,
+                        counters.blob_requests,
+                        counters.blobs_missing,
                         counters.now.avatars,
                         counters.now.avatar_bytes,
-                        counters.avatar_requests,
-                        counters.avatars_missing,
                         counters.avatars_refused,
                         counters.avatar_bytes_out,
+                        counters.now.exteriors,
+                        counters.now.exterior_bytes,
+                        counters.exteriors_refused,
+                        counters.exterior_bytes_out,
                     );
                 }
                 () = &mut stop => return,
@@ -308,11 +318,34 @@ fn tile_response(node: &mut Node, path: &str, if_none_match: Option<&str>) -> Re
 
 /// What the node answers a request for a path under `/blobs` with: see *Blobs of a node* in the docs of `blob.rs` in
 /// [`mv_proto`].
-fn blob_response(node: &mut Node, path: &str, head: bool, now: u64) -> Response {
-    let Some(hash) = blob_from_path(path) else { return Response::status(404) };
-    let body = match node.avatar_file(&hash, head, now) {
+fn blob_response(node: &mut Node, path: &str, head: bool, now: u64, counters: &mut NodeCounters) -> Response {
+    counters.blob_requests += 1;
+    let sent = |bytes: &[u8]| if head { 0 } else { bytes.len() as u64 };
+    // An exterior first: a node that has no avatar file of this name may ask somebody to send it.
+    let file = blob_from_path(path).map_or(AvatarFile::Missing, |hash| match node.exterior_file(&hash, head, now) {
+        AvatarFile::Missing => {
+            let file = node.avatar_file(&hash, head, now);
+            match &file {
+                AvatarFile::Found(bytes) => counters.avatar_bytes_out += sent(bytes),
+                AvatarFile::Spent => counters.avatars_refused += 1,
+                AvatarFile::Missing => {}
+            }
+            file
+        }
+        file => {
+            match &file {
+                AvatarFile::Found(bytes) => counters.exterior_bytes_out += sent(bytes),
+                _ => counters.exteriors_refused += 1,
+            }
+            file
+        }
+    });
+    let body = match file {
         AvatarFile::Found(bytes) => bytes,
-        AvatarFile::Missing => return Response::status(404),
+        AvatarFile::Missing => {
+            counters.blobs_missing += 1;
+            return Response::status(404);
+        }
         AvatarFile::Spent => return Response::status(503),
     };
     let headers = [
@@ -340,12 +373,7 @@ fn handle(node: &mut Node, now: u64, event: ServerEvent, counters: &mut NodeCoun
             reply.send(version_response());
         }
         ServerEvent::Request { path, head, reply, .. } if path.starts_with(BLOBS_PREFIX) => {
-            let response = blob_response(node, &path, head, now);
-            counters.avatar_requests += 1;
-            counters.avatars_missing += u64::from(response.status == 404);
-            counters.avatars_refused += u64::from(response.status == 503);
-            counters.avatar_bytes_out += response.body.len() as u64 * u64::from(response.status == 200 && !head);
-            reply.send(response);
+            reply.send(blob_response(node, &path, head, now, counters));
         }
         ServerEvent::Request { path, if_none_match, reply, .. } => {
             let response = tile_response(node, &path, if_none_match.as_deref());
@@ -501,12 +529,23 @@ pub fn relay_limits(kilobytes: u64) -> Result<RelayLimits, String> {
 pub fn avatar_config(gigabytes: Option<u64>, address: Option<&str>) -> Result<AvatarConfig, String> {
     let mut config = AvatarConfig::default();
     if let Some(gigabytes) = gigabytes {
-        let most = u64::MAX / 1_000_000_000;
-        config.traffic =
-            gigabytes.checked_mul(1_000_000_000).ok_or_else(|| format!("--avatar-traffic: at most {most}"))?;
+        config.traffic = in_bytes(gigabytes).map_err(|error| format!("--avatar-traffic: {error}"))?;
     }
     config.address = address.map(cdn_address).transpose().map_err(|error| format!("--cdn-url: {error}"))?;
     Ok(config)
+}
+
+/// How the node hands out the exteriors of blocks when it may send `gigabytes` of them a month over HTTP.
+pub fn exterior_config(gigabytes: Option<u64>) -> Result<ExteriorConfig, String> {
+    let mut config = ExteriorConfig::default();
+    if let Some(gigabytes) = gigabytes {
+        config.traffic = in_bytes(gigabytes).map_err(|error| format!("--exterior-traffic: {error}"))?;
+    }
+    Ok(config)
+}
+
+fn in_bytes(gigabytes: u64) -> Result<u64, String> {
+    gigabytes.checked_mul(1_000_000_000).ok_or_else(|| format!("at most {}", u64::MAX / 1_000_000_000))
 }
 
 /// The address of a cache of avatar files as the node names it to pages: without a `/` at its end.

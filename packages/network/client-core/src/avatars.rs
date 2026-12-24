@@ -52,9 +52,9 @@ pub const AVATAR_READY_MS: u64 = 3_000;
 
 /// Where a file can be got: a node, or the cache in front of it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-struct Place {
-    node: NodeId,
-    cache: bool,
+pub(crate) struct Place {
+    pub(crate) node: NodeId,
+    pub(crate) cache: bool,
 }
 
 /// A place that is asked for nothing for a while.
@@ -62,6 +62,52 @@ struct Rest {
     until_ms: u64,
     /// How long this one is, for the next.
     length_ms: u64,
+}
+
+/// The places that are left alone for a while because they failed.
+#[derive(Default)]
+pub(crate) struct Resting(BTreeMap<Place, Rest>);
+
+impl Resting {
+    /// This place gave something other than the file. It is left alone for a while, unless what it said is about this
+    /// file only. A status of 200 stands for other bytes than the file's.
+    pub(crate) fn failed(&mut self, place: Place, status: u16, now_ms: u64) {
+        if status == 404 {
+            return self.well(place);
+        }
+        // It could not get this one from its node, which may be down or have sent as much as it may. Those it has are
+        // as good as before, and it is there for just that.
+        if place.cache && (500..600).contains(&status) {
+            return;
+        }
+        let length_ms = match (status, self.0.get(&place)) {
+            (200, _) => AVATAR_REST_MAX_MS,
+            // Several fetches there failed together. That is one failure.
+            (_, Some(rest)) if rest.until_ms > now_ms => return,
+            (_, Some(rest)) => rest.length_ms.saturating_mul(2).min(AVATAR_REST_MAX_MS),
+            (_, None) => AVATAR_REST_MS,
+        };
+        self.0.insert(place, Rest { until_ms: now_ms.saturating_add(length_ms), length_ms });
+    }
+
+    /// This place answers as it should.
+    pub(crate) fn well(&mut self, place: Place) {
+        self.0.remove(&place);
+    }
+
+    pub(crate) fn rests(&self, place: Place, now_ms: u64) -> bool {
+        self.0.get(&place).is_some_and(|rest| rest.until_ms > now_ms)
+    }
+
+    /// Forgets the rests of all nodes but these.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&NodeId) -> bool) {
+        self.0.retain(|place, _| keep(&place.node));
+    }
+
+    /// See [`State::set_back`].
+    pub(crate) fn set_back(&mut self, back_ms: u64) {
+        self.0.values_mut().for_each(|rest| rest.until_ms = rest.until_ms.saturating_sub(back_ms));
+    }
 }
 
 /// The file of the client's own person.
@@ -146,12 +192,17 @@ pub(crate) struct State {
     flying: BTreeMap<u32, Fetch>,
     /// How many fetches there were.
     fetches: u32,
-    resting: BTreeMap<Place, Rest>,
+    resting: Resting,
     /// Something changed that may change which nodes are offered the file.
     dirty: bool,
 }
 
 impl State {
+    /// The address of the cache in front of this node, if it named one.
+    pub(crate) fn cache_of(&self, node: NodeId) -> Option<String> {
+        self.said.get(&node)?.address.clone()
+    }
+
     /// The person's own file.
     pub(crate) fn own(&self) -> Option<BlobRef> {
         self.own.as_ref().map(|own| own.file)
@@ -190,7 +241,7 @@ impl State {
         self.own.iter_mut().for_each(|own| sooner(&mut own.since_ms));
         self.wants.values_mut().for_each(|want| sooner(&mut want.due_ms));
         self.flying.values_mut().for_each(|fetch| sooner(&mut fetch.since_ms));
-        self.resting.values_mut().for_each(|rest| sooner(&mut rest.until_ms));
+        self.resting.set_back(back_ms);
     }
 }
 
@@ -266,7 +317,7 @@ impl Client {
         let right = status == 200 && want.is_some_and(|want| BlobRef::of(body) == Some(want.file));
         if right {
             self.avatars.wants.remove(&hash);
-            self.avatars.resting.remove(&place);
+            self.avatars.resting.well(place);
         } else {
             // Bytes of another length may well be the file: then whoever named it said a wrong length, and nobody is to
             // have the nodes left alone by that. So the place is only passed over, as if it did not have the file.
@@ -283,24 +334,7 @@ impl Client {
         if let Some(want) = self.avatars.wants.get_mut(&hash) {
             want.tried.push(place);
         }
-        if status == 404 {
-            self.avatars.resting.remove(&place);
-            return;
-        }
-        // It could not get this one from its node, which may be down or have sent as much as it may. Those it has are
-        // as good as before, and it is there for just that.
-        if place.cache && (500..600).contains(&status) {
-            return;
-        }
-        let rest = self.avatars.resting.get(&place);
-        let length_ms = match (status, rest) {
-            (200, _) => AVATAR_REST_MAX_MS,
-            // Several fetches there failed together. That is one failure.
-            (_, Some(rest)) if rest.until_ms > now_ms => return,
-            (_, Some(rest)) => rest.length_ms.saturating_mul(2).min(AVATAR_REST_MAX_MS),
-            (_, None) => AVATAR_REST_MS,
-        };
-        self.avatars.resting.insert(place, Rest { until_ms: now_ms.saturating_add(length_ms), length_ms });
+        self.avatars.resting.failed(place, status, now_ms);
     }
 
     /// A node on this slot has welcomed the client. One of a version without avatar files holds none.
@@ -329,7 +363,8 @@ impl Client {
         } else {
             self.avatars.holders.remove(&slot);
         }
-        self.avatars.resting.retain(|place, _| place.node != id);
+        self.avatars.resting.retain(|node| *node != id);
+        self.exteriors.resting.retain(|node| *node != id);
         self.avatars.said.insert(id, said);
         self.avatars.dirty = true;
         self.service_avatars(now_ms);
@@ -373,7 +408,8 @@ impl Client {
     pub(crate) fn avatars_moved(&mut self) {
         let nodes = self.world.nodes();
         self.avatars.said.retain(|node, _| nodes.contains(node));
-        self.avatars.resting.retain(|place, _| nodes.contains(&place.node));
+        self.avatars.resting.retain(|node| nodes.contains(node));
+        self.exteriors.resting.retain(|node| nodes.contains(node));
         for want in self.avatars.wants.values_mut() {
             *want = Want { file: want.file, tried: Vec::new(), failures: 0, due_ms: 0 };
         }
@@ -385,6 +421,7 @@ impl Client {
         let own = self.avatars.own.take();
         let fetches = self.avatars.fetches;
         self.avatars = State { own, fetches, ..State::default() };
+        self.exteriors.leave();
     }
 
     /// When the client next has something to do about avatar files.
@@ -535,8 +572,7 @@ impl Client {
                 .filter(move |(_, there)| holds && *there)
                 .map(move |(cache, _)| Place { node, cache })
         });
-        let rests = |place: &Place| avatars.resting.get(place).is_some_and(|rest| rest.until_ms > now_ms);
-        let mut places = places.filter(|place| !tried.contains(place) && !rests(place));
+        let mut places = places.filter(|place| !tried.contains(place) && !avatars.resting.rests(*place, now_ms));
         places.next()
     }
 }

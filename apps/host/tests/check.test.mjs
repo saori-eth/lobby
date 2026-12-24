@@ -13,7 +13,7 @@ import { PROGRAM_API } from '../../../packages/engine/extras/host/HostFolder.ts'
 import { createCheck, startCheck } from '../src/check.ts';
 import { engineImports } from '../src/engine.ts';
 import { loadFormat } from '../src/format.ts';
-import { until } from './helpers.mjs';
+import { OVERSIZED, until } from './helpers.mjs';
 
 engineImports();
 const { inheritable } = await import('../../../packages/engine/sandbox/hostside/descriptors.ts');
@@ -62,7 +62,7 @@ const gone = (pid) => {
 test('a reading that passes is no line and what was drawn, or the word that nothing is', async () => {
   const check = createCheck();
   const { facade, exterior, ...drawn } = await check(...reading({ 'main.js': outsideOf('  mesh.box(0, 0.5, 0, 1, 1, 1);') }));
-  assert.ok(exterior.length > 0 && exterior.length <= 2048);
+  assert.ok(exterior.length > 0 && exterior.length <= 16384);
   assert.equal(facade.length, 6, 'one checked box is one packed solid');
   // With them, whether the program has an inside, which is whether a host runs its host half.
   assert.deepEqual(Object.keys(drawn), ['errors', 'outside', 'inside']);
@@ -80,11 +80,8 @@ test('a reading that passes is no line and what was drawn, or the word that noth
 test('an oversized drawing is refused before publishing even the preview', async (t) => {
   const check = createCheck();
   t.after(() => check.stop());
-  const drawn = await check(...reading({ 'main.js': outsideOf(`
-    for (let i = 0; i < 512; i++) {
-      mesh.box(block.random() * 8 - 4, block.random() * 2 + 1, block.random() * 8 - 4, 1, 1, 1, Math.floor(block.random() * 0x1000000));
-    }`) }));
-  assert.match(drawn.errors[0], /REFUSED.*Compressed exterior is \d+ bytes, over the 2048-byte limit/);
+  const drawn = await check(...reading({ 'main.js': outsideOf(OVERSIZED) }));
+  assert.match(drawn.errors[0], /REFUSED.*Compressed exterior is \d+ bytes, over the 16384-byte limit/);
   assert.equal(drawn.outside, undefined);
   assert.equal(drawn.facade, undefined);
   assert.equal(drawn.exterior, undefined);

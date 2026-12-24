@@ -5,10 +5,10 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use mv_node::{
-    NodeOptions, NodeServer, PublishedList, avatar_config, bind_address, hex, node_id, parse_hex32, random32,
-    relay_limits, world_file,
+    NodeOptions, NodeServer, PublishedList, avatar_config, bind_address, exterior_config, hex, node_id, parse_hex32,
+    random32, relay_limits, world_file,
 };
-use mv_node_core::{AvatarConfig, RelayLimits};
+use mv_node_core::{AvatarConfig, ExteriorConfig, RelayLimits};
 use mv_proto::World;
 
 const USAGE: &str = "\
@@ -17,7 +17,7 @@ mv-node: a metaverse node
 USAGE:
     mv-node [--bind <addr:port>] [--id <64 hex digits>] [--world-file <path>]
             [--world <64 hex digits> ...] [--max-relay <kB a second>]
-            [--avatar-traffic <GB a month>] [--cdn-url <https address>]
+            [--avatar-traffic <GB a month>] [--exterior-traffic <GB a month>] [--cdn-url <https address>]
             [--max-connections <n>] [--stats <seconds>]
 
 Set DISCORD_WEBHOOK_URL on one node for Discord notifications when players enter and leave.
@@ -60,10 +60,14 @@ OPTIONS:
                              What is not used is saved up for a day at most. When it is used up, people
                              fetch from the file's other node. The files take up to 64 MB of memory. 0 to
                              hold none [default: 100]
-    --cdn-url <address>      Where a CDN of this node's avatar files is, such as
+    --exterior-traffic <GB>  The same for the exteriors of blocks, each of up to 16 kB, which take up to 32 MB of
+                             memory. When it is used up, people have them of the block's other node, or slowly
+                             over their connection, at no more than 43 GB a month in all. 0 to send them that
+                             way alone [default: 50]
+    --cdn-url <address>      Where a CDN of this node's avatar files and exteriors is, such as
                              https://cdn.example.com. Set the CDN up to fetch from this node's own
                              address: people then ask it first, and it asks this node once for each file.
-                             It sees the internet address of everybody who looks at an avatar. The address
+                             It sees the internet address of everybody who looks at one of them. The address
                              begins with https:// and has no login, query or fragment. See docs/node.md
                              [default: none]
     --max-connections <n>    Connections accepted at once. Each takes about 30 kB of memory, and up to 90 kB
@@ -79,6 +83,7 @@ struct Args {
     list_every: Option<NonZeroU32>,
     relay: RelayLimits,
     avatars: AvatarConfig,
+    exteriors: ExteriorConfig,
     max_connections: usize,
     stats: u64,
 }
@@ -92,10 +97,11 @@ fn parse_args() -> Result<Args, String> {
         list_every: None,
         relay: RelayLimits::default(),
         avatars: AvatarConfig::default(),
+        exteriors: ExteriorConfig::default(),
         max_connections: 20_000,
         stats: 10,
     };
-    let (mut avatar_traffic, mut cdn_url) = (None, None);
+    let (mut avatar_traffic, mut exterior_traffic, mut cdn_url) = (None, None, None);
     let mut words = std::env::args().skip(1);
     while let Some(flag) = words.next() {
         let mut value = || words.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -110,6 +116,7 @@ fn parse_args() -> Result<Args, String> {
                 args.relay = relay_limits(kilobytes).map_err(|e| format!("{flag}: {e}"))?;
             }
             "--avatar-traffic" => avatar_traffic = Some(value()?.parse().map_err(|e| format!("{flag}: {e}"))?),
+            "--exterior-traffic" => exterior_traffic = Some(value()?.parse().map_err(|e| format!("{flag}: {e}"))?),
             "--cdn-url" => cdn_url = Some(value()?),
             "--max-connections" => args.max_connections = value()?.parse().map_err(|e| format!("{flag}: {e}"))?,
             "--stats" => args.stats = value()?.parse().map_err(|e| format!("--stats: {e}"))?,
@@ -118,6 +125,7 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     args.avatars = avatar_config(avatar_traffic, cdn_url.as_deref())?;
+    args.exteriors = exterior_config(exterior_traffic)?;
     Ok(args)
 }
 
@@ -171,10 +179,13 @@ async fn main() {
         eprintln!("error: {error}");
         std::process::exit(1);
     });
-    if args.avatars.traffic == 0 && args.avatars.address.is_some() {
-        eprintln!("warning: --cdn-url is of no use with --avatar-traffic 0, and nobody is told of it");
+    if args.avatars.traffic == 0 && args.exteriors.traffic == 0 && args.avatars.address.is_some() {
+        eprintln!(
+            "warning: --cdn-url is of no use with --avatar-traffic 0 and --exterior-traffic 0, and nobody is told of it"
+        );
     }
     options.config.avatars = args.avatars;
+    options.config.exteriors = args.exteriors;
     options.config.relay = args.relay;
     options.max_connections = args.max_connections;
     options.stats_every = (args.stats > 0).then(|| Duration::from_secs(args.stats));

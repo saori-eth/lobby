@@ -121,6 +121,7 @@ export class ClientOptions {
  * | `friend-gone` | `peer` | know it has no such friend at `peer` any more |
  * | `fetch-skyline` | `text`, `cell`, `etag` | fetch a tile of previews over plain HTTP from the node whose id in hex is `text`: `GET` [`skyline_path`] of the tile `cell` (its x and z) on the node's address, `http(s)://` where its WebSocket is `ws(s)://`, sending `If-None-Match: etag` if `etag` is not empty, and hand the answer to [`WebClient::skyline_fetched`], or say it failed with [`WebClient::skyline_fetch_failed`] |
  * | `fetch-avatar` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one avatar file in `blobs`: `GET` [`blob_path`] of it below `address`, or, if there is no `address`, on the address of the node whose id in hex is `text`, as for `fetch-skyline`. Take in no more than its length, and hand what came to [`WebClient::avatar_fetched`] with the number `request` |
+ * | `fetch-exterior` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one exterior drawing in `blobs` in the same way, and hand what came to [`WebClient::exterior_fetched`] |
  * | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
  * | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
  * | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes; `text` is the blob's name in hex |
@@ -452,6 +453,12 @@ export class WebClient {
      * blob's name in hex. Poll the outputs afterwards.
      */
     downloading(peer: string, blob: string, bytes: number, now_ms: number): void;
+    /**
+     * What came of the fetch with this number, as a `fetch-exterior` asked: the answer's status and its body, or a
+     * status of 0 and no body if there was no answer. If it is the drawing an `exterior` output follows, and else
+     * another place is asked. Every answer is handed back. See `Client::exterior_fetched` in `mv-client-core`.
+     */
+    exterior_fetched(request: number, status: number, body: Uint8Array | number[], now_ms: number): void;
     /**
      * Nobody needs the avatar file with this name in hex any more. The page may end what it is fetching of it.
      */
@@ -961,6 +968,11 @@ export function district_nodes_in(ids: string[], area_numbers: Int32Array | numb
 export function max_avatar_len(): number;
 
 /**
+ * The most bytes an exterior drawing may have (`mv_proto::Facade::EXTERIOR_BYTES`).
+ */
+export function max_exterior_len(): number;
+
+/**
  * Makes the manifest of a program from its files (`mv_proto::Manifest`).
  *
  * `size` is the box the program is written for, three whole numbers of metres along x, y (up)
@@ -1025,6 +1037,7 @@ export interface InitOutput {
     readonly district_nodes: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly district_nodes_in: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
     readonly max_avatar_len: () => number;
+    readonly max_exterior_len: () => number;
     readonly output_address: (a: number) => [number, number];
     readonly output_blobs: (a: number) => [number, number];
     readonly output_bounds: (a: number) => any;
@@ -1068,6 +1081,7 @@ export interface InitOutput {
     readonly webclient_direct_only: (a: number, b: number, c: number) => number;
     readonly webclient_downloaded: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly webclient_downloading: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly webclient_exterior_fetched: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly webclient_forget_avatar: (a: number, b: number, c: number, d: number) => void;
     readonly webclient_hosting: (a: number) => [number, number];
     readonly webclient_id: (a: number) => [number, number];

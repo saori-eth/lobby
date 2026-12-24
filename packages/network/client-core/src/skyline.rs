@@ -8,10 +8,11 @@
 //! what it sends in a session: a node's word is what it said either way.
 
 use super::{Client, ClientEvent, ClientOutput, ClientToNode, Node, NodeSlot, VecDeque, Word, plausible};
-use mv_proto::{BlockBounds, Cell, District, Facade, FacadeDelta, NodeId};
+use crate::exteriors::is_exterior_len;
+use mv_proto::{BlockBounds, Cell, District, EXTERIORS_VERSION, Facade, FacadeDelta, NodeId};
 use std::collections::BTreeSet;
 
-type Corner = [i32; 2];
+pub(crate) type Corner = [i32; 2];
 
 impl Node {
     /// What asks this node for previews.
@@ -29,7 +30,13 @@ impl Node {
         out: &mut VecDeque<ClientOutput>,
     ) {
         if self.is_ready() && self.held.is_some() && self.asked.is_empty() && std::mem::take(&mut self.facade_due) {
-            let message = if self.version >= 2 && !exterior.is_empty() {
+            // An older node drops a publication with a longer drawing than it knows, preview and all.
+            let most = match self.version {
+                EXTERIORS_VERSION.. => Facade::EXTERIOR_BYTES,
+                2.. => Facade::EXTERIOR_BYTES_BEFORE,
+                _ => 0,
+            };
+            let message = if (1..=most).contains(&exterior.len()) {
                 ClientToNode::PublishExterior(facade.to_vec(), exterior.to_vec())
             } else {
                 ClientToNode::PublishFacade(facade.to_vec())
@@ -146,60 +153,35 @@ impl Client {
             .nodes
             .values()
             .filter(|n| n.facades.get(&corner) == Some(longest))
-            .filter_map(|n| Some((self.word_on(n.id, &longest.bounds)?, *n.details.get(&corner)?)))
+            .filter_map(|n| Some((self.word_on(n.id, &longest.bounds)?, n.details.get(&corner)?.0)))
             .min_by_key(|(word, _)| *word)
             .map(|(_, hash)| hash);
         Some((longest.clone(), detail))
     }
 
-    /// Ask just one matching live authority. A retry can use the other one.
-    pub fn request_exterior(&mut self, corner: Corner, hash: [u8; 32], retry: bool) {
-        let Some((facade, Some(current))) = self.previews.get(&corner) else { return };
-        if *current != hash {
-            return;
-        }
-        let mut sources = self
-            .nodes
-            .iter()
-            .filter(|(_, n)| {
-                n.details.get(&corner) == Some(&hash)
-                    && n.facades.get(&corner) == Some(facade)
-                    && self.word_on(n.id, &facade.bounds).is_some()
-            })
-            .map(|(&slot, _)| slot);
-        let Some(first) = sources.next() else { return };
-        let node = if retry { sources.next().unwrap_or(first) } else { first };
-        self.nodes.get_mut(&node).unwrap().requested = Some((corner, hash));
-        self.outputs.push_back(ClientOutput::SendNode { node, message: ClientToNode::GetExterior(corner, hash) });
-    }
-
     pub(super) fn receive_exterior(&mut self, slot: NodeSlot, corner: Corner, bytes: Vec<u8>) {
-        let Some((facade, Some(hash))) = self.previews.get(&corner) else { return };
+        let Some(&(_, Some(hash))) = self.previews.get(&corner) else { return };
         let node = self.nodes.get_mut(&slot).unwrap();
         if bytes.len() > Facade::EXTERIOR_BYTES
-            || node.requested != Some((corner, *hash))
-            || node.details.get(&corner) != Some(hash)
-            || mv_proto::BlobRef::of(&bytes).is_none_or(|b| b.hash != *hash)
+            || node.requested != Some((corner, hash))
+            || node.details.get(&corner).is_none_or(|(name, _)| *name != hash)
+            || mv_proto::BlobRef::of(&bytes).is_none_or(|b| b.hash != hash)
         {
             return;
         }
         // A retry may have crossed the original reply.
         for other in self.nodes.values_mut() {
-            if other.requested == Some((corner, *hash)) {
+            if other.requested == Some((corner, hash)) {
                 other.requested = None;
             }
         }
-        self.outputs.push_back(ClientOutput::Event(ClientEvent::Exterior {
-            bounds: facade.bounds,
-            hash: *hash,
-            bytes,
-        }));
+        self.exterior_came(corner, hash, bytes);
     }
 
     /// How much this node's word about a preview in this box counts, if it does. With an empty list
     /// nobody can tell, and every node's counts the same. What the first node said of its tile counts as
     /// much as what it sends in a session.
-    fn word_on(&self, node: NodeId, bounds: &BlockBounds) -> Option<Word> {
+    pub(crate) fn word_on(&self, node: NodeId, bounds: &BlockBounds) -> Option<Word> {
         let district = bounds.district();
         if self.world.check(bounds).is_err() {
             return None;
@@ -240,7 +222,16 @@ impl Client {
                     if node.version >= 2
                         && let Some(f) = node.facades.get(&corner)
                     {
-                        node.details.insert(corner, hash);
+                        node.details.insert(corner, (hash, None));
+                        changed.push(f.bounds);
+                    }
+                }
+                FacadeDelta::Drawing(corner, hash, len) => {
+                    if node.version >= EXTERIORS_VERSION
+                        && is_exterior_len(len)
+                        && let Some(f) = node.facades.get(&corner)
+                    {
+                        node.details.insert(corner, (hash, Some(len)));
                         changed.push(f.bounds);
                     }
                 }

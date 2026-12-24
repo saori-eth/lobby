@@ -499,22 +499,31 @@ test('the close drawing survives mixed record lengths and stays within both size
   }));
   const { exterior: packed, compressedBytes } = await compressExterior(raw);
   assert.equal(compressedBytes, packed.length);
-  assert.equal(exteriorReport(2048).refused, false);
-  assert.equal(exteriorReport(2049).refused, true);
+  assert.equal(exteriorReport(16384).refused, false);
+  assert.equal(exteriorReport(16385).refused, true);
   assert.equal(exteriorReport(undefined), undefined);
   assert.equal(exteriorReport(0), undefined);
-  assert.match(exteriorReport(2049).text, /at least 1 byte\./);
+  assert.match(exteriorReport(16385).text, /at least 1 byte\./);
   assert.equal(exteriorReport(null).refused, true);
   assert.match(exteriorReport(null).text, /unavailable/);
   assert.deepEqual(await expandExterior(packed), raw);
   assert.deepEqual(await compressExterior(raw.slice(0, -1)), { compressedBytes: null });
   assert.deepEqual(await compressExterior(new Uint8Array(513 * 18)), { compressedBytes: null });
-  const noisy = new Uint8Array(512 * 18);
-  for (let i = 0; i < noisy.length; i += 18) crypto.getRandomValues(noisy.subarray(i + 6, i + 18));
-  const over = await compressExterior(noisy);
-  assert.ok(over.compressedBytes > 2048);
+  // Boxes that have nothing in common fit, and outlines of 16 points that have nothing in common do not.
+  const noise = (kind, points, size) => {
+    const noisy = new Uint8Array(512 * size);
+    for (let i = 0; i < noisy.length; i += size) {
+      noisy.set([kind, 0, 0, 0, 0, points], i);
+      crypto.getRandomValues(noisy.subarray(i + 6, i + size));
+    }
+    return noisy;
+  };
+  const boxes = await compressExterior(noise(0, 0, 18));
+  assert.ok(boxes.compressedBytes > 2048 && boxes.exterior.length === boxes.compressedBytes);
+  const over = await compressExterior(noise(4, 16, 74));
+  assert.ok(over.compressedBytes > 16384);
   assert.equal(over.exterior, undefined);
-  await assert.rejects(expandExterior(new Uint8Array(2049)), /length/);
+  await assert.rejects(expandExterior(new Uint8Array(16385)), /length/);
   await assert.rejects(expandExterior(deflateSync(new Uint8Array(512 * 74 + 3))), /Oversized/);
   await assert.rejects(expandExterior(deflateSync(Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0))), /length/);
   await assert.rejects(expandExterior(deflateSync(Uint8Array.of(1, 0, 4, 0, 0, 0, 0, 17))), /shape/);

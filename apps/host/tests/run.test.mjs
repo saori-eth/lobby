@@ -110,7 +110,7 @@ test('the command runs a host as the bot\'s tests start it: its events, its stat
   assert.match(loaded.manifest, HEX);
   assert.equal(loaded.files, FILES);
   assert.deepEqual(Object.keys(loaded.outside), ['drawn', 'vertices', 'triangles', 'ms', 'reach', 'compressedBytes']);
-  assert.ok(loaded.outside.compressedBytes > 0 && loaded.outside.compressedBytes <= 2048);
+  assert.ok(loaded.outside.compressedBytes > 0 && loaded.outside.compressedBytes <= 16384);
   assert.deepEqual([loaded.outside.drawn, loaded.outside.vertices, loaded.outside.triangles], [true, DRAWN.vertices, DRAWN.triangles]);
   assert.ok(loaded.outside.ms > 0 && loaded.outside.ms <= 500 && loaded.outside.reach.length === 6);
 

@@ -143,9 +143,9 @@ enum Ev {
         answer: Option<(u16, Option<String>, Arc<[u8]>)>,
     },
     /// A client's request for an avatar file reaches a node.
-    AvatarAtNode { client: u32, epoch: u32, node: u16, fetch: u32, hash: [u8; 32] },
+    AvatarAtNode { client: u32, epoch: u32, node: u16, exterior: bool, fetch: u32, hash: [u8; 32] },
     /// The answer to it reaches the client: its status and body, or 0 and none if the fetch failed.
-    AvatarAtClient { client: u32, epoch: u32, fetch: u32, status: u16, body: Arc<[u8]> },
+    AvatarAtClient { client: u32, epoch: u32, exterior: bool, fetch: u32, status: u16, body: Arc<[u8]> },
     /// Something the scenario scheduled.
     Action(Action),
     /// The world is measured.
@@ -544,7 +544,7 @@ struct SimClient {
     /// fetches it has under way, by number, with what each is for.
     avatar: Option<Vec<u8>>,
     avatars: BTreeSet<[u8; 32]>,
-    fetching: BTreeMap<u32, [u8; 32]>,
+    fetching: BTreeMap<(bool, u32), [u8; 32]>,
     /// The fault [`ClientSpec::keeping_first_nodes`] plants.
     keeps_first_nodes: bool,
     /// The list of nodes it goes by.
@@ -1796,12 +1796,12 @@ impl Sim {
                 self.tile_at_client(client, epoch, node, tile, answer);
                 P_CLIENT_HTTP
             }
-            Ev::AvatarAtNode { client, epoch, node, fetch, hash } => {
-                self.avatar_at_node(client, epoch, node, fetch, hash);
+            Ev::AvatarAtNode { client, epoch, node, exterior, fetch, hash } => {
+                self.avatar_at_node(client, epoch, node, (exterior, fetch), hash);
                 P_NODE_HTTP
             }
-            Ev::AvatarAtClient { client, epoch, fetch, status, body } => {
-                self.avatar_at_client(client, epoch, fetch, status, &body);
+            Ev::AvatarAtClient { client, epoch, exterior, fetch, status, body } => {
+                self.avatar_at_client(client, epoch, (exterior, fetch), status, &body);
                 P_CLIENT_HTTP
             }
             Ev::Action(action) => {
@@ -2678,7 +2678,8 @@ impl Sim {
                 self.transport_send(c, peer, false, message.encode(), PeerDatagram::MAX_LEN);
             }
             ClientOutput::FetchSkyline { node, tile, etag } => self.fetch_tile(c, node, tile, etag),
-            ClientOutput::FetchAvatar { fetch, node, file, .. } => self.fetch_avatar(c, fetch, node, file),
+            ClientOutput::FetchAvatar { fetch, node, file, .. } => self.fetch_avatar(c, (false, fetch), node, file),
+            ClientOutput::FetchExterior { fetch, node, file, .. } => self.fetch_avatar(c, (true, fetch), node, file),
             ClientOutput::Event(event) => self.client_event(c, event, pose_sent_at),
         }
     }
@@ -2761,31 +2762,35 @@ impl Sim {
 
     /// The client asks a node for an avatar file over HTTP, as [`Sim::fetch_tile`] does for a tile. No node of the
     /// simulation names a cache.
-    fn fetch_avatar(&mut self, c: u32, fetch: u32, node: NodeId, file: BlobRef) {
+    fn fetch_avatar(&mut self, c: u32, (exterior, fetch): (bool, u32), node: NodeId, file: BlobRef) {
         let client = &mut self.clients[c as usize];
         let epoch = client.epoch;
         client.counters.http_tx_bytes += HTTP_REQUEST_HEAD_BYTES;
-        client.fetching.insert(fetch, file.hash);
+        client.fetching.insert((exterior, fetch), file.hash);
         let Some(NodeHandle(n)) = self.node_named(node) else {
-            let ev = Ev::AvatarAtClient { client: c, epoch, fetch, status: 0, body: Arc::from(&[][..]) };
+            let body = Arc::from(&[][..]);
+            let ev = Ev::AvatarAtClient { client: c, epoch, exterior, fetch, status: 0, body };
             return self.push(self.now + 1, ev);
         };
         let at = self.now + HTTP_TRIPS_TO_NODE * self.latency(c, n);
-        self.push(at, Ev::AvatarAtNode { client: c, epoch, node: n, fetch, hash: file.hash });
+        self.push(at, Ev::AvatarAtNode { client: c, epoch, node: n, exterior, fetch, hash: file.hash });
     }
 
     /// The node answers a request for an avatar file from its state machine, which may ask the file's owner for it.
-    fn avatar_at_node(&mut self, c: u32, epoch: u32, n: u16, fetch: u32, hash: [u8; 32]) {
+    fn avatar_at_node(&mut self, c: u32, epoch: u32, n: u16, (exterior, fetch): (bool, u32), hash: [u8; 32]) {
         let latency = self.latency(c, n);
         let unix = self.unix();
         let node = &mut self.nodes[n as usize];
         let none: Arc<[u8]> = Arc::from(&[][..]);
         let Some(core) = node.core.as_mut() else {
-            let ev = Ev::AvatarAtClient { client: c, epoch, fetch, status: 0, body: none };
+            let ev = Ev::AvatarAtClient { client: c, epoch, exterior, fetch, status: 0, body: none };
             return self.push(self.now + HTTP_DEAD_NODE_MS, ev);
         };
         let started = Instant::now();
-        let answer = core.avatar_file(&hash, false, unix);
+        let answer = match exterior {
+            true => core.exterior_file(&hash, false, unix),
+            false => core.avatar_file(&hash, false, unix),
+        };
         node.cpu += started.elapsed();
         node.avatar_requests += 1;
         let (status, body) = match answer {
@@ -2796,12 +2801,12 @@ impl Sim {
             AvatarFile::Missing => (404, none),
             AvatarFile::Spent => (503, none),
         };
-        self.push(self.now + latency, Ev::AvatarAtClient { client: c, epoch, fetch, status, body });
+        self.push(self.now + latency, Ev::AvatarAtClient { client: c, epoch, exterior, fetch, status, body });
         self.pump_node(n);
     }
 
     /// The answer to a fetch of an avatar file, or its failure, reaches the client.
-    fn avatar_at_client(&mut self, c: u32, epoch: u32, fetch: u32, status: u16, body: &[u8]) {
+    fn avatar_at_client(&mut self, c: u32, epoch: u32, (exterior, fetch): (bool, u32), status: u16, body: &[u8]) {
         let unix = self.unix();
         let client = &mut self.clients[c as usize];
         if client.epoch != epoch {
@@ -2811,8 +2816,10 @@ impl Sim {
         if status != 0 {
             client.counters.http_rx_bytes += HTTP_ANSWER_HEAD_BYTES + body.len() as u64;
         }
-        let hash = client.fetching.remove(&fetch);
-        if core.avatar_fetched(fetch, status, body, unix) {
+        let hash = client.fetching.remove(&(exterior, fetch));
+        if exterior {
+            core.exterior_fetched(fetch, status, body, unix);
+        } else if core.avatar_fetched(fetch, status, body, unix) {
             client.avatars.extend(hash);
         }
         self.pump_client(c, None);
@@ -2963,12 +2970,13 @@ impl Sim {
                 self.note(b'p', u64::from(c), u64::from(p), &[]);
             }
             ClientEvent::Facade { facade, detail } => {
+                let unix = self.unix();
                 let client = &mut self.clients[c as usize];
                 if client.approach == Some(facade.bounds.min)
                     && let Some(hash) = detail
                     && let Some(core) = client.core.as_mut()
                 {
-                    core.request_exterior(facade.bounds.min, hash, false);
+                    core.request_exterior(facade.bounds.min, hash, false, unix);
                 }
                 let previews = &mut client.previews;
                 match facade.parts.is_empty() {

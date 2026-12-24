@@ -99,7 +99,7 @@ mod rooms;
 mod skyline;
 pub use avatars::{AvatarConfig, AvatarFile};
 pub use relay::RelayLimits;
-pub use skyline::TileAnswer;
+pub use skyline::{ExteriorConfig, TileAnswer};
 #[cfg(test)]
 mod tests;
 
@@ -173,6 +173,8 @@ pub struct NodeConfig {
     pub relay: RelayLimits,
     /// How it holds people's avatar files. Default: up to 64 MB of them, and 100 GB sent a month.
     pub avatars: AvatarConfig,
+    /// How it keeps the exteriors of blocks. Default: up to 32 MB of them, and 50 GB sent over HTTP a month.
+    pub exteriors: ExteriorConfig,
 }
 
 impl NodeConfig {
@@ -194,6 +196,7 @@ impl NodeConfig {
             block_view_cells: 2,
             relay: RelayLimits::default(),
             avatars: AvatarConfig::default(),
+            exteriors: ExteriorConfig::default(),
         }
     }
 }
@@ -233,6 +236,10 @@ pub struct NodeStats {
     pub avatars: usize,
     /// What they and those on their way here take of [`AvatarConfig::room`], in bytes.
     pub avatar_bytes: usize,
+    /// Exteriors of blocks held, each once.
+    pub exteriors: usize,
+    /// What they take of [`ExteriorConfig::room`], in bytes.
+    pub exterior_bytes: usize,
 }
 
 /// What the node holds for one connection. Until the connection signs in this is all it holds, so
@@ -613,6 +620,7 @@ impl Node {
 
     /// How busy the node is.
     pub fn stats(&self) -> NodeStats {
+        let (exteriors, exterior_bytes) = self.skyline.drawings();
         NodeStats {
             connections: self.conns.len(),
             sessions: self.sessions.len(),
@@ -621,6 +629,8 @@ impl Node {
             visits: self.visits,
             avatars: self.avatars.held(),
             avatar_bytes: self.avatars.taken(),
+            exteriors,
+            exterior_bytes,
         }
     }
 

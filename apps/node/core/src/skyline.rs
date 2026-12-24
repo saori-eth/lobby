@@ -5,8 +5,13 @@
 //! The same records are served by tiles over plain HTTP ([`SkylineTile`]): each tile keeps which corners are
 //! in it and the revision of its last change, and its body is put together when it is first asked for after
 //! a change, and kept until the next.
+//!
+//! The exteriors of blocks ([`Drawing`]) are kept beside them, up to [`ExteriorConfig::room`] in all: when that is full a
+//! block keeps its preview and has no drawing until its host publishes again. Newer viewers fetch them over HTTP by
+//! their names (`exteriors.rs` in [`mv_proto`]), older ones and those who get them nowhere else are sent them here.
+use super::avatars::{AvatarFile, Credit};
 use super::{Cell, ConnId, Node, NodeOutput, NodeToClient, PeerKey};
-use mv_proto::{District, Facade, FacadeDelta, SkylineTile};
+use mv_proto::{District, EXTERIORS_VERSION, Facade, FacadeDelta, SkylineTile};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, LazyLock},
@@ -47,10 +52,90 @@ struct Record {
     drawing: Option<Drawing>,
 }
 
+/// The whole exterior of a block, compressed as its host sent it.
 struct Drawing {
     hash: [u8; 32],
+    /// What a viewer of [`EXTERIORS_VERSION`] is told of it, and an older one: nothing if it could not take it.
     announcement: Vec<u8>,
-    bytes: Box<[u8]>,
+    before: Vec<u8>,
+    bytes: Arc<[u8]>,
+}
+
+impl Drawing {
+    fn new(key: Corner, bytes: Vec<u8>) -> Self {
+        let hash = *blake3::hash(&bytes).as_bytes();
+        let short = bytes.len() <= Facade::EXTERIOR_BYTES_BEFORE;
+        Self {
+            hash,
+            announcement: FacadeDelta::Drawing(key, hash, bytes.len() as u32).encode(),
+            before: if short { FacadeDelta::Detail(key, hash).encode() } else { Vec::new() },
+            bytes: bytes.into(),
+        }
+    }
+
+    fn announcement(&self, version: u16) -> &[u8] {
+        match version {
+            EXTERIORS_VERSION.. => &self.announcement,
+            2.. => &self.before,
+            _ => &[],
+        }
+    }
+}
+
+/// How a node keeps the exteriors of the blocks it holds claims of, and hands them out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExteriorConfig {
+    /// The most bytes of them to send over HTTP in 30 days, headers not counted. 0 to send none that way. Default 50 GB.
+    pub traffic: u64,
+    /// The most memory for them, in bytes. Default 32 MB.
+    pub room: usize,
+}
+
+impl Default for ExteriorConfig {
+    fn default() -> Self {
+        Self { traffic: 50_000_000_000, room: 32_000_000 }
+    }
+}
+
+/// The drawings by their names, for whoever fetches one. Blocks that look the same share theirs.
+#[derive(Default)]
+struct Drawings {
+    held: BTreeMap<[u8; 32], (Arc<[u8]>, usize)>,
+    /// How many bytes they are.
+    taken: usize,
+}
+
+impl Drawings {
+    /// Another block has this drawing. It takes the bytes of one that is here already.
+    fn add(&mut self, drawing: &mut Drawing) {
+        let (bytes, blocks) = self.held.entry(drawing.hash).or_insert_with(|| {
+            self.taken += drawing.bytes.len();
+            (drawing.bytes.clone(), 0)
+        });
+        *blocks += 1;
+        drawing.bytes = bytes.clone();
+    }
+
+    fn remove(&mut self, drawing: &Drawing) {
+        let Some((bytes, blocks)) = self.held.get_mut(&drawing.hash) else { return };
+        *blocks -= 1;
+        if *blocks == 0 {
+            self.taken -= bytes.len();
+            self.held.remove(&drawing.hash);
+        }
+    }
+
+    /// Whether there is room for this one.
+    fn fits(&self, drawing: &Drawing, room: usize) -> bool {
+        self.held.contains_key(&drawing.hash) || self.taken + drawing.bytes.len() <= room
+    }
+}
+
+impl Record {
+    /// What a viewer of this version is told of the block's exterior.
+    fn announcement(&self, version: u16) -> &[u8] {
+        self.drawing.as_ref().map_or(&[], |drawing| drawing.announcement(version))
+    }
 }
 
 #[derive(Default)]
@@ -101,6 +186,9 @@ pub(super) struct Skyline {
     next: u64,
     requests: BTreeSet<(u64, PeerKey)>,
     next_drawing: u64,
+    drawings: Drawings,
+    /// What may still be sent of them over HTTP.
+    credit: Credit,
 }
 
 #[derive(Default)]
@@ -166,7 +254,7 @@ impl Reader {
                 wanted.insert(key);
                 let detail = d <= 25
                     && detailed < DETAIL
-                    && (!record.extra.is_empty() || (self.version >= 2 && record.drawing.is_some()));
+                    && (!record.extra.is_empty() || !record.announcement(self.version).is_empty());
                 if detail {
                     detailed += 1;
                 }
@@ -226,11 +314,7 @@ impl Reader {
                     let same = self.sent.get(&key).is_some_and(|&(v, _)| v == record.revision);
                     let prefix = if same { &[][..] } else { &record.prefix };
                     let extra = if detail { &record.extra[..] } else { &[] };
-                    let announcement = if detail && self.version >= 2 {
-                        record.drawing.as_ref().map_or(&[][..], |d| d.announcement.as_slice())
-                    } else {
-                        &[]
-                    };
+                    let announcement = if detail { record.announcement(self.version) } else { &[] };
                     if bytes.len() + prefix.len() + extra.len() + announcement.len() > limit {
                         break;
                     }
@@ -355,7 +439,9 @@ impl Skyline {
     pub(super) fn clear(&mut self, key: Corner) {
         let Some(cell) = self.sites.remove(&key) else { return };
         let region = self.cells.get_mut(&cell).expect("a site is in its cell");
-        region.records.remove(&key);
+        if let Some(drawing) = region.records.remove(&key).and_then(|record| record.drawing) {
+            self.drawings.remove(&drawing);
+        }
         if region.records.is_empty() {
             self.cells.remove(&cell);
         }
@@ -364,7 +450,7 @@ impl Skyline {
         self.tile_changed(key, false);
     }
 
-    fn publish(&mut self, mut facade: Facade, bytes: Vec<u8>) {
+    fn publish(&mut self, mut facade: Facade, bytes: Vec<u8>, room: usize) {
         let key = facade.bounds.min;
         if facade.parts.is_empty() {
             return self.clear(key);
@@ -384,10 +470,7 @@ impl Skyline {
             Vec::new()
         };
         let prefix = FacadeDelta::Set(facade).encode();
-        let drawing = (!bytes.is_empty()).then(|| {
-            let hash = *blake3::hash(&bytes).as_bytes();
-            Drawing { hash, announcement: FacadeDelta::Detail(key, hash).encode(), bytes: bytes.into_boxed_slice() }
-        });
+        let mut drawing = (!bytes.is_empty()).then(|| Drawing::new(key, bytes));
         let same_preview = old.filter(|r| r.prefix == prefix && r.extra == extra);
         if let Some(previous) = same_preview
             && previous.drawing.as_ref().map(|d| d.hash) == drawing.as_ref().map(|d| d.hash)
@@ -398,6 +481,14 @@ impl Skyline {
         // its ETag if only the drawing on the live connection changed.
         let refresh_tile = same_preview.is_none();
         self.revision += 1;
+        // What it takes the place of goes first, and makes room for it.
+        if let Some(previous) = old.and_then(|r| r.drawing.as_ref()) {
+            self.drawings.remove(previous);
+        }
+        drawing = drawing.filter(|new| self.drawings.fits(new, room));
+        if let Some(new) = &mut drawing {
+            self.drawings.add(new);
+        }
         let record = Record { revision: self.revision, prefix, extra, drawing };
         self.cells.entry(cell).or_default().records.insert(key, record);
         self.sites.insert(key, cell);
@@ -405,6 +496,11 @@ impl Skyline {
         if refresh_tile {
             self.tile_changed(key, true);
         }
+    }
+
+    /// How many exteriors are held, and how many bytes they are.
+    pub(super) fn drawings(&self) -> (usize, usize) {
+        (self.drawings.held.len(), self.drawings.taken)
     }
 
     pub(super) fn tick(&mut self, now: u64) {
@@ -458,12 +554,29 @@ impl Node {
     }
 
     pub(super) fn publish_facade(&mut self, peer: PeerKey, parts: Vec<u8>, bytes: Vec<u8>) {
+        let newer = self.sessions.get(&peer).is_some_and(|session| session.version >= EXTERIORS_VERSION);
+        let most = if newer { Facade::EXTERIOR_BYTES } else { Facade::EXTERIOR_BYTES_BEFORE };
         if let Some(claim) = self.claims.get(&peer)
             && Facade::valid_parts(&parts)
-            && bytes.len() <= Facade::EXTERIOR_BYTES
+            && bytes.len() <= most
         {
-            self.skyline.publish(Facade { bounds: claim.bounds, parts }, bytes);
+            self.skyline.publish(Facade { bounds: claim.bounds, parts }, bytes, self.config.exteriors.room);
         }
+    }
+
+    /// What the node answers `GET /blobs/<hash>.bin` with if that names an exterior it has (*Blobs of a node* in the
+    /// docs of `blob.rs` in [`mv_proto`]). `head` is for a `HEAD`, which is sent no body and costs nothing.
+    pub fn exterior_file(&mut self, hash: &[u8; 32], head: bool, now_ms: u64) -> AvatarFile {
+        let now = self.advance(now_ms);
+        let Some((bytes, _)) = self.skyline.drawings.held.get(hash) else { return AvatarFile::Missing };
+        if !head {
+            self.skyline.credit.refill(self.config.exteriors.traffic, now);
+            if !self.skyline.credit.covers(bytes.len()) {
+                return AvatarFile::Spent;
+            }
+            self.skyline.credit.spend(bytes.len());
+        }
+        AvatarFile::Found(bytes.clone())
     }
 
     // Coordination and relay go first. A blocked writer costs no preparation
@@ -509,7 +622,9 @@ impl Node {
             let Some(record) = s.sites.get(&key).and_then(|c| s.cells.get(c)).and_then(|c| c.records.get(&key)) else {
                 continue;
             };
-            let Some(d) = &record.drawing else { continue };
+            // One of whom it was not told of may not ask for it either.
+            let told = |d: &&Drawing| !d.announcement(r.version).is_empty();
+            let Some(d) = record.drawing.as_ref().filter(told) else { continue };
             if r.sent.get(&key) != Some(&(record.revision, true)) || hash != d.hash || !writable(conn) {
                 continue;
             }

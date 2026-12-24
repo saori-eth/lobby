@@ -72,7 +72,8 @@ pub struct AvatarConfig {
     pub traffic: u64,
     /// The most memory for them, in bytes. Default 64 MB.
     pub room: usize,
-    /// Where a cache of them is, as [`NodeAvatars::address`] has it. The caller has checked it. Default: none.
+    /// Where a cache of them and of the exterior drawings is, as [`NodeAvatars::address`] has it. The caller has checked
+    /// it. Default: none.
     pub address: Option<String>,
 }
 
@@ -82,7 +83,8 @@ impl Default for AvatarConfig {
     }
 }
 
-/// What the node answers a request for an avatar file with. See [`Node::avatar_file`].
+/// What the node answers a request for an avatar file or an exterior with. See [`Node::avatar_file`] and
+/// [`Node::exterior_file`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AvatarFile {
     /// The file: `200`.
@@ -95,14 +97,14 @@ pub enum AvatarFile {
 
 /// What may still be sent, in bytes times [`MONTH_MS`], so that a millisecond's share is a whole number.
 #[derive(Default)]
-struct Credit {
+pub(super) struct Credit {
     /// When `left` was right. `None` until the node first hears the time.
     at_ms: Option<u64>,
     left: u128,
 }
 
 impl Credit {
-    fn refill(&mut self, traffic: u64, now: u64) {
+    pub(super) fn refill(&mut self, traffic: u64, now: u64) {
         let traffic = u128::from(traffic);
         self.left = match self.at_ms {
             None => traffic * HOUR_MS,
@@ -111,11 +113,11 @@ impl Credit {
         self.at_ms = Some(now);
     }
 
-    fn covers(&self, bytes: usize) -> bool {
+    pub(super) fn covers(&self, bytes: usize) -> bool {
         self.left >= bytes as u128 * MONTH_MS
     }
 
-    fn spend(&mut self, bytes: usize) {
+    pub(super) fn spend(&mut self, bytes: usize) {
         self.left -= bytes as u128 * MONTH_MS;
     }
 }
@@ -536,8 +538,10 @@ impl Node {
 
     /// What the node says of itself to a session that has just signed in.
     pub(super) fn avatars_told(&self) -> NodeToClient {
+        // The cache has the exterior drawings too, so it is named also by a node that holds no avatar files.
         let holds = self.config.avatars.traffic > 0;
-        NodeToClient::Avatars(NodeAvatars { holds, address: self.config.avatars.address.clone().filter(|_| holds) })
+        let used = holds || self.config.exteriors.traffic > 0;
+        NodeToClient::Avatars(NodeAvatars { holds, address: self.config.avatars.address.clone().filter(|_| used) })
     }
 
     /// Handles [`mv_proto::ClientToNode::AvatarOffer`].

@@ -171,7 +171,7 @@ test('status, reload and logs reach the running host through its folder', async 
 
   const logs = await run(t, BIN, ['logs', folder, '--json', '-n', '2'], env);
   const [first, second] = logs.out.split('\n').map((line) => JSON.parse(line)).map(({ t, ...rest }) => rest);
-  assert.ok(first.outside.compressedBytes > 0 && first.outside.compressedBytes <= 2048);
+  assert.ok(first.outside.compressedBytes > 0 && first.outside.compressedBytes <= 16384);
   assert.ok(first.outside.ms > 0);
   assert.deepEqual([{ ...first, outside: { ...first.outside, ms: 0 } }, second], [
     { event: 'scene-loaded', manifest: scene, files: 2, outside: { drawn: true, compressedBytes: first.outside.compressedBytes, vertices: 24, triangles: 12, ms: 0, reach: [4.5, 0, 4.5, 5.5, 1, 5.5] } },
@@ -185,7 +185,7 @@ test('status, reload and logs reach the running host through its folder', async 
   // And as text, for a person.
   const text = (await run(t, BIN, ['status', folder], env)).out.split('\n');
   assert.ok(text.includes(`scene      ${scene}, 2 files`), text.join('\n'));
-  assert.ok(text.includes(`cache      Compressed exterior uses ${now.outside.compressedBytes} of 2048 bytes.`));
+  assert.ok(text.includes(`cache      Compressed exterior uses ${now.outside.compressedBytes} of 16384 bytes.`));
   assert.ok(text.includes(`outside    24 vertices, 12 triangles, ${Math.ceil(now.outside.ms)} ms`), text.join('\n'));
   assert.deepEqual(text.slice(-2), ['folder errors:', `  ${link}`]);
 });

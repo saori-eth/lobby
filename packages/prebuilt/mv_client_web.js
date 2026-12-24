@@ -169,6 +169,7 @@ if (Symbol.dispose) ClientOptions.prototype[Symbol.dispose] = ClientOptions.prot
  * | `friend-gone` | `peer` | know it has no such friend at `peer` any more |
  * | `fetch-skyline` | `text`, `cell`, `etag` | fetch a tile of previews over plain HTTP from the node whose id in hex is `text`: `GET` [`skyline_path`] of the tile `cell` (its x and z) on the node's address, `http(s)://` where its WebSocket is `ws(s)://`, sending `If-None-Match: etag` if `etag` is not empty, and hand the answer to [`WebClient::skyline_fetched`], or say it failed with [`WebClient::skyline_fetch_failed`] |
  * | `fetch-avatar` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one avatar file in `blobs`: `GET` [`blob_path`] of it below `address`, or, if there is no `address`, on the address of the node whose id in hex is `text`, as for `fetch-skyline`. Take in no more than its length, and hand what came to [`WebClient::avatar_fetched`] with the number `request` |
+ * | `fetch-exterior` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one exterior drawing in `blobs` in the same way, and hand what came to [`WebClient::exterior_fetched`] |
  * | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
  * | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
  * | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes; `text` is the blob's name in hex |
@@ -862,6 +863,23 @@ export class WebClient {
             throw e;
         }
         wasm.webclient_downloading(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3, val4);
+    }
+    /**
+     * What came of the fetch with this number, as a `fetch-exterior` asked: the answer's status and its body, or a
+     * status of 0 and no body if there was no answer. If it is the drawing an `exterior` output follows, and else
+     * another place is asked. Every answer is handed back. See `Client::exterior_fetched` in `mv-client-core`.
+     * @param {number} request
+     * @param {number} status
+     * @param {Uint8Array | number[]} body
+     * @param {number} now_ms
+     */
+    exterior_fetched(request, status, body, now_ms) {
+        const val2 = +request;
+        const val3 = +status;
+        const val4 = +now_ms;
+        const ptr0 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.webclient_exterior_fetched(this.__wbg_ptr, val2, val3, ptr0, len0, val4);
     }
     /**
      * Nobody needs the avatar file with this name in hex any more. The page may end what it is fetching of it.
@@ -2262,6 +2280,15 @@ export function district_nodes_in(ids, area_numbers, area_names, area_nodes, are
  */
 export function max_avatar_len() {
     const ret = wasm.max_avatar_len();
+    return ret >>> 0;
+}
+
+/**
+ * The most bytes an exterior drawing may have (`mv_proto::Facade::EXTERIOR_BYTES`).
+ * @returns {number}
+ */
+export function max_exterior_len() {
+    const ret = wasm.max_exterior_len();
     return ret >>> 0;
 }
 

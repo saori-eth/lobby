@@ -201,7 +201,10 @@ impl Client {
                         facade.parts.extend(tail);
                     }
                 }
-                FacadeDelta::Detail(..) | FacadeDelta::Remove(_) | FacadeDelta::Arrival(_) => {}
+                FacadeDelta::Detail(..)
+                | FacadeDelta::Drawing(..)
+                | FacadeDelta::Remove(_)
+                | FacadeDelta::Arrival(_) => {}
             }
         }
         entry.due_ms = now_ms.saturating_add(refresh_ms(node, tile, facades.is_empty()));

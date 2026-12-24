@@ -478,6 +478,7 @@ impl ClientOptions {
 /// | `friend-gone` | `peer` | know it has no such friend at `peer` any more |
 /// | `fetch-skyline` | `text`, `cell`, `etag` | fetch a tile of previews over plain HTTP from the node whose id in hex is `text`: `GET` [`skyline_path`] of the tile `cell` (its x and z) on the node's address, `http(s)://` where its WebSocket is `ws(s)://`, sending `If-None-Match: etag` if `etag` is not empty, and hand the answer to [`WebClient::skyline_fetched`], or say it failed with [`WebClient::skyline_fetch_failed`] |
 /// | `fetch-avatar` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one avatar file in `blobs`: `GET` [`blob_path`] of it below `address`, or, if there is no `address`, on the address of the node whose id in hex is `text`, as for `fetch-skyline`. Take in no more than its length, and hand what came to [`WebClient::avatar_fetched`] with the number `request` |
+/// | `fetch-exterior` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one exterior drawing in `blobs` in the same way, and hand what came to [`WebClient::exterior_fetched`] |
 /// | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
 /// | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
 /// | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes; `text` is the blob's name in hex |
@@ -987,6 +988,12 @@ pub fn blob_path(name: &str) -> Option<String> {
     Some(mv_proto::blob_path(&unhex(name)?))
 }
 
+/// The most bytes an exterior drawing may have (`mv_proto::Facade::EXTERIOR_BYTES`).
+#[wasm_bindgen]
+pub fn max_exterior_len() -> u32 {
+    mv_proto::Facade::EXTERIOR_BYTES as u32
+}
+
 /// The most bytes an avatar file may have (`mv_proto::MAX_AVATAR_LEN`).
 #[wasm_bindgen]
 pub fn max_avatar_len() -> u32 {
@@ -1172,9 +1179,17 @@ impl WebClient {
     /// Request an advertised exterior after a local cache miss.
     pub fn request_exterior(&mut self, x: i32, z: i32, name: &str, retry: bool, now_ms: f64) {
         if let Some(hash) = unhex(name) {
-            self.client.request_exterior([x, z], hash, retry);
+            self.client.request_exterior([x, z], hash, retry, time(now_ms));
             self.settle(time(now_ms));
         }
+    }
+
+    /// What came of the fetch with this number, as a `fetch-exterior` asked: the answer's status and its body, or a
+    /// status of 0 and no body if there was no answer. If it is the drawing an `exterior` output follows, and else
+    /// another place is asked. Every answer is handed back. See `Client::exterior_fetched` in `mv-client-core`.
+    pub fn exterior_fetched(&mut self, request: u32, status: u16, body: &[u8], now_ms: f64) {
+        self.client.exterior_fetched(request, status, body, time(now_ms));
+        self.settle(time(now_ms));
     }
 
     /// Check compressed data recalled from the browser's store.
@@ -2259,6 +2274,13 @@ fn output(output: ClientOutput, claimed: Option<(BlockBounds, u16)>) -> Option<O
             address: cache,
             blobs: vec![file],
             ..Output::new("fetch-avatar")
+        },
+        ClientOutput::FetchExterior { fetch, node, cache, file } => Output {
+            request: fetch,
+            text: hex(&node.0.0),
+            address: cache,
+            blobs: vec![file],
+            ..Output::new("fetch-exterior")
         },
         ClientOutput::Event(ClientEvent::NodeReady { node }) => Output::for_node("node-ready", node),
         ClientOutput::Event(ClientEvent::NodeLost { node, reason }) => {

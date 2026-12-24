@@ -1,9 +1,7 @@
 // Avatar files that the nodes hold (../systems/Network.ts), and that come from their person when no node gives them
 // (../systems/ClientPersonFiles.ts, whose way from page to page ./person-files.test.mjs has): through real
-// `mv-node`s on loopback (./node.mjs), and through a cache in front of one, which is this file's: it fetches from its node
-// when it is first asked for a file, keeps what it may, remembers a miss it is not told to forget, and counts. The nodes
-// name it as https://cdn.test, and the script of the page's frame, which is the real one (../extras/transport/filesFrame.js),
-// is run here with a `fetch` that knows where that is. Files are random bytes: nobody looks into them here.
+// `mv-node`s on loopback (./node.mjs), and through a cache in front of one (./cache.mjs). Files are random bytes: nobody
+// looks into them here.
 //
 // `MV_OLD_TREE` names a checkout of an earlier version, as for apps/host/tests/updates.test.mjs, with its WASM in place
 // (packages/engine/wasm): then nodes and pages of that version are put beside these.
@@ -13,12 +11,11 @@ import './resolve-ts.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import vm from 'node:vm';
 import * as THREE from 'three/webgpu';
+import { CACHE, cacheOf, frameTo } from './cache.mjs';
 import { FakeHub, FakeTransport } from './fakes.mjs';
 import { NO_NODE, nodeId, startNode } from './node.mjs';
 
@@ -38,78 +35,12 @@ const NO_OLD = NO_NODE || (OLD_TREE ? false : 'MV_OLD_TREE names no checkout of 
 
 /** How large a file is that the nodes are tried with, and one that somebody wears here: about as large as they are, and the largest. */
 const SIZE = 186_000, WORN = 18_300, MOST = 65_536;
-/** Where the nodes say their cache is. */
-const CACHE = 'https://cdn.test';
 const opts = { skip: NO_NODE, timeout: 120_000 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const same = (a, b) => a !== undefined && Buffer.compare(a, b) === 0;
 
 async function until(what, check, ms = 20_000) {
   for (const end = Date.now() + ms; !check(); await sleep(10)) if (Date.now() > end) throw new Error(`gave up waiting until ${what}`);
-}
-
-/** The fetches of a tab that is no browser go out from wherever the page is served. */
-globalThis.location ??= { hostname: 'lobby.ws' };
-
-/**
- * A cache on loopback in front of the node at `origin`, which it asks once for a file however many ask it at the same time.
- * It keeps an answer unless that says `no-store`, a miss too. `mode` has it be down, or alter a byte of all it gives.
- */
-async function cacheOf(t, origin) {
-  const kept = new Map();
-  const it = { asked: 0, fetched: 0, mode: 'well', kept };
-  const get = async (path) => {
-    it.fetched += 1;
-    const answer = await fetch(origin.url.replace(/^ws/, 'http') + path);
-    const body = Buffer.from(await answer.arrayBuffer());
-    if (/no-store/.test(answer.headers.get('Cache-Control') ?? '')) kept.delete(path);
-    return { status: answer.status, body, headers: Object.fromEntries(['cache-control', 'content-type', 'access-control-allow-origin'].map((name) => [name, answer.headers.get(name) ?? ''])) };
-  };
-  const server = createServer(async (request, response) => {
-    // It passes on nothing but files. Whatever else looks at a port on loopback is not counted.
-    if (!request.url.startsWith('/blobs/')) return void response.writeHead(404).end();
-    it.asked += 1;
-    if (it.mode === 'down') return void request.socket.destroy();
-    if (!kept.has(request.url)) kept.set(request.url, get(request.url));
-    try {
-      const { status, body, headers } = await kept.get(request.url);
-      const sent = Buffer.from(body);
-      if (it.mode === 'altered' && sent.length) sent[sent.length >> 1] ^= 1;
-      response.writeHead(status, headers).end(sent);
-    } catch {
-      kept.delete(request.url);
-      response.writeHead(502).end();
-    }
-  });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  t.after(() => (server.closeAllConnections(), server.close()));
-  it.url = `http://127.0.0.1:${server.address().port}`;
-  return it;
-}
-
-/** The page's frame with its own script, whose requests to `CACHE` go to the cache at `url`. */
-function frameTo(url) {
-  const hears = new Map();
-  const listeners = [];
-  const page = { postMessage: (said) => said !== 'ready' && queueMicrotask(() => hears.get(said.id)?.(said)) };
-  const self = { origin: 'null' };
-  const context = vm.createContext({
-    self, parent: page, performance, WebSocket, AbortController, Map, Uint8Array, Error, Infinity, setTimeout,
-    addEventListener: (_, heard) => listeners.push(heard),
-    fetch: (address, options) => {
-      assert.deepEqual([options.mode, options.credentials, options.redirect, options.cache], ['cors', 'omit', 'error', 'no-store']);
-      assert.ok(address.startsWith(`${CACHE}/blobs/`), address);
-      return fetch(address.replace(CACHE, url), options);
-    },
-  });
-  vm.runInContext(readFileSync(new URL('../extras/transport/filesFrame.js', import.meta.url), 'utf8'), context);
-  let last = 0;
-  return {
-    broken: false,
-    hear: (heard) => (hears.set(++last, heard), last),
-    forget: (id) => void hears.delete(id),
-    post: (data) => listeners.forEach((heard) => heard({ source: page, data })),
-  };
 }
 
 /** What a browser would keep between visits, for one page or for several in turn. */
@@ -204,8 +135,8 @@ async function nodesOf(t, count, args = () => []) {
 /** What the node counted of its avatar files since it started, asked once it has surely said so again. */
 async function counted({ out }) {
   await sleep(1_300);
-  const line = out.findLast((line) => line.includes('| avatars '));
-  const [held, bytes, asked, missing, refused, sent] = /\| avatars (\d+) held (\d+) B (\d+) asked (\d+) missing (\d+) refused (\d+) B sent/.exec(line).slice(1).map(Number);
+  const line = out.findLast((line) => line.includes('| blobs '));
+  const [asked, missing, held, bytes, refused, sent] = /\| blobs (\d+) asked (\d+) missing \| avatars (\d+) held (\d+) B (\d+) refused (\d+) B sent/.exec(line).slice(1).map(Number);
   return { held, bytes, asked, missing, refused, sent };
 }
 

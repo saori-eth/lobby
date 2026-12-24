@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { API_UNSAID, PROGRAM_API } from '../../../packages/engine/extras/host/HostFolder.ts';
 import { checkedOf, notPassed, printable } from '../src/check.ts';
 import { UNMADE_STATUS, report, validateFolder } from '../src/validate.ts';
-import { BIN, run, tempDir } from './helpers.mjs';
+import { BIN, OVERSIZED, run, tempDir } from './helpers.mjs';
 
 /** The block folders of the repository: the starter, and the tests' own (packages/engine/tests/blocks). */
 const FOLDERS = {
@@ -63,7 +63,7 @@ test('the block folders of the repository pass, each with the counts of its outs
     reach.slice(1).forEach((side, axis) => assert.ok(Number(side) > 0 && Number(side) <= block.size[axis], `${name}: ${lines[2]}`));
     // A program whose api is newer than a copy takes one that says none for carries its block.json.
     const files = block.files.length + (block.api > API_UNSAID && !block.files.includes('block.json') ? 1 : 0);
-    assert.match(lines[3], /^  Compressed exterior uses \d+ of 2048 bytes\.$/);
+    assert.match(lines[3], /^  Compressed exterior uses \d+ of 16384 bytes\.$/);
     assert.match(lines[4], new RegExp(`^program: ${files} files?, \\d+ bytes; main\\.js exports outside( and init)?$`));
     assert.equal(lines.length, 6, ended.out);
     console.log(`      ${name}: ${lines[1].trim()}; ${lines[2].trim()}`);
@@ -71,21 +71,18 @@ test('the block folders of the repository pass, each with the counts of its outs
 });
 
 test('validate refuses a drawing above the compressed limit and says how much to remove', async (t) => {
-  const result = await validate(t, { 'main.js': outsideOf(`
-    for (let i = 0; i < 512; i++) {
-      mesh.box(block.random() * 8 - 4, block.random() * 2 + 1, block.random() * 8 - 4, 1, 1, 1, Math.floor(block.random() * 0x1000000));
-    }`) });
+  const result = await validate(t, { 'main.js': outsideOf(OVERSIZED) });
   assert.deepEqual([result.status, result.err], [1, ''], result.out);
   assert.equal(result.lines[0], 'outside: REFUSED after building (exterior-size)');
-  const [, size, excess] = /Compressed exterior is (\d+) bytes, over the 2048-byte limit\. Reduce it by at least (\d+) bytes/.exec(result.out);
-  assert.equal(Number(size) - Number(excess), 2048);
+  const [, size, excess] = /Compressed exterior is (\d+) bytes, over the 16384-byte limit\. Reduce it by at least (\d+) bytes/.exec(result.out);
+  assert.equal(Number(size) - Number(excess), 16384);
 });
 
 test('a program that draws is ok, with its counts, its reach and what its main file exports', async (t) => {
   const drawn = await validate(t, { 'main.js': outsideOf('  mesh.box(0, 0.5, 0, 1, 1, 1);') });
   assert.deepEqual([drawn.status, drawn.err], [0, '']);
   assert.match(drawn.lines[1], /^ {2}24 of 65535 vertices, 12 of 32768 triangles, \d+ of 500 ms$/);
-  assert.match(drawn.lines[3], /^  Compressed exterior uses \d+ of 2048 bytes\.$/);
+  assert.match(drawn.lines[3], /^  Compressed exterior uses \d+ of 16384 bytes\.$/);
   assert.deepEqual([drawn.lines[0], drawn.lines[2], ...drawn.lines.slice(4)], [
     'outside: ok',
     '  reaches 1 x 1 x 1 m of its 10 x 4 x 10 m box',

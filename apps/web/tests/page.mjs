@@ -1197,6 +1197,8 @@ async function skyline(browser, node) {
   await page.evaluate(() => window.mv.world.setQuality('auto'));
   await wait('restoring the horizon', distant);
 
+  const files = [];
+  page.on('request', request => /\/blobs\/[0-9a-f]{64}\.bin$/.test(request.url()) && files.push(request.url()));
   const countDrawings = () => page.evaluate(() => {
     window.__details = [];
     window.mv.engine.network.on('exterior', (_bounds, hash, bytes) => window.__details.push([hash, bytes.length]));
@@ -1212,9 +1214,10 @@ async function skyline(browser, node) {
   await page.waitForTimeout(350);
   const near = await page.evaluate(() => window.mv.stage.geometry.size);
   check(near > 36 && await page.evaluate(() => window.mv.outsides.list().length === 1 &&
-    window.__details.length === 1 && window.__details[0][1] <= 2048 &&
+    window.__details.length === 1 && window.__details[0][1] <= 16384 &&
     !window.mv.engine.network.visits().size && !window.mv.content.list().length && !window.__sandboxes.made),
     'the approach duplicated a building, started a visit or downloaded a program');
+  check(files.length === 1, `the drawing did not come from the node over HTTP: ${files}`);
   await walk(70);
   await wait('fading back to the preview', () => window.mv.stage.geometry.size <= 36);
   await walk(5);
@@ -1243,6 +1246,7 @@ async function skyline(browser, node) {
     'a visit reduced the detail in close range or fetched it again');
   await walk(260);
   await wait('back to the silhouette', distant);
+  await wait('the address to follow', () => new URLSearchParams(location.search).get('at')?.startsWith('20,260'));
   await page.reload();
   await wait('the page reopened', () => window.mv && !document.body.classList.contains('loading'));
   await wait('the silhouette on reload', distant);

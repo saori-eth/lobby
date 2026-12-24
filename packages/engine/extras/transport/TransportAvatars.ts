@@ -2,7 +2,7 @@
 // is to come from a node itself (`Transport.fetchAvatar`; ./AvatarCache is for the cache in front of one). The state
 // machine decides which file to ask for where, and when, and whether what came is the file; this only makes the request
 // with the global `fetch`, which the browser and Node both have. The endpoint is described in shared/proto
-// (`blob.rs`).
+// (`blob.rs`). The exteriors of blocks come the same way (`fetch-exterior`).
 
 import type { NodeAddress } from './Transport';
 import { bodyOf, nodeUrl } from './TransportSkyline';

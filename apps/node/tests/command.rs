@@ -220,9 +220,15 @@ fn a_bad_address_for_avatar_files_is_refused_at_the_start_with_the_reason() {
     }
     let (_, err, code) = run(&["--avatar-traffic", "-5"]);
     assert!(code == Some(2) && err.starts_with("error: --avatar-traffic: "), "{err}");
+    let (_, err, code) = run(&["--exterior-traffic", "18446744074"]);
+    assert!(code == Some(2) && err.starts_with("error: --exterior-traffic: at most 18446744073"), "{err}");
 
     let (out, err, _) = run(&["--avatar-traffic", "250", "--cdn-url", "https://cdn.example.com"]);
     assert!(out.starts_with("mv-node listening on ") && err.is_empty(), "{out}{err}");
-    let (out, err, _) = run(&["--avatar-traffic", "0", "--cdn-url", "https://cdn.example.com"]);
+    // The CDN has the exteriors of blocks too, so it is of no use only without either.
+    let without = ["--cdn-url", "https://cdn.example.com", "--avatar-traffic", "0"];
+    let (out, err, _) = run(&without);
+    assert!(out.starts_with("mv-node listening on ") && err.is_empty(), "{out}{err}");
+    let (out, err, _) = run(&[&without[..], &["--exterior-traffic", "0"]].concat());
     assert!(out.starts_with("mv-node listening on ") && err.starts_with("warning: --cdn-url is of no use"), "{err}");
 }

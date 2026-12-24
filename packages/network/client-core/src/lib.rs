@@ -581,6 +581,7 @@ use mv_proto::{
 
 mod avatars;
 mod crowd;
+mod exteriors;
 mod friends;
 mod hosting;
 mod presence;
@@ -798,6 +799,18 @@ pub enum ClientOutput {
         /// The address of the cache to ask in place of the node: one that [`mv_proto::is_cache_address`] takes.
         cache: Option<String>,
         /// The file.
+        file: BlobRef,
+    },
+    /// Fetch the exterior of a building, as [`ClientOutput::FetchAvatar`] has an avatar file fetched, at the path
+    /// [`mv_proto::blob_path`] gives, and hand what came to [`Client::exterior_fetched`].
+    FetchExterior {
+        /// The number of the fetch, to answer with. These are counted apart from those of avatar files.
+        fetch: u32,
+        /// The node to ask, by name.
+        node: NodeId,
+        /// The address of the cache to ask in place of the node.
+        cache: Option<String>,
+        /// The drawing.
         file: BlobRef,
     },
     /// Something the application should know.
@@ -1243,6 +1256,8 @@ pub struct Client {
     relay_upload: relay::Upload,
     tiles: tiles::State,
     avatars: avatars::State,
+    /// Exterior drawings on their way. See `exteriors.rs`.
+    exteriors: exteriors::State,
 }
 
 /// The section of a [`PeerDatagram::PoseWith`] and the peers it goes to.
@@ -1311,7 +1326,8 @@ struct Node {
     asked: VecDeque<Asked>,
     /// Every preview this node sends now, by its corner, whether or not it counts.
     facades: BTreeMap<[i32; 2], mv_proto::Facade>,
-    details: BTreeMap<[i32; 2], [u8; 32]>,
+    /// The names of the drawings it has for them, with their lengths if it gives them as files.
+    details: BTreeMap<[i32; 2], ([u8; 32], Option<u32>)>,
     requested: Option<([i32; 2], [u8; 32])>,
     /// This node is owed the preview of the own block, for a new claim or a changed preview, and gets
     /// it when the last claim is answered.
@@ -1813,6 +1829,7 @@ impl Client {
             relay_events: VecDeque::new(),
             tiles: tiles::State::default(),
             avatars: avatars::State::default(),
+            exteriors: exteriors::State::default(),
             relay_upload: relay::Upload::default(),
         }
     }
@@ -2754,6 +2771,7 @@ impl Client {
         }
         self.rooms.set_back(back_ms);
         self.avatars.set_back(back_ms);
+        self.exteriors.resting.set_back(back_ms);
         self.relay_upload.set_back(now_ms, back_ms);
     }
 

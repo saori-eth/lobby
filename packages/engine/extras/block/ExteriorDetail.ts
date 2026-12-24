@@ -1,6 +1,6 @@
 // The outside of a block as its host sends it, compressed with zlib. Group matching
 // bytes across shapes, so runs of identical finishes and dimensions stay cheap.
-const LIMIT = 2048;
+const LIMIT = 16384;
 const MAX_SHAPES = 512;
 const MAX_RECORD = 74;
 

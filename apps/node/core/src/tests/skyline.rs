@@ -261,7 +261,7 @@ fn detail_is_opt_in_paced_replaced_and_invisible_to_old_readers() {
     drain(&mut n);
     claim(&mut n, 1, at, T0);
     let parts = [0, 128, 255, 63, 0, 255].to_vec();
-    let bytes = vec![7; mv_proto::Facade::EXTERIOR_BYTES];
+    let bytes = vec![7; mv_proto::Facade::EXTERIOR_BYTES_BEFORE];
     let hash = *blake3::hash(&bytes).as_bytes();
     let publish = |bytes| ClientToNode::PublishExterior(parts.clone(), bytes);
     n.received(ConnId(1), publish(bytes.clone()), T0);
@@ -276,12 +276,14 @@ fn detail_is_opt_in_paced_replaced_and_invisible_to_old_readers() {
         if let NodeOutput::Send { conn, message: NodeToClient::Skyline(batch) } = output {
             readers += 1;
             let records = FacadeDelta::batch(&batch).unwrap();
-            assert_eq!(records.contains(&FacadeDelta::Detail(at.min, hash)), conn != ConnId(4));
+            let told = FacadeDelta::Drawing(at.min, hash, bytes.len() as u32);
+            assert_eq!(records.contains(&told), conn != ConnId(4));
+            assert!(!records.contains(&FacadeDelta::Detail(at.min, hash)));
         }
     }
     assert_eq!(readers, 3);
     let get = ClientToNode::GetExterior(at.min, hash);
-    n.received(ConnId(1), publish(vec![8; bytes.len() + 1]), now);
+    n.received(ConnId(1), publish(vec![8; mv_proto::Facade::EXTERIOR_BYTES + 1]), now);
     for id in [2, 2, 3] {
         n.received(ConnId(id), get.clone(), now);
     }
@@ -308,4 +310,104 @@ fn detail_is_opt_in_paced_replaced_and_invisible_to_old_readers() {
     n.tick(now + 800);
     assert_eq!(sent(&mut n), 0, "queued drawings expire on replacement");
     assert_eq!(n.stats().visits, 0);
+}
+
+/// What this connection is told of drawings.
+fn told_of(n: &mut Node, conn: u64) -> Vec<FacadeDelta> {
+    let outputs = drain(n).into_iter();
+    let batches = outputs.filter_map(|output| match output {
+        NodeOutput::Send { conn: to, message: NodeToClient::Skyline(batch) } if to == ConnId(conn) => Some(batch),
+        _ => None,
+    });
+    let records = batches.flat_map(|batch| FacadeDelta::batch(&batch).unwrap());
+    records.filter(|record| matches!(record, FacadeDelta::Detail(..) | FacadeDelta::Drawing(..))).collect()
+}
+
+#[test]
+fn a_viewer_and_a_host_of_an_older_version_have_no_part_in_longer_drawings() {
+    use mv_proto::Facade;
+    let parts = vec![0, 128, 255, 63, 0, 255];
+    for (viewer_version, len, told) in [
+        (5, Facade::EXTERIOR_BYTES, true),
+        (4, Facade::EXTERIOR_BYTES_BEFORE, true),
+        (4, Facade::EXTERIOR_BYTES_BEFORE + 1, false),
+    ] {
+        let mut n = node();
+        let at = BlockBounds { min: [12, 12], size: [4, 4], height: 6 };
+        sign_in(&mut n, &device(1), 1, T0);
+        let nonce = connect(&mut n, 2, T0);
+        n.received(ConnId(2), auth_at(viewer_version, &device(2), node_id(), nonce), T0);
+        claim(&mut n, 1, at, T0);
+        let bytes = vec![7; len];
+        let hash = *blake3::hash(&bytes).as_bytes();
+        n.received(ConnId(1), ClientToNode::PublishExterior(parts.clone(), bytes), T0);
+        n.received(ConnId(2), ClientToNode::WatchSkyline(4), T0);
+        announce(&mut n, 2, [12., 0., 12.], T0);
+        n.tick(T0 + 300);
+        let expected = match viewer_version {
+            5 => FacadeDelta::Drawing(at.min, hash, len as u32),
+            _ => FacadeDelta::Detail(at.min, hash),
+        };
+        assert_eq!(told_of(&mut n, 2), if told { vec![expected] } else { vec![] }, "{viewer_version} {len}");
+        // It gets none by asking for a name it was not told of either.
+        n.received(ConnId(2), ClientToNode::GetExterior(at.min, hash), T0 + 300);
+        n.tick(T0 + 600);
+        let sent = drain(&mut n).into_iter();
+        let sent = sent.filter(|o| matches!(o, NodeOutput::Send { message: NodeToClient::Exterior(..), .. })).count();
+        assert_eq!(sent, usize::from(told));
+    }
+
+    // The host of an older version is held to the older limit, as it always was.
+    let mut n = node();
+    let nonce = connect(&mut n, 1, T0);
+    n.received(ConnId(1), auth_at(4, &device(1), node_id(), nonce), T0);
+    claim(&mut n, 1, BlockBounds { min: [12, 12], size: [4, 4], height: 6 }, T0);
+    n.received(ConnId(1), ClientToNode::PublishExterior(parts, vec![7; Facade::EXTERIOR_BYTES_BEFORE + 1]), T0);
+    assert_eq!(n.stats().exteriors, 0);
+}
+
+#[test]
+fn drawings_are_files_by_name_within_their_room_and_traffic_and_go_with_their_blocks() {
+    let parts = vec![0, 128, 255, 63, 0, 255];
+    let mut config = NodeConfig::new(node_id());
+    config.exteriors = ExteriorConfig { traffic: 10_000 * 30 * 24, room: 25_000 };
+    let mut n = Node::new(config, [7; 32]);
+    let publish = |n: &mut Node, conn: u64, byte: u8, now: u64| {
+        n.received(ConnId(conn), ClientToNode::PublishExterior(parts.clone(), vec![byte; 10_000]), now);
+        *blake3::hash(&[byte; 10_000]).as_bytes()
+    };
+    for id in 1..=4 {
+        sign_in(&mut n, &device(id), id.into(), T0);
+        claim(&mut n, id.into(), BlockBounds { min: [12 + 20 * i32::from(id), 12], size: [4, 4], height: 6 }, T0);
+        drain(&mut n);
+    }
+    let held = |n: &Node| (n.stats().exteriors, n.stats().exterior_bytes);
+
+    // Two blocks that look the same take the room of one, and there is room for two in all.
+    let first = publish(&mut n, 1, 1, T0);
+    assert_eq!(publish(&mut n, 2, 1, T0), first);
+    assert_eq!(held(&n), (1, 10_000));
+    let second = publish(&mut n, 3, 2, T0);
+    let third = publish(&mut n, 4, 3, T0);
+    assert_eq!(held(&n), (2, 20_000));
+    assert_eq!(n.exterior_file(&third, true, T0), AvatarFile::Missing);
+
+    // What takes the place of another needs no more room. The preview of a block without a drawing stands.
+    let fourth = publish(&mut n, 3, 4, T0);
+    assert_eq!((held(&n), n.exterior_file(&second, true, T0)), ((2, 20_000), AvatarFile::Missing));
+    let tile = mv_proto::SkylineTile::of(mv_proto::District { x: 0, z: 0 });
+    let TileAnswer::Body { bytes, .. } = n.skyline_tile(tile, None) else { panic!("it has a body") };
+    assert_eq!(FacadeDelta::tile(&bytes).unwrap().len(), 4);
+
+    // An hour's share is one of them. A HEAD costs nothing.
+    assert!(matches!(n.exterior_file(&fourth, false, T0), AvatarFile::Found(bytes) if *bytes == [4; 10_000]));
+    assert!(matches!(n.exterior_file(&fourth, true, T0), AvatarFile::Found(_)));
+    assert_eq!(n.exterior_file(&first, false, T0), AvatarFile::Spent);
+    assert!(matches!(n.exterior_file(&first, false, T0 + 3_600_000), AvatarFile::Found(_)));
+
+    // The last block with a drawing takes it along.
+    n.received(ConnId(1), ClientToNode::Release, T0 + 3_600_000);
+    assert_eq!(held(&n), (2, 20_000));
+    n.received(ConnId(2), ClientToNode::Release, T0 + 3_600_000);
+    assert_eq!((held(&n), n.exterior_file(&first, true, T0 + 3_600_000)), ((1, 10_000), AvatarFile::Missing));
 }

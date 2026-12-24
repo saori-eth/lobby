@@ -64,6 +64,10 @@ A page no longer hosts a block. One that a browser tab served goes offline once 
 
 Existing blocks need no changes. An inside used to stop at 2,000,000 triangles, 1,000 objects, 200,000 instances, 256 materials and 120 seconds of sound. It now draws as many as fit in the 1 GiB it may hold. Visitors still have to open and draw it, so try it on an ordinary laptop or a phone. The files of a block may be 64 MiB together, up from 16, with 16 MiB for each. The other limits stay, among them 4,096 solid objects: what comes later is drawn and passable. A page opened before this release keeps the old limits until it is reloaded: it leaves out what passes them, and cannot enter a block of more than 16 MiB of files. For existing programs, `block.limits` still has `objects`, `triangles`, `instances`, `materials` and `soundSeconds`, each `Infinity`.
 
+### Larger exteriors with node version 5 (API 2)
+
+Existing blocks need no changes. The compressed exterior may take 16,384 bytes where it was 2,048, so an outside that was cut down to fit can have its detail back. The 512 shapes, 32,768 triangles and 65,535 vertices stay. An `mv-host` of an older release still refuses more than 2,048 bytes: update it first. People whose page was loaded before the release see a longer one as its preview until they come near enough to visit.
+
 ### Visitors in a hidden tab (API 2)
 
 Existing blocks need no changes. A visitor whose tab is hidden used to stand still in the block, and lost the things they held after a few seconds. Now their copy's `frame` goes on 20 times a second without drawing, so they fall, are carried and pushed, and keep what they hold. If one visitor can hold up others (a seat, a turn), `give()` it back in their copy once they have pressed nothing for a while.
@@ -90,7 +94,7 @@ Each release that raises `PROGRAM_API` adds its part here, newest first, under a
 
 Visitors can walk into any side of an enclosed block at ground level. Existing `doors` need no edits. The closest one supplies the arrival position and facing. The tablet and `world.leave()` return the visitor to the side and spot where they entered. Use `world.leave(name)` to send them to a specific exit. If your program used door width or placement to control entry, handle that inside the block. For a single arrival you can replace `doors` with `spawn: [x, y, z]` and optional `yaw`. Only use this shorthand with API 2 clients. A solid block with no destination stays closed.
 
-The host checks the compressed size of the full exterior before publishing a block or a change. The maximum is 2,048 bytes, including for programs marked version 1. Blocks without an exterior still work. Check `mv-host validate` for the measured size. If the drawing is too large, simplify the outside, repeat dimensions and colours where possible, and measure again. The last working version stays live after a rejected edit. Once the block passes, set `"api"` to 2 and check it again.
+The host checks the compressed size of the full exterior before publishing a block or a change. The maximum was 2,048 bytes in that release, including for programs marked version 1, and is 16,384 since node version 5. Blocks without an exterior still work. Check `mv-host validate` for the measured size. If the drawing is too large, simplify the outside, repeat dimensions and colours where possible, and measure again. The last working version stays live after a rejected edit. Once the block passes, set `"api"` to 2 and check it again.
 
 ### Release 1, version 1: versions start again
 

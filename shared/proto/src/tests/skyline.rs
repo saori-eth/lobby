@@ -79,3 +79,13 @@ fn a_tiles_body_holds_silhouettes_and_detail_only() {
     let too_many: Vec<u8> = (0..300).flat_map(|_| many.clone()).take(SkylineTile::MAX_BYTES + 1).collect();
     assert_eq!(FacadeDelta::tile(&too_many), None);
 }
+
+#[test]
+fn a_drawing_is_told_of_with_its_length_after_the_records_older_viewers_know() {
+    let hash = *blake3::hash(b"hello").as_bytes();
+    let (before, after) = (FacadeDelta::Detail([1, 2], hash), FacadeDelta::Drawing([1, 2], hash, 16384));
+    assert_eq!((before.encode()[0], after.encode()[0]), (4, 5));
+    let batch = [before.encode(), after.encode()].concat();
+    assert!(FacadeDelta::tile(&after.encode()).is_none());
+    assert_eq!(FacadeDelta::batch(&batch), Some(vec![before, after]));
+}

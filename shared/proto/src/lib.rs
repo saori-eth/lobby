@@ -69,6 +69,7 @@ pub use mv_identity;
 mod avatars;
 pub mod blob;
 mod crowd;
+mod exteriors;
 pub mod manifest;
 mod pace;
 mod packed;
@@ -79,6 +80,7 @@ mod world;
 pub use avatars::*;
 pub use blob::*;
 pub use crowd::*;
+pub use exteriors::*;
 pub use manifest::*;
 pub use pace::*;
 pub use packed::*;
@@ -98,7 +100,8 @@ pub const RELEASE: &str = "1.63";
 /// [`ClientToNode::Auth`]. Version 1 is everything this crate describes as of [`RELEASE`] 1, and version 2,
 /// of release 1.1, adds what says "Version 2": a block's exterior kept and handed out by its nodes.
 /// Version 3 adds direct-only standalone hosts. These hosts require at least version 3.
-/// Version 4 adds the optional page presence message. Version 5 adds avatar files ([`AVATARS_VERSION`]).
+/// Version 4 adds the optional page presence message. Version 5 adds avatar files ([`AVATARS_VERSION`]), and exteriors
+/// of up to [`Facade::EXTERIOR_BYTES`] that are fetched as files ([`EXTERIORS_VERSION`]).
 ///
 /// A node speaks every version from [`NODE_VERSION_OLDEST`] to this one, each with the sessions that
 /// offered it, and rejects the rest with [`RejectReason::UnsupportedVersion`]. A client that is so
@@ -767,7 +770,7 @@ pub enum ClientToNode {
     /// Version 2. Replace the claim's preview and close drawing together.
     /// The first field is as in PublishFacade. The second is the checked exterior
     /// shape stream (mv_mesh::shapes) in columns, zlib compressed, at most
-    /// [`Facade::EXTERIOR_BYTES`]. Inflate to at most 37 KiB plus two bytes:
+    /// [`Facade::EXTERIOR_BYTES`], and [`Facade::EXTERIOR_BYTES_BEFORE`] below version 5. Inflate to at most 37 KiB plus two bytes:
     /// the shape count (1..=512, little-endian u16), then byte zero of each
     /// record in order, then byte one, and so on, skipping records shorter
     /// than the column. The kind and point count columns determine lengths.

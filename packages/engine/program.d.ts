@@ -186,7 +186,7 @@
  * - The full exterior fits in one mesh of at most 65,535 vertices and 32,768 triangles.
  *   The host and visitor check every shape against the box and recompute the full costs.
  *   A refused drawing cannot be served. The visitor can still enter if its own drawing failed.
- * - The compressed exterior must fit in 2,048 bytes. A larger drawing fails the host check.
+ * - The compressed exterior must fit in 16,384 bytes. A larger drawing fails the host check.
  *   Nodes can share the full exterior before a visit. Check the size
  *   with mv-host validate. A failed edit leaves the last working version live.
  *

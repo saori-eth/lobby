@@ -257,7 +257,7 @@ fn a_nearby_viewer_fetches_one_drawing_across_two_nodes_without_visiting() {
     let (mut sim, _) = two_areas(19);
     let bounds = BlockBounds { min: [1300, 600], size: [24, 24], height: 30 };
     let mut host = ClientSpec::at([1312., 0., 612.]).hosting(bounds).publishing([0, 128, 255, 63, 0, 255].repeat(36));
-    host.exterior = vec![8; 2048];
+    host.exterior = vec![8; mv_proto::Facade::EXTERIOR_BYTES];
     sim.add_client(host);
     let mut cold = ClientSpec::at([1270., 0., 612.]).watching_skyline(16);
     let distant = sim.add_client(ClientSpec::at([1450., 0., 612.]).watching_skyline(16));

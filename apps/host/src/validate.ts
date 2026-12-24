@@ -9,7 +9,7 @@
 //     outside: ok                                                                      status 0
 //       1071 of 65535 vertices, 800 of 32768 triangles, 14 of 500 ms
 //       reaches 5.04 x 2.5 x 5.04 m of its 6 x 3 x 6 m box
-//       Compressed exterior uses 213 of 2048 bytes.
+//       Compressed exterior uses 213 of 16384 bytes.
 //     program: 6 files, 1429 bytes; main.js exports outside
 //
 //     outside: none                                                                    status 0

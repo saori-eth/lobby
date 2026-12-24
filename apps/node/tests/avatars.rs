@@ -7,7 +7,7 @@ mod http;
 
 use std::net::SocketAddr;
 
-use mv_node::{NodeHandle, NodeOptions, NodeServer, avatar_config, node_id};
+use mv_node::{NodeHandle, NodeOptions, NodeServer, avatar_config, exterior_config, node_id};
 use mv_proto::{
     AvatarAnswer, AvatarRefusal, BLOB_CHUNK_LEN, BlobRef, ClientToNode, Message, NODE_VERSION, NodeAvatars,
     NodeToClient, blob_path,
@@ -111,8 +111,8 @@ async fn a_node_takes_a_file_from_its_owner_and_hands_it_to_everybody() {
     assert_eq!((post.status, post.header("cache-control")), (405, NEVER_KEPT));
 
     let counters = node.counters();
-    assert_eq!((counters.now.avatars, counters.avatar_requests), (1, 3 + others.len() as u64));
-    assert_eq!((counters.avatars_missing, counters.avatars_refused), (1 + others.len() as u64, 0));
+    assert_eq!((counters.now.avatars, counters.blob_requests), (1, 3 + others.len() as u64));
+    assert_eq!((counters.blobs_missing, counters.avatars_refused), (1 + others.len() as u64, 0));
     assert_eq!(counters.avatar_bytes_out, 186_000);
     assert_eq!(counters.tile_requests, 0);
     node.stop().await;
@@ -161,20 +161,28 @@ async fn a_node_that_has_sent_its_share_says_so_to_whoever_comes_next() {
 #[tokio::test]
 async fn a_node_says_where_its_cache_is_and_one_that_holds_none_says_that() {
     let address = "https://cdn.example.com/";
-    let with = async |gigabytes| {
-        node(|options| options.config.avatars = avatar_config(Some(gigabytes), Some(address)).unwrap()).await
+    let with = async |avatars, exteriors| {
+        node(|options| {
+            options.config.avatars = avatar_config(Some(avatars), Some(address)).unwrap();
+            options.config.exteriors = exterior_config(Some(exteriors)).unwrap();
+        })
+        .await
     };
-    let (some, none) = (with(100).await, with(0).await);
+    let (some, drawings, none) = (with(100, 0).await, with(0, 50).await, with(0, 0).await);
     let (_client, told) = join(&some.url(), 1).await;
     assert_eq!(told, NodeAvatars { holds: true, address: Some("https://cdn.example.com".into()) });
+    // The same cache has the exteriors of blocks.
+    let (_client, told) = join(&drawings.url(), 1).await;
+    assert_eq!(told, NodeAvatars { holds: false, address: Some("https://cdn.example.com".into()) });
     let (mut client, told) = join(&none.url(), 1).await;
     assert_eq!(told, NodeAvatars { holds: false, address: None });
     let (wanted, _) = file(1, 100);
     assert!(client.send(ClientToNode::AvatarOffer(Some(wanted)).encode()));
     assert_eq!(answer(&mut client, wanted).await, AvatarAnswer::Refused(AvatarRefusal::HoldsNone));
     assert_eq!(fetch(none.local_addr(), wanted).await.status, 404);
-    some.stop().await;
-    none.stop().await;
+    for node in [some, drawings, none] {
+        node.stop().await;
+    }
 }
 
 #[tokio::test]

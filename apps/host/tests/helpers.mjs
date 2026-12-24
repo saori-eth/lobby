@@ -9,6 +9,19 @@ import { fileURLToPath } from 'node:url';
 
 /** The command `mv-host` as a script. */
 export const BIN = fileURLToPath(new URL('../bin/mv-host.mjs', import.meta.url));
+
+/**
+ * The body of an `outside` that keeps every other limit in a box of 10 x 4 x 10 m and is over the compressed one: hundreds
+ * of extrusions with nothing in common but the 16 outlines a drawing may have, and boxes. 512 boxes fit, whatever they are.
+ */
+export const OVERSIZED = `
+    const some = (most) => block.random() * most;
+    const outlines = Array.from({ length: 16 }, () => {
+      const r = 1 + some(3);
+      return Array.from({ length: 14 }, (_, at) => (at + some(0.2)) / 14 * 2 * Math.PI).map((a) => [r * Math.cos(a), r * Math.sin(a)]);
+    });
+    for (let i = 0; i < 400; i++) mesh.extrusion(outlines[Math.floor(some(16))], some(1), 2 + some(2), Math.floor(some(0x1000000)));
+    for (let i = 0; i < 112; i++) mesh.box(some(6) - 3, 2 + some(1), some(6) - 3, 1 + some(2), 1 + some(1), 1 + some(2), Math.floor(some(0x1000000)));`;
 /** `main` with a host that needs no engine: see the file. */
 export const FAKE_HOST = fileURLToPath(new URL('./fixtures/fake-host.mjs', import.meta.url));
 /** A control socket served by itself: see the file. */

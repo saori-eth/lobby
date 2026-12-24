@@ -19,7 +19,15 @@ interface Preview {
   hash: string;
   retry: number;
   attempts: number;
+  /** Ends the wait for its whole exterior, if it is waited for. */
+  leave?: () => void;
 }
+
+/**
+ * How long a whole exterior is waited for before it is asked for again, in milliseconds. The network may ask four places
+ * for it over HTTP first, and one that gives no answer takes up to five seconds and is left out from then on.
+ */
+const REQUEST_MS = 12_000;
 
 /** How long the view distance has to stay put before the node is asked for another radius, in milliseconds. */
 const SUBSCRIBE_AFTER_MS = 400;
@@ -34,7 +42,7 @@ export class ClientSkyline {
 
   readonly #frustum = new Frustum();
   readonly #matrix = new Matrix4();
-  readonly #store = createBlobStore({ database: 'mv-exteriors', limits: { entries: 2048, bytes: 4 * 1024 * 1024, ownerBytes: 1024 * 1024 } });
+  readonly #store = createBlobStore({ database: 'mv-exteriors', limits: { entries: 2048, bytes: 16 * 1024 * 1024, ownerBytes: 1024 * 1024 } });
   readonly #recent = new Map<string, Uint8Array>();
   #loading = false;
   #next = 0;
@@ -149,13 +157,17 @@ export class ClientSkyline {
     const { network } = this.#world;
     const { x, z } = item.site.min;
     return new Promise(resolve => {
-      const off = network.on('exterior', (bounds, hash, bytes) => {
-        if (hash !== item.hash || bounds[0] !== x || bounds[1] !== z) return;
+      const end = (bytes?: Uint8Array): void => {
         clearTimeout(timer);
         off();
+        item.leave = undefined;
         resolve(bytes);
+      };
+      const off = network.on('exterior', (bounds, hash, bytes) => {
+        if (hash === item.hash && bounds[0] === x && bounds[1] === z) end(bytes);
       });
-      const timer = setTimeout(() => { off(); resolve(undefined); }, 3000);
+      const timer = setTimeout(end, REQUEST_MS);
+      item.leave = end;
       network.requestExterior(x, z, item.hash, item.attempts++ % 2 === 1);
     });
   }
@@ -167,6 +179,8 @@ export class ClientSkyline {
       this.#world.outsides.withdraw(old.drawn);
     }
     this.#sites.delete(id);
+    // The next one in line does not wait for a drawing that is gone.
+    old?.leave?.();
   }
 
   #show(id: string): void {

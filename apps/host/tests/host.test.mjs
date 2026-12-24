@@ -24,7 +24,7 @@ import { createFolderSource } from '../src/folder.ts';
 import { identify, startHost } from '../src/host.ts';
 import { Storage, Traffic } from '../src/limits.ts';
 import { newKey } from './fixtures/authority.mjs';
-import { SAMPLE, tempDir, until } from './helpers.mjs';
+import { OVERSIZED, SAMPLE, tempDir, until } from './helpers.mjs';
 
 // The engine's files are loaded only once the hook is there for what they import in turn.
 engineImports();
@@ -253,18 +253,17 @@ test('a host with its check serves a folder once its outside was run, says what 
     event: 'scene-loaded', manifest: good.manifest, files: 2,
     outside: { drawn: true, compressedBytes: loaded.outside.compressedBytes, vertices: 24, triangles: 12, ms: 0, reach: [4.5, 0, 4.5, 5.5, 1, 5.5] },
   });
-  assert.ok(loaded.outside.compressedBytes > 0 && loaded.outside.compressedBytes <= 2048);
+  assert.ok(loaded.outside.compressedBytes > 0 && loaded.outside.compressedBytes <= 16384);
   assert.ok(loaded.outside.ms > 0 && loaded.outside.ms < 500, `it took ${loaded.outside.ms} ms`);
   const served = host.status();
   assert.deepEqual([served.scene, served.files, served.outside, served.folderErrors], [good.manifest, 2, loaded.outside, []]);
 
   // An oversized replacement must never displace the published drawing.
-  await write('main.js', `export function outside(mesh, block) {
-    for (let i = 0; i < 512; i++) mesh.box(block.random() * 8 - 4, block.random() * 2 + 1, block.random() * 8 - 4, 1, 1, 1);
+  await write('main.js', `export function outside(mesh, block) {${OVERSIZED}
   }`);
   const large = await host.reload();
   assert.equal(large.ok, false);
-  assert.match(large.errors[0], /over the 2048-byte limit/);
+  assert.match(large.errors[0], /over the 16384-byte limit/);
   assert.equal(large.inForce, good.manifest);
   assert.deepEqual(host.status().outside, served.outside);
 

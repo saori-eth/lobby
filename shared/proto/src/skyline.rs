@@ -1,4 +1,6 @@
 //! Passive architecture carried in small, reusable records.
+#[cfg(doc)]
+use super::EXTERIORS_VERSION;
 use super::{BlockBounds, DISTRICT_SIZE_M, District};
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +28,10 @@ impl Facade {
     /// Maximum payload per claim.
     pub const MAX_BYTES: usize = 216;
     /// Maximum compressed drawing held alongside a preview.
-    pub const EXTERIOR_BYTES: usize = 2048;
+    pub const EXTERIOR_BYTES: usize = 16384;
+    /// The same below [`EXTERIORS_VERSION`]. A node of such a version drops a publication with more, preview and all,
+    /// and a page of one throws a longer drawing away.
+    pub const EXTERIOR_BYTES_BEFORE: usize = 2048;
     /// Maximum payload for first sight from afar.
     pub const FAR_BYTES: usize = 36;
 
@@ -69,6 +74,9 @@ pub enum FacadeDelta {
     /// Version 2 sessions only, never in HTTP tiles. The BLAKE3 name of
     /// the compressed exterior at this corner, valid until Set or Remove.
     Detail([i32; 2], [u8; 32]),
+    /// Version 5 sessions only, never in HTTP tiles, and in place of [`Self::Detail`]: the same with the drawing's
+    /// length in bytes, so that it can be fetched as a file ([`blob_path`](crate::blob_path)).
+    Drawing([i32; 2], [u8; 32], u32),
 }
 
 impl FacadeDelta {
