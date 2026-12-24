@@ -7,8 +7,11 @@ export const WET = 37, WET_SIDE = 256;
 /** The stone where nothing shines on it, and what the moon adds, as they are shown: next to nothing, so that whatever shines stands on black. */
 export const STONE = [0.002, 0.004, 0.008] as const, MOONLIT = [0.006, 0.0095, 0.017] as const;
 
-/** What the stone gives back of the light on it: so much of its square, and so much of it. The less of the second, the darker it is from one lamp to the next. */
-export const POOL = [1.05, 0.02] as const;
+/**
+ * What the stone gives back of the light on it: at most so much, and half of that where the light is as strong as the second. Of weaker light it soon gives back next to
+ * nothing, so that it stays black from one lamp to the next. It makes the colour of the light a little deeper.
+ */
+export const POOL = [1, 0.6] as const;
 
 /**
  * How far the sky is out of focus in the glass, in steps of its picture: at the horizon, where the land has to be told in it, and overhead, where the
@@ -24,7 +27,7 @@ export const SHEEN = 0.9;
  * much of what is behind a metre of it it hides where it is thickest, how much of the light around it and of the horizon shows in it, and how far it drifts
  * in a second, in repeats.
  */
-export const MIST_HIGH = 0.7, MIST_WIDE = 100, MIST_THICK = 0.035, MIST_LIGHT = 0.8, MIST_SKY = 0.25, WIND = [0.0021, 0.0013] as const;
+export const MIST_HIGH = 0.7, MIST_WIDE = 100, MIST_THICK = 0.035, MIST_LIGHT = 0.5, MIST_SKY = 0.25, WIND = [0.0021, 0.0013] as const;
 
 /**
  * Between which ways of looking at the ground the mist comes in, 1 being straight down and 0 along it: for one who stands there it begins 14 m

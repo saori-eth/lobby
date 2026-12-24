@@ -104,8 +104,9 @@ export class ClientStage extends System<StageEvents> {
     this.geometry = new StageGeometry(this, facadeMaterial(sky, this.light, this.haze, false), facadeMaterial(sky, this.light, this.haze, true));
     this.keep(...this.geometry.spares());
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    this.add(createSky(sky, this.haze, { still, reversed: this.world.graphics.renderer?.reversedDepthBuffer === true, far: this.world.graphics.view?.far }));
-    this.#ground = createGround(sky, this.light, this.haze, still);
+    const far = this.world.graphics.view?.far;
+    this.add(createSky(sky, this.haze, { still, reversed: this.world.graphics.renderer?.reversedDepthBuffer === true, far }));
+    this.#ground = createGround(sky, this.light, this.haze, { still, far });
     const show = ({ data, width, height, wet }: SkyPixels) => {
       paint(sky, data, width, height);
       this.#ground.rain(wet);

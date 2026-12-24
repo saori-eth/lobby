@@ -2,7 +2,7 @@
 // fog included. The street is clear up to `FOG_BEGINS` of the view distance (./viewDistance) and the fog is whole
 // at `FOG_WHOLE` of it, a little before previews stop being drawn and the node stops sending them, so what comes
 // and goes at the edge is never seen to. It is measured across the ground, so from high up it is where it is on the
-// street. Buildings do not merely grey out in it: `dissolving` takes them apart, cell by cell, with a lit seam, so
+// street, but there it is no veil: things go into the black of the ground instead (`onto`). Buildings do not merely grey out in it: `dissolving` takes them apart, cell by cell, with a lit seam, so
 // it is plain what is being let go of.
 
 import { If, abs, cameraPosition, float, floor, fract, fwidth, max, min, mix, positionWorld, renderGroup, select, sin, smoothstep, time, uniform, vec3 } from 'three/tsl';
@@ -24,6 +24,28 @@ export function groundDistance(): THREE.Node<'float'> {
 /** How much of the fog lies over a surface `distance` metres off, 0 to 1: the curve of three's own range fog. */
 export function fogged(distance: THREE.Node<'float'> = groundDistance()): THREE.Node<'float'> {
   return smoothstep(fogNear, fogFar, distance);
+}
+
+/** Between which ways of looking at the ground one comes to look onto it, 1 being straight down and 0 along it, and how much of the haze is left then. */
+const ONTO = [0.006, 0.045] as const, LEFT = 0.1;
+
+/**
+ * Whether one looks along the ground, which is 0, or onto it, which is 1. Along it the street ends in the haze. From above it goes on as far as there is
+ * ground, black and a mirror. `steep` is 1 straight down, and 0 or less at the horizon and over it.
+ */
+export function onto(steep: THREE.Node<'float'>): THREE.Node<'float'> {
+  return smoothstep(ONTO[0], ONTO[1], steep);
+}
+
+/** The colour that the street's fog passes into, out of that of the haze at the horizon there. */
+export function ending(horizon: THREE.Node<'vec3'>, onto: THREE.Node<'float'>): THREE.Node<'vec3'> {
+  return horizon.mul(onto.mul(LEFT - 1).add(1));
+}
+
+/** That for what stands on the street, where the ray that meets it at `positionWorld` would go on to the ground. */
+export function endingHere(horizon: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
+  const ray = cameraPosition.sub(positionWorld);
+  return ending(horizon, onto(ray.y.div(max(ray.length(), 0.01))));
 }
 
 /** A stable order for dissolving cells on a building or across the screen. */

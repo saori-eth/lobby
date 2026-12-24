@@ -1,13 +1,28 @@
 import * as THREE from 'three/webgpu';
-import { Fn, If, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, dot, float, mix, normalize, positionGeometry, select, sin, smoothstep, texture, time, varying, vec3, vec4 } from 'three/tsl';
+import { Fn, If, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, dot, float, mix, normalize, oneMinus, positionGeometry, select, sin, smoothstep, texture, time, varying, vec3, vec4 } from 'three/tsl';
 import type { Node } from 'three/webgpu';
 import { SKY_DISC } from './sky';
+import { ending, onto } from './fog';
 import { BLUR, BLURS } from './wet';
 import type { Haze } from '../light/Haze';
 
 /** Where in the sky's texture the light from `direction` is, which goes up and has a length of 1 (THE MAP in ./sky). */
 export function skyUV(direction: Node<'vec3'>) {
   return direction.xz.div(direction.y.add(1)).mul(SKY_DISC / 2).add(0.5);
+}
+
+/** How much of what is over it the ground mirrors where it is as wet as it is on the whole, `steep` being 1 straight down and 0 along it: what `water` says is taken off or added there. */
+export function mirroring(steep: Node<'float'>, water: Node<'float'> = float(0.5)): Node<'float'> {
+  const flat = oneMinus(steep), square = flat.mul(flat);
+  return square.mul(square).mul(flat).mul(0.66).add(0.2).mul(water.mul(0.5).add(0.8)).min(0.94) as Node<'float'>;
+}
+
+/** Has a material let through what is drawn already, by as much as its alpha leaves over, and add its own colour to that. */
+export function letThrough(material: THREE.NodeMaterial): void {
+  material.transparent = true;
+  material.blending = THREE.CustomBlending;
+  material.blendSrc = THREE.OneFactor;
+  material.blendDst = THREE.OneMinusSrcAlphaFactor;
 }
 
 /** Which of the smaller pictures of the sky's texture the ground mirrors in the direction that goes up by `up`. */
@@ -74,7 +89,10 @@ export function createSky(map: THREE.Texture, haze: Haze, { still = false, rever
   return mesh;
 }
 
-/** The haze between the horizon and where the ground ends, drawn over the sky. From the street it is thinner than a pixel. */
+/**
+ * What there is between the horizon and where the ground ends, drawn over the sky: haze, and from high up what the ground is by then (./ground), so that one does
+ * not see it end. From the street it is thinner than a pixel.
+ */
 function createRim(haze: Haze, reversed: boolean, far: number): THREE.Mesh {
   const around = 40, geometry = new THREE.BufferGeometry(), corners: number[] = [], index: number[] = [];
   for (let k = 0; k <= around; k++) {
@@ -88,15 +106,21 @@ function createRim(haze: Haze, reversed: boolean, far: number): THREE.Mesh {
   material.fog = false;
   material.depthWrite = false;
   material.side = THREE.DoubleSide;
+  letThrough(material);
   // A little farther down than the ground ends, which is all haze by then.
   const direction = vec3(positionGeometry.x, positionGeometry.y.mul(cameraPosition.y.max(0)).div(far * -0.9), positionGeometry.z);
   const corner = cameraProjectionMatrix.mul(vec4(cameraViewMatrix.mul(vec4(direction, 0)).xyz, 1));
   material.vertexNode = vec4(corner.xy, reversed ? float(0) : corner.w, corner.w);
-  material.fragmentNode = vec4(varying(haze.horizon(positionGeometry.xz, float(1))) as Node<'vec3'>, 1);
+  const horizon = varying(haze.horizon(positionGeometry.xz, float(1))) as Node<'vec3'>;
+  material.fragmentNode = Fn(() => {
+    const steep = (varying(direction) as Node<'vec3'>).normalize().y.negate().toVar(), down = onto(steep).toVar();
+    return vec4(ending(horizon, down), oneMinus(mirroring(steep).mul(down)));
+  })();
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'Rim';
   mesh.frustumCulled = false;
-  mesh.renderOrder = 1.25;
+  // Right after the ground, and before all else that is seen through.
+  mesh.renderOrder = -9;
   return mesh;
 }
 

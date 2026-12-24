@@ -131,7 +131,7 @@ vec3 pavement(vec3 ray) {
   // Evenly wet until the water has been baked, which is with the stars.
   float water = mix(.5, texture(wet, point / ${WET.toFixed(1)}).r, detail);
   float steep = clamp(-ray.y, 0., 1.);
-  float through = min(.94, (.65 + .8 * water) * (.2 + .66 * pow(1. - steep, 5.)));
+  float through = min(.94, (.8 + .5 * water) * (.2 + .66 * pow(1. - steep, 5.)));
   vec3 above = through * (mix(haze(max(0., -ray.y)), mirror, detail) + glow(max(0., -ray.y)));
 
   vec2 pixel = fwidth(point);
@@ -149,7 +149,8 @@ vec3 pavement(vec3 ray) {
   float shine = (lamp(beside, street - 9.) + lamp(beside, street + 9.)) * far
     + (lamp(next, street - 9.) + lamp(next, street + 9.)) * (1. - far * step(along, 32.));
   vec3 spill = max(sqrt(${vec3(OPEN)} + ${vec3(LAMP)} * shine) - .2, 0.);
-  vec3 pool = spill * (spill * ${POOL[0]} + ${POOL[1]});
+  float most = max(max(spill.r, spill.g), spill.b);
+  vec3 pool = spill * (spill + most) * (most * ${POOL[0] / 2} / (most * most + ${(POOL[1] ** 2).toFixed(4)}));
   vec3 stone = (pool * (.75 * steep + .55) + ${vec3(MOONLIT)}) * (1. - .6 * through) * (.9 - .18 * water) + ${vec3(STONE)}
     + pool * (pow(1. - steep, 4.) * (.45 * water + .48) * ${SHEEN});
   vec3 glass = stone + above;
@@ -168,14 +169,13 @@ vec3 pavement(vec3 ray) {
 
   float settled = smoothstep(0., 18., front - min(145., length(point - ground)));
   float power = light > 0. ? light : mix(.24, 1., settled);
-  // The street's fog, the ground paling towards the horizon from high up, and the haze before it.
+  // The street's fog, and the haze before it.
   float away = length(direction.xz);
   float fog = max(smoothstep(${(FOG_BEGINS * DISTANCE).toFixed(1)}, ${(FOG_WHOLE * DISTANCE).toFixed(1)}, away),
-    smoothstep(.25, 1., dist / ${(FOG_WHOLE * DISTANCE).toFixed(1)}) * smoothstep(.03, .12, -ray.y) * .8);
-  fog = max(fog, clamp((away - ${HAZE_BEGINS}.) / ${HAZE_THICK}., 0., ${HAZE_HIDES}));
+    clamp((away - ${HAZE_BEGINS}.) / ${HAZE_THICK}., 0., ${HAZE_HIDES}));
   // The mist on the ground, evenly thick until there is the map that has its drifts.
   float drift = mix(.5, texture(wet, point / ${MIST_WIDE.toFixed(1)} + vec2(${WIND.join(', ')}) * max(t, 0.)).r, detail);
-  float mist = 1. - exp(-${MIST_THICK} * min(${MIST_HIGH} / max(steep, .004), 60.) * smoothstep(${MIST_FLAT.join(', ')}, steep) * (drift * drift + .12));
+  float mist = 1. - exp(-${MIST_THICK} * min(${MIST_HIGH} / max(steep, .004), 60.) * smoothstep(${MIST_FLAT.join(', ')}, steep) * (drift * drift * .6 + .24));
   vec3 seen = mix(mix(glass, slab, power), pool * ${MIST_LIGHT} + (horizon + glow(0.)) * ${MIST_SKY}, mist) + lines * power * (1. - ${MIST_LINES} * mist);
   return mix(seen, horizon + glow(0.), fog);
 }

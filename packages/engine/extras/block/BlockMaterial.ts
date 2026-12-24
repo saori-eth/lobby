@@ -4,7 +4,7 @@
 import { Fn, abs, cameraPosition, exp, fract, fwidth, max, min, mix, oneMinus, positionLocal, positionWorld, pow, saturate, smoothstep, step, userData, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { HORIZON } from '../world/sky';
-import { fogged } from '../world/fog';
+import { endingHere, fogged } from '../world/fog';
 import { display } from '../world/display';
 
 /**
@@ -151,5 +151,5 @@ EDGES_MATERIAL.fragmentNode = Fn(() => {
   // Every edge runs along one axis, so the sum of the coordinates counts metres along it.
   const along = positionWorld.x.add(positionWorld.y).add(positionWorld.z);
   const color = whole.mul(oneMinus(closed.mul(breaks(along))));
-  return vec4(mix(display(color), vec3(...HORIZON), fog), 1);
+  return vec4(mix(display(color), endingHere(vec3(...HORIZON)), fog), 1);
 })();

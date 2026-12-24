@@ -3,7 +3,7 @@ import {
   Fn, If, abs, attribute, cameraPosition, clamp, dot, float, floor, fract, fwidth, max, mix,
   normalGeometry, positionGeometry, positionWorld, reflect, screenCoordinate, select, sin, smoothstep, texture, varying, vec2, vec3, vec4,
 } from 'three/tsl';
-import { dissolving, fogged } from '../world/fog';
+import { dissolving, endingHere, fogged } from '../world/fog';
 import { skyUV } from '../world/skyTexture';
 import { MIRRORED } from './ClientShapeGeometry';
 import type { Haze } from '../light/Haze';
@@ -51,7 +51,7 @@ export function facadeMaterial(sky: THREE.Texture, light: StreetLight, haze: Haz
   material.positionNode = select(out, vec3(0), placed.mul(over));
   // The haze in between, worked out at the corners: it changes little over a wall. In the ground it is that of the building above.
   const across = positionWorld.xz.sub(cameraPosition.xz), away = across.length();
-  const horizon = varying(haze.horizon(across, away)) as THREE.Node<'vec3'>;
+  const horizon = varying(endingHere(haze.horizon(across, away))) as THREE.Node<'vec3'>;
   const air = varying(haze.before(away).mul(haze.thinner(positionWorld.y))) as THREE.Node<'float'>;
   material.fragmentNode = Fn(() => {
     const side = flat('side', 'float');

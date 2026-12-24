@@ -5,7 +5,7 @@
 // It is a real landscape and not a painted edge. `relief` raises ranges out of a plain and has rivers cut them, `shadows` finds what the
 // moon does not reach, and `bakeLand` walks outwards from the eye in every direction, step by step, and paints whatever rises over
 // what it has already seen. What makes them large is what makes far mountains large: slopes with smaller slopes in them down to a pixel,
-// one range behind the other and each paler than the one before it, and feet that are gone in the haze that the street ends in.
+// one range behind the other and each paler than the one before it, some of them in the shadow of clouds, and feet that are gone in the haze that the street ends in.
 // They are kept nearly as dark as the ground, so that the lights of the street stay the brightest there is.
 import { MOON } from '../light/lightGrid';
 
@@ -21,11 +21,13 @@ const MIST = 0.16, THICK = 0.22, FEET = 0.02;
 const AIRY = 30, AIR = [17, 30, 47];
 
 /** Rock and snow under the full light of the moon, as they are shown, how high the snow begins, in kilometres, and how much of its light there is in the shadow. */
-const ROCK = [34, 45, 66], WHITE = [112, 138, 180], SNOW = 1.5, SHADOW = 0.13;
+const ROCK = [34, 45, 66], WHITE = [100, 126, 170], SNOW = 1.5, SHADOW = 0.13;
+/** The clouds before the moon, whose shadows lie on the land: how many of them there are to a side of it, against how much of its light they keep off at most. */
+const CLOUDS = [[7, 1], [15, 0.5], [31, 0.25]] as const, CLOUDED = 0.8, COVER = 128;
 /** The light on it comes from where the moon is, but from lower, and the slopes count for more than they are: from so far off one would see little of the relief. */
 const LOW = (() => { const y = 0.42, flat = Math.sqrt(1 - y * y) / Math.hypot(MOON[0], MOON[2]); return [MOON[0] * flat, y, MOON[2] * flat]; })(), STEEPER = 1.5;
-/** How many times as small the smallest shapes are as those of the relief, and how steep they are against them. */
-const FINER = 2.7, ROUGH = 0.4;
+/** How many times as small the smallest shapes are as those of the relief, how steep they are against them, and after how many kilometres they begin to run together. */
+const FINER = 2.7, ROUGH = 0.4, SOFTER = 8;
 
 const clamp = (x: number) => Math.min(1, Math.max(0, x));
 const smooth = (x: number, low: number, high: number) => { const t = clamp((x - low) / (high - low)); return t * t * (3 - 2 * t); };
@@ -178,6 +180,7 @@ export function bakeLand(per: number, top: number, horizon: readonly [number, nu
   let seed = 23;
   const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
   const field = relief(random), lit = shadows(field), steepX = new Float32Array(field.length), steepZ = new Float32Array(field.length);
+  const clouds = noise(COVER, CLOUDS, random);
   let highest = 0;
   for (let i = CELLS; i < field.length - CELLS; i++) {
     steepX[i] = (field[i + 1] - field[i - 1]) / (2 * CELL) * STEEPER;
@@ -204,11 +207,12 @@ export function bakeLand(per: number, top: number, horizon: readonly [number, nu
           break;
         }
         // Which way it faces, and so whether snow lies there and how much of the moon it has.
-        const nx = -(steepX[f] * ROUGH + steepX[k] * p + steepX[k + 1] * q + steepX[k + CELLS] * m + steepX[k + CELLS + 1] * n);
-        const nz = -(steepZ[f] * ROUGH + steepZ[k] * p + steepZ[k + 1] * q + steepZ[k + CELLS] * m + steepZ[k + CELLS + 1] * n);
+        const fine = ROUGH * Math.min(1, SOFTER / at), nx = -(steepX[f] * fine + steepX[k] * p + steepX[k + 1] * q + steepX[k + CELLS] * m + steepX[k + CELLS + 1] * n);
+        const nz = -(steepZ[f] * fine + steepZ[k] * p + steepZ[k + 1] * q + steepZ[k + CELLS] * m + steepZ[k + CELLS + 1] * n);
         const up = 1 / Math.sqrt(nx * nx + 1 + nz * nz), facing = Math.max(0, (nx * LOW[0] + LOW[1] + nz * LOW[2]) * up);
         const snow = smooth(tall + (up - 0.6) * 1.6, SNOW - 0.4, SNOW + 0.5), moon = lit[k] * p + lit[k + 1] * q + lit[k + CELLS] * m + lit[k + CELLS + 1] * n;
-        const light = SHADOW * (0.4 + 0.6 * up) + (1 - SHADOW) * facing * Math.sqrt(facing) * moon, clear = Math.exp((NEAREST - at) / AIRY);
+        const cloud = clouds[(b * COVER / CELLS | 0) * COVER + (a * COVER / CELLS | 0)];
+        const light = SHADOW * (0.4 + 0.6 * up) + (1 - SHADOW) * facing * Math.sqrt(facing) * moon * (1 - CLOUDED * smooth(cloud, -0.35, 0.45)), clear = Math.exp((NEAREST - at) / AIRY);
         // What the mist leaves of it: it lies low, so a ray to a summit is soon out of it.
         const left = (1 - Math.exp(-((row / per / FEET) ** 1.5))) * Math.exp(-THICK * at * MIST / Math.max(tall, 0.01) * (1 - Math.exp(-tall / MIST)));
         const shown = (c: number) => ((ROCK[c] + (WHITE[c] - ROCK[c]) * snow) * light * clear + AIR[c] * (1 - clear)) * left + haze[c] * (1 - left);

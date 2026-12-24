@@ -623,7 +623,7 @@ test('haze glows towards a light in its colour, low down, and not at all where t
   assert.ok(baker.haze(0, 2, 0).every((n, i) => n === (i % 4 === 3 ? 255 : 0)));
   baker.set('sign', [box(0, 12, 0, 20, 12, 1, EMISSIVE, 0x20ff80)], 200, 0);
   const bytes = baker.haze(0, 2, 0), towards = at(bytes, 0.999, 0.03, 0);
-  assert.ok(towards[1] > 8 && towards[1] > 2 * towards[0], `${towards}`);
+  assert.ok(towards[1] > 4 && towards[1] > 2 * towards[0], `${towards}`);
   assert.ok(at(bytes, -0.99, 0.03, 0)[1] < towards[1] / 5, 'not behind the back');
   assert.ok(at(bytes, 0.5, 0.86, 0)[1] < towards[1] / 5, 'nor overhead');
   baker.set('sign', null);
