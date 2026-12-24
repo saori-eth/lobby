@@ -117,7 +117,7 @@ export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: Street
         const dull = abs(tint.w.sub(2)).greaterThan(.5), way = reflect(eye.negate(), n).toVar();
         const up = vec3(way.x, way.y.abs().add(select(dull, .22, 0)), way.z).normalize().toVar() as unknown as THREE.Node<'vec3'>;
         mirrored.assign(texture(sky, skyUV(up)).level(select(dull, float(5), float(1.2))).rgb);
-        If(dull.not(), () => mirrored.assign(ranges.before(mirrored, up)));
+        If(dull.not(), () => { mirrored.assign(ranges.before(mirrored, up)); });
       });
       const matte = tint.rgb.mul(shade).add(rim.mul(.23)).add(smoothstep(0, 48, p.y).mul(.035)).toVar();
       const metal = matte.mul(.64).add(mirrored.mul(.62)).add(rim.mul(.75)).toVar();
