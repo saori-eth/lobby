@@ -59,7 +59,7 @@ export class PlaceGhost {
   readonly #metres = uniform(new THREE.Vector2(1, 1));
   readonly #walls = new THREE.Mesh(open(), sheer(BOX, 0.07));
   readonly #edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)), line(BOX));
-  readonly #floor = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 12, 12).rotateX(-Math.PI / 2), this.#grid());
+  readonly #floor = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), this.#grid());
   readonly #ground = new THREE.LineSegments(outline(MOST_SIDE_M / 2).scale(MOST_SIDE_M, 1, MOST_SIDE_M), line(GROUND, 0.8, true));
   readonly #point = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.34, 28).rotateX(-Math.PI / 2), sheer(0xffffff, 0.9, true));
 
@@ -70,9 +70,9 @@ export class PlaceGhost {
     for (const part of [this.#floor, this.#point]) part.renderOrder = 1;
   }
 
-  /** The floor with a line at every metre and a stronger one at every fourth. */
+  /** The floor with a line at every metre and a stronger one at every fourth. It is as level as the box, so on a hillside a part of it is in the hill until the box stands and the land makes room. */
   #grid(): THREE.MeshBasicNodeMaterial {
-    const material = sheer(BOX, 1, true);
+    const material = sheer(BOX, 1);
     material.colorNode = Fn(() => {
       const place = positionLocal.xz.add(0.5).mul(this.#metres);
       const lines = (every: number) => {

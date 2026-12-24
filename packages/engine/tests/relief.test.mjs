@@ -33,7 +33,7 @@ test('the city is level, and so are the avenues around it', () => {
   assert.equal(land.under.value, 0);
 });
 
-test('a block stands on level ground, as high as the land is there by and large, whoever builds beside it', () => {
+test('a block stands on level ground, as high as the land under it is on average, whoever builds beside it', () => {
   const alone = landFrom([[640, 380]], new Map([['hills', BLOCKS.get('hills')]])), among = landFrom([[640, 380]]), mountain = landFrom([[-2670, -700]]);
   let highest = 0;
   for (const [name, one] of BLOCKS) {
@@ -44,6 +44,12 @@ test('a block stands on level ground, as high as the land is there by and large,
     highest = Math.max(highest, high);
   }
   assert.ok(highest > 100, `${highest}`);
+  // It digs in as deep as it has to and no deeper, wherever no avenue is near.
+  for (const [name, land] of [['hills', among], ['range', mountain]]) {
+    const { min, size } = BLOCKS.get(name), under = [];
+    for (let x = 0; x <= size.x; x += 2) for (let z = 0; z <= size.z; z += 2) under.push(bare(min.x + x, min.z + z));
+    close(land.stands(BLOCKS.get(name)), under.reduce((sum, high) => sum + high) / under.length, 0.2 * (Math.max(...under) - Math.min(...under)), name);
+  }
   // One at an avenue is as high as that is before its door.
   close(among.stands(BLOCKS.get('door')), among.avenue(true, 2, 426), 0.05, 'the door');
 });
@@ -64,7 +70,7 @@ test('an avenue is level from curb to curb, and runs through cuttings and on emb
   assert.ok(cuttings > 10 && banks > 10, `${cuttings} in cuttings, ${banks} on embankments`);
 });
 
-test('avenues are never steep, but where somebody lives, and end where the mountains begin', () => {
+test('avenues are never steep, end where the mountains begin, and none leads up to a block there', () => {
   const land = landFrom([[0, 0]], new Map());
   let there = 0, gone = 0;
   for (let line = -16; line < 16; line++) for (let part = -16; part < 16; part++) for (const alongZ of [true, false]) {
@@ -79,14 +85,23 @@ test('avenues are never steep, but where somebody lives, and end where the mount
     }
   }
   assert.ok(there > 700 && gone > 400, `${there} there, ${gone} gone`);
-  // Those around the city are always there, and those around a block wherever it is.
+  // Those around the city are always there.
   for (const line of [-1, 0, 1]) for (const along of [-200, 0, 100]) assert.equal(land.lies(true, line, along), 1);
   const lived = landFrom([[-2670, -700]]);
-  assert.equal(land.lies(true, -10, -640), 0);
-  assert.equal(lived.lies(true, -10, -640), 1);
+  for (const one of [land, lived]) for (const [alongZ, line, along] of [[true, -11, -640], [true, -10, -640], [false, -3, -2690], [false, -2, -2690]]) assert.equal(one.lies(alongZ, line, along), 0);
+  // Each leads on at both its ends, to another one.
+  const runs = (alongZ, line, part) => land.lies(alongZ, line, (part + 0.5) * SIZE) === 1;
+  for (let line = -16; line < 16; line++) for (let part = -16; part < 16; part++) for (const alongZ of [true, false]) if (runs(alongZ, line, part)) for (const at of [part, part + 1]) {
+    assert.ok(runs(alongZ, line, at === part ? at - 1 : at) || runs(!alongZ, at, line - 1) || runs(!alongZ, at, line), `${alongZ}, ${line}, ${part}`);
+  }
   // It goes out by and by, not at a stroke.
-  let most = 0;
-  for (let along = -1400; along < 0; along++) most = Math.max(most, Math.abs(lived.lies(true, -10, along + 1) - lived.lies(true, -10, along)));
+  let most = 0, least = 1;
+  for (let line = -16; line < 16; line++) for (let along = -4000; along < 4000; along++) {
+    const [is, next] = [land.lies(true, line, along), land.lies(true, line, along + 1)];
+    most = Math.max(most, Math.abs(next - is));
+    least = Math.min(least, is);
+  }
+  assert.equal(least, 0);
   assert.ok(most > 0 && most < 0.03, `${most}`);
 });
 
@@ -97,6 +112,18 @@ test('crossings are level', () => {
     const middle = land.at(i * SIZE, k * SIZE);
     for (const [x, z] of [[13, 13], [-13, 13], [22, 0], [0, -22], [-20, 5]]) close(land.at(i * SIZE + x, k * SIZE + z), middle, 1e-3, `the crossing ${i}, ${k}`);
   }
+});
+
+test('the bank around a block on a mountain meets the land soon, and goes around its corners', () => {
+  const one = BLOCKS.get('range'), land = landFrom([[-2670, -700]], new Map([['range', one]])), without = landFrom([[-2670, -700]], new Map()), { min, size } = one;
+  const cut = (x, z) => Math.abs(land.at(x, z) - without.at(x, z));
+  let beside = 0;
+  for (let turn = 0; turn < 6.28; turn += 0.1) {
+    const at = (far) => cut(min.x + size.x / 2 + far * Math.cos(turn), min.z + size.z / 2 + far * Math.sin(turn));
+    beside = Math.max(beside, at(18));
+    assert.ok(at(90) < 8, `${at(90)} m of it are left 90 m off`);
+  }
+  assert.ok(beside > 2, `${beside}`);
 });
 
 test('nowhere among the hills is there a step', () => {
@@ -148,7 +175,7 @@ test('a block that comes has its place at once, the land around it changes by an
     if (pictures === 60) close(land.at(720, 580), land.stands(one), 1e-3, 'under the block');
   }
   assert.ok(Math.abs(last - was) > 0.3 && most < 0.3, `${last - was}, ${most} m in one picture`);
-  assert.notEqual(land.version, version);
+  assert.equal(land.version, version, 'no other block stands higher or lower for it');
   do land.follow(eye, () => new Map(), [], 0.3); while (!land.settled || Math.abs(land.at(720, 580) - before) > 0.01);
 });
 

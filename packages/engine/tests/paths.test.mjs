@@ -12,7 +12,9 @@ const { Relief } = await import('../extras/world/relief.ts');
 const country = raiseCountry(), plain = () => 0, hills = (x, z) => spread(country.high, CELLS, CELL, x, z);
 const block = (x, z, width, depth) => ({ min: { x, z }, size: { x: width, z: depth } });
 const CITY = [block(40, 40, 24, 24), block(120, 60, 16, 32), block(60, 150, 32, 16), block(180, 180, 20, 20), block(150, 110, 8, 8)];
-const find = (blocks, land = plain, x = 0, z = 0) => pathsOf(x, z, blocks, 9, 12, land);
+const find = (blocks, land = plain, x = 0, z = 0, avenues = undefined) => pathsOf(x, z, blocks, 9, 12, land, avenues);
+/** On a mountain. */
+const NONE = [false, false, false, false];
 
 /** The joints with light in them, as the two crossings that each is between. */
 function joints({ alongX, alongZ }) {
@@ -58,6 +60,27 @@ test('no path goes through a block or along the pavement, and a lone block at th
   assert.equal(find([]), undefined);
 });
 
+test('where there is no avenue the blocks are only joined with each other, and one that is alone with nothing', () => {
+  assert.equal(find([CITY[0]], plain, 0, 0, NONE), undefined);
+  const paths = find(CITY, plain, 0, 0, NONE), all = joints(paths), far = all.flatMap(([from, to]) => [paths.far[from], paths.far[to]]);
+  for (const [from, to] of all) for (const n of [from, to]) { const [x, z] = place(n); assert.ok(Math.min(x, z, 256 - x, 256 - z) > 12, `${x}, ${z}`); }
+  const at = new Set([CITY[0]]);
+  for (let before = 0; before !== at.size;) {
+    before = at.size;
+    const on = new Set();
+    for (let more = -1; more !== on.size;) {
+      more = on.size;
+      for (const [from, to] of all) if (on.has(from) || on.has(to) || [...at].some((one) => [from, to].some((n) => outside(place(n), one) < 4))) on.add(from).add(to);
+    }
+    for (const n of on) for (const one of CITY) if (outside(place(n), one) < 4) at.add(one);
+  }
+  assert.equal(at.size, CITY.length);
+  assert.ok(Math.min(...far) === 0 && Math.max(...far) > 5);
+  // With an avenue on one side alone they set out from there.
+  const west = find([CITY[3]], plain, 0, 0, [true, false, false, false]), crossings = joints(west).flatMap(([from, to]) => [from, to]).map((n) => place(n)[0]);
+  assert.ok(Math.min(...crossings) < 13 && Math.max(...crossings) < 182, `${crossings}`);
+});
+
 test('light runs along a path from the avenue on: a crossing is one joint farther than the one before it', () => {
   const paths = find(CITY);
   for (const [low, next, way] of joints(paths)) assert.equal(paths.far[way === 1 ? next : low] - paths.far[way === 1 ? low : next], 1);
@@ -90,7 +113,7 @@ test('a path goes evenly up and down, and is never cut deeper into the land than
 
 test('the land has the paths cut into it, and no block stands higher or lower for them', () => {
   const [x0, z0] = [-2816, -768], blocks = [block(-2776, -754, 20, 20), block(-2660, -720, 24, 24), block(-2756, -638, 32, 32)];
-  const land = new Relief(), eye = new THREE.Vector3(-2700, 2, -660), own = find(blocks, hills, x0, z0);
+  const land = new Relief(), eye = new THREE.Vector3(-2700, 2, -660), own = find(blocks, hills, x0, z0, NONE);
   land.become(country);
   const alone = blocks.map((one) => land.stands(one));
   land.follow(eye, () => blocks.map((one, n) => [`${n}`, one]), [], 1 / 60);
@@ -106,14 +129,14 @@ test('the land has the paths cut into it, and no block stands higher or lower fo
     assert.equal(data[(z * width + x) * 4 + 3], 255, 'what is there from the start has all of its light');
   }
   // One that is only being placed has level ground, but no path: what is between the two is what the path has cut.
-  const one = block(-2700, -650, 16, 16), with_ = new Relief(), without = new Relief(), path = new Set(joints(find([one], hills, x0, z0)).flatMap(([a, b]) => [a, b]));
+  const [x1, z1] = [512, 256], one = block(624, 366, 16, 16), by = new THREE.Vector3(640, 2, 400), with_ = new Relief(), without = new Relief(), path = new Set(joints(find([one], hills, x1, z1)).flatMap(([a, b]) => [a, b]));
   for (const [relief, name] of [[with_, 'a'], [without, '']]) {
     relief.become(country);
-    relief.follow(eye, () => [[name, one]], [], 1 / 60);
+    relief.follow(by, () => [[name, one]], [], 1 / 60);
   }
   let most = 0;
   for (let n = 0; n < ACROSS * ACROSS; n++) {
-    const at = place(n, x0, z0), cut = Math.abs(with_.at(...at) - without.at(...at));
+    const at = place(n, x1, z1), cut = Math.abs(with_.at(...at) - without.at(...at));
     if ([n, n - 1, n + 1, n - ACROSS, n + ACROSS].some((near) => path.has(near))) most = Math.max(most, cut);
     else assert.ok(cut < 1e-6, `${at} is ${cut} m off, and no path is near`);
   }

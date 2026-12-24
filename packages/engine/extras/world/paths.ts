@@ -7,6 +7,7 @@
 // One path after the other is laid from what there is to the block that is reached for the least, the avenues being there from the start. A metre costs more
 // the steeper it is, so a path goes around a steep place if that is not too far, and a turn costs something as well, or it would go in steps across the open.
 // To leave from an avenue costs as much as `LEAVES` metres, so that blocks near each other are joined with each other, and not each with the avenue alone.
+// On a mountain there is no avenue. There the paths only join the blocks with each other, and one that is alone has none.
 // One that is joined passes the way on from any of its sides.
 
 import { DISTRICT_SIZE } from './grid';
@@ -36,7 +37,7 @@ export interface Paths {
   /** Whether there is light in the joint from a crossing to the next one along x, and in that to the next along z: 1 if it leads on that way from the avenue, 2 if the other way, and 0 without. */
   alongX: Uint8Array;
   alongZ: Uint8Array;
-  /** How many joints it is from a crossing to the avenue, if a path goes over it. */
+  /** How many joints it is from a crossing to the avenue, or to where the paths set out from, if a path goes over it. */
   far: Uint16Array;
   /** How high the path is at a crossing, in metres, and `NaN` where none goes. */
   high: Float32Array;
@@ -94,9 +95,9 @@ class Queue {
 
 /**
  * The paths of the district that begins at `x0`, `z0`, or nothing if none of its blocks needs one. `curb` is how far the curbs of its avenues are from its edge, `margin` how far the blocks
- * keep from it, both in metres, and `land` how high the bare land is at a place.
+ * keep from it, both in metres, and `land` how high the bare land is at a place. `avenues` says which of them there are: on the sides where x is least and most, and z.
  */
-export function pathsOf(x0: number, z0: number, blocks: readonly Stands[], curb: number, margin: number, land: (x: number, z: number) => number): Paths | undefined {
+export function pathsOf(x0: number, z0: number, blocks: readonly Stands[], curb: number, margin: number, land: (x: number, z: number) => number, avenues: readonly [boolean, boolean, boolean, boolean] = [true, true, true, true]): Paths | undefined {
   if (!blocks.length) return undefined;
   // In whatever order they became known.
   const all = [...blocks].sort((a, b) => a.min.x - b.min.x || a.min.z - b.min.z || a.size.x - b.size.x || a.size.z - b.size.z);
@@ -137,10 +138,12 @@ export function pathsOf(x0: number, z0: number, blocks: readonly Stands[], curb:
     queue.put(state, by);
   };
   const paths: Paths = { alongX: new Uint8Array(many), alongZ: new Uint8Array(many), far: new Uint16Array(many), high: new Float32Array(many).fill(NaN) };
-  for (let n = edge; n < ACROSS - edge; n++) for (const line of [edge, ACROSS - 1 - edge]) {
-    reach((n * ACROSS + line) * 2, LEAVES, -1);
-    reach((line * ACROSS + n) * 2 + 1, LEAVES, -1);
-  }
+  for (let n = edge; n < ACROSS - edge; n++) [edge, ACROSS - 1 - edge].forEach((line, side) => {
+    if (avenues[side]) reach((n * ACROSS + line) * 2, LEAVES, -1);
+    if (avenues[2 + side]) reach((line * ACROSS + n) * 2 + 1, LEAVES, -1);
+  });
+  // Without any they set out from the first of the blocks.
+  if (!avenues.includes(true)) queue.put(many * 2, 0);
   let left = all.length, some = false;
   while (left && queue.size) {
     const what = queue.take(), by = queue.cost;
@@ -163,7 +166,7 @@ export function pathsOf(x0: number, z0: number, blocks: readonly Stands[], curb:
       for (const crossing of way) laid[crossing] = 1;
       for (const crossing of doors[block]) if (!laid[crossing]) {
         laid[crossing] = 1;
-        paths.far[crossing] = paths.far[end];
+        paths.far[crossing] = paths.far[end] ?? 0;
         way.push(crossing);
       }
       for (const crossing of way) for (let state = crossing * 2; state <= crossing * 2 + 1; state++) if (cost[state] > 0) {

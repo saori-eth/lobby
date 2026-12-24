@@ -7,12 +7,12 @@
 // under the ground as a reflection (./ground) still meets what it is the reflection of.
 //
 // THE LAND is the country (./land), which is the same for everybody: the city is level, hills lie around it, and mountains behind those. What people build is cut into
-// it, and goes by how high the land is by and large (`Country.broad`), so that it never has to be dug in deeply:
+// it:
 //
-// - A BLOCK stands on level ground, as high as the land by and large is at its middle, or as the avenue that it stands at. That hangs on nothing but where the block is, so
-//   nobody who builds beside it ever moves it, and everybody sees it as high. Around it a bank goes up or down to the land.
-// - THE AVENUES are level from side to side, and run through the hills in cuttings and on embankments. Two of them cross on one level plate. Where the mountains begin they
-//   end, but for those around a district with a block in it (`lies`).
+// - A BLOCK stands on level ground, as high as the bare land under it is on average, or as the avenue that it stands at. That hangs on nothing but where the block is, so
+//   nobody who builds beside it ever moves it, and everybody sees it as high. Around it a bank goes up or down to the land, the steeper the steeper that is.
+// - THE AVENUES are level from side to side, go by how high the land is by and large (`Country.broad`), and run through the hills in cuttings and on embankments. Two of them
+//   cross on one level plate. Where the mountains begin they end, and nobody who builds there brings one along: a block on a mountain stands by itself.
 // - THE PATHS between the blocks of a district (./paths) are cut a little into the land, or lie on a low bank, so that they go evenly up and down.
 //
 // All of that is kept in a square texture around the eye whose places always have the same pixel, by their remainder, so that nothing moves when the eye does. It is written
@@ -42,12 +42,16 @@ const DISTRICTS = COUNTRY / DISTRICT_SIZE;
 const LEVEL = 4.5;
 /** How steep the bank around a block is at most, as the rise over the length, after how many metres it is half as steep as that, and how far off the block has nothing to say any more. */
 const BANK = 0.5, EASES = 6, REACH = 200;
+/** On a mountain such a bank would never meet the land. There it is so many times as steep as it takes to come to where the land is so many metres off, whichever way that takes the most. */
+const STEEPER = 1.6, MEETS = [20, 40, 80] as const;
+/** At how many places along each side of a block it is asked how high the land under it is. */
+const UNDER = 5;
 
 /** From the middle of an avenue to the foot of its banks, in metres: the pavement ends 12 m from it, and the texture has a place there. In an area with wider margins it is as much more. */
 const PLATE = 14;
 /** So far from the middle of a crossing the avenues are level, and for what part of the way between two of them they get steeper. */
 const CROSSING = 24, BENDS = 0.18;
-/** How steep an avenue may get for it to be there without a block, as the rise over the length, and over how many metres it ends. */
+/** How steep an avenue may get for it to be there, as the rise over the length, and over how many metres it ends. */
 export const STEEPEST = 0.15;
 const ENDS = 110;
 /** A block whose edge is so near to the middle of an avenue, in metres, stands as high as that is, and one that is farther than the other has nothing to do with it. */
@@ -129,11 +133,21 @@ function trodden(path: Float32Array, i: number, k: number, is: number): number {
 /** How far a place is outside a block, in metres along x or along z, whichever is more. */
 const outside = (x: number, z: number, { min, size }: Site) => Math.max(min.x - x, x - min.x - size.x, min.z - z, z - min.z - size.z, 0);
 
+/** How far a place is outside the level ground of a block, in metres as the crow flies, so that the bank goes around its corners: from the edge of a square one would see the texture's steps. */
+const around = (x: number, z: number, { min, size }: Site) => {
+  const byX = Math.max(min.x - x, x - min.x - size.x) - LEVEL, byZ = Math.max(min.z - z, z - min.z - size.z) - LEVEL;
+  return byX > 0 && byZ > 0 ? Math.sqrt(byX * byX + byZ * byZ) : Math.max(byX, byZ);
+};
+
 /** How far the plate of an avenue reaches where the blocks keep `margin` metres from it: to the next place of the texture. */
 const plate = (margin: number) => Math.max(PLATE, Math.min(CROSSING - 2, Math.ceil((margin - 2) / CELL) * CELL + 2));
 
 /** What `range` gives, which is asked for some hundred squares a picture. */
 const RANGED: [low: number, high: number] = [0, 0], FLAT = [0, 0] as const;
+/** What `#pad` gives while the land is a plain. */
+const LEVELS = [0, BANK] as const;
+/** The number of the avenue along z, or else along x, from one crossing to the next. The country comes again, and its avenues with it. */
+const segment = (alongZ: boolean, line: number, part: number) => (((alongZ ? part : line) & DISTRICTS - 1) * DISTRICTS + ((alongZ ? line : part) & DISTRICTS - 1)) * 2 + Number(!alongZ);
 /** How many metres are cut into the land or heaped upon it at most, for the blocks and the avenues around the eye. */
 const CUT = 14;
 
@@ -160,9 +174,8 @@ export class Relief {
   readonly #wide = new THREE.DataTexture(null, 1, 1, THREE.RGBAFormat, THREE.HalfFloatType);
   /**
    * Which avenues there are, for all of the country, so that from a mountain one sees where they go: for each district whether the one on its side along z runs beside it, and the one along x.
-   * First by the land alone (`#grades`), and then with the districts that have a block. The plain has all of them.
+   * The plain has all of them.
    */
-  readonly #grades = new Uint8Array(DISTRICTS * DISTRICTS * 2).fill(255);
   readonly #run = new Uint8Array(DISTRICTS * DISTRICTS * 2).fill(255);
   readonly #far = new THREE.DataTexture(this.#run, DISTRICTS, DISTRICTS, THREE.RGFormat, THREE.UnsignedByteType);
   /**
@@ -195,14 +208,13 @@ export class Relief {
   #owed = 0;
   #next = 1;
   #country?: Country;
-  /** The districts with a block in them, by their numbers. */
-  #districts = new Set<string>();
   #sites = new Map<string, Site>();
-  #pads = new Map<string, number>();
+  /** How high the ground of each block is, and how steep the bank around it may get. */
+  #pads = new Map<string, readonly [high: number, bank: number]>();
   #areas: readonly AreaGround[] = [];
   #at = '';
   #looked = Infinity;
-  /** Goes up whenever a block may stand higher or lower than before, or an avenue has come or gone. */
+  /** Goes up whenever a block may stand higher or lower than before. */
   version = 0;
 
   constructor() {
@@ -224,8 +236,7 @@ export class Relief {
     this.#country = country;
     this.#wide.image = { data: country.shown as unknown as Uint8Array<ArrayBuffer>, width: CELLS, height: CELLS };
     this.#wide.needsUpdate = true;
-    for (let k = 0; k < DISTRICTS; k++) for (let i = 0; i < DISTRICTS; i++) for (const alongZ of [true, false]) this.#grades[(k * DISTRICTS + i) * 2 + Number(!alongZ)] = 255 * Number(this.#gentle(alongZ, alongZ ? i : k, alongZ ? k : i));
-    this.#map();
+    this.#lay();
     this.#pads.clear();
     for (const key of this.#paths.keys()) this.#stray(key);
     this.#at = '';
@@ -373,15 +384,25 @@ export class Relief {
   rise(x: number, z: number, up = 0): number { return this.ride(x, z, up) - this.under.value; }
 
   /** How high a block stands, in metres. */
-  stands({ min, size }: Site): number {
-    if (!this.#country) return 0;
-    const key = `${min.x},${min.z},${size.x},${size.z}`;
+  stands(site: Site): number { return this.#pad(site)[0]; }
+
+  #pad({ min, size }: Site): readonly [high: number, bank: number] {
+    if (!this.#country) return LEVELS;
+    const key = `${min.x},${min.z},${size.x},${size.z}`, { high } = this.#country;
     let is = this.#pads.get(key);
-    if (is === undefined) {
-      const [x, z] = [min.x + size.x / 2, min.z + size.z / 2], broad = this.#broad(x, z);
-      const door = (at: number, half: number) => 1 - smooth(DOOR[0], DOOR[1], Math.abs(at - Math.round(at / DISTRICT_SIZE) * DISTRICT_SIZE) - half);
-      const [byZ, byX] = [door(x, size.x / 2), door(z, size.z / 2)];
-      is = broad + byZ * (1 - byX / 2) * (this.avenue(true, Math.round(x / DISTRICT_SIZE), z) - broad) + byX * (1 - byZ / 2) * (this.avenue(false, Math.round(z / DISTRICT_SIZE), x) - broad);
+    if (!is) {
+      const [x, z] = [min.x + size.x / 2, min.z + size.z / 2], bare = (x: number, z: number) => spread(high, CELLS, WIDE, x, z);
+      // As much is cut away on the one side as is heaped up on the other.
+      let own = 0, steep = 0;
+      for (let k = 0; k < UNDER; k++) for (let i = 0; i < UNDER; i++) own += bare(min.x + size.x * i / (UNDER - 1), min.z + size.z * k / (UNDER - 1)) / (UNDER * UNDER);
+      for (const far of MEETS) for (let turn = 0; turn < 8; turn++) {
+        const [byX, byZ] = [Math.cos(turn * Math.PI / 4), Math.sin(turn * Math.PI / 4)];
+        steep = Math.max(steep, Math.abs(bare(x + byX * (size.x / 2 + far), z + byZ * (size.z / 2 + far)) - own) / far);
+      }
+      const [lineZ, lineX] = [x, z].map((n) => Math.round(n / DISTRICT_SIZE));
+      const door = (at: number, line: number, half: number) => 1 - smooth(DOOR[0], DOOR[1], Math.abs(at - line * DISTRICT_SIZE) - half);
+      const atZ = door(x, lineZ, size.x / 2) * this.lies(true, lineZ, z), atX = door(z, lineX, size.z / 2) * this.lies(false, lineX, x);
+      is = [own + atZ * (1 - atX / 2) * (this.avenue(true, lineZ, z) - own) + atX * (1 - atZ / 2) * (this.avenue(false, lineX, x) - own), Math.max(BANK, steep * STEEPER)];
       if (this.#pads.size > 4000) this.#pads.clear();
       this.#pads.set(key, is);
     }
@@ -410,7 +431,7 @@ export class Relief {
     return alongZ ? this.#broad(across, at) : this.#broad(at, across);
   }
 
-  /** How much of that avenue there is so far along it, from 0 to 1. It runs through the city and the hills, and around every district with a block in it, but does not go up the mountains. */
+  /** How much of that avenue there is so far along it, from 0 to 1. It runs through the city and the hills, but does not go up the mountains. */
   lies(alongZ: boolean, line: number, along: number): number {
     const part = Math.floor(along / DISTRICT_SIZE), on = along - part * DISTRICT_SIZE;
     if (this.#runs(alongZ, line, part)) return 1;
@@ -422,10 +443,22 @@ export class Relief {
   #crosses(alongZ: boolean, line: number, part: number): boolean { return this.#runs(!alongZ, part, line) || this.#runs(!alongZ, part, line - 1); }
 
   /** Whether an avenue runs from one crossing to the next. */
-  #runs(alongZ: boolean, line: number, part: number): boolean {
-    for (const side of [line - 1, line]) if (this.#districts.has(alongZ ? `${side},${part}` : `${part},${side}`)) return true;
-    const [i, k] = alongZ ? [line, part] : [part, line];
-    return this.#grades[((k & DISTRICTS - 1) * DISTRICTS + (i & DISTRICTS - 1)) * 2 + Number(!alongZ)] > 0;
+  #runs(alongZ: boolean, line: number, part: number): boolean { return this.#run[segment(alongZ, line, part)] > 0; }
+
+  /** Finds out which avenues there are: where the land is level enough for one, and it leads on at both its ends. A piece that ends on a mountainside, or lies there by itself, would lead nobody anywhere. */
+  #lay(): void {
+    const every = (what: (alongZ: boolean, line: number, part: number) => void) => { for (let line = 0; line < DISTRICTS; line++) for (let part = 0; part < DISTRICTS; part++) for (const alongZ of [true, false]) what(alongZ, line, part); };
+    every((alongZ, line, part) => { this.#run[segment(alongZ, line, part)] = 255 * Number(this.#gentle(alongZ, line, part)); });
+    const meet = (alongZ: boolean, line: number, part: number) => Number(this.#runs(alongZ, line, part - 1)) + Number(this.#runs(alongZ, line, part)) + Number(this.#runs(!alongZ, part, line - 1)) + Number(this.#runs(!alongZ, part, line));
+    for (let gone = true; gone;) {
+      gone = false;
+      every((alongZ, line, part) => {
+        if (!this.#runs(alongZ, line, part) || (meet(alongZ, line, part) > 1 && meet(alongZ, line, part + 1) > 1)) return;
+        this.#run[segment(alongZ, line, part)] = 0;
+        gone = true;
+      });
+    }
+    this.#far.needsUpdate = true;
   }
 
   /** Whether the land is level enough for that. */
@@ -439,16 +472,6 @@ export class Relief {
       from = to;
     }
     return true;
-  }
-
-  /** Has the graphics card know which avenues there are. */
-  #map(): void {
-    this.#run.set(this.#grades);
-    for (const key of this.#districts) {
-      const [i, k] = key.split(',').map(Number), at = (x: number, z: number) => ((z & DISTRICTS - 1) * DISTRICTS + (x & DISTRICTS - 1)) * 2;
-      this.#run[at(i, k)] = this.#run[at(i + 1, k)] = this.#run[at(i, k) + 1] = this.#run[at(i, k + 1) + 1] = 255;
-    }
-    this.#far.needsUpdate = true;
   }
 
   /** How low and how high the land gets in a square with sides of `side` metres that begins at `x`, `z`, in metres and with what is cut into it. */
@@ -628,13 +651,12 @@ export class Relief {
 
   #tile(tx: number, tz: number): Tile { return this.#tiles[(tz & TILES - 1) * TILES + (tx & TILES - 1)]; }
 
-  /** Marks the land around whatever block has come, gone or moved, and around the districts that have got their first block or lost their last. */
+  /** Marks the land around whatever block has come, gone or moved. */
   #look(sites: Iterable<readonly [string, Site]>): void {
-    const before = this.#sites, now = this.#sites = new Map<string, Site>(), other: Site[] = [], districts = new Set<string>(), joined = new Map<string, Site[]>();
+    const before = this.#sites, now = this.#sites = new Map<string, Site>(), other: Site[] = [], joined = new Map<string, Site[]>();
     for (const [id, { min, size }] of sites) {
       const was = before.get(id);
       const key = `${Math.floor((min.x + size.x / 2) / DISTRICT_SIZE)},${Math.floor((min.z + size.z / 2) / DISTRICT_SIZE)}`;
-      districts.add(key);
       if (was && was.min.x === min.x && was.min.z === min.z && was.size.x === size.x && was.size.z === size.z) now.set(id, was);
       else {
         const site = { min: { x: min.x, z: min.z }, size: { x: size.x, z: size.z } };
@@ -653,16 +675,6 @@ export class Relief {
       this.#stray(key);
     }
     for (const site of other) this.#mark(site, REACH);
-    const of = this.#districts;
-    this.#districts = districts;
-    const version = this.version;
-    for (const key of new Set([...of, ...districts])) {
-      if (of.has(key) && districts.has(key)) continue;
-      this.version++;
-      const [x, z] = key.split(',').map((n) => Number(n) * DISTRICT_SIZE);
-      this.#mark({ min: { x, z }, size: { x: DISTRICT_SIZE, z: DISTRICT_SIZE } }, ENDS + 60);
-    }
-    if (this.version !== version) this.#map();
   }
 
   /** What is within `around` metres of a place is to be worked out again. */
@@ -686,7 +698,7 @@ export class Relief {
       this.#astray.delete(key);
       const known = this.#paths.get(key)!, [i, k] = key.split(',').map(Number), [x, z] = [i * DISTRICT_SIZE, k * DISTRICT_SIZE], { margin } = rulesOf(i, k, this.#areas);
       const before = known.paths;
-      known.paths = pathsOf(x, z, known.sites, margin - CURB, margin, (x, z) => spread(high, CELLS, WIDE, x, z));
+      known.paths = pathsOf(x, z, known.sites, margin - CURB, margin, (x, z) => spread(high, CELLS, WIDE, x, z), [this.#runs(true, i, k), this.#runs(true, i + 1, k), this.#runs(false, k, i), this.#runs(false, k + 1, i)]);
       if (!known.sites.length) this.#paths.delete(key);
       if (!before && !known.paths) continue;
       this.#mark({ min: { x, z }, size: { x: DISTRICT_SIZE - 1, z: DISTRICT_SIZE - 1 } }, 0);
@@ -751,7 +763,7 @@ export class Relief {
     }
     const near: Site[] = [];
     for (const site of this.#sites.values()) if (site.min.x - REACH < x0 + TILE_M && site.min.x + site.size.x + REACH > x0 && site.min.z - REACH < z0 + TILE_M && site.min.z + site.size.z + REACH > z0) near.push(site);
-    const stands = near.map((site) => this.stands(site));
+    const pads = near.map((site) => this.#pad(site));
     // The places of the texture are the crossings of the slabs, and a tile is all in one district.
     const [di, dk] = [x0, z0].map((n) => Math.floor(n / DISTRICT_SIZE)), path = this.#paths.get(`${di},${dk}`)?.paths?.high, [pi, pk] = [(x0 - di * DISTRICT_SIZE) / STEP, (z0 - dk * DISTRICT_SIZE) / STEP];
     // The two avenues nearest to a tile are the same for all of it, and are as high for a whole row or column of it.
@@ -785,16 +797,16 @@ export class Relief {
         // Each block has it as high as itself right beside it, and between two of them it goes over from the one to the other.
         let sum = is / (REACH * REACH), all = 1 / (REACH * REACH);
         for (let n = 0; n < near.length; n++) {
-          const off = outside(x, z, near[n]) - LEVEL;
+          const off = around(x, z, near[n]);
           if (off <= 0) {
-            sum = stands[n];
+            sum = pads[n][0];
             all = 1;
             built[at] = 1;
             break;
           }
           if (off >= REACH) continue;
           const left = 1 - (off / REACH) ** 2, share = left * left / (off * off);
-          sum += share * (stands[n] + held(is - stands[n], BANK * off * off / (off + EASES)));
+          sum += share * (pads[n][0] + held(is - pads[n][0], pads[n][1] * off * off / (off + EASES)));
           all += share;
         }
         is = sum / all;
