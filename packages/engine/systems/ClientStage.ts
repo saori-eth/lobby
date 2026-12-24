@@ -153,7 +153,7 @@ export class ClientStage extends System<StageEvents> {
     fog.far = fogFar.value;
     view.updateMatrixWorld();
     land.follow(view.position, () => this.world.outsides.places(), this.world.network?.areas() ?? [], delta, this.world.graphics.rig?.position);
-    this.#ground.under(view);
+    this.#ground.under(view, height);
     trimSky(this.#sky, view.position.y + land.under.value);
     this.#lookAround(view.position);
     this.#ground.mirrors = this.geometry.mirrors = this.#lamps.mirrors = this.glows.streaks.visible = this.world.graphics.mirrors ?? true;

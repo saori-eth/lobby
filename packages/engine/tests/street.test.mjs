@@ -158,19 +158,23 @@ test('buildings are mirrored by themselves with WebGPU and a mouse alone, and as
   }
 });
 
+/** What the ground is laid of: what is near and mirrors, what of that is in the city, and what is far off, each drawn in one call. */
+const partsOf = ({ mesh }) => [...new Set([mesh, ...mesh.children].map(({ geometry }) => geometry))];
+
 test('the ground is laid wherever one looks, once, and stays as it is while one hardly moves', () => {
   land.become(raiseCountry());
   const still = new T.Texture(), ground = createGround(still, new Ranges(), new StreetLight(), new Haze()), view = new T.PerspectiveCamera(70, 16 / 9, 0.05, 10_000);
-  // What is near and mirrors, and what is far off, each drawn in one call.
-  const parts = [ground.mesh, ground.mesh.children.at(-1)].map((mesh) => mesh.geometry);
+  const parts = partsOf(ground);
   let dice = 7, met = 0, most = 0;
   const random = () => (dice = Math.imul(dice, 48271) >>> 0) / 2 ** 32, laid = () => parts.reduce((sum, { attributes: { piece } }) => sum + piece.version + piece.count * 1000, 0);
   for (const [x, up, z] of [[0, 1.7, 0], [700, 1.7, 460], [600, 78, 300], [-2700, 1.7, -640], [-3300, 30, -600], [-1700, 600, -300]]) for (let n = 0; n < 8; n++) {
+    // Large pages and small ones, for which it is cut wider far off.
+    const height = n % 2 ? 2160 : 900;
     view.position.set(x, up, z);
     view.rotation.set((random() - 0.6) * 0.9, n * 0.8, 0, 'YXZ');
     view.updateMatrixWorld();
     do land.follow(view.position, () => [], [], 0.1); while (!land.settled);
-    ground.under(view);
+    ground.under(view, height);
     const version = laid();
     // Somebody goes on a little and turns a little.
     view.position.x += 1;
@@ -178,7 +182,7 @@ test('the ground is laid wherever one looks, once, and stays as it is while one 
     view.rotation.y += 0.02;
     view.rotation.x -= 0.02;
     view.updateMatrixWorld();
-    ground.under(view);
+    ground.under(view, height);
     assert.equal(laid(), version, 'it is laid anew at once');
     const pieces = parts.flatMap(({ attributes, instanceCount }) => [...attributes.piece.array.subarray(0, instanceCount * 4)]), { x: mx, z: mz } = ground.mesh.position;
     most = Math.max(most, pieces.length / 4);
@@ -194,15 +198,34 @@ test('the ground is laid wherever one looks, once, and stays as it is while one 
     }
     view.position.x += 3;
     view.updateMatrixWorld();
-    ground.under(view);
+    ground.under(view, height);
     assert.ok(laid() > version, 'it does not go along');
   }
   assert.ok(met > 1000 && most < 700, `${met} looks, ${most} pieces`);
 });
 
+test('the land far off is cut the wider the fewer pixels the page has, and near by as ever', () => {
+  land.become(raiseCountry());
+  const ground = createGround(new T.Texture(), new Ranges(), new StreetLight(), new Haze()), view = new T.PerspectiveCamera(70, 16 / 9, 0.05, 10_000), parts = partsOf(ground);
+  for (const [x, up, z] of [[0, 1.7, 0], [600, 78, 300], [-3300, 30, -600]]) {
+    view.position.set(x, up, z);
+    view.updateMatrixWorld();
+    do land.follow(view.position, () => [], [], 0.1); while (!land.settled);
+    const [large, small, tiny, again] = [2160, 1000, 300, 2160].map((height) => {
+      ground.under(view, height);
+      const meshes = parts.flatMap(({ attributes: { piece: { array } }, instanceCount }) => Array.from({ length: instanceCount }, (_, i) => array[i * 4 + 2]));
+      return { all: meshes.length, fine: meshes.filter((mesh) => mesh < 8).length };
+    });
+    assert.ok(small.all < large.all * 0.85, `${small.all} of ${large.all} pieces`);
+    assert.equal(small.fine, large.fine);
+    // No wider than that, however small the page is.
+    assert.deepEqual([tiny, again], [small, large]);
+  }
+});
+
 test('the city is laid of a few wide pieces, and wherever one is said to be level the land is', () => {
   land.become(raiseCountry());
-  const ground = createGround(new T.Texture(), new Ranges(), new StreetLight(), new Haze()), view = new T.PerspectiveCamera(70, 16 / 9, 0.05, 10_000), parts = [ground.mesh, ground.mesh.children.at(-1)].map((mesh) => mesh.geometry);
+  const ground = createGround(new T.Texture(), new Ranges(), new StreetLight(), new Haze()), view = new T.PerspectiveCamera(70, 16 / 9, 0.05, 10_000), parts = partsOf(ground);
   const one = { min: { x: 560, z: 300 }, size: { x: 90, z: 90 } }, sites = new Map([['wide', one]]);
   let level = 0, most = 0;
   for (const [x, up, z] of [[0, 1.7, 0], [-200, 1.7, 230], [40, 70, 90], [600, 1.7, 280], [-900, 300, -200], [2400, 1.7, 0]]) for (let n = 0; n < 6; n++) {
@@ -210,7 +233,7 @@ test('the city is laid of a few wide pieces, and wherever one is said to be leve
     view.rotation.set(-0.1, n, 0, 'YXZ');
     view.updateMatrixWorld();
     do land.follow(view.position, () => sites, [], 0.1); while (!land.settled);
-    ground.under(view);
+    ground.under(view, 2160);
     const { x: mx, z: mz } = ground.mesh.position;
     for (const { attributes: { piece: { array } }, instanceCount } of parts) for (let i = 0; i < instanceCount * 4; i += 4) {
       if (!array[i + 3]) continue;
@@ -219,7 +242,15 @@ test('the city is laid of a few wide pieces, and wherever one is said to be leve
       for (let j = 0; j <= 16; j++) for (let k = 0; k <= 16; k++) assert.ok(Math.abs(land.at(a + side * j / 16, b + side * k / 16)) < 0.002, `${a}, ${b}, ${side} m`);
     }
     // Who stands in the middle of the city has hardly anything but it nearby.
-    if (n && !x) most = Math.max(most, parts[0].instanceCount);
+    if (n && !x) most = Math.max(most, parts[0].instanceCount + parts[1].instanceCount);
+    // As long as one is in or over it the city is drawn by itself and first, and it is before all that is around it. From elsewhere a hill may be before it.
+    const inside = Math.max(Math.abs(x), Math.abs(z)) < 256;
+    assert.equal(parts[1].instanceCount > 0, inside, `${x}, ${z}`);
+    if (inside) assert.ok([...parts[0].attributes.piece.array.subarray(0, parts[0].instanceCount * 4)].every((is, i) => i % 4 !== 3 || !is), 'some of the city is with the hills');
   }
+  const [stone, town] = [ground.mesh, ground.mesh.children.find(({ geometry }) => geometry === parts[1])], order = () => [town.children[0], ground.mesh.children[0], town, stone].map(({ renderOrder }) => renderOrder);
+  assert.deepEqual(order(), order().toSorted((a, b) => a - b));
+  ground.mirrors = false;
+  assert.ok(town.renderOrder < stone.renderOrder && !town.children[0].visible && !ground.mesh.children[0].visible);
   assert.ok(level > 40 && most < 40, `${level} level, ${most} pieces around the middle`);
 });

@@ -66,6 +66,11 @@ const HALF = (KNOWN - 1) / 2;
  */
 const PIECE = 16, FINEST = 1, ENDS = [48, 96, 192, 640, 2200, 5000], WIDEST = 64;
 /**
+ * That is for a page so many of whose pixels go to a radian of what is seen, or more. On a smaller one the land would be cut finer than anybody sees, and that is not for nothing: a triangle that is a few
+ * pixels small has the graphics card work out most of them twice. So there the distances from `FAR_OFF` metres on come nearer, down to `CLOSEST` of what they are. What is nearer stays, for the banks of the avenues.
+ */
+const PIXELS = 1100, FAR_OFF = 640, CLOSEST = 0.7;
+/**
  * Pieces that begin nearer than where the fog is whole, but at least and at most so many metres away, are the near ones, and mirror what hangs under them. The others are so far off that there is nothing but the sky for
  * them to mirror (`FAR`): the lamps are the last to go, at 240 m, and the streaks of the lights go in the fog.
  */
@@ -83,8 +88,6 @@ const inCity = (x: number, z: number, side: number) => Math.max(Math.abs(x), Mat
  * much late: by then all of its corners have gone over (`cornerOf`).
  */
 const STAYS = 2, TURNS = 0.045;
-/** How far away meshes this wide give way to those twice as wide. */
-const endsAt = (mesh: number) => ENDS[Math.log2(mesh / FINEST)] ?? Infinity;
 
 /** The land goes over into the sky between these distances, in metres, before the sheet ends. */
 const GONE = [7600, 8900] as const;
@@ -100,6 +103,8 @@ const HIDES = 700;
  * which hides much of it on a slope.
  */
 const CLEAR = -10, SOLID = 0.5, FAR = -9.5;
+/** And by how much sooner the city is, for who is in it: whichever way one looks from there, it comes before the land around it. */
+const SOONER = 0.2;
 
 /** So near, in metres, the corners stand at most two metres apart, and none of them moves yet to where it is four (`cornerOf`). */
 const CLOSELY = 66;
@@ -121,8 +126,8 @@ export interface Ground {
   mesh: THREE.Mesh;
   /** Whether it lets through what hangs under it, or is solid and mirrors the sky alone. */
   mirrors: boolean;
-  /** Has it lie around the eye of this camera, as far as that sees it. */
-  under(view: THREE.PerspectiveCamera): void;
+  /** Has it lie around the eye of this camera, as far as that sees it, in a page `height` pixels high. */
+  under(view: THREE.PerspectiveCamera, height: number): void;
   /** Has this water stand on it (./wet). Until then it is dry. */
   rain(water: Uint8Array<ArrayBuffer>): void;
   /** Has the curbs go by `areas` around the place `x`, `z`. Cheap while neither the district there nor the areas change. */
@@ -179,6 +184,8 @@ class Pieces {
 
 /** The sheet, and how it is laid (`pieces`). */
 class Sheet {
+  /** What is near and in the city, as long as the eye is in or over it, what else is near, and the rest. */
+  readonly city: Pieces;
   readonly near: Pieces;
   readonly far: Pieces;
   /** Where the sheet has its middle: always a multiple of the widest piece, so that a corner is the same number of meshes from it as from the middle of the world. */
@@ -196,6 +203,10 @@ class Sheet {
   #version = NaN;
   /** Up to where the near ones go. */
   #hangs = 0;
+  /** Whether the eye is in or over the city. */
+  #inside = false;
+  /** How much nearer than `ENDS` the meshes far off give way to wider ones. */
+  readonly nearer = uniform(1);
 
   constructor() {
     const corners: number[] = [], index: number[] = [], row = PIECE + 1;
@@ -205,20 +216,23 @@ class Sheet {
       index.push(a, a + row, a + 1, a + 1, a + row, a + row + 1);
     }
     const of = [new THREE.Float32BufferAttribute(corners, 3), new THREE.Uint16BufferAttribute(index, 1)] as const;
+    this.city = new Pieces(...of);
     this.near = new Pieces(...of);
     this.far = new Pieces(...of);
   }
 
-  /** Lays it as `view` sees it. */
-  lay(view: THREE.PerspectiveCamera): void {
+  /** Lays it as `view` sees it in a page `height` pixels high. */
+  lay(view: THREE.PerspectiveCamera, height: number): void {
     const eye = this.#eye.setFromMatrixPosition(view.matrixWorld), wide = WIDEST * PIECE, reach = GROUND_SIZE / 2, under = land.under.value;
     if (!Number.isFinite(eye.x + eye.y + eye.z)) return;
     const hangs = Math.min(HANGS[1], Math.max(HANGS[0], fogFar.value));
-    if (this.#laid && hangs === this.#hangs && land.version === this.#version && this.#lens.equals(view.projectionMatrix) && this.#stays(view.matrixWorld, eye.y + under)) return;
+    const nearer = Math.min(1, Math.max(CLOSEST, height / 2 * view.projectionMatrix.elements[5] / PIXELS));
+    if (this.#laid && nearer === this.nearer.value && hangs === this.#hangs && land.version === this.#version && this.#lens.equals(view.projectionMatrix) && this.#stays(view.matrixWorld, eye.y + under)) return;
     this.#hangs = hangs;
     this.#version = land.version;
     this.#stood.copy(view.matrixWorld);
     this.#lens.copy(view.projectionMatrix);
+    this.nearer.value = nearer;
     this.#high = eye.y + under;
     this.#clip.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse);
     this.#seen.setFromProjectionMatrix(this.#clip, view.coordinateSystem, view.reversedDepth);
@@ -226,12 +240,14 @@ class Sheet {
     this.#seen.planes.forEach(({ normal, constant }, n) => this.#sides.set([normal.x, normal.z, constant + normal.x * this.middle.x + normal.z * this.middle.z - normal.y * under, normal.y], n * 4));
     this.#laid = true;
     land.watch(eye);
-    this.near.count = this.far.count = 0;
+    this.#inside = inCity(eye.x, eye.z, 0);
+    this.city.count = this.near.count = this.far.count = 0;
     // Outwards from the piece that the eye is over, ring by ring, and of each piece the nearest quarter first.
     const x = Math.floor((eye.x - this.middle.x) / wide), z = Math.floor((eye.z - this.middle.z) / wide), around = Math.ceil(reach / wide);
     for (let ring = 0; ring <= around; ring++) for (let k = -ring; k <= ring; k++) for (let i = -ring; i <= ring; i += Math.abs(k) === ring || !ring ? 1 : 2 * ring) {
       if (this.#away((x + i) * wide, (z + k) * wide, wide) < reach) this.#choose((x + i) * wide, (z + k) * wide, WIDEST, 0, 0);
     }
+    this.city.done();
     this.near.done();
     this.far.done();
   }
@@ -246,6 +262,12 @@ class Sheet {
       if (x * x + y * y + z * z > TURNS * TURNS) return false;
     }
     return true;
+  }
+
+  /** How far away meshes this wide give way to those twice as wide. */
+  #ends(mesh: number): number {
+    const at = ENDS[Math.log2(mesh / FINEST)] ?? Infinity;
+    return at < FAR_OFF ? at : at * this.nearer.value;
   }
 
   /** How far the eye is from the nearest place of a square, as `cornerOf` has it: straight through the air. */
@@ -265,8 +287,8 @@ class Sheet {
       if (a * (x + half) + b * (z + half) + sides[n + 2] + (Math.abs(a) + Math.abs(b)) * half + up * (up > 0 ? high : low) + more < 0) return;
     }
     const away = this.#away(x, z, side), city = side <= PLAIN && inCity(x + this.middle.x, z + this.middle.z, side);
-    if (city || mesh <= FINEST || away >= endsAt(mesh / 2)) {
-      if (away < this.#hangs) this.near.take(x, z, mesh, city);
+    if (city || mesh <= FINEST || away >= this.#ends(mesh / 2)) {
+      if (away < this.#hangs) (city && this.#inside ? this.city : this.near).take(x, z, mesh, city);
       else if (!land.hidden(x + this.middle.x, z + this.middle.z, side)) this.far.take(x, z, mesh, city);
       return;
     }
@@ -279,9 +301,9 @@ class Sheet {
 }
 
 /** Where a corner of a piece is, from the middle of the sheet. One that the next wider meshes do not have goes over to its neighbour as those come nearer, and then the same once more. */
-function cornerOf(middle: THREE.Node<'vec2'>): THREE.Node<'vec2'> {
+function cornerOf(middle: THREE.Node<'vec2'>, nearer: THREE.Node<'float'>): THREE.Node<'vec2'> {
   const piece = attribute('piece', 'vec4');
-  const ends = (mesh: THREE.Node<'float'>) => ENDS.reduceRight<THREE.Node<'float'>>((wider, at, n) => select(mesh.lessThan(FINEST * 2 ** n * 1.5), float(at), wider), float(1e9)) as THREE.Node<'float'>;
+  const ends = (mesh: THREE.Node<'float'>) => ENDS.reduceRight<THREE.Node<'float'>>((wider, at, n) => select(mesh.lessThan(FINEST * 2 ** n * 1.5), at < FAR_OFF ? float(at) : nearer.mul(at), wider), float(1e9)) as THREE.Node<'float'>;
   const over = (at: THREE.Node<'vec2'>, mesh: THREE.Node<'float'>) => {
     const away = vec3(at.x.add(middle.x).sub(cameraPosition.x), cameraPosition.y, at.y.add(middle.y).sub(cameraPosition.z)).length();
     const odd = fract(at.div(mesh).mul(0.5).add(0.25)).sub(0.25).mul(2).round();
@@ -308,293 +330,316 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
   let at: string | undefined;
   let by: readonly AreaGround[] | undefined;
 
-  const sheet = new Sheet(), middle = uniform(new THREE.Vector2(...OFF)), corner = cornerOf(middle);
-  /** Has what a material draws be the sheet. */
-  const laid = (material: THREE.NodeMaterial) => {
-    material.positionNode = vec3(corner.x, 0, corner.y);
-    return raised(material);
-  };
+  const sheet = new Sheet(), middle = uniform(new THREE.Vector2(...OFF));
+  /** What the ground is drawn with: in the city, where it is level and without rock, and elsewhere. Even what is not done there would cost, for the graphics card has the fewer pixels in hand at a time the more there is to remember for each. */
+  const cut = (city: boolean) => {
+    // How the land lies. How high is worked out at the corners, and how steep for each pixel.
+    const place = positionWorld.xz as THREE.Node<'vec2'>, across = place.sub(cameraPosition.xz);
+    const up = city ? land.over(float(0)) : land.up(place), seen = varying(seenAt(up)) as THREE.Node<'vec3'>;
+    /** Whether the piece that a pixel is in is anything but level. */
+    const bends = varying(attribute('piece', 'vec4').w).lessThan(0.5);
+    /** How it lies, near the eye as it is at the corners, which stand so close there that nothing is lost between them, and farther off as it is at each pixel: there they are wide apart, and move. */
+    const corners = varying(land.lie(place)) as THREE.Node<'vec3'>;
+    const lying = (distance: THREE.Node<'float'>) => Fn(() => {
+      const is = corners.toVar();
+      If(distance.greaterThan(CLOSELY).and(bends), () => { is.assign(land.lie(place)); });
+      return is;
+    })() as THREE.Node<'vec3'>;
+    /** What the bare country has at a place. Where the land is level nobody asks for it: there is no rock. */
+    const country = () => Fn(() => {
+      const is = vec4(0, 0, 0, 1).toVar();
+      If(bends, () => { is.assign(land.country(place)); });
+      return is;
+    })() as THREE.Node<'vec4'>;
+    /** Has what a material draws be the sheet. */
+    const laid = (material: THREE.NodeMaterial) => {
+      const piece = attribute('piece', 'vec4'), corner = city ? piece.xy.add(positionGeometry.xz.mul(piece.z)) : cornerOf(middle, sheet.nearer);
+      material.positionNode = vec3(corner.x, 0, corner.y);
+      return raised(material, up);
+    };
+    const upright = (lies: THREE.Node<'vec3'>) => normalize(vec3(lies.x.negate(), 1, lies.y.negate()));
+    /** How high the land is, over 0, and how high the eye. */
+    const tall = seen.y.add(cameraPosition.y).add(land.under), over = cameraPosition.y.add(land.under).max(0);
+    /** How much of a place is rock, and no longer glass, by what the bare country has there: on what is steep, and high up. */
+    const rocks = (bare: THREE.Node<'vec4'>) => max(smoothstep(LOOK.steep[0], LOOK.steep[1], bare.yz.length()), smoothstep(LOOK.high[0], LOOK.high[1], bare.r)) as THREE.Node<'float'>;
+    /** The way that a look which goes `way` is thrown on by the land, whose upright is `n`. It does not go into the land again. */
+    const thrown = (way: THREE.Node<'vec3'>, n: THREE.Node<'vec3'>) => {
+      const on = way.sub(n.mul(way.dot(n).mul(2)));
+      return normalize(vec3(on.x, max(on.y, 0.002), on.z));
+    };
 
-  // How the land lies. How high is worked out at the corners, and how steep for each pixel.
-  const place = positionWorld.xz as THREE.Node<'vec2'>, across = place.sub(cameraPosition.xz);
-  const up = land.up(place), seen = varying(seenAt(up)) as THREE.Node<'vec3'>;
-  /** Whether the piece that a pixel is in is anything but level. */
-  const bends = varying(attribute('piece', 'vec4').w).lessThan(0.5);
-  /** How it lies, near the eye as it is at the corners, which stand so close there that nothing is lost between them, and farther off as it is at each pixel: there they are wide apart, and move. */
-  const corners = varying(land.lie(place)) as THREE.Node<'vec3'>;
-  const lying = (distance: THREE.Node<'float'>) => Fn(() => {
-    const is = corners.toVar();
-    If(distance.greaterThan(CLOSELY).and(bends), () => { is.assign(land.lie(place)); });
-    return is;
-  })() as THREE.Node<'vec3'>;
-  /** What the bare country has at a place. Where the land is level nobody asks for it: there is no rock. */
-  const country = () => Fn(() => {
-    const is = vec4(0, 0, 0, 1).toVar();
-    If(bends, () => { is.assign(land.country(place)); });
-    return is;
-  })() as THREE.Node<'vec4'>;
-  const upright = (lies: THREE.Node<'vec3'>) => normalize(vec3(lies.x.negate(), 1, lies.y.negate()));
-  /** How high the land is, over 0. */
-  const tall = seen.y.add(cameraPosition.y).add(land.under);
-  /** How much of a place is rock, and no longer glass, by what the bare country has there: on what is steep, and high up. */
-  const rocks = (bare: THREE.Node<'vec4'>) => max(smoothstep(LOOK.steep[0], LOOK.steep[1], bare.yz.length()), smoothstep(LOOK.high[0], LOOK.high[1], bare.r)) as THREE.Node<'float'>;
-  /** The way that a look which goes `way` is thrown on by the land, whose upright is `n`. It does not go into the land again. */
-  const thrown = (way: THREE.Node<'vec3'>, n: THREE.Node<'vec3'>) => {
-    const on = way.sub(n.mul(way.dot(n).mul(2)));
-    return normalize(vec3(on.x, max(on.y, 0.002), on.z));
-  };
+    // The haze changes slowly from place to place, so it is looked up at the corners.
+    const level = vec3(0, 1, 0), goes = thrown(normalize(seenAt(up)), city ? level : upright(land.lie(place)));
+    // The hills stand in the mirror too, as high as they stand before the sky from there: black, with the haze at their feet. Close to where they end that is asked for each
+    // pixel, since between two corners there may be the foot of a bank.
+    const crest = varying(Fn(() => {
+      const most = float(-1).toVar();
+      If(across.length().lessThan(HIDES), () => { most.assign(land.crest(place, up, normalize(goes.xz) as THREE.Node<'vec2'>)); });
+      return most;
+    })()) as THREE.Node<'float'>;
+    /** The colour of the sky in the direction `on`, or of the hill that stands before it there, `horizon` being what the haze is like behind that. */
+    const behind = (on: THREE.Node<'vec3'>, heaven: THREE.Node<'vec3'>, horizon: THREE.Node<'vec3'>) => {
+      const rise = on.y.div(max(on.xz.length(), 0.01)).toVar(), hill = horizon.mul(rise.mul(-9).exp().mul(0.55).add(0.12)), ends = crest.toVar();
+      If(crest.greaterThan(STANDS).and(rise.sub(crest).abs().lessThan(CLOSE)), () => {
+        ends.assign(land.crest(place, seen.y.add(cameraPosition.y) as THREE.Node<'float'>, normalize(on.xz) as THREE.Node<'vec2'>));
+      });
+      return mix(hill, heaven, smoothstep(ends.sub(0.004), ends.add(0.004), rise)) as THREE.Node<'vec3'>;
+    };
 
-  // The haze changes slowly from place to place, so it is looked up at the corners.
-  const goes = thrown(normalize(seenAt(up)), upright(land.lie(place)));
-  // The hills stand in the mirror too, as high as they stand before the sky from there: black, with the haze at their feet. Close to where they end that is asked for each
-  // pixel, since between two corners there may be the foot of a bank.
-  const crest = varying(Fn(() => {
-    const most = float(-1).toVar();
-    If(across.length().lessThan(HIDES), () => { most.assign(land.crest(place, up, normalize(goes.xz) as THREE.Node<'vec2'>)); });
-    return most;
-  })()) as THREE.Node<'float'>;
-  /** The colour of the sky in the direction `on`, or of the hill that stands before it there, `horizon` being what the haze is like behind that. */
-  const behind = (on: THREE.Node<'vec3'>, heaven: THREE.Node<'vec3'>, horizon: THREE.Node<'vec3'>) => {
-    const rise = on.y.div(max(on.xz.length(), 0.01)).toVar(), hill = horizon.mul(rise.mul(-9).exp().mul(0.55).add(0.12)), ends = crest.toVar();
-    If(crest.greaterThan(STANDS).and(rise.sub(crest).abs().lessThan(CLOSE)), () => {
-      ends.assign(land.crest(place, seen.y.add(cameraPosition.y) as THREE.Node<'float'>, normalize(on.xz) as THREE.Node<'vec2'>));
-    });
-    return mix(hill, heaven, smoothstep(ends.sub(0.004), ends.add(0.004), rise)) as THREE.Node<'vec3'>;
-  };
-
-  /**
-   * THE SKY IN THE LAND, which comes before the stone. The sky itself is not drawn below the horizon, for on a hillside another part of it is mirrored than on the plain. What hangs under the
-   * ground has drawn itself already and left a note of that in the alpha of the picture, which is 0 there: the sky comes in everywhere else,
-   * and leaves the same note, so that a hill behind the first does not show through it.
-   */
-  const glaze = () => {
-    const material = laid(new THREE.NodeMaterial());
-    material.fog = false;
-    material.transparent = true;
-    material.depthWrite = false;
-    material.blending = THREE.CustomBlending;
-    material.blendSrc = THREE.DstAlphaFactor;
-    material.blendDst = THREE.OneMinusDstAlphaFactor;
-    material.blendSrcAlpha = material.blendDstAlpha = THREE.ZeroFactor;
-    const glow = varying(haze.at(skyUV(goes))) as THREE.Node<'vec3'>, horizon = varying(haze.horizon(goes.xz, goes.xz.length())) as THREE.Node<'vec3'>;
-    material.fragmentNode = Fn(() => {
-      // Rock mirrors nothing.
-      rocks(country()).greaterThanEqual(1).discard();
-      const on = thrown(normalize(seen), upright(lying(seen.length() as THREE.Node<'float'>).toVar()).toVar() as unknown as THREE.Node<'vec3'>).toVar();
-      const heaven = ranges.before(texture(sky, skyUV(on)).bias(blurred(on.y).add(0.6)).rgb as THREE.Node<'vec3'>, on as unknown as THREE.Node<'vec3'>).add(glow);
-      return vec4(behind(on as unknown as THREE.Node<'vec3'>, heaven as THREE.Node<'vec3'>, horizon), 1);
-    })();
-    return material;
-  };
-
-  /** The stone: `CLEAR` it lets through what hangs under it, `SOLID` it mirrors the sky by itself, and so it does `FAR` off, where nothing but that is mirrored, with as many looks as it needs. */
-  const make = (kind: typeof CLEAR | typeof SOLID | typeof FAR) => {
-    const clear = kind === CLEAR, material = laid(new THREE.NodeMaterial());
-    material.fog = false;
-    if (clear) letThrough(material);
-    if (kind === FAR) {
-      // It hides all that is behind it, but takes its turn among what is seen through.
+    /**
+     * THE SKY IN THE LAND, which comes before the stone. The sky itself is not drawn below the horizon, for on a hillside another part of it is mirrored than on the plain. What hangs under the
+     * ground has drawn itself already and left a note of that in the alpha of the picture, which is 0 there: the sky comes in everywhere else,
+     * and leaves the same note, so that a hill behind the first does not show through it.
+     */
+    const glaze = () => {
+      const material = laid(new THREE.NodeMaterial());
+      material.fog = false;
       material.transparent = true;
-      material.blending = THREE.NoBlending;
-    }
-    // What the ground ends in, worked out at its corners: it changes little from one to the next where any of it is seen.
-    const horizon = varying(haze.horizon(across, across.length())) as THREE.Node<'vec3'>;
-    material.fragmentNode = Fn(() => {
-      const p = positionWorld.xz;
-      const ray = seen;
-      const distance = ray.length().toVar();
-      const pixel = fwidth(p).toVar();
-      // The far ground begins where neither the small things between the slabs are seen any more nor the paths, so it is not asked for them.
-      const near = kind === FAR ? float(0) : oneMinus(smoothstep(14, 68, distance));
-      // 1 straight down and 0 along the ground, for one who looks at the land as it lies here, and against the horizon.
-      const bare = country().toVar() as unknown as THREE.Node<'vec4'>, rocky = rocks(bare).toVar();
-      const lies = vec3(bare.yz, 0).toVar();
-      If(rocky.lessThan(1).or(land.left(place).greaterThan(0)), () => {
-        // Far off the bare country will do, which has been looked up already.
-        if (kind === FAR) If(land.left(place).greaterThan(0), () => { lies.assign(lying(distance)); });
-        else lies.assign(lying(distance));
-      });
-      const n = upright(lies as unknown as THREE.Node<'vec3'>).toVar(), way = ray.div(max(distance, 0.01)).toVar();
-      const steep = way.dot(n).negate().clamp(0, 1).toVar(), below = way.y.negate().clamp(0, 1).toVar();
-      const flat = oneMinus(steep);
-      const flat2 = flat.mul(flat);
-      // Along the ground the fog hides all of it. From above it leaves the mirror, so that the plain goes on, black, to the feet of the mountains; and what rises over the horizon stands out of it, the
-      // higher the more, but for the mist that lies in the valleys (`Painter` in ./land paints it by the same rules).
-      const high = tall.toVar(), eye = cameraPosition.y.add(land.under).max(0).toVar(), rises = high.max(0).sub(eye).toVar();
-      const deep = select(rises.abs().lessThan(0.5), eye.div(-LOOK.mist).exp(), eye.div(-LOOK.mist).exp().sub(high.max(0).div(-LOOK.mist).exp()).mul(LOOK.mist).div(rises));
-      const out = way.y.max(0).div(LOOK.feet).pow(1.5).negate().exp().mul(eye.div(-LOOK.low).exp()).oneMinus().toVar(), clears = distance.mul(-LOOK.thick).mul(deep).exp().toVar();
-      const away = ray.xz.length().toVar(), down = max(onto(below), out.mul(clears)).toVar(), end = ending(horizon, down).toVar();
-      const fog = max(fogged(away), haze.before(away)).toVar(), hidden = fog.mul(oneMinus(down)).toVar();
-      /** Whether anything of the stone is left to see. Most of what is far off is only the haze and what it mirrors, and is not asked for more. */
-      const seenYet = fog.lessThan(1).or(rocky.greaterThan(0)).toVar();
-      // It has rained: water stands in the hollows of the stone, and what is dry between them mirrors less and is paler.
-      // From far above one would see that the map repeats.
-      const water = mix(texture(wet, p.div(WET)).r, float(0.5), smoothstep(80, 320, distance)).toVar();
-      const mirror = mirroring(steep, water).toVar();
+      material.depthWrite = false;
+      material.blending = THREE.CustomBlending;
+      material.blendSrc = THREE.DstAlphaFactor;
+      material.blendDst = THREE.OneMinusDstAlphaFactor;
+      material.blendSrcAlpha = material.blendDstAlpha = THREE.ZeroFactor;
+      const glow = varying(haze.at(skyUV(goes))) as THREE.Node<'vec3'>, horizon = varying(haze.horizon(goes.xz, goes.xz.length())) as THREE.Node<'vec3'>;
+      material.fragmentNode = Fn(() => {
+        // Rock mirrors nothing.
+        if (!city) rocks(country()).greaterThanEqual(1).discard();
+        const on = thrown(normalize(seen), city ? level : upright(lying(seen.length() as THREE.Node<'float'>).toVar()).toVar() as unknown as THREE.Node<'vec3'>).toVar();
+        const heaven = ranges.before(texture(sky, skyUV(on)).bias(blurred(on.y).add(0.6)).rgb as THREE.Node<'vec3'>, on as unknown as THREE.Node<'vec3'>).add(glow);
+        return vec4(behind(on as unknown as THREE.Node<'vec3'>, heaven as THREE.Node<'vec3'>, horizon), 1);
+      })();
+      return material;
+    };
 
-      // A slab's joints stand two metres off the middle of the streets. The lit rim is on one side of each. These are strokes as
-      // below, along both ways at once.
-      const seam = fract(p.div(4)).sub(0.5).mul(4).toVar();
-      const reach = max(pixel.mul(0.5), 0.0001).toVar(), faint = oneMinus(smoothstep(0.96, 2.4, pixel)).toVar();
-      const grid = (from: THREE.Node<'vec2'>, radius: number) => {
-        const width = max(reach, radius);
-        const both = width.add(reach).sub(abs(from)).div(reach.mul(2)).clamp(0, 1).mul(vec2(radius).div(width)).mul(faint);
-        return max(both.x, both.y);
+    /** The stone: `CLEAR` it lets through what hangs under it, `SOLID` it mirrors the sky by itself, and so it does `FAR` off, where nothing but that is mirrored, with as many looks as it needs. */
+    const make = (kind: typeof CLEAR | typeof SOLID | typeof FAR) => {
+      const clear = kind === CLEAR, material = laid(new THREE.NodeMaterial());
+      material.fog = false;
+      if (clear) letThrough(material);
+      if (kind === FAR) {
+        // It hides all that is behind it, but takes its turn among what is seen through.
+        material.transparent = true;
+        material.blending = THREE.NoBlending;
+      }
+      // What the ground ends in, worked out at its corners: it changes little from one to the next where any of it is seen.
+      const horizon = varying(haze.horizon(across, across.length())) as THREE.Node<'vec3'>;
+      /** How much of the mist in the valleys there is on the way to a place, by the metre, if that is `high`. */
+      const mists = (high: THREE.Node<'float'>, eye: THREE.Node<'float'>, rises: THREE.Node<'float'>) => {
+        const deep = eye.div(-LOOK.mist).exp();
+        return select(rises.abs().lessThan(0.5), deep, deep.sub(high.max(0).div(-LOOK.mist).exp()).mul(LOOK.mist).div(rises)).mul(-LOOK.thick) as THREE.Node<'float'>;
       };
-      const joint = grid(seam, 0.017).toVar();
-      const rim = grid(seam.add(0.033), 0.007).toVar();
-      const whole = oneMinus(joint.mul(0.85)).toVar(), pool = vec3(0).toVar(), color = vec3(0).toVar();
-      If(seenYet, () => {
-        // The light on it (../light/StreetLight): the moon's, and as much of the rest as is more than the sky gives everywhere, the
-        // stronger the more it counts, so that a sign or a lamp stands in a pool of its light and the open street stays dark.
-        const lit = light.onGround(p, kind === SOLID ? coverageGrain() : undefined);
-        const spill = max(lit.rgb.sub(0.2), 0).toVar();
-        const dull = oneMinus(mirror.mul(0.6)).mul(oneMinus(water.mul(0.2))).mul(0.9);
-        const most = max(max(spill.r, spill.g), spill.b).toVar();
-        pool.assign(spill.mul(spill.add(most)).mul(most.mul(POOL[0] / 2).div(most.mul(most).add(POOL[1] ** 2))));
-        // Wet stone throws light on the way it goes: the flatter one looks over a pool of it, the brighter that is.
-        const sheen = flat2.mul(flat2).mul(water.mul(0.45).add(0.48)).mul(SHEEN);
-        const stone = pool.mul(steep.mul(0.75).add(0.55)).add(vec3(...MOONLIT).mul(lit.a)).mul(dull).add(pool.mul(sheen)).add(vec3(...STONE));
-        color.assign(stone.mul(whole).add(vec3(0.15, 0.28, 0.38).mul(rim.mul(0.72))));
-      });
-      // What shines on it by itself: the pins, the curbs and the paint.
-      const lines = vec3(0).toVar(), beyond = float(0).toVar(), runs = float(0).toVar();
+      material.fragmentNode = Fn(() => {
+        const p = positionWorld.xz;
+        const ray = seen;
+        const distance = ray.length().toVar();
+        const pixel = fwidth(p).toVar();
+        // The far ground begins where neither the small things between the slabs are seen any more nor the paths, so it is not asked for them.
+        const near = kind === FAR ? float(0) : oneMinus(smoothstep(14, 68, distance));
+        // 1 straight down and 0 along the ground, for one who looks at the land as it lies here, and against the horizon.
+        const bare = city ? vec4(0, 0, 0, 1) : country().toVar() as unknown as THREE.Node<'vec4'>, rocky = city ? float(0) : rocks(bare).toVar();
+        const lies = city ? vec3(0, 0, 1) : vec3(bare.yz, 0).toVar(), way = ray.div(max(distance, 0.01)).toVar();
+        if (!city) If(rocky.lessThan(1).or(land.left(place).greaterThan(0)), () => {
+          // Far off the bare country will do, which has been looked up already.
+          if (kind === FAR) If(land.left(place).greaterThan(0), () => { lies.assign(lying(distance)); });
+          else lies.assign(lying(distance));
+        });
+        const n = city ? level : upright(lies as unknown as THREE.Node<'vec3'>).toVar() as unknown as THREE.Node<'vec3'>;
+        const steep = way.dot(n).negate().clamp(0, 1).toVar(), below = way.y.negate().clamp(0, 1).toVar();
+        const flat = oneMinus(steep);
+        const flat2 = flat.mul(flat);
+        // Along the ground the fog hides all of it. From above it leaves the mirror, so that the plain goes on, black, to the feet of the mountains; and what rises over the horizon stands out of it, the
+        // higher the more, but for the mist that lies in the valleys (`Painter` in ./land paints it by the same rules).
+        const high = city ? float(0) : tall.toVar();
+        const out = city ? varying(over.div(-LOOK.low).exp().oneMinus()) : way.y.max(0).div(LOOK.feet).pow(1.5).negate().exp().mul(over.div(-LOOK.low).exp()).oneMinus().toVar();
+        const clears = distance.mul(city ? varying(mists(float(0), over, over.negate())) : mists(high, over, high.max(0).sub(over).toVar())).exp().toVar();
+        const away = ray.xz.length().toVar(), down = max(onto(below), out.mul(clears)).toVar(), end = ending(horizon, down).toVar();
+        const fog = max(fogged(away), haze.before(away)).toVar(), hidden = fog.mul(oneMinus(down)).toVar();
+        /** Does it where anything of the stone is left to see. Most of what is far off is only the haze and what it mirrors, and is not asked for more. */
+        const left = fog.lessThan(1).or(rocky.greaterThan(0)).toVar(), where = (is: THREE.Node<'bool'>, then: () => void) => { If(kind === FAR ? left.and(is) : is, then); };
+        // It has rained: water stands in the hollows of the stone, and what is dry between them mirrors less and is paler.
+        // From far above one would see that the map repeats.
+        const water = mix(texture(wet, p.div(WET)).r, float(0.5), smoothstep(80, 320, distance)).toVar();
+        const mirror = mirroring(steep, water).toVar();
 
-      // How far this district's curb is from the middle of its avenues: as the texture has it, or that of open
-      // ground beyond the districts it knows, and everywhere in a world without areas.
-      const curbOf = (cell: THREE.Node<'vec2'>) => {
-        const inside = step(0, cell.x).mul(step(cell.x, KNOWN - 1)).mul(step(0, cell.y)).mul(step(cell.y, KNOWN - 1));
-        const kept = texture(known, cell.add(vec2(0.5, 0.5)).div(KNOWN)).level(float(0)).r.mul(255);
-        return mix(float(CURB), kept, inside);
-      };
-      const cell = floor(p.div(DISTRICT_SIZE)).sub(first);
-      const off = float(CURB).toVar();
-      If(varied.greaterThan(0), () => {
-        off.assign(curbOf(cell));
-      });
+        // A slab's joints stand two metres off the middle of the streets. The lit rim is on one side of each. These are strokes as
+        // below, along both ways at once.
+        const seam = fract(p.div(4)).sub(0.5).mul(4).toVar();
+        const reach = max(pixel.mul(0.5), 0.0001).toVar(), faint = oneMinus(smoothstep(0.96, 2.4, pixel)).toVar();
+        const grid = (from: THREE.Node<'vec2'>, radius: number) => {
+          const width = max(reach, radius);
+          const both = width.add(reach).sub(abs(from)).div(reach.mul(2)).clamp(0, 1).mul(vec2(radius).div(width)).mul(faint);
+          return max(both.x, both.y);
+        };
+        const joint = grid(seam, 0.017).toVar();
+        const rim = grid(seam.add(0.033), 0.007).toVar();
+        const whole = oneMinus(joint.mul(0.85)).toVar(), pool = vec3(0).toVar(), color = vec3(0).toVar();
+        const lightUp = () => {
+          // The light on it (../light/StreetLight): the moon's, and as much of the rest as is more than the sky gives everywhere, the
+          // stronger the more it counts, so that a sign or a lamp stands in a pool of its light and the open street stays dark.
+          const lit = light.onGround(p, kind === SOLID ? coverageGrain() : undefined);
+          const spill = max(lit.rgb.sub(0.2), 0).toVar();
+          const dull = oneMinus(mirror.mul(0.6)).mul(oneMinus(water.mul(0.2))).mul(0.9);
+          const most = max(max(spill.r, spill.g), spill.b).toVar();
+          pool.assign(spill.mul(spill.add(most)).mul(most.mul(POOL[0] / 2).div(most.mul(most).add(POOL[1] ** 2))));
+          // Wet stone throws light on the way it goes: the flatter one looks over a pool of it, the brighter that is.
+          const sheen = flat2.mul(flat2).mul(water.mul(0.45).add(0.48)).mul(SHEEN);
+          const stone = pool.mul(steep.mul(0.75).add(0.55)).add(vec3(...MOONLIT).mul(lit.a)).mul(dull).add(pool.mul(sheen)).add(vec3(...STONE));
+          color.assign(stone.mul(whole).add(vec3(0.15, 0.28, 0.38).mul(rim.mul(0.72))));
+        };
+        if (kind === FAR) If(left, lightUp);
+        else lightUp();
+        // What shines on it by itself: the pins, the curbs and the paint.
+        const lines = vec3(0).toVar(), beyond = float(0).toVar(), runs = float(0).toVar();
 
-      // The curb, in metres from the avenue to the district. Its corners are cut back equally along both avenues,
-      // so that it turns there and does not run across the crossing.
-      const x = abs(repeat(p.x, DISTRICT_SIZE)), z = abs(repeat(p.y, DISTRICT_SIZE));
-      const street = min(x, z).toVar(), along = max(x, z).toVar();
-      const curb = min(street.sub(off), x.add(z).sub(off.mul(2.3)).mul(Math.SQRT1_2)).toVar();
-      // Everything that asks the neighbouring pixels stands before the first branch that differs from pixel to pixel.
-      const curbPixel = max(fwidth(curb), 0.0001).toVar();
-      const alongZ = step(x, z);
-      const breadth = mix(pixel.y, pixel.x, alongZ).toVar();
-      const length = mix(pixel.x, pixel.y, alongZ).toVar();
+        // How far this district's curb is from the middle of its avenues: as the texture has it, or that of open
+        // ground beyond the districts it knows, and everywhere in a world without areas.
+        const curbOf = (cell: THREE.Node<'vec2'>) => {
+          const inside = step(0, cell.x).mul(step(cell.x, KNOWN - 1)).mul(step(0, cell.y)).mul(step(cell.y, KNOWN - 1));
+          const kept = texture(known, cell.add(vec2(0.5, 0.5)).div(KNOWN)).level(float(0)).r.mul(255);
+          return mix(float(CURB), kept, inside);
+        };
+        const cell = floor(p.div(DISTRICT_SIZE)).sub(first);
+        const off = float(CURB).toVar();
+        If(varied.greaterThan(0), () => {
+          off.assign(curbOf(cell));
+        });
 
-      // Between the slabs near the eye: a pin where four of them meet.
-      const corner = max(abs(seam.x), abs(seam.y));
-      if (kind !== FAR) If(near.greaterThan(0).and(corner.lessThan(0.2)), () => {
-        const pins = grid(seam, 0.012).mul(oneMinus(smoothstep(0.085, 0.2, corner))).mul(near);
-        lines.addAssign(vec3(0.82, 0.97, 1).mul(pins.mul(0.66)));
-      });
+        // The curb, in metres from the avenue to the district. Its corners are cut back equally along both avenues,
+        // so that it turns there and does not run across the crossing.
+        const x = abs(repeat(p.x, DISTRICT_SIZE)), z = abs(repeat(p.y, DISTRICT_SIZE));
+        const street = min(x, z).toVar(), along = max(x, z).toVar();
+        const curb = min(street.sub(off), x.add(z).sub(off.mul(2.3)).mul(Math.SQRT1_2)).toVar();
+        // Everything that asks the neighbouring pixels stands before the first branch that differs from pixel to pixel.
+        const curbPixel = max(fwidth(curb), 0.0001).toVar();
+        const alongZ = step(x, z);
+        const breadth = mix(pixel.y, pixel.x, alongZ).toVar();
+        const length = mix(pixel.x, pixel.y, alongZ).toVar();
 
-      // The paths between the blocks: a thread of light in the joints that they go along (./paths), and sparks on their way from the avenue to the doors.
-      const beside = min(abs(seam.x), abs(seam.y));
-      if (kind !== FAR) If(beside.lessThan(max(pixel.x, pixel.y).add(0.7)).and(distance.lessThan(PATHS)), () => {
-        const [alongX, alongZ] = land.paths(p as THREE.Node<'vec2'>), dims = smoothstep(PATHS, PATHS * 0.5, distance);
-        for (const [way, off, wide] of [[alongX, seam.y, pixel.y], [alongZ, seam.x, pixel.x]] as const) {
-          const gone = fract(way.x.div(SPARK).sub(time.mul(SPARKS / SPARK))), spark = still ? float(0) : gone.pow(14).mul(smoothstep(1, 0.97, gone));
-          const thread = stroke(off as THREE.Node<'float'>, wide as THREE.Node<'float'>, 0.036, 9), shine = glow(off as THREE.Node<'float'>, 0.16);
-          lines.addAssign(vec3(0.62, 0.93, 1).mul(thread.mul(spark.mul(1.4).add(0.6))).add(vec3(0.2, 0.66, 0.9).mul(shine.mul(spark.mul(1.1).add(0.24)))).mul(way.y).mul(dims));
-        }
-      });
+        // Between the slabs near the eye: a pin where four of them meet.
+        const corner = max(abs(seam.x), abs(seam.y));
+        if (kind !== FAR) If(near.greaterThan(0).and(corner.lessThan(0.2)), () => {
+          const pins = grid(seam, 0.012).mul(oneMinus(smoothstep(0.085, 0.2, corner))).mul(near);
+          lines.addAssign(vec3(0.82, 0.97, 1).mul(pins.mul(0.66)));
+        });
 
-      // The curb and the light it gives, as far as that reaches: most of the ground has none of it, and where an avenue ends both go out.
-      If(abs(curb).lessThan(curbPixel.add(3.2)), () => {
-        runs.assign(land.runs(p as THREE.Node<'vec2'>, lies.z as THREE.Node<'float'>));
-        const neon = glow(curb, 0.14).mul(0.41).add(glow(curb, 0.58).mul(0.13));
-        const strip = stroke(curb, curbPixel, 0.019, 12);
-        // Light runs along it, away from each crossing.
-        const ahead = fract(along.div(RUN).sub(time.mul(RUNS / RUN))), run = still ? float(0) : ahead.pow(9).mul(smoothstep(1, 0.93, ahead)).mul(1.8).toVar();
-        const second = stroke(curb.sub(0.12), curbPixel, 0.006, 12);
-        const inlay = stroke(curb.add(0.16), curbPixel, 0.036, 12)
-          .mul(oneMinus(smoothstep(0.23, 0.25, abs(repeat(along, 4))))).mul(near);
-        lines.addAssign(vec3(0.17, 0.69, 0.95).mul(neon.mul(run.mul(1.1).add(1)).add(second.mul(0.68)))
-          .add(vec3(0.82, 0.97, 1).mul(strip.mul(run.mul(0.4).add(still ? 1 : 0.75)).add(run.mul(neon).mul(0.5))))
-          .add(vec3(1, 0.74, 0.4).mul(inlay)).mul(runs));
-        // From high up the avenues go on as thin lines, and are gone before the ground ends.
-        beyond.assign(oneMinus(smoothstep(0, curbPixel.mul(1.2), abs(curb))).mul(oneMinus(smoothstep(12, 50, curbPixel)))
-          .mul(smoothstep(0.02, 0.08, below)).mul(smoothstep(0.4, 1.1, distance.div(fogFar))).mul(smoothstep(SEEN * 0.95, SEEN * 0.45, distance)).mul(run.mul(1.5).add(1)).mul(runs).mul(BEYOND));
-      });
-      If(street.lessThan(breadth.add(0.1)).and(seenYet), () => {
-        // A broken line along the middle of an avenue, 6 m of it in every 12, which ends before a crossing.
-        // Looking down the road, one pixel spans far more metres along a dash than across it. Filter the two
-        // directions separately, averaging paint and gap when a whole repeat fits in a pixel.
-        const half = max(length.mul(0.5), 0.0001);
-        const dash = oneMinus(smoothstep(float(3).sub(half), half.add(3), abs(repeat(along, 12))));
-        const start = off.add(3);
-        const middle = stroke(street, breadth, 0.09, 12)
-          .mul(mix(dash, float(0.5), smoothstep(6, 12, length)))
-          .mul(smoothstep(start.sub(half), start.add(half), along));
-        lines.addAssign(vec3(1, 0.74, 0.4).mul(middle.mul(0.8)).mul(lies.z));
-      });
-      // A thin mist lies on the ground and drifts. One looks through the more of it the flatter one looks, and it has the light that is there.
-      // From above there is next to none. Where the ground is solid it lies on the water, which has been looked up already.
-      const mist = float(0).toVar();
-      If(steep.lessThan(MIST_FLAT[0]).and(seenYet), () => {
-        const drift = clear ? texture(wet, p.div(MIST_WIDE).add(vec2(...WIND).mul(still ? 0 : time))).level(distance.div(40).min(5)).r : water;
-        const through = min(float(MIST_HIGH).div(max(steep, 0.004)), 60).mul(smoothstep(MIST_FLAT[0], MIST_FLAT[1], steep));
-        mist.assign(oneMinus(exp(through.mul(drift.mul(drift).mul(0.6).add(0.24)).mul(-MIST_THICK))));
-        color.assign(mix(color, pool.mul(MIST_LIGHT).add(horizon.mul(MIST_SKY)), mist));
-      });
-      color.addAssign(lines.mul(oneMinus(mist.mul(MIST_LINES))));
-      const distant = vec3(0.17, 0.69, 0.95).mul(beyond);
-      const through = mirror.mul(whole).mul(oneMinus(hidden)).mul(oneMinus(mist.mul(oneMinus(fog)))).toVar();
-      color.assign(mix(color, end, fog));
-      // THE MOUNTAINS: rock and snow under the moon, as they are painted from afar, with more and more of the same small shapes in them the nearer they are.
-      If(rocky.greaterThan(0), () => {
-        const breadth = max(pixel.x, pixel.y).toVar(), small = (times: number) => land.country(place.mul(times) as THREE.Node<'vec2'>, breadth.mul(times) as THREE.Node<'float'>).yz;
-        // Closer still a plain would leave it bare, so that goes to and fro over what is rugged everywhere.
-        const rugged = (times: number) => land.country(fract(place.mul(times / (2 * RUGGED[2]))).mul(2).sub(1).abs().mul(RUGGED[2]).add(vec2(RUGGED[0], RUGGED[1])) as THREE.Node<'vec2'>, breadth.mul(times) as THREE.Node<'float'>).yz;
-        const steep = lies.xy.add(small(LOOK.finer).mul(rocky.mul(LOOK.rough).mul(min(1, float(LOOK.softer).div(distance))))).toVar();
-        If(breadth.lessThan(4), () => { steep.addAssign(rugged(9).mul(rocky.mul(0.3))); });
-        If(breadth.lessThan(0.6), () => { steep.addAssign(rugged(41).mul(rocky.mul(0.3)).add(rugged(190).mul(rocky.mul(0.3)))); });
-        const n = normalize(vec3(steep.x.mul(-LOOK.steeper), 1, steep.y.mul(-LOOK.steeper))).toVar(), facing = max(0, n.dot(vec3(...LOW))).toVar(), fill = max(0, n.dot(vec3(...FILL))).mul(LOOK.fill);
-        const white = smoothstep(LOOK.snowy - 96, LOOK.snowy + 120, high.add(n.y.sub(0.6).mul(386)));
-        const lights = n.y.mul(0.6).add(0.4).mul(LOOK.shadow).add(fill).add(facing.mul(facing.sqrt()).mul(bare.a).mul(1 - LOOK.shadow));
-        const airy = min(1, float(LOOK.clear).sub(distance).div(LOOK.airy).exp());
-        const rock = mix(vec3(...LOOK.air.map((c) => c / 255)), mix(vec3(...LOOK.rock.map((c) => c / 255)), vec3(...LOOK.snow.map((c) => c / 255)), white).mul(lights).mul(water.mul(0.9).add(0.55)).mul(smoothstep(20, 900, distance).mul(0.5).add(0.5)).add(pool.mul(0.5)), airy)
-          // The grid climbs up it, as far as one sees it by oneself.
-          .mul(oneMinus(joint.mul(near).mul(0.6))).add(vec3(0.15, 0.28, 0.38).mul(rim.mul(near).mul(0.5))).add(lines);
-        // What of it the haze of the street leaves, where the fog is whole.
-        const left = max(onto(below).mul(clears), out.mul(clears));
-        color.assign(mix(color, mix(rock, mix(horizon, rock, left), fogged(away)), rocky));
-        through.mulAssign(oneMinus(rocky));
-      });
-      if (clear) return vec4(color.add(distant), oneMinus(through));
-      const on = thrown(way, n).toVar(), at = skyUV(on).toVar(), all = color.add(distant).toVar();
-      const [dx, dy] = [dFdx(at).toVar(), dFdy(at).toVar()];
-      If(through.greaterThan(0.001), () => {
-        const blur = blurred(on.y as THREE.Node<'float'>), looked = kind === FAR ? texture(sky, at).grad(...[dx, dy].map((d) => d.mul(blur.add(0.6).exp2())) as [THREE.Node<'vec2'>, THREE.Node<'vec2'>]) : texture(sky, at).level(blur);
-        const heaven = ranges.before(looked.rgb as THREE.Node<'vec3'>, on as unknown as THREE.Node<'vec3'>).add(haze.above(horizon, on.y));
-        const above = kind === FAR ? behind(on as unknown as THREE.Node<'vec3'>, heaven as THREE.Node<'vec3'>, horizon) : heaven;
-        all.addAssign(above.mul(through));
-      });
-      // At the very end it goes over into the sky.
-      if (kind === FAR) If(distance.greaterThan(GONE[0]), () => {
-        const past = vec3(way.x, way.y.abs(), way.z).toVar() as unknown as THREE.Node<'vec3'>;
-        all.assign(mix(all, texture(sky, skyUV(past)).level(float(0)).rgb.add(haze.above(horizon, past.y as THREE.Node<'float'>)), smoothstep(GONE[0], GONE[1], distance)));
-      });
-      return vec4(all, 1);
-    })();
-    return material;
+        // The paths between the blocks: a thread of light in the joints that they go along (./paths), and sparks on their way from the avenue to the doors.
+        const beside = min(abs(seam.x), abs(seam.y));
+        if (kind !== FAR) If(beside.lessThan(max(pixel.x, pixel.y).add(0.7)).and(distance.lessThan(PATHS)), () => {
+          const [alongX, alongZ] = land.paths(p as THREE.Node<'vec2'>), dims = smoothstep(PATHS, PATHS * 0.5, distance);
+          for (const [way, off, wide] of [[alongX, seam.y, pixel.y], [alongZ, seam.x, pixel.x]] as const) {
+            const gone = fract(way.x.div(SPARK).sub(time.mul(SPARKS / SPARK))), spark = still ? float(0) : gone.pow(14).mul(smoothstep(1, 0.97, gone));
+            const thread = stroke(off as THREE.Node<'float'>, wide as THREE.Node<'float'>, 0.036, 9), shine = glow(off as THREE.Node<'float'>, 0.16);
+            lines.addAssign(vec3(0.62, 0.93, 1).mul(thread.mul(spark.mul(1.4).add(0.6))).add(vec3(0.2, 0.66, 0.9).mul(shine.mul(spark.mul(1.1).add(0.24)))).mul(way.y).mul(dims));
+          }
+        });
+
+        // The curb and the light it gives, as far as that reaches: most of the ground has none of it, and where an avenue ends both go out.
+        If(abs(curb).lessThan(curbPixel.add(3.2)), () => {
+          runs.assign(city ? 1 : land.runs(p as THREE.Node<'vec2'>, lies.z as THREE.Node<'float'>));
+          const neon = glow(curb, 0.14).mul(0.41).add(glow(curb, 0.58).mul(0.13));
+          const strip = stroke(curb, curbPixel, 0.019, 12);
+          // Light runs along it, away from each crossing.
+          const ahead = fract(along.div(RUN).sub(time.mul(RUNS / RUN))), run = still ? float(0) : ahead.pow(9).mul(smoothstep(1, 0.93, ahead)).mul(1.8).toVar();
+          const second = stroke(curb.sub(0.12), curbPixel, 0.006, 12);
+          const inlay = stroke(curb.add(0.16), curbPixel, 0.036, 12)
+            .mul(oneMinus(smoothstep(0.23, 0.25, abs(repeat(along, 4))))).mul(near);
+          lines.addAssign(vec3(0.17, 0.69, 0.95).mul(neon.mul(run.mul(1.1).add(1)).add(second.mul(0.68)))
+            .add(vec3(0.82, 0.97, 1).mul(strip.mul(run.mul(0.4).add(still ? 1 : 0.75)).add(run.mul(neon).mul(0.5))))
+            .add(vec3(1, 0.74, 0.4).mul(inlay)).mul(runs));
+          // From high up the avenues go on as thin lines, and are gone before the ground ends.
+          beyond.assign(oneMinus(smoothstep(0, curbPixel.mul(1.2), abs(curb))).mul(oneMinus(smoothstep(12, 50, curbPixel)))
+            .mul(smoothstep(0.02, 0.08, below)).mul(smoothstep(0.4, 1.1, distance.div(fogFar))).mul(smoothstep(SEEN * 0.95, SEEN * 0.45, distance)).mul(run.mul(1.5).add(1)).mul(runs).mul(BEYOND));
+        });
+        where(street.lessThan(breadth.add(0.1)), () => {
+          // A broken line along the middle of an avenue, 6 m of it in every 12, which ends before a crossing.
+          // Looking down the road, one pixel spans far more metres along a dash than across it. Filter the two
+          // directions separately, averaging paint and gap when a whole repeat fits in a pixel.
+          const half = max(length.mul(0.5), 0.0001);
+          const dash = oneMinus(smoothstep(float(3).sub(half), half.add(3), abs(repeat(along, 12))));
+          const start = off.add(3);
+          const middle = stroke(street, breadth, 0.09, 12)
+            .mul(mix(dash, float(0.5), smoothstep(6, 12, length)))
+            .mul(smoothstep(start.sub(half), start.add(half), along));
+          lines.addAssign(vec3(1, 0.74, 0.4).mul(middle.mul(0.8)).mul(lies.z));
+        });
+        // A thin mist lies on the ground and drifts. One looks through the more of it the flatter one looks, and it has the light that is there.
+        // From above there is next to none. Where the ground is solid it lies on the water, which has been looked up already.
+        const mist = float(0).toVar();
+        where(steep.lessThan(MIST_FLAT[0]), () => {
+          const drift = clear ? texture(wet, p.div(MIST_WIDE).add(vec2(...WIND).mul(still ? 0 : time))).level(distance.div(40).min(5)).r : water;
+          const through = min(float(MIST_HIGH).div(max(steep, 0.004)), 60).mul(smoothstep(MIST_FLAT[0], MIST_FLAT[1], steep));
+          mist.assign(oneMinus(exp(through.mul(drift.mul(drift).mul(0.6).add(0.24)).mul(-MIST_THICK))));
+          color.assign(mix(color, pool.mul(MIST_LIGHT).add(horizon.mul(MIST_SKY)), mist));
+        });
+        color.addAssign(lines.mul(oneMinus(mist.mul(MIST_LINES))));
+        const distant = vec3(0.17, 0.69, 0.95).mul(beyond);
+        const through = mirror.mul(whole).mul(oneMinus(hidden)).mul(oneMinus(mist.mul(oneMinus(fog)))).toVar();
+        color.assign(mix(color, end, fog));
+        // THE MOUNTAINS: rock and snow under the moon, as they are painted from afar, with more and more of the same small shapes in them the nearer they are.
+        if (!city) If(rocky.greaterThan(0), () => {
+          const breadth = max(pixel.x, pixel.y).toVar(), small = (times: number) => land.country(place.mul(times) as THREE.Node<'vec2'>, breadth.mul(times) as THREE.Node<'float'>).yz;
+          // Closer still a plain would leave it bare, so that goes to and fro over what is rugged everywhere.
+          const rugged = (times: number) => land.country(fract(place.mul(times / (2 * RUGGED[2]))).mul(2).sub(1).abs().mul(RUGGED[2]).add(vec2(RUGGED[0], RUGGED[1])) as THREE.Node<'vec2'>, breadth.mul(times) as THREE.Node<'float'>).yz;
+          const steep = lies.xy.add(small(LOOK.finer).mul(rocky.mul(LOOK.rough).mul(min(1, float(LOOK.softer).div(distance))))).toVar();
+          If(breadth.lessThan(4), () => { steep.addAssign(rugged(9).mul(rocky.mul(0.3))); });
+          If(breadth.lessThan(0.6), () => { steep.addAssign(rugged(41).mul(rocky.mul(0.3)).add(rugged(190).mul(rocky.mul(0.3)))); });
+          const n = normalize(vec3(steep.x.mul(-LOOK.steeper), 1, steep.y.mul(-LOOK.steeper))).toVar(), facing = max(0, n.dot(vec3(...LOW))).toVar(), fill = max(0, n.dot(vec3(...FILL))).mul(LOOK.fill);
+          const white = smoothstep(LOOK.snowy - 96, LOOK.snowy + 120, high.add(n.y.sub(0.6).mul(386)));
+          const lights = n.y.mul(0.6).add(0.4).mul(LOOK.shadow).add(fill).add(facing.mul(facing.sqrt()).mul(bare.a).mul(1 - LOOK.shadow));
+          const airy = min(1, float(LOOK.clear).sub(distance).div(LOOK.airy).exp());
+          const rock = mix(vec3(...LOOK.air.map((c) => c / 255)), mix(vec3(...LOOK.rock.map((c) => c / 255)), vec3(...LOOK.snow.map((c) => c / 255)), white).mul(lights).mul(water.mul(0.9).add(0.55)).mul(smoothstep(20, 900, distance).mul(0.5).add(0.5)).add(pool.mul(0.5)), airy)
+            // The grid climbs up it, as far as one sees it by oneself.
+            .mul(oneMinus(joint.mul(near).mul(0.6))).add(vec3(0.15, 0.28, 0.38).mul(rim.mul(near).mul(0.5))).add(lines);
+          // What of it the haze of the street leaves, where the fog is whole.
+          const stays = max(onto(below).mul(clears), out.mul(clears));
+          color.assign(mix(color, mix(rock, mix(horizon, rock, stays), fogged(away)), rocky));
+          through.mulAssign(oneMinus(rocky));
+        });
+        if (clear) return vec4(color.add(distant), oneMinus(through));
+        const on = thrown(way, n).toVar(), at = skyUV(on).toVar(), all = color.add(distant).toVar();
+        const [dx, dy] = [dFdx(at).toVar(), dFdy(at).toVar()];
+        If(through.greaterThan(0.001), () => {
+          const blur = blurred(on.y as THREE.Node<'float'>), looked = kind === FAR ? texture(sky, at).grad(...[dx, dy].map((d) => d.mul(blur.add(0.6).exp2())) as [THREE.Node<'vec2'>, THREE.Node<'vec2'>]) : texture(sky, at).level(blur);
+          const heaven = ranges.before(looked.rgb as THREE.Node<'vec3'>, on as unknown as THREE.Node<'vec3'>).add(haze.above(horizon, on.y));
+          const above = kind === FAR ? behind(on as unknown as THREE.Node<'vec3'>, heaven as THREE.Node<'vec3'>, horizon) : heaven;
+          all.addAssign(above.mul(through));
+        });
+        // At the very end it goes over into the sky.
+        if (kind === FAR) If(distance.greaterThan(GONE[0]), () => {
+          const past = vec3(way.x, way.y.abs(), way.z).toVar() as unknown as THREE.Node<'vec3'>;
+          all.assign(mix(all, texture(sky, skyUV(past)).level(float(0)).rgb.add(haze.above(horizon, past.y as THREE.Node<'float'>)), smoothstep(GONE[0], GONE[1], distance)));
+        });
+        return vec4(all, 1);
+      })();
+      return material;
+    };
+    return { glaze, make };
+  };
+  /** The ground near by, with the sky that is mirrored in it. `before` is by how much sooner it is drawn than the rest. */
+  const part = ({ glaze, make }: ReturnType<typeof cut>, { geometry }: Pieces, before: number) => {
+    const stone: { [kind: number]: THREE.NodeMaterial } = {}, mesh = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(geometry), mirror = new THREE.Mesh(geometry, glaze());
+    mesh.frustumCulled = mirror.frustumCulled = false;
+    // Before the streaks of the lights (../light/Glows), which come upon it.
+    mirror.renderOrder = CLEAR - 2 - before;
+    mesh.add(mirror);
+    const mirroring = (on: boolean) => {
+      const kind = on ? CLEAR : SOLID;
+      mirror.visible = on;
+      mesh.renderOrder = kind - before;
+      mesh.material = stone[kind] ??= make(kind);
+    };
+    mirroring(true);
+    return { mesh, mirroring };
   };
   let mirrors = true;
-  const stone: { [kind: number]: THREE.NodeMaterial } = { [CLEAR]: make(CLEAR) };
-  const mesh = new THREE.Mesh(sheet.near.geometry, stone[CLEAR]), mirror = new THREE.Mesh(sheet.near.geometry, glaze()), rest = new THREE.Mesh(sheet.far.geometry, make(FAR));
-  mesh.add(mirror, rest);
-  mesh.frustumCulled = mirror.frustumCulled = rest.frustumCulled = false;
-  mesh.renderOrder = CLEAR;
-  // Before the streaks of the lights (../light/Glows), which come upon it.
-  mirror.renderOrder = CLEAR - 2;
-  rest.renderOrder = FAR;
+  const outside = cut(false), near = part(outside, sheet.near, 0), city = part(cut(true), sheet.city, SOONER), far = new THREE.Mesh(sheet.far.geometry, outside.make(FAR)), { mesh } = near;
+  far.frustumCulled = false;
+  far.renderOrder = FAR;
+  mesh.add(city.mesh, far);
   return {
     mesh,
-    under(view) {
-      sheet.lay(view);
+    under(view, height) {
+      sheet.lay(view, height);
       mesh.position.copy(sheet.middle);
       middle.value.set(sheet.middle.x, sheet.middle.z);
     },
@@ -602,9 +647,8 @@ export function createGround(sky: THREE.Texture, ranges: Ranges, light: StreetLi
     get mirrors() { return mirrors; },
     set mirrors(on) {
       if (on === mirrors) return;
-      mirrors = mirror.visible = on;
-      const kind = mesh.renderOrder = on ? CLEAR : SOLID;
-      mesh.material = stone[kind] ??= make(kind);
+      mirrors = on;
+      for (const { mirroring } of [near, city]) mirroring(on);
     },
     follow(x, z, areas) {
       const [middleX, middleZ] = [Math.floor(x / DISTRICT_SIZE), Math.floor(z / DISTRICT_SIZE)];
