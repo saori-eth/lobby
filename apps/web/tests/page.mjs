@@ -760,7 +760,8 @@ async function arrivals(browser, node) {
       return { vertices:24, triangles:12, buffer };
     };
     const rounds = [];
-    for (let round = 0; round < 3; round += 1) {
+    // The buffers of the first building are kept for the next, so a round goes before those that count.
+    for (let round = -1; round < 3; round += 1) {
       for (let count = 0; count < 30; count += 1) await frame();
       const empty = counts();
       entities.peerJoined(hex('01'), hex('08'));
@@ -769,30 +770,31 @@ async function arrivals(browser, node) {
       entities.blockSeen(hex('b1'), hex('10'), Int32Array.from([-6, -14, 12, 8, 4, 8]));
       outsides.set(hex('b1'), square());
       const drawn = outsides.list().length;
+      const parts = () => window.mv.engine.buildings.stats.parts;
       let longest = 0;
       let last = performance.now();
-      for (let count = 0; count < 20; count += 1) {
+      // A worker makes its parts, which takes as long as it takes.
+      for (let count = 0; count < 20 || (!parts() && count < 300); count += 1) {
         await frame();
         const now = performance.now();
         longest = Math.max(longest, now - last);
         last = now;
       }
-      const full = counts();
+      const full = { ...counts(), parts: parts() };
       entities.peerLeft(hex('01'));
       outsides.gone(hex('b1'));
       entities.blockGone(hex('b1'));
-      for (let count = 0; count < 5; count += 1) await frame();
-      rounds.push({ empty, full, after: counts(), drawn, left: outsides.list().length, longest: Math.round(longest) });
+      for (let count = 0; count < 5 || (parts() && count < 300); count += 1) await frame();
+      if (round >= 0) rounds.push({ empty, full, after: counts(), drawn, left: outsides.list().length + parts(), longest: Math.round(longest) });
     }
     return rounds;
   });
   for (const [round, { empty, full, after, drawn, left }] of rounds.entries()) {
-    check(drawn === 1 && left === 0, `in round ${round} ${drawn} outsides were drawn and ${left} left behind`);
+    check(drawn === 1 && full.parts > 0 && left === 0, `in round ${round} ${drawn} outsides were drawn of ${full.parts} parts, and ${left} left behind`);
     check(
       full.programs === empty.programs && after.programs === empty.programs,
       `in round ${round} the renderer held ${empty.programs} programs, ${full.programs} with the arrivals and ${after.programs} after them`,
     );
-    check(full.geometries > empty.geometries, `in round ${round} nothing was drawn of the arrivals`);
     check(after.geometries === empty.geometries, `round ${round} left ${after.geometries - empty.geometries} geometries behind`);
   }
   check(errors.length === 0, `the page threw: ${errors.join('; ')}`);
@@ -857,22 +859,22 @@ function seenOutside(page) {
     const [program] = programs.list();
     const [block] = blocks.values();
     const mesh = block && outsides.description(block.host);
-    // Inspect the actual instance transforms before fragment clipping. This
-    // fixture has a single block and uses only boxes, cylinders and spheres.
+    // Where the parts that are drawn reach to, before the fragments are clipped: a part is as wide and as deep as it
+    // says around the way from one of its ends to the other (packages/engine/extras/block/buildingParts.ts).
     const low = [Infinity, Infinity, Infinity];
     const high = [-Infinity, -Infinity, -Infinity];
-    if (mesh) for (const batch of stage.scene.children) {
-      const { rowX, rowY, rowZ, blockLow } = batch.geometry?.attributes ?? {};
-      if (!blockLow || !batch.visible) continue;
-      const matrix = batch.matrix.clone();
-      const bounds = batch.geometry.boundingBox.clone();
-      for (let i=0; i<batch.geometry.instanceCount; i++) {
-        matrix.set(...[rowX, rowY, rowZ].flatMap((row) => [row.getX(i), row.getY(i), row.getZ(i), row.getW(i)]), 0, 0, 0, 1);
-        bounds.copy(batch.geometry.boundingBox).applyMatrix4(matrix);
-        for (const [axis, key] of ['x','y','z'].entries()) {
-          const origin = block.min[key] ?? 0;
-          low[axis] = Math.min(low[axis], bounds.min[key]-origin);
-          high[axis] = Math.max(high[axis], bounds.max[key]-origin);
+    if (mesh) for (const { visible, geometry } of stage.scene.children) {
+      const { partFrom, partTo } = geometry?.attributes ?? {};
+      if (!partFrom || !visible) continue;
+      for (let i = 0; i < geometry.instanceCount; i++) {
+        const [from, to] = [partFrom, partTo].map((at) => [at.getX(i), at.getY(i), at.getZ(i)]);
+        const way = to.map((value, axis) => value - from[axis]), long = Math.hypot(...way), [x, y, z] = way.map((value) => value / long);
+        const flat = Math.hypot(x, z), side = flat < 0.0001 ? [1, 0, 0] : [z / flat, 0, -x / flat];
+        const back = [side[1] * z - side[2] * y, side[2] * x - side[0] * z, side[0] * y - side[1] * x];
+        for (let axis = 0; axis < 3; axis++) {
+          const out = Math.abs(side[axis]) * partFrom.getW(i) / 2 + Math.abs(back[axis]) * partTo.getW(i) / 2, origin = axis === 1 ? 0 : block.min['xyz'[axis]];
+          low[axis] = Math.min(low[axis], Math.min(from[axis], to[axis]) - out - origin);
+          high[axis] = Math.max(high[axis], Math.max(from[axis], to[axis]) + out - origin);
         }
       }
     }
@@ -1170,59 +1172,57 @@ async function auras(browser, node) {
   return gpu ? 'two auras in one draw, stopped GPU requests, re-entered, replaced and released' : 'two auras in one draw';
 }
 
-// The person stands about 270 m from the block: within the default view distance and beyond the low quality's
-// (extras/world/viewDistance).
+// The person stands about 270 m from the block: too far off for the node to tell them of its claim.
 async function skyline(browser, node) {
   const host = startHostOf(node, STARTER, '12,-24');
   const { page, errors, complaints } = await openPage(browser, node, { query: 'at=20,260,0', reducedMotion: 'reduce' });
-  const wait = (what, condition) => page.waitForFunction(condition, null, { timeout: WAIT_MS }).catch(error => {
+  const wait = (what, condition, given) => page.waitForFunction(condition, given, { timeout: WAIT_MS }).catch(error => {
     throw new Error(`${what} failed · ${error.message} ${errors.join(' ')}`);
   });
   const walk = z => page.evaluate(z => window.mv.world.rig.position.set(20, 0, z), z);
-  const distant = () => {
-    const { entities, stage, outsides } = window.mv;
-    return !entities.blocks.size && outsides.list().length === 1 && stage.geometry.size > 0 && stage.geometry.size <= 6;
+  /** How many of its parts are drawn, once that has been the same for a while. */
+  const parts = async () => {
+    let last = -1;
+    for (let tries = 0; tries < 40; tries += 1) {
+      await page.waitForTimeout(350);
+      const now = await page.evaluate(() => window.mv.engine.buildings.stats.parts);
+      if (now === last) return now;
+      last = now;
+    }
+    throw new Error('the parts that are drawn never settle');
   };
-  await wait('the first silhouette', distant);
-  const far = await page.evaluate(() => window.mv.stage.geometry.size);
-  check(await page.evaluate(() => {
+  /** From far off there is no claim, and the building is drawn from its file, in the place of its preview. */
+  const distant = () => {
+    const { entities, stage, outsides, engine } = window.mv;
+    return !entities.blocks.size && outsides.list().length === 1 && !stage.geometry.size && engine.buildings.stats.parts > 0;
+  };
+  const quiet = () => page.evaluate(() => {
     const { network } = window.mv.engine;
     return !network.stats().links && !network.stats().opening && !network.visits().size
       && !window.mv.content.list().length && !window.mv.programs.list().length && !window.__sandboxes.made;
-  }), 'a distant view opened a link, visit or sandbox');
-  // Low quality's view distance ends before the building: it is no longer drawn. Whether the node lets go of it
-  // too is a matter of cells, which ../../../packages/engine/tests/exterior.test.mjs counts.
-  await page.evaluate(() => window.mv.world.setQuality('low'));
-  await wait('lowering the horizon hides it', () => !window.mv.stage.geometry.size);
-  await page.evaluate(() => window.mv.world.setQuality('auto'));
-  await wait('restoring the horizon', distant);
-
-  const files = [];
-  page.on('request', request => /\/blobs\/[0-9a-f]{64}\.bin$/.test(request.url()) && files.push(request.url()));
-  const countDrawings = () => page.evaluate(() => {
-    window.__details = [];
-    window.mv.engine.network.on('exterior', (_bounds, hash, bytes) => window.__details.push([hash, bytes.length]));
   });
-  await countDrawings();
+  await wait('the first silhouette', distant);
+  const far = await parts(), fetched = await page.evaluate(() => window.mv.engine.buildings.known);
+  check(await quiet(), 'a distant view opened a link, visit or sandbox');
+  check(fetched.blocks === 1 && fetched.bytes > 0 && fetched.bytes <= 16384, `the drawing came as ${JSON.stringify(fetched)}`);
+  // A shorter view distance is for the people and the details. The skyline stays.
+  await page.evaluate(() => window.mv.world.setQuality('low'));
+  await page.waitForTimeout(1000);
+  check(await page.evaluate(distant), 'the skyline is gone with the low quality');
+  await page.evaluate(() => window.mv.world.setQuality('auto'));
+
+  await page.evaluate(() => {
+    window.__details = 0;
+    window.mv.engine.network.on('exterior', () => { window.__details++; });
+  });
   await walk(54);
-  await wait('the approach', () => window.mv.stage.geometry.size > 6);
-  await page.waitForTimeout(350);
-  check(await page.evaluate(() => !window.__details.length && window.mv.stage.geometry.size <= 36),
-    'a drawing came from outside the close range');
+  await wait('the approach', () => window.mv.entities.blocks.size === 1);
+  const nearer = await parts();
   await walk(26);
-  await wait('the full street drawing', () => window.__details.length && window.mv.stage.geometry.size > 36);
-  await page.waitForTimeout(350);
-  const near = await page.evaluate(() => window.mv.stage.geometry.size);
-  check(near > 36 && await page.evaluate(() => window.mv.outsides.list().length === 1 &&
-    window.__details.length === 1 && window.__details[0][1] <= 16384 &&
-    !window.mv.engine.network.visits().size && !window.mv.content.list().length && !window.__sandboxes.made),
-    'the approach duplicated a building, started a visit or downloaded a program');
-  check(files.length === 1, `the drawing did not come from the node over HTTP: ${files}`);
-  await walk(70);
-  await wait('fading back to the preview', () => window.mv.stage.geometry.size <= 36);
-  await walk(5);
-  await wait('reusing the drawing', () => window.mv.stage.geometry.size > 36);
-  check(await page.evaluate(() => window.__details.length === 1), 'returning fetched the same drawing twice');
+  await page.waitForTimeout(500);
+  const near = await parts();
+  check(far < nearer && nearer <= near, `${far} parts are drawn from 270 m, ${nearer} from 66 m and ${near} from 38 m`);
+  check(await quiet() && await page.evaluate(() => window.mv.outsides.list().length === 1 && !window.__details), 'the approach duplicated a building, fetched its drawing again, started a visit or ran a program');
   // The front wall is at z = -12. Walk along the middle of a ten metre lane.
   await walk(-7);
   await page.keyboard.down('KeyA');
@@ -1230,35 +1230,32 @@ async function skyline(browser, node) {
   await page.keyboard.up('KeyA');
   await walk(-10.5);
   await page.waitForTimeout(500);
-  check(await page.evaluate(() => window.mv.entities.blocks.size === 1 && !window.mv.engine.network.visits().size &&
-    !window.mv.content.list().length && !window.mv.programs.list().length && !window.__sandboxes.made),
-    'a pass down the lane or stopping 1.5 m from the wall started a visit or program');
+  check(await quiet() && await page.evaluate(() => window.mv.entities.blocks.size === 1), 'a pass down the lane or stopping 1.5 m from the wall started a visit or program');
+  const before = await parts();
   await walk(-11);
   await outsideDrawn(page);
+  await walk(-10.5);
+  check(await parts() === before, `drawn by its own program the building has another number of parts than the ${before} of its file`);
   await walk(5);
   await wait('the visit ended', () => !window.mv.content.list().length);
   check(await page.evaluate(() => window.mv.outsides.list().length === 1 && window.mv.outsides.list()[0].vertices > 0),
     'a checked exterior was lost while the claim was listed');
-  await walk(30);
-  await wait('detail after the visit', () => window.mv.stage.geometry.size > 36);
-  await page.waitForTimeout(350);
-  check(await page.evaluate(() => window.mv.stage.geometry.size > 36 && window.__details.length === 1),
-    'a visit reduced the detail in close range or fetched it again');
+  await walk(26);
+  check(await parts() === near && await page.evaluate(() => !window.__details), 'a visit reduced the detail in close range, or the drawing was fetched again');
   await walk(260);
   await wait('back to the silhouette', distant);
+  check(await parts() === far, 'the silhouette is another after the visit');
   await wait('the address to follow', () => new URLSearchParams(location.search).get('at')?.startsWith('20,260'));
   await page.reload();
   await wait('the page reopened', () => window.mv && !document.body.classList.contains('loading'));
   await wait('the silhouette on reload', distant);
-  await countDrawings();
   await walk(26);
-  await wait('the full exterior from disk', () => window.mv.stage.geometry.size > 36);
-  check(await page.evaluate(() => !window.__details.length && !window.__sandboxes.made),
-    'a reload downloaded the same drawing or ran a program');
+  check(await parts() === near, 'the building is another on reload');
+  check(await quiet() && await page.evaluate(() => !window.mv.engine.buildings.known.bytes), 'a reload downloaded the same drawing or ran a program');
   await host.kill();
-  await wait('the owner went offline', () => !window.mv.outsides.list().length && !window.mv.stage.geometry.size);
+  await wait('the owner went offline', () => !window.mv.outsides.list().length && !window.mv.stage.geometry.size && !window.mv.engine.buildings.stats.parts);
   check(!errors.length && !complaints.length, [...errors, ...complaints].join('\n').slice(0, 800));
-  return `${far} distant solids, ${near} near, one full exterior before the visit, removed on disconnect`;
+  return `${far} parts drawn from far off, ${near} near by, all from one file before the visit, removed on disconnect`;
 }
 
 async function cache(browser, node) {
@@ -3373,7 +3370,7 @@ async function neighbourhood(browser, node) {
     'input or entry during a missing skyline');
   await page.evaluate(() => {
     const { engine, stage } = window.mv;
-    engine.arrival.on('ready', () => { window.atHandoff = stage.geometry.size; });
+    engine.arrival.on('ready', () => { window.atHandoff = stage.geometry.size + engine.buildings.stats.parts; });
     for (const deliver of window.held.splice(0)) deliver();
   });
   await page.waitForFunction(() => !document.body.classList.contains('loading'), null, { timeout: WAIT_MS });

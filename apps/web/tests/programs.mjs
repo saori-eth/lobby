@@ -867,7 +867,8 @@ async function instances() {
     };
     await change(false,false);
     await landed(stage);
-    await page.waitForTimeout(500);
+    // The hills far off still change a little for a moment after that.
+    await page.waitForTimeout(3000);
     const empty = await change(false,false);
     const both = await change(true,true);
     const left = await change(true,false);
