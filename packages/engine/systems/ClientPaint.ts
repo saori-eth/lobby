@@ -4,9 +4,11 @@
 import { System } from './System';
 import { WallPictures } from '../extras/block/WallPictures';
 import { Pictures, type Sitter } from '../extras/paint/Pictures';
+import { Press } from '../extras/paint/Press';
 
 export class ClientPaint extends System {
   #pictures!: Pictures;
+  #ready = false;
   walls!: WallPictures;
   /** Whether this is a phone, or can do no more than one. */
   light = false;
@@ -21,8 +23,12 @@ export class ClientPaint extends System {
     this.walls = new WallPictures(this.light);
   }
 
-  /** The renderer takes some tenths of a second to build what it paints with, so that is done before anybody comes by. */
-  start(): void { this.#pictures.prepare(this.world.graphics.renderer); }
+  /** The renderer takes some tenths of a second to build what it paints with, so that is done before anybody comes by. Nothing is painted before it is known how it is kept. */
+  start(): void {
+    const { renderer } = this.world.graphics;
+    this.#pictures.prepare(renderer);
+    void Press.prepare(renderer).then(() => { this.#ready = true; });
+  }
 
   /** Somebody is to be seen in the next picture, so many metres off. */
   near(sitter: Sitter, metres: number): void { this.#pictures.near(sitter, metres); }
@@ -34,6 +40,7 @@ export class ClientPaint extends System {
   /** Everybody has said by now who is around, and nothing is drawn yet. */
   postLateUpdate(): void {
     const { renderer } = this.world.graphics;
+    if (!this.#ready) return;
     // The painter ends what it has begun before it goes on to another.
     if (!this.walls.busy) this.#pictures.update(renderer);
     // Nobody sees a wall from the inside of a block.

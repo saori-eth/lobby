@@ -30,8 +30,11 @@ const FIRST = 256;
 const LONGER = 1.2, CLOSER = 0.75;
 /** How long nobody else takes a place from another, in milliseconds. */
 const CALM = 1200;
-/** How much is painted in one picture of the world, in thousands of segments of a line for each pixel, on a computer and on a phone. */
-const WORK = { full: 9000, light: 7000 };
+/**
+ * How much is painted in one picture of the world, in thousands of segments of a line for each pixel, on a computer and on a phone. All of a tile is counted, but only what somebody has on it is
+ * painted, and that is little of an avatar: so for as many of these an avatar takes the graphics card a third as long as a mount does.
+ */
+const WORK = { full: { mount: 14000, avatar: 36000 }, light: { mount: 11000, avatar: 28000 } } as const;
 /** What there is to paint is on its way for so many at a time, of each rank: where many come at once, nobody waits for the one before to be painted, and nobody for those who are less urgent. */
 const AHEAD = 4;
 
@@ -96,7 +99,7 @@ export class Pictures {
     const painter = this.#painter!, { sitter, kept, wide, take } = job;
     if (!job.begun) painter.begin(job.sheet!, wide);
     job.begun = true;
-    if (!painter.step(renderer, WORK[this.#how])) return;
+    if (!painter.step(renderer, WORK[this.#how][sitter.kind])) return;
     painter.end();
     this.#drop(job);
     this.painted++;

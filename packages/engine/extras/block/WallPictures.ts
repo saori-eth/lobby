@@ -7,17 +7,24 @@ import * as THREE from 'three/webgpu';
 import { renderGroup, texture, uniform } from 'three/tsl';
 import type { Painter } from '../paint/Painter';
 import type { Sheet } from '../paint/Canvas';
+import { Layers } from '../paint/Layers';
+import { Press, type Part } from '../paint/Press';
 import { SHEETS, type WallSheet } from './WallSheets';
 import type { FromWalls, ToWalls } from './wallWorker';
 
 /** From how far painted walls begin to be there, and up to where they are whole, in metres. */
 export const SEEN = 170, WHOLE = 0.72;
-/** How wide the sheets are in pixels, and how many there are: a phone has 62 MB of them, and a computer 129. Each takes two layers. */
-const KINDS = { light: [[512, 10], [256, 48]], full: [[512, 28], [256, 72]] } as const;
+/**
+ * How wide the sheets are in pixels, and how many there are. Each takes two layers, of which WebGPU has 256 at the most. A phone has 29 MB of them, and a computer 40. Where the graphics card
+ * cannot press them (../paint/Press) there are fewer, which take up 59 and 123 MB.
+ */
+const KINDS = { light: { pressed: [[512, 16], [256, 112]], plain: [[512, 10], [256, 48]] }, full: { pressed: [[512, 28], [256, 128]], plain: [[512, 28], [256, 72]] } } as const;
 /** Within so many metres of a block its sheets are fine, and another block takes their place once it is so much closer. */
 const FINE = 26, CLOSER = 0.8;
-/** How much is painted in one picture of the world (../paint/Pictures), on a computer and on a phone. */
-const WORK = { full: 9000, light: 7000 };
+/** How much is painted in one picture of the world, on a computer and on a phone. Nothing of a wall is in the shade of anything, so its pixels cost less than is counted for them. */
+const WORK = { full: 14000, light: 11000 };
+/** The worker gets so many ahead, so that nothing waits for it. */
+const AHEAD = 3;
 /** So many sheets are told of in a row of the table, each in two places. */
 export const TOLD = 128;
 const ROW = TOLD * 2;
@@ -37,13 +44,19 @@ export interface Walled { id: string; first: number; sheets: readonly WallSheet[
 interface One { block: Known; n: number; of: WallSheet; slot?: Slot; wanted: number; away: number }
 interface Known extends Walled { ones: One[] }
 interface Slot { kind: 0 | 1; layer: number; one?: One }
+interface Job { one: One; kind: 0 | 1; number: number; sheet?: Sheet; begun: boolean }
 
 export class WallPictures {
   readonly #how: 'full' | 'light';
   readonly #known = new Map<string, Known>();
-  readonly #slots: Slot[] = [];
+  /** How many sheets there are of each kind, once it is known what the graphics card can do, and where they are kept. */
+  #kinds?: readonly (readonly [wide: number, many: number])[];
+  #layers: Layers[] = [];
+  #slots: Slot[] = [];
+  #pressed = false;
   #worker?: Worker;
-  #job?: { one: One; kind: 0 | 1; number: number; sheet?: Sheet; begun: boolean };
+  /** What is being painted, and what comes after it. */
+  #jobs: Job[] = [];
   #asked = 0;
   #dirty = false;
   /** Whether walls are painted at all. */
@@ -53,15 +66,22 @@ export class WallPictures {
 
   constructor(light: boolean) {
     this.#how = light ? 'light' : 'full';
-    for (const [kind, [, many]] of KINDS[this.#how].entries()) for (let i = 0; i < many; i++) this.#slots.push({ kind: kind as 0 | 1, layer: i * 2 });
+  }
+
+  #open(renderer: THREE.WebGPURenderer): void {
+    if (this.#kinds) return;
+    this.#pressed = !!Press.of(renderer);
+    this.#kinds = KINDS[this.#how][this.#pressed ? 'pressed' : 'plain'];
+    this.#layers = this.#kinds.map(([wide, many], kind) => new Layers(sheets[kind], wide, many * 2));
+    this.#slots = this.#kinds.flatMap(([, many], kind) => Array.from({ length: many }, (_, i): Slot => ({ kind: kind as 0 | 1, layer: i * 2 })));
   }
 
   /** How many MB they take up on the graphics card. */
-  get megabytes(): number { return KINDS[this.#how].reduce((sum, [wide, many]) => sum + (wide * wide * 4 * 2 * many * 4) / 3, 0) / 2 ** 20; }
+  get megabytes(): number { return (this.#kinds ?? []).reduce((sum, [wide, many]) => sum + Layers.megabytes(wide, many * 2, this.#pressed), 0); }
   /** Whether one is being painted, which has to be done before anything else is begun. */
-  get busy(): boolean { return !!this.#job?.begun; }
+  get busy(): boolean { return !!this.#jobs[0]?.begun; }
   /** Whether all that are to be there are. */
-  get idle(): boolean { return !this.on || (!this.#job && !this.#next()); }
+  get idle(): boolean { return !this.on || (!!this.#kinds && !this.#jobs.length && !this.#next()); }
 
   /** Has room in the table for so many sheets. */
   #hold(count: number): void {
@@ -97,7 +117,7 @@ export class WallPictures {
   #forget(known: Known): void {
     if (this.#known.get(known.id) === known) this.#known.delete(known.id);
     for (const one of known.ones) if (one.slot) { one.slot.one = one.slot = undefined; this.#tell(one); }
-    if (this.#job?.one.block === known && !this.#job.begun) this.#job = undefined;
+    this.#jobs = this.#jobs.filter(({ one, begun }) => begun || one.block !== known);
   }
 
   #ask(sheet: WallSheet): number {
@@ -105,7 +125,8 @@ export class WallPictures {
       this.#worker = new Worker(new URL('./wallWorker.ts', import.meta.url), { type: 'module', name: 'walls' });
       this.#worker.onmessage = ({ data }: MessageEvent<FromWalls>) => {
         this.stats.ms += data.ms;
-        if (this.#job?.number === data.number) this.#job.sheet = data.sheet;
+        const job = this.#jobs.find(({ number }) => number === data.number);
+        if (job) job.sheet = data.sheet;
       };
     }
     this.#worker.postMessage({ number: ++this.#asked, sheet } satisfies ToWalls);
@@ -115,7 +136,7 @@ export class WallPictures {
   /** The most urgent that there is room for: whoever has nothing yet, the nearest first, and then whoever is to be finer. */
   #next(): { one: One; kind: 0 | 1 } | undefined {
     const bare: One[] = [], coarse: One[] = [];
-    for (const { ones, away } of this.#known.values()) if (away < SEEN) for (const one of ones) { if (!one.slot) bare.push(one); else if (one.slot.kind && away < FINE) coarse.push(one); }
+    for (const { ones, away } of this.#known.values()) if (away < SEEN) for (const one of ones) { if (this.#jobs.some((job) => job.one === one)) continue; if (!one.slot) bare.push(one); else if (one.slot.kind && away < FINE) coarse.push(one); }
     for (const [list, kind] of [[bare, 1], [coarse, 0]] as const) {
       list.sort((a, b) => a.away - b.away || a.n - b.n);
       if (list.length && this.#room(kind, list[0].away)) return { one: list[0], kind };
@@ -131,25 +152,23 @@ export class WallPictures {
 
   /** Goes on with the painting, if the painter has nobody else. */
   update(renderer: THREE.WebGPURenderer, painter: Painter): void {
+    this.#open(renderer);
     clock.value = performance.now() / 1000;
     seen.value = this.on ? 1 : 0;
-    if (this.on && !this.#job) {
-      const next = this.#next();
-      if (next) this.#job = { ...next, number: this.#ask(next.one.of), begun: false };
-    }
-    const job = this.#job;
+    for (let next; this.on && this.#jobs.length < AHEAD && (next = this.#next()); ) this.#jobs.push({ ...next, number: this.#ask(next.one.of), begun: false });
+    const [job] = this.#jobs;
     if (job?.sheet) {
-      const { one, kind, sheet } = job, [wide] = KINDS[this.#how][kind], painted = wide * 2;
+      const { one, kind, sheet } = job, [wide] = this.#kinds![kind], painted = wide * 2;
       if (!job.begun) painter.begin(sheet, painted);
       job.begun = true;
       if (painter.step(renderer, WORK[this.#how])) {
         painter.end();
-        this.#job = undefined;
+        this.#jobs.shift();
         this.stats.painted++;
         const slot = this.#room(kind, one.away);
         if (slot && this.#known.get(one.block.id) === one.block) {
           if (slot.one) this.#leave(renderer, slot);
-          this.#take(renderer, painter.sheet, painted, slot);
+          this.#layers[kind].take(renderer, painter.sheet, painted, this.#part(slot));
           const had = one.slot;
           if (had) had.one = undefined;
           one.slot = slot;
@@ -167,7 +186,8 @@ export class WallPictures {
 
   dispose(): void {
     this.#worker?.terminate();
-    this.#worker = this.#job = undefined;
+    this.#worker = undefined;
+    this.#jobs = [];
     this.on = false;
   }
 
@@ -177,11 +197,7 @@ export class WallPictures {
     slot.one = one.slot = undefined;
     if (!to) return this.#tell(one);
     if (to.one) { to.one.slot = undefined; this.#tell(to.one); }
-    const [wide] = KINDS[this.#how][1];
-    for (const i of [0, 1]) for (let level = 0; wide >> level >= 1; level++) {
-      const now = wide >> level;
-      renderer.copyTextureToTexture(sheets[0].value, sheets[1].value, new THREE.Box3(new THREE.Vector3(0, 0, slot.layer + i), new THREE.Vector3(now, now, slot.layer + i + 1)), new THREE.Vector3(0, 0, to.layer + i), 1 + level, level);
-    }
+    this.#layers[0].move(renderer, this.#part(slot), this.#layers[1], this.#part(to));
     to.one = one;
     one.slot = to;
     this.#tell(one, to, true);
@@ -195,22 +211,5 @@ export class WallPictures {
     this.#dirty = true;
   }
 
-  /** Has what was painted be on a layer, with all its smaller sizes. */
-  #take(renderer: THREE.WebGPURenderer, sheet: THREE.RenderTarget, painted: number, { kind, layer }: Slot): void {
-    const [wide, many] = KINDS[this.#how][kind], node = sheets[kind];
-    if ((node.value.image as { width: number }).width === 1) {
-      const old = node.value, all = looked(new THREE.DataArrayTexture(null, wide, wide, many * 2));
-      all.generateMipmaps = true;
-      all.mipmapsAutoUpdate = false;
-      all.source.dataReady = false;
-      all.needsUpdate = true;
-      node.value = all;
-      setTimeout(() => old.dispose(), 1000);
-    }
-    const first = Math.log2(painted / wide);
-    for (const [i, from] of sheet.textures.entries()) for (let level = 0; wide >> level >= 1; level++) {
-      const now = wide >> level;
-      renderer.copyTextureToTexture(from, node.value, new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(now, now, 1)), new THREE.Vector3(0, 0, layer + i), first + level, level);
-    }
-  }
+  #part({ kind, layer }: Slot): Part { return { layer, x: 0, y: 0, wide: this.#kinds![kind][0] }; }
 }

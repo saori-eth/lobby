@@ -52,6 +52,8 @@ class Easel {
   /** From the ways of the mesh to those of the cells, the longest first. */
   readonly order = uniform(new THREE.Matrix3());
   readonly wear = uniform(0);
+  /** Whether it is flat, so that nothing of it is in the shade of anything. */
+  readonly flat = uniform(0);
   readonly dust = uniform(0);
   /** Which way up a picture is, which the two kinds of renderer do not agree on. */
   readonly up = uniform(-1);
@@ -215,7 +217,7 @@ class Easel {
 
     // HOW MUCH LIGHT COMES TO IT, past everything else that is there.
     const from = this.order.mul(place.sub(this.low).div(this.size).add(normal.mul(1.35))).toVar(), sum = float(0).toVar(), all = float(0).toVar(), ways = array(WAYS), counts = vec3(...Cells.COUNTS);
-    Loop({ start: int(0), end: int(RAYS), type: 'int', condition: '<' }, ({ i }) => {
+    If(this.flat.greaterThan(0), () => { sum.assign(1); all.assign(1); }).Else(() => Loop({ start: int(0), end: int(RAYS), type: 'int', condition: '<' }, ({ i }) => {
       const ray = (ways.element(i as unknown as Whole) as unknown as Vec3).toVar(), faces = dot(ray, normal).toVar(), step = this.order.mul(ray).toVar();
       If(faces.greaterThan(0.17), () => {
         const least = float(1).toVar();
@@ -226,7 +228,7 @@ class Easel {
         sum.addAssign(least.mul(faces));
         all.addAssign(faces);
       });
-    });
+    }));
     const shade = sum.div(all.max(0.01)).mul(open).mul(oneMinus(crease.mul(0.45))).toVar();
 
     // WHICH WAY IT LEANS is how its height changes from one pixel to the next, both ways of the picture.
@@ -245,6 +247,8 @@ export class Painter {
   readonly sheet = new THREE.RenderTarget(FINEST, FINEST, { count: 2, depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
   readonly #scene = new THREE.Scene();
   readonly #mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.#easel.material);
+  /** How many numbers there is room for in the buffers. */
+  #room: [corners: number, index: number] = [0, 0];
   #steps: Sheet['steps'] = [];
   #next = 0;
 
@@ -255,17 +259,28 @@ export class Painter {
     this.end();
   }
 
+  /**
+   * The buffers of what was painted before are written again if there is room in them, and others are made only for what is larger than all before. With new ones for each picture, about one wall
+   * in a thousand had a hole on one computer: what is in a buffer from the beginning did not always come to its graphics card whole.
+   */
   #lay(corners: Float32Array, index: Uint32Array): void {
-    this.#mesh.geometry.dispose();
-    const geometry = (this.#mesh.geometry = new THREE.BufferGeometry()), buffer = new THREE.InterleavedBuffer(corners, WIDE);
+    const { geometry } = this.#mesh, old = (geometry.attributes.uv as THREE.InterleavedBufferAttribute | undefined)?.data;
+    if (old && corners.length <= this.#room[0] && index.length <= this.#room[1]) {
+      Object.assign(old, { array: corners, count: corners.length / WIDE, needsUpdate: true });
+      Object.assign(geometry.index!, { array: index, count: index.length, needsUpdate: true });
+      return;
+    }
+    geometry.dispose();
+    this.#room = [corners.length, index.length];
+    const next = (this.#mesh.geometry = new THREE.BufferGeometry()), buffer = new THREE.InterleavedBuffer(corners, WIDE);
     let at = 0;
     for (const [name, count] of SAYS) {
-      geometry.setAttribute(name, new THREE.InterleavedBufferAttribute(buffer, count, at));
+      next.setAttribute(name, new THREE.InterleavedBufferAttribute(buffer, count, at));
       // The renderer counts the corners by this one.
-      if (name === 'place') geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(buffer, 3, at));
+      if (name === 'place') next.setAttribute('position', new THREE.InterleavedBufferAttribute(buffer, 3, at));
       at += count;
     }
-    geometry.setIndex(new THREE.BufferAttribute(index, 1));
+    next.setIndex(new THREE.BufferAttribute(index, 1));
   }
 
   /** Lays out what is painted next, `wide` pixels wide. */
@@ -276,8 +291,10 @@ export class Painter {
     this.#steps = steps;
     this.#next = 0;
     (easel.table.image.data as Float32Array).set(table);
-    (easel.cells.image.data as Uint8Array).set(cells);
-    easel.table.needsUpdate = easel.cells.needsUpdate = true;
+    easel.table.needsUpdate = true;
+    if (cells) (easel.cells.image.data as Uint8Array).set(cells);
+    if (cells) easel.cells.needsUpdate = true;
+    easel.flat.value = cells ? 0 : 1;
     easel.low.value.set(...low);
     easel.size.value = size;
     easel.order.value.set(...order.flatMap((k) => [0, 1, 2].map((n) => (n === k ? 1 : 0))) as Parameters<THREE.Matrix3['set']>);
@@ -319,7 +336,7 @@ export class Painter {
     return last;
   }
 
-  /** Gives up what was laid out. */
+  /** Gives up what was laid out. The graphics card keeps the room for it. */
   end(): void { this.#lay(new Float32Array(WIDE * 3), new Uint32Array(3)); }
 
   /** The colours of what was painted last, which was painted `wide` pixels wide. What is painted next may begin meanwhile. */

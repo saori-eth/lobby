@@ -46,7 +46,8 @@ export interface Sheet {
   steps: [from: number, count: number, work: number][];
   /** All the strokes, and for each tile which of them come to it. */
   table: Float32Array;
-  cells: Uint8Array;
+  /** What is where, if it is not flat. */
+  cells?: Uint8Array;
   low: Place;
   size: number;
   order: Place;
@@ -304,8 +305,9 @@ export class Canvas {
     [this.#begun, this.#sum] = [this.#index.length, 0];
   }
 
-  /** All of it, once the last tile is there. */
-  sheet({ has, low, size, order }: Cells, wear = 0, dust = 0): Sheet {
+  /** All of it, once the last tile is there. What is flat has no `cells`. */
+  sheet(cells?: Cells, wear = 0, dust = 0): Sheet {
+    const { has, low, size, order } = cells ?? { has: undefined, low: [0, 0, 0] as Place, size: 1, order: [0, 1, 2] as Place };
     if (this.#index.length > this.#begun) this.#step();
     return {
       corners: Float32Array.from(this.#corners), index: Uint32Array.from(this.#index), steps: this.#steps, table: Float32Array.from(this.#table), cells: has, low, size, order, wear, dust, lost: [...this.#lost.values()],
