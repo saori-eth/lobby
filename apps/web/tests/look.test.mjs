@@ -25,7 +25,7 @@ function folder(block, main) {
 const look = (dir, ...more) => new Promise((done) => execFile(process.execPath, [LOOK, dir, '--out', join(dir, 'out'), ...more], (error, out, err) => done({ status: error?.code ?? 0, out, err })));
 
 test('a block.json is refused for a member it does not have and for an api that is no whole number from 1', async () => {
-  for (const [block, said] of [[{ size: [4, 4, 4], colour: 1 }, /"colour" is not a member/], [{ size: [4, 4, 4], api: 0 }, /"api" must be a whole number/]]) {
+  for (const [block, said] of [[{ size: [4, 4, 4], colour: 1 }, /"colour" is not a member/], [{ size: [4, 4, 4], api: 0 }, /"api" must be a whole number/], [{ size: [4, 4, 4], sleeps: 1 }, /"sleeps" must be true or false/]]) {
     const { status, out } = await look(folder(block, 'export function init() {}'));
     assert.equal(status, 1);
     assert.match(out, said);

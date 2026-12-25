@@ -67,6 +67,39 @@ async function host({ files = {}, options = {}, limits = {} } = {}) {
 /** The events named `name`, without the name. */
 const heard = (events, name) => events.filter(([called]) => called === name).map(([, ...given]) => given);
 
+test('fewer visitors than before: the claim is given up and made again in the same breath, and with more it is only made again', async () => {
+  const { network, hosting, events, tick } = await host({ files: ONE_PILLAR });
+  const claims = () => network.log.filter(([what]) => what === 'claim' || what === 'release').splice(0);
+  // Before the first claim, and while it is asked for, nothing is said twice.
+  hosting.limitVisitors(6);
+  await tick(T);
+  await tick(T + 10);
+  assert.deepEqual(claims(), [['claim', BOX, 6]]);
+  hosting.limitVisitors(0);
+  assert.deepEqual(claims(), [['claim', BOX, 6]]);
+  assert.equal(hosting.status().block.maxVisitors, 0);
+  // Once it is granted it is held to what was said meanwhile.
+  network.emit('blockLive', Int32Array.of(...BOX, 6));
+  assert.deepEqual(claims().slice(1), [['release'], ['claim', BOX, 0]]);
+  assert.equal(hosting.status().block.live, false);
+  network.emit('blockLive', Int32Array.of(...BOX, 0));
+  assert.deepEqual(hosting.status().block, { box: BOX, maxVisitors: 0, live: true, placed: GIVEN });
+  // The same again changes nothing, and more visitors end nobody's visit.
+  hosting.limitVisitors(0);
+  assert.equal(claims().length, 3);
+  hosting.limitVisitors(8);
+  assert.deepEqual(claims().slice(3), [['claim', BOX, 8]]);
+  network.emit('blockLive', Int32Array.of(...BOX, 8));
+  // The block did not move, and is not said to stand anywhere new.
+  assert.equal(heard(events, 'placed').length, 1);
+  // A block that nobody holds is claimed with the new number by whoever claims it again.
+  network.emit('blockSuspended');
+  hosting.limitVisitors(2);
+  assert.equal(claims().length, 4);
+  network.emit('blockLive', Int32Array.of(...BOX, 8));
+  assert.deepEqual(claims().slice(4), [['release'], ['claim', BOX, 2]]);
+});
+
 // --- the watch's tests ---
 
 test('a folder is read at the first look and again only when a file it names has changed', async () => {

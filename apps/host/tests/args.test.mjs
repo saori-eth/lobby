@@ -439,7 +439,7 @@ test('help is asked for by name or by flag, and a call with no command or an unk
     assert.deepEqual(parse(command, '-h'), { command: 'help' });
   }
   refused([], 'no command was given');
-  refused(['serve', 'my-block'], 'unknown command serve');
+  refused(['host', 'my-block'], 'unknown command host');
   refused(['--node', NODE], 'unknown command --node');
   for (const command of ['run', 'validate', 'reload', 'logs', 'status', 'key']) {
     assert.ok(USAGE.includes(`mv-host ${command}`), `the usage does not show ${command}`);

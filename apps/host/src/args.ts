@@ -27,11 +27,12 @@ USAGE:
                 [--max-visitors <n>] [--key <file>] [--store <file>] [--secrets <file>]
                 [--files auto | off | <port>@<https url>] [--upload <KiB/s>] [--no-host-half]
                 [--json] [--control <path>]
+    mv-host serve <list> [--json] [--control <path>]
     mv-host validate <folder>
     mv-host --api
-    mv-host reload <folder> [--control <path>]
+    mv-host reload <folder or list> [--control <path>]
     mv-host logs <folder> [-n <count>] [-f] [--json] [--control <path>]
-    mv-host status <folder> [--json] [--control <path>]
+    mv-host status <folder or list> [--json] [--control <path>]
     mv-host key [--key <file>]
 
 THE FOLDER holds a file block.json and the files of one program, which is JavaScript:
@@ -39,7 +40,8 @@ THE FOLDER holds a file block.json and the files of one program, which is JavaSc
 size is the block's box in whole metres along x, y (up) and z, at most [232, 64, 232], and is
 needed (at most 60 along x and z in the four districts around the start of the world). main is main.js if left out. files is every file of the program, and the main file
 alone if left out. Only block.json and the files it names are read, each a plain file in the
-folder: a link is not followed, wherever it points. mv-host --api prints what a program may do.
+folder: a link is not followed, wherever it points. With "sleeps": true the program's host half
+runs only while somebody is at the block. mv-host --api prints what a program may do.
 
 COMMANDS:
     run          Claim ground for the block and serve the folder in it until told to stop. The
@@ -53,6 +55,11 @@ COMMANDS:
                  Exits with 0 after Ctrl-C or a terminate signal, 2 for a call, a world file, a
                  block.json, a key file or a bind address that is not in order, 3 when another
                  host with the same key took its place, 4 when the host itself broke.
+    serve        Host every block of a list in this one process, which takes far less memory than
+                 a run for each. The list is a JSON file: see SEVERAL BLOCKS. A block that
+                 breaks or cannot be hosted is tried again, and the others go on. Exits with 0
+                 after Ctrl-C or a terminate signal, 2 for a list that is not in order, 4 when
+                 the process as a whole broke.
     validate     Check a folder as a host checks it before it serves it, and print the one
                  verdict: exits with 0 if the folder is a program whose outside passes, 1 if
                  the outside fails or what it draws is refused, 2 if the folder cannot be
@@ -61,8 +68,11 @@ COMMANDS:
     --api        Print the contract a block's program is written against.
     reload       The host that runs for the folder reads it now. Prints what came of it and
                  exits with 0 if the folder is in force, 1 if it is not, 3 if no host runs.
+                 For a list: serve reads it again, starts and stops what changed in it, and
+                 tries the blocks that do not run again.
     logs         The last events of the host that runs for the folder. Exits with 3 if none runs.
-    status       What the host that runs for the folder is doing. Exits with 3 if none runs.
+    status       What the host that runs for the folder is doing, or how each block of a list
+                 stands. Exits with 3 if none runs.
     key          Makes the key file if it is not there, and prints the identity and the device
                  key it gives. It never prints a seed.
 
@@ -75,7 +85,21 @@ link to view the block from there. Visitors can enter from any side. An identity
 block. Another folder with the same key file takes the same place. To resize a block,
 stop the host and start it again.
 
-DISCORD_WEBHOOK_URL in the environment of run enables Discord alerts when visitors
+SEVERAL BLOCKS in one process, each with a key file and a folder of its own:
+    { "rtc-bind": "<address>", "rtc-public": "<address>", "blocks": [
+      { "name": "lamp", "owner": "<64 hex digits>", "folder": "blocks/lamp", "key": "keys/lamp.key",
+        "port": 47710, "near": [120, -40], "storage": 64, "traffic": 4096, "scripts": true } ] }
+name, owner, folder and key are needed. owner is the identity whose block it is, as mv-host key
+prints it for the key file, and an identity has one block. storage is the most its program's
+files and what it keeps may take, in MiB; traffic the most it sends its visitors in a day of
+UTC, in MiB, after which nobody can come in until the next day, while the block still stands on
+the street; with scripts false its host half is not run. Left out, there is no limit. port is
+the UDP port of its links, which rtc-public needs. near, corner, at, max-visitors, store,
+secrets, upload and control are as for run. Beside blocks may stand world, reach (a list),
+rtc-bind, rtc-public and files, as for run and shared by all. Paths start at the list's folder.
+status, logs and reload reach one block by its folder and the whole list by its path.
+
+DISCORD_WEBHOOK_URL in the environment of run or serve enables Discord alerts when visitors
 enter and leave the box. Keep the URL private and outside the block folder.
 
 OPTIONS:
@@ -213,6 +237,16 @@ export interface RunCall {
   control: string | undefined;
 }
 
+/** `mv-host serve`. */
+export interface ServeCall {
+  command: 'serve';
+  /** The list of blocks (./list.ts) as written on the command line. */
+  list: string;
+  json: boolean;
+  /** The path of the list's own control socket, or `undefined` for the usual one. */
+  control: string | undefined;
+}
+
 /** `mv-host validate`: the folder to check, as written on the command line. */
 export interface ValidateCall {
   command: 'validate';
@@ -263,7 +297,7 @@ export interface HelpCall {
 }
 
 /** A command line that was read. */
-export type Call = RunCall | ValidateCall | ApiCall | ReloadCall | LogsCall | StatusCall | KeyCall | HelpCall;
+export type Call = RunCall | ServeCall | ValidateCall | ApiCall | ReloadCall | LogsCall | StatusCall | KeyCall | HelpCall;
 
 /** What the reading of a command line needs to know of the machine it runs on. */
 export interface Machine {
@@ -511,7 +545,7 @@ export function parseBind(text: string, machine: Machine): Bind {
 }
 
 /** The longest URL of `--files`, in bytes: what fits the message visitors are told it in (`MAX_FILES_ADDRESS_LEN` of `mv_proto`). */
-const MAX_FILES_URL_LEN = 255;
+export const MAX_FILES_URL_LEN = 255;
 
 /** Reads `--files`. The URL is given back as a file's name is put after it: without a slash at its end. */
 function parseFiles(text: string): FilesCall {
@@ -640,6 +674,13 @@ export function parseArgs(words: string[], machine?: Machine): Call {
         '--direct': 'switch', '--rtc-bind': 'value', '--rtc-public': 'value', '--files': 'value', '--upload': 'value', '--no-host-half': 'switch', '--json': 'switch', '--control': 'value',
       });
       return sorted.help ? { command: 'help' } : parseRun(sorted, machine ?? thisMachine());
+    }
+    case 'serve': {
+      const sorted = sort(rest, { '--json': 'switch', '--control': 'value' });
+      if (sorted.help) return { command: 'help' };
+      const list = folderOf(sorted);
+      if (list === undefined) throw new Refusal('serve needs a list of blocks');
+      return { command: 'serve', list, json: sorted.values.has('--json'), control: pathOf(sorted, '--control') };
     }
     case 'validate': {
       const sorted = sort(rest, {});

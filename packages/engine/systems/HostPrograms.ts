@@ -33,6 +33,14 @@
 // where the system shows no process's memory): the block is served all the same, with no host half. A
 // new version or a reload starts the half at once and forgets the failures before it.
 //
+// SLEEP. A program whose block file says that it `sleeps` has no half while nobody is at the block: one that has
+// had no visit for `SLEEP_AFTER_MS` since it built is stopped, and the first visit after that starts the next. The
+// visitor's page has the program to fetch and to start itself in the meantime, and if it is faster, its copy waits
+// for its welcome as after any other start. For the program it is a start like any other: a new epoch, with nothing
+// left but its store. A new version and a reload start the half also while nobody is there, so that whoever builds
+// sees it fail, and it then sleeps again after the same time. A half that ended by itself is not asleep: it is
+// started again after its wait.
+//
 // VISITS AND NUMBERS. A program never sees a key. Each visit, from the node's `visitorJoined` to its
 // `visitorLeft`, is given a number when it is welcomed for the first time: 1 for the first, the next for
 // the next, never one twice for as long as the world lives, and never above `MAX_NUMBER`. A visit that is
@@ -178,6 +186,7 @@ import {
   RESEND_MS,
   RESTART_MS,
   ROSTER_EVERY_MS,
+  SLEEP_AFTER_MS,
   STEADY_MS,
   SharedState,
   TAKE_WAITS_MS,
@@ -311,6 +320,9 @@ export interface HostProgramsOptions {
   /** How long after a half ended it is started again, in milliseconds, as `RESTART_MS` is read. `RESTART_MS` if left out. */
   restartMs?: number[];
 
+  /** How long nobody has to be at the block before the half of a program that `sleeps` is stopped, in milliseconds. `SLEEP_AFTER_MS` if left out. */
+  sleepAfterMs?: number;
+
   /** The last number a visit may be given. `MAX_NUMBER` if left out, and never more. A test gives fewer. */
   lastNumber?: number;
 }
@@ -323,8 +335,9 @@ export interface HostProgramsOptions {
  *   * `starting`: a half was started and its `init` has not returned.
  *   * `running`: the half's `init` has returned, and visitors are welcomed.
  *   * `waiting`: the half ended, and the next is started in `retryMs`.
+ *   * `asleep`: the half was stopped since nobody is at the block, and the next is started when somebody comes.
  */
-export type HalfState = 'off' | 'none' | 'starting' | 'running' | 'waiting';
+export type HalfState = 'off' | 'none' | 'starting' | 'running' | 'waiting' | 'asleep';
 
 /** How the host's side of the program stands, for whoever shows it to a person. */
 export interface HostProgramsStatus {
@@ -338,8 +351,8 @@ export interface HostProgramsStatus {
 
   /**
    * Why a half last ended, and which epoch it was. `why` is the half's own word (`HalfEvents.ended`), or
-   * `replaced` (another version came into force), `reloaded` (a reload was asked for) or `stopped` (the
-   * world ended). `message` is the half's sentence, a stranger's text in part. Left out until one ended.
+   * `replaced` (another version came into force), `reloaded` (a reload was asked for), `asleep` (nobody was at
+   * the block) or `stopped` (the world ended). `message` is the half's sentence, a stranger's text in part. Left out until one ended.
    */
   lastEnd?: { epoch: number; why: string; message: string };
 
@@ -388,7 +401,8 @@ export interface HostProgramsEvents {
   /**
    * The half of this epoch is no more. `why` and `message` are as `HostProgramsStatus.lastEnd` has them.
    * `retryMs` is in how many milliseconds the next is started by itself, or undefined if this end was
-   * asked for (`replaced`, `reloaded`), after which the next is started at once.
+   * asked for (`replaced`, `reloaded`), after which the next is started at once, and for `asleep`, after which it is
+   * started when somebody comes.
    */
   ended: [epoch: number, why: string, message: string, retryMs: number | undefined];
 
@@ -446,6 +460,8 @@ export interface ProgramToRun {
   main: string;
   files: [path: string, bytes: Uint8Array][];
   inside: boolean | undefined;
+  /** Whether its half may be stopped while nobody is at the block. It may change while the program is in force. */
+  readonly sleeps?: boolean;
 }
 
 /** What the hosting system emits that this system goes by: for each name, what its listeners are given. */
@@ -556,6 +572,7 @@ export class HostPrograms extends System<HostProgramsEvents> {
   /** How many requests went to each site, and how many failed, since the world started. */
   #sites = new Map<string, { requests: number; failed: number }>();
   #restartMs: readonly number[] = RESTART_MS;
+  #sleepAfterMs = SLEEP_AFTER_MS;
 
   /** What takes this system's listeners off the other systems. */
   #offs: (() => void)[] = [];
@@ -617,6 +634,10 @@ export class HostPrograms extends System<HostProgramsEvents> {
   /** How many ends in a row there were, when the next half is due, and why the last one ended. */
   #fails = 0;
   #restartDue: number | undefined;
+
+  /** Whether the half was stopped since nobody was at the block, and since when nobody is, in milliseconds on the world's clock. */
+  #asleep = false;
+  #emptySince = 0;
   #lastEnd: { epoch: number; why: string; message: string } | undefined;
 
   /** The visits by the visitor's key in hex, the welcomed ones by their numbers, and the peers whose link is joined. */
@@ -670,6 +691,7 @@ export class HostPrograms extends System<HostProgramsEvents> {
     this.#fetcher = options.hostPrograms?.fetcher;
     const restartMs = options.hostPrograms?.restartMs;
     if (restartMs !== undefined && restartMs.length > 0) this.#restartMs = restartMs;
+    this.#sleepAfterMs = options.hostPrograms?.sleepAfterMs ?? SLEEP_AFTER_MS;
     this.#lastNumber = Math.min(MAX_NUMBER, options.hostPrograms?.lastNumber ?? MAX_NUMBER);
   }
 
@@ -702,7 +724,12 @@ export class HostPrograms extends System<HostProgramsEvents> {
       this.#restartDue = undefined;
       if (this.#program) this.#startHalf();
     }
+    // A program that may no longer sleep is woken, though its scene is the same.
+    if (this.#asleep && this.#program?.sleeps !== true) this.#wake();
     if (!this.#half || !this.#built) return;
+    if (this.#program?.sleeps === true && this.#visits.size === 0 && now - Math.max(this.#emptySince, this.#builtAt) >= this.#sleepAfterMs) {
+      return this.#sleep();
+    }
     this.#tellThings(now);
     this.#sinceTick += passed;
     if (this.#sinceTick >= HALF_TICK_MS) {
@@ -730,6 +757,7 @@ export class HostPrograms extends System<HostProgramsEvents> {
     if (!this.#start) state = 'off';
     else if (this.#half) state = this.#built ? 'running' : 'starting';
     else if (this.#restartDue !== undefined) state = 'waiting';
+    else if (this.#asleep) state = 'asleep';
     return {
       state,
       epoch: this.#epoch,
@@ -776,16 +804,8 @@ export class HostPrograms extends System<HostProgramsEvents> {
    */
   #begin(why: string, message: string): void {
     if (this.#destroyed) return;
-    const half = this.#half;
-    if (half) {
-      const epoch = this.#epoch;
-      // Nothing this half may still say is heard, also if no other is started.
-      this.#run += 1;
-      this.#endRun();
-      half.stop();
-      this.#lastEnd = { epoch, why, message };
-      this.emit('ended', epoch, why, message, undefined);
-    }
+    this.#asleep = false;
+    this.#stopHalf(why, message);
     this.#program = this.#hosting.program();
     this.#fails = 0;
     this.#restartDue = undefined;
@@ -794,6 +814,31 @@ export class HostPrograms extends System<HostProgramsEvents> {
       this.#program = undefined;
       return;
     }
+    this.#startHalf();
+  }
+
+  /** Stops the half that runs, if one does, for a reason of the host's own. */
+  #stopHalf(why: string, message: string): void {
+    const half = this.#half;
+    if (!half) return;
+    const epoch = this.#epoch;
+    // Nothing this half may still say is heard, also if no other is started.
+    this.#run += 1;
+    this.#endRun();
+    half.stop();
+    this.#lastEnd = { epoch, why, message };
+    this.emit('ended', epoch, why, message, undefined);
+  }
+
+  /** Nobody has been at the block for long enough: stops the half until somebody comes. */
+  #sleep(): void {
+    this.#asleep = true;
+    this.#stopHalf('asleep', 'nobody is at the block, and the program starts again when somebody comes');
+  }
+
+  /** Starts the half of a program that is asleep. */
+  #wake(): void {
+    this.#asleep = false;
     this.#startHalf();
   }
 
@@ -913,10 +958,13 @@ export class HostPrograms extends System<HostProgramsEvents> {
   #halfStore(list: [key: string, json: string | null][]): void {
     const store = this.#store;
     if (!store) return;
-    try {
-      for (const [key, json] of list) store.write(key, json);
-    } catch (error) {
-      this.emit('log', this.#epoch, 2, `the host could not keep a change of the program's store: ${messageOf(error)}`);
+    // One that is not kept keeps no other from it: the next may take away what is in its way.
+    for (const [key, json] of list) {
+      try {
+        store.write(key, json);
+      } catch (error) {
+        this.emit('log', this.#epoch, 2, `the host could not keep a change of the program's store ('${key}'): ${messageOf(error)}`);
+      }
     }
   }
 
@@ -1210,6 +1258,7 @@ export class HostPrograms extends System<HostProgramsEvents> {
       inboxBytes: 0,
       inTurns: false,
     });
+    if (this.#asleep) this.#wake();
   }
 
   #visitorLeft(peer: string): void {
@@ -1217,6 +1266,7 @@ export class HostPrograms extends System<HostProgramsEvents> {
     if (!visit) return;
     this.#unwelcome(visit);
     this.#visits.delete(peer);
+    if (this.#visits.size === 0) this.#emptySince = this.#now;
     // An allowance that is whole again is the same as a fresh one.
     if (visit.welcomes.has(WELCOMES_AT_ONCE, this.#now)) return;
     this.#paces.set(peer, visit.welcomes);

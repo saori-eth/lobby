@@ -655,6 +655,7 @@ export class Network extends System<NetworkEvents> {
 
   /** What `counters` gives, but for what the state machine counts itself. */
   #blobBytesSent = 0;
+  #linkBytesSent = 0;
   #blobBytesReceived = 0;
   #blobSendsRefused = 0;
 
@@ -1251,6 +1252,14 @@ export class Network extends System<NetworkEvents> {
     return this.#made ? this.#client.own_scene() : undefined;
   }
 
+  /**
+   * The bytes of every message that was given to a link with a peer since the network began: poses, what programs say, and
+   * content. What the way of the link adds to them is not counted, nor what goes through the nodes.
+   */
+  get linkBytesSent(): number {
+    return this.#linkBytesSent;
+  }
+
   /** What the network has counted since it began. */
   counters(): NetworkCounters {
     return {
@@ -1655,9 +1664,11 @@ export class Network extends System<NetworkEvents> {
           transport.signal(peer, output.bytes);
           break;
         case 'send-reliable':
+          this.#linkBytesSent += output.bytes.length;
           transport.sendReliable(peer, output.bytes);
           break;
         case 'send-datagram':
+          this.#linkBytesSent += output.bytes.length;
           transport.sendDatagram(peer, output.bytes);
           break;
         case 'send-blob':
@@ -1898,7 +1909,10 @@ export class Network extends System<NetworkEvents> {
       this.#blobTo = undefined;
     }
     if (this.#blobRefused) this.#blobSendsRefused += 1;
-    else this.#blobBytesSent += bytes.length;
+    else {
+      this.#blobBytesSent += bytes.length;
+      this.#linkBytesSent += bytes.length;
+    }
   }
 
   // ---- content ----

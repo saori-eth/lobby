@@ -11,6 +11,7 @@ import type { WebSocket } from 'ws';
 
 import { engineImports } from './engine.ts';
 import type { LinkSocketHears } from '../../../packages/engine/extras/transport/TransportSockets.ts';
+import { allBound, bound } from './whose.ts';
 
 /** The longest message, in bytes: the longest that two peers send each other, and the byte before it that says what it is. */
 const MAX_MESSAGE = 64 * 1024 + 1;
@@ -37,8 +38,22 @@ function carry(socket: WebSocket, hears: LinkSocketHears): void {
   });
 }
 
-/** What answers requests for a WebSocket. It returns whether the one who asked is a visitor who was waited for. */
-export async function linkSockets(admits: Admits): Promise<(request: IncomingMessage, socket: Duplex, head: Buffer) => boolean> {
+/** What answers a request for a WebSocket. It returns whether the one who asked is a visitor who was waited for. */
+export type Upgrades = (request: IncomingMessage, socket: Duplex, head: Buffer) => boolean;
+
+/** Refuses a request for a WebSocket. */
+export function noSocket(socket: Duplex): false {
+  socket.on('error', () => {});
+  socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+  return false;
+}
+
+/** What answers requests for the WebSockets of one block's visitors. What comes in on them is heard in that block's name (./whose.ts). */
+export async function linkSockets(admits: Admits): Promise<Upgrades> {
+  const hearing = bound((secret: string) => {
+    const hears = admits(secret);
+    return hears && allBound(hears);
+  });
   engineImports();
   const { LINK_PATH, LINK_PROTOCOL } = await import('../../../packages/engine/extras/transport/TransportSockets.ts');
   const server = new WebSocketServer({ noServer: true, clientTracking: false, perMessageDeflate: false, maxPayload: MAX_MESSAGE, handleProtocols: () => LINK_PROTOCOL });
@@ -46,12 +61,8 @@ export async function linkSockets(admits: Admits): Promise<(request: IncomingMes
     // Whatever comes before the last part is the owner's web server's.
     const asks = request.url?.split('/').at(-1) === LINK_PATH;
     const [protocol, secret] = (request.headers['sec-websocket-protocol'] ?? '').split(',').map((one) => one.trim());
-    const hears = asks && protocol === LINK_PROTOCOL && secret ? admits(secret) : undefined;
-    if (hears === undefined) {
-      socket.on('error', () => {});
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
-      return false;
-    }
+    const hears = asks && protocol === LINK_PROTOCOL && secret ? hearing(secret) : undefined;
+    if (hears === undefined) return noSocket(socket);
     server.handleUpgrade(request, socket, head, (open) => carry(open, hears));
     return true;
   };

@@ -34,6 +34,8 @@ const APPLICATION_ID = 0x6d767374;
 export interface HostStore extends BlockStore {
   /** The file, as it was given. */
   readonly path: string;
+  /** The bytes of every key and value it holds, as UTF-8. */
+  readonly bytes: number;
   /** Writes what is waiting to the file now. A flush that fails is said through `warn` and tried again a moment later. */
   flush(): void;
   /** Writes what is waiting and closes the file. A second call does nothing, and so does a write after it. */
@@ -55,9 +57,10 @@ export function defaultStorePath(env: Record<string, string | undefined>, identi
  * Opens the store at `path`, and makes it, and the folders it is in, if nothing is there. It throws a
  * `Refusal` with status 2 if the file cannot be made or read, is not a database, or is the database of
  * something else: a host does not start with an empty store that would take the place of one it could
- * not read. `warn` is told of a write that could not reach the file.
+ * not read. `warn` is told of a write that could not reach the file. `room` gives the most bytes it may hold, asked at each
+ * write: one that makes it longer than that is not kept, and throws.
  */
-export function openStore(path: string, warn: (line: string) => void = () => {}, everyMs: number = FLUSH_EVERY_MS): HostStore {
+export function openStore(path: string, warn: (line: string) => void = () => {}, everyMs: number = FLUSH_EVERY_MS, room: () => number = () => Infinity): HostStore {
   const refused = (why: string): Refusal => new Refusal(`the store ${path} cannot be used: ${why}`);
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -99,6 +102,10 @@ export function openStore(path: string, warn: (line: string) => void = () => {},
     db.close();
     throw refused(messageOf(error));
   }
+
+  const lengthOf = (key: string, json: string | undefined): number => (json === undefined ? 0 : Buffer.byteLength(key) + Buffer.byteLength(json));
+  let bytes = 0;
+  for (const [key, json] of kept) bytes += lengthOf(key, json);
 
   // The last change of each key since the file was written, null for one taken away.
   const waiting = new Map<string, string | null>();
@@ -143,9 +150,15 @@ export function openStore(path: string, warn: (line: string) => void = () => {},
 
   return {
     path,
+    get bytes() {
+      return bytes;
+    },
     read: (): [string, string][] => [...kept],
     write(key: string, json: string | null): void {
       if (closed) return;
+      const more = lengthOf(key, json ?? undefined) - lengthOf(key, kept.get(key));
+      if (more > 0 && bytes + more > room()) throw new Error('the storage this host gives the block is full');
+      bytes += more;
       if (json === null) kept.delete(key);
       else kept.set(key, json);
       waiting.set(key, json);

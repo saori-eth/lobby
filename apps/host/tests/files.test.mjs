@@ -16,7 +16,7 @@ import { WebSocket } from 'ws';
 import { freePort } from '../../../packages/engine/tests/node.mjs';
 import { certificateFor } from '../src/acme.ts';
 import { Refusal } from '../src/errors.ts';
-import { defaultCertificates, serveFiles } from '../src/files.ts';
+import { defaultCertificates, serveFiles, shareFiles } from '../src/files.ts';
 import { authority, newKey } from './fixtures/authority.mjs';
 import { tempDir, until } from './helpers.mjs';
 
@@ -401,4 +401,61 @@ test('open links do not count against what one address may have, and a host that
   for (let i = 0; i < 40; i += 1) visitors.push(await visit(`${address}/link`, ['mv-link', 'known']));
   assert.ok(visitors.every((visitor) => visitor instanceof WebSocket));
   for (const visitor of visitors) visitor.terminate();
+});
+
+test('several hosts share one address, each under its name, and one that stops or may send no more leaves the others alone', async (t) => {
+  const [folder, port, own] = [await tempDir(t), await freePort(), await freePort()];
+  await put(folder, 150 * HOUR);
+  const rtc = { bind: ADDRESS, port: undefined, announce: undefined };
+  /** One host at a shared address, and what it was told. */
+  const joining = async (shared, name, more = {}) => {
+    const [said, heard, links] = [[], [], []];
+    const { names, blob } = block(20_000_000);
+    const hears = { opened: (socket) => links.push(socket), message: (bytes) => heard.push([...bytes]), closed: () => heard.push('closed') };
+    const files = await shared.serves(name)({ rtc, limited: false, blob, admits: (secret) => (secret === name ? hears : undefined), said: (now) => void said.push(now), ...more });
+    return { name, files, said, heard, file: names[0] };
+  };
+  for (const [options, at, under] of [
+    [{ how: 'auto', isPublic: () => true, folder, port }, `https://${ADDRESS}:${port}`, `https://${ADDRESS}:${port}`],
+    [{ how: { port: own, url: 'https://example.com/blocks' }, folder }, `http://${ADDRESS}:${own}/blocks`, 'https://example.com/blocks'],
+  ]) {
+    const shared = await shareFiles(options, rtc);
+    t.after(() => shared.stop());
+    let closed = false;
+    const lamp = await joining(shared, 'lamp', { closed: () => closed });
+    const garden = await joining(shared, 'garden');
+    const slow = await joining(shared, 'slow', { limited: true });
+    for (const each of [lamp, garden, slow]) {
+      await until(() => each.said.at(-1)?.address === `${under}/${each.name}`);
+      assert.equal(each.files.status().address, `${under}/${each.name}`);
+    }
+    assert.match(slow.said.at(-1).reason, /^files go over the links/);
+    assert.equal(shared.status().address, under);
+
+    const status = async ({ name }, { file }) => (await get(at, `${at.startsWith('https') ? '' : '/blocks'}/${name}/${file}`, { plain: true })).status;
+    assert.deepEqual([await status(lamp, lamp), await status(garden, garden)], [200, 200]);
+    assert.deepEqual([await status(lamp, garden), await status(slow, slow), await status({ name: 'absent' }, lamp), await status({ name: '' }, lamp)], [404, 404, 404, 404]);
+    // Each counts what it sent, and only that.
+    assert.deepEqual([lamp, garden, slow].map(({ files }) => files.status().bytes), [20_000_000, 20_000_000, 0]);
+
+    const links = await Promise.all([lamp, garden].map(({ name }) => visit(`${at}/${name}/link`, ['mv-link', name])));
+    assert.ok(links.every((link) => link instanceof WebSocket));
+    assert.equal(await visit(`${at}/lamp/link`, ['mv-link', 'garden']), 403);
+    assert.equal(await visit(`${at}/absent/link`, ['mv-link', 'lamp']), 403);
+
+    closed = true;
+    assert.deepEqual([await status(lamp, lamp), await status(garden, garden)], [503, 200]);
+    closed = false;
+    const gone = new Promise((done) => links[0].on('close', done));
+    await lamp.files.stop();
+    await gone;
+    await until(() => lamp.heard.length === 1);
+    assert.deepEqual([lamp.heard, garden.heard], [['closed'], []]);
+    assert.deepEqual([await status(lamp, lamp), await status(garden, garden)], [404, 200]);
+    // The name is free again.
+    const next = await joining(shared, 'lamp');
+    assert.equal(await status(next, next), 200);
+    links[1].terminate();
+    await shared.stop();
+  }
 });

@@ -18,6 +18,8 @@
 // - `api` is the version of the contract the program was written for (`PROGRAM_API`). It may be left out.
 //   A folder with an older one or none is still read and checked, and its author is told (`apiNote`). One
 //   with a newer one is refused: this copy of the engine does not know what it asks for.
+// - `sleeps` is true for a program whose host half may be stopped while nobody is at the block, and is started
+//   again for the next who comes (../../systems/HostPrograms.ts). It is false if left out.
 // - Any other member is refused, by its name.
 // - No file of the program is one of GUIDE_FILES, which whatever hosts the folder writes there for whoever
 //   builds in it (`guideFiles`): they are never served.
@@ -142,7 +144,7 @@ export const MAX_SIDE_M = 232;
 export const MAX_HEIGHT_M = 64;
 
 /** The members a block.json has. */
-const MEMBERS = ['size', 'main', 'files', 'api'];
+const MEMBERS = ['size', 'main', 'files', 'api', 'sleeps'];
 
 /** What `packProgram` of ../../wasm/mv_client_web gives: the manifest's bytes and its name in hex. `free` gives its memory back. */
 export interface PackedProgram {
@@ -165,6 +167,8 @@ export interface Block {
   files: string[];
   /** The version of the contract it is written for, if it says so. */
   api?: number;
+  /** Whether its host half may be stopped while nobody is at the block. Left out if it says nothing of it. */
+  sleeps?: boolean;
 }
 
 const encoder = new TextEncoder();
@@ -221,7 +225,7 @@ export function readBlockFile(bytes: Uint8Array): { block: Block } | { errors: s
   const errors: string[] = [];
   const say = (what: string) => errors.push(`${BLOCK_FILE}: ${what}`);
   for (const key of Object.keys(said)) {
-    if (!MEMBERS.includes(key)) say(`${shown(key)} is not a member a block.json has, which are "size", "main", "files" and "api"`);
+    if (!MEMBERS.includes(key)) say(`${shown(key)} is not a member a block.json has, which are "size", "main", "files", "api" and "sleeps"`);
   }
 
   const most = [MAX_SIDE_M, MAX_HEIGHT_M, MAX_SIDE_M];
@@ -263,8 +267,16 @@ export function readBlockFile(bytes: Uint8Array): { block: Block } | { errors: s
   const api = said.api;
   if (api !== undefined && !(Number.isInteger(api) && (api as number) >= 1)) say(`"api" must be the version of the contract, a whole number from 1, and is ${shown(api)}`);
   else if ((api as number) > PROGRAM_API) say(newerApi(api as number));
+  const sleeps = said.sleeps;
+  if (sleeps !== undefined && typeof sleeps !== 'boolean') say(`"sleeps" must be true or false, and is ${shown(sleeps)}`);
   if (errors.length > 0) return { errors };
-  return { block: { size: size as [number, number, number], main, files, ...(api === undefined ? {} : { api: api as number }) } };
+  return {
+    block: {
+      size: size as [number, number, number], main, files,
+      ...(api === undefined ? {} : { api: api as number }),
+      ...(sleeps === undefined ? {} : { sleeps: sleeps as boolean }),
+    },
+  };
 }
 
 /** Why a file has no bytes to give, as a line says it after the file's path. */
@@ -343,7 +355,7 @@ export function createBlockFormat(pack: PackProgram): FolderFormat {
         return { files: block.files, errors: [named ? said : `${BLOCK_FILE}: ${said}`] };
       }
       try {
-        return { files: packs, errors: [], manifest: packed.manifest, name: packed.name, size: [...block.size], main: block.main, ...(block.api === undefined ? {} : { api: block.api }) };
+        return { files: packs, errors: [], manifest: packed.manifest, name: packed.name, size: [...block.size], main: block.main, ...(block.api === undefined ? {} : { api: block.api }), ...(block.sleeps ? { sleeps: true } : {}) };
       } finally {
         packed.free();
       }

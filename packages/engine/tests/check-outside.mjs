@@ -65,7 +65,7 @@ export const LIMITS = Object.freeze({
   programBytes: 64 * 1024 * 1024,
 });
 
-const KNOWN = ['size', 'main', 'files', 'api'];
+const KNOWN = ['size', 'main', 'files', 'api', 'sleeps'];
 const STAND_INS = ['three', 'three/tsl', 'three/webgpu', 'mv'];
 const HERE = dirname(fileURLToPath(import.meta.url));
 

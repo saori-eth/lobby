@@ -125,14 +125,14 @@ interface Given {
 /**
  * What a block.json says, by the rules of the contract (mv-engine/program.d.ts): `size` is needed,
  * `main` is "main.js" if left out, `files` is the main file alone if left out and must hold it, and no
- * other member is known. Whether the paths are ones a folder may name is the host's check to make; a
+ * other member is known but `api` and `sleeps`, which are the host's. Whether the paths are ones a folder may name is the host's check to make; a
  * path this page cannot read fails by its name.
  */
 function readBlockJson(text: string, where: string): { size: Vec; main: string; files: string[] } {
   const json: unknown = JSON.parse(text);
   if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new Error(`${where} must hold one object`);
-  const { size, main = 'main.js', files = [main], api: _api, ...unknown } = json as Record<string, unknown>;
-  if (Object.keys(unknown).length) throw new Error(`${where}: "${Object.keys(unknown)[0]}" is not a member a block.json has, which are size, main, files and api`);
+  const { size, main = 'main.js', files = [main], api: _api, sleeps: _sleeps, ...unknown } = json as Record<string, unknown>;
+  if (Object.keys(unknown).length) throw new Error(`${where}: "${Object.keys(unknown)[0]}" is not a member a block.json has, which are size, main, files, api and sleeps`);
   if (!(Array.isArray(size) && size.length === 3 && size.every((side) => Number.isInteger(side) && side >= 1))) throw new Error(`${where}: "size" must be [x, y, z] in whole metres`);
   if (typeof main !== 'string' || !Array.isArray(files) || !files.every((path) => typeof path === 'string') || !files.includes(main)) {
     throw new Error(`${where}: "files" must be a list of paths that holds the main file`);

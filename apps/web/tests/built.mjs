@@ -21,6 +21,8 @@
 //   files     The host serves the block's files over HTTPS too: a visitor gets them there, through the frame that may
 //             connect to any address, and walks in, on a link that goes there too. Another host tells of an address where
 //             nothing is, and its visitor gets the same files over a WebRTC link and walks in too.
+//   several   One `mv-host serve` hosts two blocks behind one address over HTTPS, and somebody walks into each: files and
+//             links are the right block's. The host of one leaves the list, and whoever is in the other stays there.
 //   blocked   In a browser that sends no UDP, as behind some VPNs, a visitor walks into the block of a host with an
 //             address over HTTPS. At one without, the page says what is in the way.
 //   headers   A page of another origin cannot show this one in a frame. The page is loaded a second time,
@@ -64,6 +66,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { connect, createServer as createTcpServer } from 'node:net';
+import { createServer as createTlsServer } from 'node:tls';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -73,8 +76,10 @@ import { FILES_FRAME_PATH, FRAME_PATH, filesFramePolicy, framePolicy, pagePolicy
 
 import '../../../packages/engine/tests/resolve-ts.mjs';
 import { figure, paint } from '../../../packages/engine/tests/sculpts.mjs';
+import { newKey } from '../../host/tests/fixtures/authority.mjs';
 
 const { groupNames, packSculpt, strokesOf } = await import('../../../packages/engine/extras/sculpt/SculptCode.ts');
+const { certificateFor } = await import('../../host/src/acme.ts');
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 
@@ -514,6 +519,57 @@ async function files() {
   return `${https.files} files of ${https.bytes} bytes over HTTPS, and ${linked.blobBytesSent} bytes over the link where that did not work`;
 }
 
+async function several() {
+  const dir = mkdtempSync(join(own, 'several-'));
+  const command = resolve(root, 'apps/host/bin/mv-host.mjs');
+  const [port, address] = [await freePort(), await freePort()];
+  const [id, url] = web.node.split('@');
+  writeFileSync(join(dir, 'world.json'), JSON.stringify({ nodes: [{ id, url }] }));
+  const [x, z] = CORNER.split(',').map(Number);
+  const entries = ['first', 'second'].map((name, index) => {
+    cpSync(resolve(root, 'packages/engine/tests/blocks/plate'), join(dir, name), { recursive: true });
+    const key = join(dir, `${name}.key`);
+    const owner = /^identity (\S+)/.exec(execFileSync(process.execPath, [command, 'key', '--key', key], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))[1];
+    return { name, owner, folder: name, key, corner: [x + index * 40, z] };
+  });
+  const list = join(dir, 'list.json');
+  const write = (blocks) => writeFileSync(list, JSON.stringify({ 'world': 'world.json', 'rtc-bind': '127.0.0.1', 'files': `${port}@https://127.0.0.1:${address}/blocks`, blocks }));
+  write(entries);
+  // The owner's web server in front of the host, with a certificate of its own that no browser takes by itself.
+  const key = newKey();
+  const front = createTlsServer({ key: key.export({ type: 'pkcs8', format: 'pem' }), cert: certificateFor('127.0.0.1', key, key, Date.now() - 86_400_000, Date.now() + 86_400_000), ALPNProtocols: ['http/1.1'] }, (socket) => {
+    const to = connect(port, '127.0.0.1');
+    socket.on('error', () => to.destroy()).pipe(to).on('error', () => socket.destroy()).pipe(socket);
+  });
+  await new Promise((done) => front.listen(address, '127.0.0.1', done));
+  started.push(() => front.close());
+  const control = join(dir, 'list.sock');
+  const child = spawn(process.execPath, [command, 'serve', list, '--control', control], { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
+  started.push(() => child.kill());
+  const ask = (word, ...words) => execFileSync(process.execPath, [command, word, '--control', control, ...words], { encoding: 'utf8' });
+
+  const inside = await Promise.all(entries.map(async ({ name }, index) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce', ignoreHTTPSErrors: true });
+    const person = await open(`node=${web.node}&at=${x + 4 + index * 40},${z - 6},180`, { context });
+    await reads(person.page, name, /^blocks +2 near$/m);
+    await walkIn(person.page, name);
+    return person;
+  }));
+  const { blocks } = JSON.parse(ask('status', '--json'));
+  const each = blocks.map(({ name, host: { https, visitors, links } }) => [name, https.address, https.files > 0, https.links, visitors.length, links.open]);
+  const wanted = entries.map(({ name }) => [name, `https://127.0.0.1:${address}/blocks/${name}`, true, 1, 1, 1]);
+  check(JSON.stringify(each) === JSON.stringify(wanted), `the blocks stand as ${JSON.stringify(each)}`);
+
+  write(entries.slice(1));
+  check(ask('reload').trim() === 'stopped: first', 'the first block was not stopped');
+  await inside[0].page.waitForFunction(() => !document.body.classList.contains('inside'), undefined, { timeout: WAIT_MS });
+  await sleep(1000);
+  check(await inside[1].page.evaluate(() => document.body.classList.contains('inside')), 'whoever was in the other block is out');
+  await reads(inside[1].page, 'second', /^program .* host half answers, /m);
+  quiet(inside[1]);
+  return `two blocks at https://127.0.0.1:${address}/blocks/<name>, and one stays when the other goes`;
+}
+
 async function blocked() {
   const at = `node=${web.node}&at=32,22,180`;
   const silent = await launch('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
@@ -849,7 +905,7 @@ async function agent() {
   return 'the skill and both guides match this release';
 }
 
-const cases = { agent, visit, place, sculpt, files, blocked, headers, deploy, list, worker, nobody, first };
+const cases = { agent, visit, place, sculpt, files, several, blocked, headers, deploy, list, worker, nobody, first };
 const named = process.argv.slice(2);
 for (const name of named) {
   if (!(name in cases)) {

@@ -1,5 +1,6 @@
 // The control socket: how `mv-host reload`, `mv-host logs` and `mv-host status` reach the host that
-// runs for a folder.
+// runs for a folder. A host of several blocks (./serve.ts) has one for each, and one more by the path of
+// its list, with the same requests.
 //
 // Linux and macOS use a Unix socket. Windows uses a named pipe authenticated with an
 // owner-only control file (./pipe.ts). No platform opens a TCP port.
@@ -36,20 +37,18 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 
 import { Refusal, codeOf, messageOf } from './errors.ts';
-import type { HostStatus } from './host.ts';
 import type { LogsAnswer, LogsQuery } from './journal.ts';
 import { pipeClient, pipeName, pipeServer } from './pipe.ts';
-import type { Outcome } from './types.ts';
 
 /** One request on the control socket. */
 export type ControlRequest = { cmd: 'status' } | { cmd: 'reload' } | { cmd: 'logs'; after?: number; n?: number };
 
-/** What a running host does for each request. */
+/** What a running host does for each request. What it gives is the answer. */
 export interface ControlHandlers {
-  /** What the host is doing now. */
-  status(): Promise<HostStatus>;
-  /** Reads the folder now and says what came of it. */
-  reload(): Promise<Outcome>;
+  /** What the host is doing now: a `HostStatus` (./host.ts), or for a list a `ListStatus` (./serve.ts). */
+  status(): Promise<object>;
+  /** Reads the folder or the list now and says what came of it: an `Outcome` of the engine, or a `ListReload`. */
+  reload(): Promise<object>;
   /** The events a query asks for. */
   logs(query: LogsQuery): LogsAnswer;
 }
@@ -97,13 +96,24 @@ export async function realFolder(folder: string): Promise<string> {
   throw new Refusal(`${folder} is not a folder`);
 }
 
+/** The real path of a list of blocks, which is a file. It throws a `Refusal` if there is none. */
+async function realList(path: string): Promise<string> {
+  if (await isList(path)) return realpath(path);
+  throw new Refusal(`${path} is not a file`);
+}
+
+/** Whether what a command names is a list of blocks, and not a folder: whether it is a file. */
+export async function isList(path: string): Promise<boolean> {
+  return stat(path).then((found) => found.isFile(), () => false);
+}
+
 /**
- * The usual place of the control socket of the host that serves `folder`, as the head of this file
- * says. It throws a `Refusal` with status 2 if `folder` is no folder, or on Linux if `XDG_RUNTIME_DIR` is not
+ * The usual place of the control socket of the host that serves `folder`, or with `list` of the one that serves
+ * the list of blocks at that path, as the head of this file says. It throws a `Refusal` with status 2 if `folder` is no folder, or on Linux if `XDG_RUNTIME_DIR` is not
  * set to an absolute path.
  */
-export async function controlPlace(folder: string, env: Record<string, string | undefined>): Promise<ControlPlace> {
-  const real = await realFolder(folder);
+export async function controlPlace(folder: string, env: Record<string, string | undefined>, list = false): Promise<ControlPlace> {
+  const real = await (list ? realList : realFolder)(folder);
   const id = windows ? real.toLowerCase() : real;
   const name = createHash('sha256').update(id).digest('hex').slice(0, 16);
   if (windows) {

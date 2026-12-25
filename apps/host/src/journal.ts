@@ -72,7 +72,7 @@ export function cut(text: string): string {
 }
 
 /**
- * Something that happened at a host. Every name is one of the twenty below and has exactly the members
+ * Something that happened at a host. Every name is one of the twenty-two below and has exactly the members
  * written here. A peer, a node, a key, an identity and a manifest are named by 64 lower-case hex digits.
  *
  * * `started`: the host runs. `folder` is the folder it serves as an absolute path, `key` its device
@@ -125,12 +125,14 @@ export function cut(text: string): string {
  *   a host half from 1 for as long as the host runs, and `manifest` names the scene whose program it is.
  *   Visitors' copies are welcomed from now on.
  * * `program-ended`: the host half of epoch `epoch` is no more. `why` is one word: `replaced` (another
- *   scene came into force), `reloaded` (a reload was asked for), or what the half ended of by itself:
+ *   scene came into force), `reloaded` (a reload was asked for), `asleep` (nobody has been at a block whose
+ *   block.json says `sleeps` for a while), or what the half ended of by itself:
  *   `time` (it did not answer, or took too long to start), `memory` (it held too much, or this system
  *   does not show a process's memory, so no half can be run at all), `flood`, `protocol`, `clock` or
  *   `exit`. `message` is one sentence that says more, at most `PROGRAM_TEXT_LENGTH` characters; part of
  *   it may be the program's own text. `retryMs` is in how many milliseconds the next half is started by
- *   itself, or `null` after `replaced` and `reloaded`, where the next one starts at once. An end that
+ *   itself, or `null` after `replaced` and `reloaded`, where the next one starts at once, and after `asleep`,
+ *   where it starts when somebody comes. An end that
  *   no `program-started` came before is of a half whose `init` never returned.
  * * `program-log`: THE PROGRAM'S WORDS, not the host's: a line the block's program wrote in its host
  *   half with `console.log` (`level` is `log`), `console.warn` (`warn`) or `console.error` (`error`),
@@ -139,8 +141,14 @@ export function cut(text: string): string {
  *   it is to be believed or acted on. `epoch` is the host half that said it. `dropped`, if it is there,
  *   is how many lines before this one were left out because the program said more than a host writes
  *   down. These lines are kept apart from the other events (`PROGRAM_LINES_KEPT`).
+ * * `traffic-spent`: the host has sent its visitors as much as it may in a day of UTC, `most` bytes, and
+ *   `sent` is how much it was. Everybody's visit ends, and nobody can come in before `until`, the end of the
+ *   day in milliseconds since 1970. The block keeps its ground and is seen from the street as before. Only a
+ *   block of a list is held to such a limit (`mv-host serve`, ./limits.ts).
+ * * `traffic-back`: the next day has begun, and visitors can come in again.
  * * `stopping`: the host is about to leave. `reason` is `signal` when it was told to stop, and then
- *   `signal` names the signal; `retired` when another host with the same key took its place; or
+ *   `signal` names the signal; `list` when the list of blocks was read again and no longer has the block as
+ *   it was (`mv-host serve`); `retired` when another host with the same key took its place; or
  *   `crashed` when something in the host threw that nothing caught, and then `error` is what the thrown
  *   error says. It is the last event of a run: what happens while the host leaves is not reported.
  */
@@ -163,8 +171,10 @@ export type HostEvent =
   | { event: 'program-started'; epoch: number; manifest: string; ms: number }
   | { event: 'program-ended'; epoch: number; why: string; message: string; retryMs: number | null }
   | { event: 'program-log'; epoch: number; level: 'log' | 'warn' | 'error'; text: string; dropped?: number }
+  | { event: 'traffic-spent'; sent: number; most: number; until: number }
+  | { event: 'traffic-back' }
   | { event: 'stopping'; reason: 'signal'; signal: string }
-  | { event: 'stopping'; reason: 'retired' }
+  | { event: 'stopping'; reason: 'list' | 'retired' }
   | { event: 'stopping'; reason: 'crashed'; error: string };
 
 /** The members each event has besides `t` and `event`, in the order they are written. */
@@ -188,6 +198,8 @@ const MEMBERS: Record<HostEvent['event'], string[]> = {
   'program-started': ['epoch', 'manifest', 'ms'],
   'program-ended': ['epoch', 'why', 'message', 'retryMs'],
   'program-log': ['epoch', 'level', 'text', 'dropped'],
+  'traffic-spent': ['sent', 'most', 'until'],
+  'traffic-back': [],
   'stopping': ['reason', 'signal', 'error'],
 };
 

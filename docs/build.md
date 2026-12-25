@@ -10,7 +10,7 @@ This is the one guide to building a block, wherever it is hosted. `mv-host`, whi
 
 | What you can build | Exports from `mv` | Find in `program.d.ts` |
 | --- | --- | --- |
-| Folder, imports, coordinates and lifecycle | — | `api/start` |
+| Folder, block.json (also `sleeps`: no copy at the host while nobody is there), imports, coordinates and lifecycle | — | `api/start` |
 | Exterior mesh seen from the street | — | `api/outside` |
 | 3D scenes, lights, textures and materials with Three.js | `scene`, `flush` | `api/scene` |
 | Read files listed in block.json | `asset` | `api/files` |
@@ -66,6 +66,7 @@ It takes nine pictures and puts them on one sheet: the four sides from the stree
 - **Text, boards and buttons are panels:** `panel('ui', ...)` lays out boxes and text with CSS's names and values, standing in the room or fixed on the screen, and calls `onPointerDown` when they are pressed. Panels are never solid. Keep the same visible `ui` and replace its children to keep the cursor active as a menu changes. The contract's PANELS has it all.
 - **`block.json`** names every file in `files`, and gives the `size` as x, **height**, z in whole metres. Restart `mv-host` to apply a new size. Check the location again because the block may move to fit.
 - **`api`** in `block.json` is the version of the contract the block is written for. A new block has the newest: leave it as it is.
+- **`"sleeps": true`** in `block.json` has the host stop its copy of the program five minutes after the last visitor went, and start it when the next one is at the door. The starter has it, since the copy takes some 40 MB of the host's memory day and night otherwise. Only what is in `store` is there again afterwards: take the line out if something is to go on while nobody is there, or if `app.state` has to last.
 - **A block is never turned.** In the starter, `FRONT` marks the side most people come from. Set it to the side the person's message names, or the one `status` says faces the start of the world, and use it to orient features like a sign. Visitors can enter from any side.
 - **Keep `init` to a second or so.** The walls stay closed until it has returned and everything is drawn, and an inside that fails lets nobody in.
 - **The program also runs at the host, where nothing is drawn** (the host half). Begin `init` and `frame` with `if (world.isHost) return;` unless it is to keep or move something for everybody.
@@ -279,6 +280,8 @@ RestartSec=10
 RestartPreventExitStatus=3
 # The host's certificate lasts 30 days and is made anew at every start.
 RuntimeMaxSec=14d
+# Less memory for the same work.
+Environment=MALLOC_ARENA_MAX=2
 [Install]
 WantedBy=default.target
 END
@@ -304,6 +307,35 @@ What the program keeps in its `store` is in a file beside the host's other data 
 Some providers (AWS, Google Cloud, Oracle) give the server a private address and lead the public one to it. There, start the host with `--rtc-bind <private address>:47700 --rtc-public <public address>`, and open UDP port 47700 and TCP port 443.
 
 A second host on the same server uses the same certificate and serves HTTPS at the port of its WebRTC links. Give it `--rtc-bind <address>:<port>` and open that port for both UDP and TCP. If a web server already has port 443, it can pass visitors on. Give each host a port of its own, `--files 8101@https://example.com/garden`, and send requests for that address there. In Caddy that is `handle /garden/* { reverse_proxy 127.0.0.1:8101 }`. Visitors stay connected through a WebSocket there, which Caddy passes on by itself; another web server has to be told to. Give the flag from the first start on: without it a host may have port 443 before the web server does when the machine starts, and then the web server does not start. The host limits what one visitor may take by the `X-Forwarded-For` header, which Caddy sets too.
+
+### Several blocks on one machine
+
+One `mv-host serve` hosts any number of blocks in one process, which takes far less memory than an `mv-host run` for each: ten copies of the starter took 541 MB instead of 1,188, and 127 MB once all of them slept. Give each block a folder and a key file of its own, since one key has one block, and write a list, such as `blocks/list.json`:
+
+```json
+{
+  "blocks": [
+    { "name": "garden", "owner": "<identity>", "folder": "garden", "key": "keys/garden.key", "near": [120, -40] },
+    { "name": "lamp", "owner": "<identity>", "folder": "lamp", "key": "keys/lamp.key", "storage": 64, "traffic": 4096, "scripts": false }
+  ]
+}
+```
+
+```sh
+node apps/host/bin/mv-host.mjs key --key blocks/keys/garden.key    # makes the file if it is not there, and prints the identity
+node apps/host/bin/mv-host.mjs serve blocks/list.json
+node apps/host/bin/mv-host.mjs status blocks/list.json             # each block in a line
+node apps/host/bin/mv-host.mjs reload blocks/list.json             # after a change of the list: only what changed starts or stops
+```
+
+- **`owner`** is the identity whose block it is. A key file of anybody else is refused, so a block goes to somebody else only when its owner here writes that down. A key file somebody made on their Block page makes the block theirs.
+- **`storage`** is the most the program's files and its `store` may take together, in MiB. A version of the folder that would take more is not put in force, and a change of the store that would take more is not kept, which `logs` says.
+- **`traffic`** is the most the block sends its visitors in a day of UTC, in MiB. Once it is spent everybody's visit ends and nobody can come in until the next day. The block keeps its ground and is seen from the street. What was sent is in `<key file>.traffic.json`, so a restart does not begin the day anew.
+- **`scripts: false`** runs no copy of the program at the host, as `--no-host-half` of `run` does. The block is seen and entered as ever, and its visitors do not share what they do in it. For a block that is only looked at this is the cheapest way.
+- Left out, there is no limit. `near`, `corner`, `at`, `max-visitors`, `store`, `secrets`, `upload` and `control` mean what the flags of `run` do, and beside `blocks` may stand `world`, `reach`, `rtc-bind`, `rtc-public` and `files`, which all blocks share. With `rtc-public` every block needs a `port`, the UDP port of its links, to be opened like the one of a single host. Paths start at the folder of the list.
+- **Over HTTPS all of them share one address and one certificate:** each is at `https://ADDRESS/<name>`, so TCP port 443 is enough for all. Behind a web server of your own, `"files": "8101@https://example.com/blocks"` takes one `handle /blocks/*` for all of them.
+- Each block is reached by its folder too, for `status`, `logs` and `reload`, as if it had a host of its own. If one breaks or cannot be hosted, it is tried again after 1 s, 5 s, 30 s and then every 5 minutes, and the others go on. A fault in what they share ends the whole process with status 4, and the service starts it again. So a block that must not share that risk is better hosted by a `run` of its own, as is one whose key file runs out soon: a new key file is taken up when the list is read again after its entry changed, or when the process is started again.
+- As a Linux service, use the unit above with `serve blocks/list.json` in place of `run blocks/garden`, and leave out `RestartPreventExitStatus=3`: a block whose key another host has taken over is left alone by itself. Its 14 days hold for all of the blocks, whose certificates are made at each start.
 
 ### The key
 
@@ -342,6 +374,8 @@ Check `docs/versions.md` for required program changes. Once validation passes, r
 | `held by    the second node only`, `the first node only` | The block hangs on one of its two nodes. Right after the list of nodes changed that settles in a minute. If the line stays, the block is lost when that node restarts: tell the person, and give it another place. |
 | `world-changed ...`, `node-lost ... removed`, `unwanted` or `older` | Nothing is wrong: the world's list of nodes changed, or a node is of an older version, and the host follows. |
 | `rejected: UnsupportedVersion` | Check the node versions. Standalone hosting requires protocol 3 or later. If these are volunteer nodes, report the issue to their operators. |
+| `program    asleep until somebody comes` | Nothing is wrong: `block.json` says `"sleeps": true` and nobody is there. |
+| `traffic-spent`, or `Full` for whoever wants in | The block of a list has sent what it may today (`traffic`). It opens again with the next day of UTC, or give it more in the list and `reload` it. |
 | `folder-failed ... FAILED while running` | The program threw. The line names the file and the line in it. |
 | `REFUSED after building (mesh-outside)` | Something is drawn outside the box. It says which shape, counted from 1, and how far. |
 | `to do ...` in `status` | The block is written for another version of the contract than the clone, or the world is newer than the clone. Do what the line says. Until then visitors may see an empty box. |

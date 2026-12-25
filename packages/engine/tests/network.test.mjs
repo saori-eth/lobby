@@ -577,6 +577,8 @@ test('a host takes a visitor, serves it the scene of its folder, counts what it 
   assert.ok(fetched.blobBytesSent > 0);
   assert.equal(sent.blobBytesReceived, fetched.blobBytesSent);
   assert.deepEqual([sent.scenesSent, sent.blobSendsRefused, fetched.scenesSent, fetched.blobSendsRefused], [1, 0, 0, 0]);
+  // What went over the links counts the content and everything else.
+  assert.ok(served.network.linkBytesSent > sent.blobBytesSent && sent.blobBytesSent > 0, `${served.network.linkBytesSent} of all, ${sent.blobBytesSent} of content`);
   assert.deepEqual(served.network.stats(), { node: 'signed in', links: 1, opening: 0 });
 
   // The guest says goodbye: the host is told at once, by the node and by the peer.

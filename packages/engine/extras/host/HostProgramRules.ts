@@ -54,6 +54,12 @@ export const RESTART_MS: readonly number[] = [1_000, 5_000, 30_000, 300_000];
 export const STEADY_MS = 60_000;
 
 /**
+ * How long nobody has to be at a block before the half of a program that `sleeps` is stopped, in milliseconds: long
+ * enough that somebody who steps out and comes back finds the block as they left it.
+ */
+export const SLEEP_AFTER_MS = 300_000;
+
+/**
  * How many events of one visitor wait for the host half at the most, and how many bytes their frames
  * are together. What a visitor sends beyond that is dropped. A visitor's own copy is held to twenty
  * sends and 8 KiB a second by its gate, and the protocol to sixty messages and 64 KiB a second, so an

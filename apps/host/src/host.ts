@@ -28,12 +28,14 @@ import type { Seeds } from './key.ts';
 import { placeSaid } from './place.ts';
 import { createFetcher } from './fetcher.ts';
 import { serveFiles } from './files.ts';
-import type { FilesOptions, FilesSaid, HostFiles } from './files.ts';
+import type { FilesHost, FilesOptions, FilesSaid, HostFiles } from './files.ts';
+import type { Storage, Traffic, TrafficSaid } from './limits.ts';
 import type { Secrets } from './secrets.ts';
 import type { HostStore } from './store.ts';
 import { createTransport } from './transport.ts';
 import type { HostTransport, MakeTransport } from './transport.ts';
 import type { Box, FolderCheck, FolderSource, Outcome, Outside, Placing } from './types.ts';
+import { allBound } from './whose.ts';
 import { reached } from './world.ts';
 
 /** How long before its certificate runs out a host begins to say so, in milliseconds: three days. */
@@ -52,6 +54,9 @@ const CERTIFICATE_REPEAT_MS = 24 * 60 * 60 * 1000;
  * beside the moments a node or the claim comes or goes. The network tells of no change of that.
  */
 const HOLDERS_LOOK_MS = 1_000;
+
+/** How often a host whose traffic is limited looks at how much it has sent, in milliseconds. */
+const TRAFFIC_LOOK_MS = 1_000;
 
 /** Which of those two nodes one is. */
 type Place = 'first' | 'second';
@@ -122,8 +127,13 @@ export interface HostOptions {
    * owner named one.
    */
   rtc: { bind: string; port: number | undefined; announce?: string };
-  /** How the block's files and visitors' links are served over HTTPS (`./files.ts`). Without it they are not. */
-  files?: FilesOptions;
+  /**
+   * How the block's files and visitors' links are served over HTTPS (`./files.ts`), or what serves them for a host that
+   * shares its address with others. Without it they are not.
+   */
+  files?: FilesOptions | ((host: FilesHost) => Promise<HostFiles>);
+  /** What the host may keep and send in a day, if that is limited (`./limits.ts`). `check` and `store` are held to the storage already. */
+  limits?: { storage: Storage | undefined; traffic: Traffic | undefined };
   /** The most content the host sends, in bytes a second, or `undefined` for the engine's own limit. */
   uploadBytesPerSecond: number | undefined;
   /**
@@ -255,8 +265,9 @@ export interface HostStatus {
    * The host half of the block's program, as `HostPrograms` of the engine says it stands:
    *
    * * `state`: `off` (this host runs none: `--no-host-half`), `none` (nothing is in force that has an
-   *   inside), `starting` (a half was started and its `init` has not returned), `running`, or `waiting`
-   *   (the half ended, and the next is started in `retryMs` milliseconds).
+   *   inside), `starting` (a half was started and its `init` has not returned), `running`, `waiting`
+   *   (the half ended, and the next is started in `retryMs` milliseconds), or `asleep` (its block.json says
+   *   `sleeps`, nobody has been at the block for a while, and the next is started when somebody comes).
    * * `epoch`: how many halves were started since the host started. The one that runs, or ran last.
    * * `lastEnd`: why a half last ended: its epoch, the one word of `program-ended` and its sentence, cut
    *   as there. `null` until one ended.
@@ -271,7 +282,7 @@ export interface HostStatus {
    *   how many requests, and how many of them failed. At most 16, and the rest summed under `others`.
    */
   program: {
-    state: 'off' | 'none' | 'starting' | 'running' | 'waiting';
+    state: 'off' | 'none' | 'starting' | 'running' | 'waiting' | 'asleep';
     epoch: number;
     lastEnd: { epoch: number; why: string; message: string } | null;
     retryMs: number | null;
@@ -280,6 +291,11 @@ export interface HostStatus {
     counters: { framesIn: number; framesRefused: number; events: number; framesOut: number; framesUnsent: number; welcomes: number };
     fetched: { site: string; requests: number; failed: number }[];
   };
+  /**
+   * What the host was given and has used, only for a host that is limited (`./limits.ts`): the bytes the block may keep
+   * and does, and those it may send in a day and has. `null` for the one of the two that is not limited.
+   */
+  limits?: { storage: { used: number; most: number } | null; traffic: TrafficSaid | null };
   counters: {
     /** Readings of the folder that were put in force as a new scene. */
     sceneLoads: number;
@@ -351,6 +367,11 @@ function programSaid(now: ReturnType<import('../../../packages/engine/systems/Ho
   };
 }
 
+/** What a host has used of what it may, in the members its status has. */
+function limitsSaid({ storage, traffic }: NonNullable<HostOptions['limits']>): NonNullable<HostStatus['limits']> {
+  return { storage: storage === undefined ? null : { used: storage.used, most: storage.most }, traffic: traffic?.status() ?? null };
+}
+
 /**
  * Starts a host: claims a box, serves the folder, and resolves once the world runs, which is before it
  * has signed in anywhere. The host's key and identity are known from then on. It rejects with a `Refusal`
@@ -376,6 +397,13 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
     const { bind, port } = options.rtc;
     throw new Refusal(`no transport on ${bind}${port === undefined ? '' : `:${port}`}: ${messageOf(error)}`);
   }
+
+  // What the transport hears comes from sockets and from a library that is not JavaScript, which have nobody's name.
+  const begin = transport.start;
+  transport.start = (events, settings) => begin.call(transport, allBound(events), settings);
+
+  const traffic = options.limits?.traffic;
+  let spent = traffic?.spent === true;
 
   const world = createHostWorld();
   const { network, hosting, hostPrograms } = world;
@@ -496,7 +524,7 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
       ...(options.uploadBytesPerSecond === undefined ? {} : { uploadBytesPerSecond: options.uploadBytesPerSecond }),
       hosting: {
         ...(options.place === undefined ? { box: options.box, at: options.at } : { place: options.place }),
-        maxVisitors: options.maxVisitors,
+        maxVisitors: spent ? 0 : options.maxVisitors,
         folder: options.source,
         format,
         ...(options.check === undefined ? {} : { check: options.check }),
@@ -528,9 +556,11 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
   const limited = options.uploadBytesPerSecond !== undefined;
   if (options.files !== undefined) {
     try {
-      https = await serveFiles(options.files, {
+      const serves = options.files;
+      https = await (typeof serves === 'function' ? serves : (host: FilesHost) => serveFiles(serves, host))({
         rtc: options.rtc,
         limited,
+        closed: () => spent,
         // Nothing is read out of the world once it ends.
         blob: (name) => (stopping === undefined ? network.servedBlob(name) : undefined),
         admits: (secret) => network.admitSocket(secret),
@@ -577,6 +607,20 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
 
   const looking = setInterval(lookAtHolders, HOLDERS_LOOK_MS);
   looking.unref();
+
+  const sayTraffic = ({ sent, most, until }: TrafficSaid): void =>
+    options.report(spent ? { event: 'traffic-spent', sent, most, until } : { event: 'traffic-back' });
+  if (traffic && spent) sayTraffic(traffic.status());
+  const lookAtTraffic = (): void => {
+    if (traffic === undefined) return;
+    traffic.heard(network.linkBytesSent + (https?.status().bytes ?? 0));
+    if (traffic.spent === spent || stopping !== undefined) return;
+    spent = traffic.spent;
+    hosting.limitVisitors(spent ? 0 : options.maxVisitors);
+    sayTraffic(traffic.status());
+  };
+  const counting = setInterval(lookAtTraffic, TRAFFIC_LOOK_MS);
+  counting.unref();
 
   let heardApi: number | undefined;
   const following = options.follows && followWorld({
@@ -633,6 +677,7 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
         links: { open: links, opening },
         https: https === undefined ? null : { ...https.status(), links: network.overSockets },
         program: programSaid(hostPrograms.status()),
+        ...(options.limits === undefined ? {} : { limits: limitsSaid(options.limits) }),
         counters: { sceneLoads: now.sceneLoads, sceneLoadFailures: now.sceneLoadFailures, ...network.counters() },
       };
     },
@@ -643,6 +688,7 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
         following?.stop();
         clearInterval(certificate);
         clearInterval(looking);
+        clearInterval(counting);
         // The hosting gives the block up and says goodbye, and the network stops the transport once the
         // goodbye has gone out. What the transport holds beyond that is closed last, and is closed also
         // when the world could not be ended as it should, which a host that broke may not be.
@@ -664,6 +710,8 @@ export async function startHost(options: HostOptions, makeTransport: MakeTranspo
         } finally {
           // The half has ended by now, so what it wrote last is in the store, and is written as it closes.
           options.store?.close();
+          lookAtTraffic();
+          traffic?.keep();
           // After the goodbye, which goes over the links there too.
           await Promise.all([transport.close?.(), https?.stop()]);
         }

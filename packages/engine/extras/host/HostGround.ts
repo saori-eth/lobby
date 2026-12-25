@@ -114,7 +114,10 @@ export class OwnGround {
 
   /** What the host was told: see `HostingOptions`. */
   readonly #place: Placing | undefined;
-  readonly #maxVisitors: number;
+  #maxVisitors: number;
+
+  /** The most visitors the claim that was made last says. */
+  #claimedFor = 0;
   readonly #claimRetryMs: number;
 
   /** The world's clock in whole milliseconds. */
@@ -193,6 +196,7 @@ export class OwnGround {
         this.#refused = undefined;
         this.#claimDue = undefined;
         this.#settle();
+        this.#keepToLimit();
       }),
       net.on('blockSuspended', () => {
         this.#live = false;
@@ -232,6 +236,15 @@ export class OwnGround {
     }
     this.#findGround(now);
     this.#net.setPose(this.#pose);
+  }
+
+  /**
+   * Takes at most `maxVisitors` visitors from now on. If that is fewer than before, everybody's visit ends, and as many as
+   * may come can come again. The block stays where it is, also with 0, and is seen from the street as before.
+   */
+  limit(maxVisitors: number): void {
+    this.#maxVisitors = maxVisitors;
+    this.#keepToLimit();
   }
 
   /** Stops listening to the network and gives the block up. Only for ground that was started. */
@@ -289,7 +302,18 @@ export class OwnGround {
   #claim(box: Box): void {
     this.#box = box;
     if (this.#search) this.#search.askedAt = this.#now();
+    this.#claimedFor = this.#maxVisitors;
     this.#net.claim(box, this.#maxVisitors);
+  }
+
+  /** Has a claim that is granted say how many visitors may come now. One that is still asked for is changed once it is granted. */
+  #keepToLimit(): void {
+    if (!this.#live || this.#claimedFor === this.#maxVisitors) return;
+    this.#live = false;
+    // For a lower limit alone a node ends no visit. It ends all of them with the claim, which is made again in the
+    // same breath, so that nobody else can have the ground.
+    if (this.#maxVisitors < this.#claimedFor) this.#net.release();
+    this.#claim(this.#box!);
   }
 
   /** Begins to look for ground near a point. `from` is where the block stood, and `why` is why it has to move if it cannot stand there. */

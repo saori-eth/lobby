@@ -64,10 +64,12 @@ export function defaultKeyPath(env: Record<string, string | undefined>, home?: (
  * file of mode 0600, in a folder that is made at mode 0700 if it has to be made.
  *
  * It throws a `Refusal` with status 2 if the file is a symbolic link, is not a plain file, can be read
- * or written by anybody but its owner, or does not hold the two lines of a key file.
+ * or written by anybody but its owner, or does not hold the two lines of a key file; and with `makes` false
+ * if nothing is there.
  */
-export async function loadKey(path: string): Promise<KeyFile> {
+export async function loadKey(path: string, makes = true): Promise<KeyFile> {
   if (await absent(path)) {
+    if (!makes) throw new Refusal(`the key file ${path} is not there. mv-host key --key ${path} makes one and prints its identity`);
     const made = await makeKey(path);
     if (made !== undefined) return { path, seeds: made, made: true };
     // Somebody else made it in the same moment: theirs is the key.

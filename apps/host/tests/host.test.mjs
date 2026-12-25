@@ -22,6 +22,7 @@ import { engineImports } from '../src/engine.ts';
 import { Refusal } from '../src/errors.ts';
 import { createFolderSource } from '../src/folder.ts';
 import { identify, startHost } from '../src/host.ts';
+import { Storage, Traffic } from '../src/limits.ts';
 import { newKey } from './fixtures/authority.mjs';
 import { SAMPLE, tempDir, until } from './helpers.mjs';
 
@@ -456,6 +457,29 @@ test('a claim that cannot pass is reported once with its reason and no time to t
   await host.stop();
   assert.deepEqual(made.log.at(-1), ['close']);
   noSeed(JSON.stringify([reported, now]), 'what the host reported or answered');
+});
+
+test('a host whose traffic of the day is spent begins with room for nobody, and opens when the next day begins', { skip: NO_NODE }, async (t) => {
+  const node = await startNode(t);
+  let now = Date.parse('2026-12-24T23:59:00Z');
+  const file = join(await tempDir(t), 'key.traffic.json');
+  await writeFile(file, '{"day":"2026-12-24","bytes":5000}');
+  const traffic = new Traffic(file, 4096, assert.fail, () => now);
+  const { options, reported } = await handed(t, [node.address], { limits: { storage: new Storage(1024), traffic } });
+  const host = await startHost(options, transport);
+  t.after(() => host.stop());
+  await until(() => host.status().block.live);
+  const spent = { sent: 5000, most: 4096, spent: true, until: Date.parse('2026-12-25T00:00:00Z') };
+  const said = () => reported.filter(({ event }) => event.startsWith('traffic'));
+  assert.deepEqual([host.status().block.maxVisitors, host.status().limits], [0, { storage: { used: 0, most: 1024 }, traffic: spent }]);
+  assert.deepEqual(said(), [{ event: 'traffic-spent', sent: 5000, most: 4096, until: spent.until }]);
+  now += 60_000;
+  await until(() => host.status().block.maxVisitors === 4);
+  await until(() => host.status().block.live);
+  assert.deepEqual(said().slice(1), [{ event: 'traffic-back' }]);
+  assert.equal(reported.filter(({ event }) => event === 'block-suspended').length, 0);
+  await host.stop();
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { day: '2026-12-25', bytes: 0 });
 });
 
 test('a host takes the published list of nodes at once and as it changes, keeps it through one that is broken, and reaches a node where it was told', { skip: NO_NODE }, async (t) => {

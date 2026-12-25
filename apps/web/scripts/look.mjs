@@ -65,7 +65,7 @@ if (!asked) {
 /**
  * Reads a block folder as the contract says (packages/engine/program.d.ts): block.json's `size` is needed,
  * `main` is "main.js" if left out, `files` is the main file alone if left out and must hold it, and no
- * member but those and `api` is known. Every file named is a plain file inside the folder: a link is not followed.
+ * member but those, `api` and `sleeps` is known. Every file named is a plain file inside the folder: a link is not followed.
  * Returns what the check page takes as `window.mvProgram`, each file's bytes in base64. Throws with one
  * line for each thing that is wrong.
  */
@@ -77,8 +77,9 @@ function readFolder(dir) {
     throw new Error(`block.json: ${error.code === 'ENOENT' ? 'there is none in the folder' : error.message}`);
   }
   if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new Error('block.json: it must hold one object');
-  const { size, main = 'main.js', files = [main], api, ...unknown } = json;
-  const wrong = Object.keys(unknown).map((key) => `block.json: "${key}" is not a member a block.json has, which are size, main, files and api`);
+  const { size, main = 'main.js', files = [main], api, sleeps, ...unknown } = json;
+  const wrong = Object.keys(unknown).map((key) => `block.json: "${key}" is not a member a block.json has, which are size, main, files, api and sleeps`);
+  if (sleeps !== undefined && typeof sleeps !== 'boolean') wrong.push('block.json: "sleeps" must be true or false');
   if (api !== undefined && !(Number.isInteger(api) && api >= 1)) wrong.push('block.json: "api" must be a whole number from 1');
   if (!(Array.isArray(size) && size.length === 3 && size.every((side) => Number.isInteger(side) && side >= 1))) wrong.push('block.json: "size" must be [x, y, z] in whole metres');
   if (typeof main !== 'string' || !Array.isArray(files) || !files.includes(main)) wrong.push('block.json: "files" must be a list of paths that holds the main file');

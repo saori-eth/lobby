@@ -1,10 +1,8 @@
 // The command `mv-host`: its commands, each carried out.
 //
-// `reload`, `logs` and `status` are whole here, and so is `--api`. `run` reads its flags, writes the guides
-// for whoever builds into the folder (`./guides.ts`), reads the folder's block.json for the size of its box,
-// loads the key file, makes the folder source, the check, the journal and the control socket, and then hands
-// all of it to `startHost` in `./host.ts`, which runs the engine; `validate` is `./validate.ts`; `key` asks
-// `identify` there who the key file's seeds are.
+// `reload`, `logs` and `status` are whole here, and so is `--api`. `run` hands the block it is given to
+// `./block.ts`, which runs its host; `validate` is `./validate.ts`; `key` asks `identify` of `./host.ts` who the
+// key file's seeds are.
 //
 // What a command prints for its caller goes to standard output: events, a status, a verdict, a key.
 // What it says about itself goes to standard error, each line beginning with `mv-host: `. No line of
@@ -15,63 +13,28 @@ import { resolve } from 'node:path';
 
 import { exteriorReport } from '../../../packages/engine/extras/block/ExteriorDetail.ts';
 import type { NodeAddress } from '../../../packages/engine/extras/transport/Transport.ts';
-import { USAGE, claimedBox, parseArgs, standingPlace } from './args.ts';
+import { USAGE, parseArgs } from './args.ts';
 import type { Call, KeyCall, LogsCall, ReloadCall, RunCall, StatusCall } from './args.ts';
-import { addressTowards } from './bind.ts';
-import { createCheck, printable } from './check.ts';
-import type { HostCheck } from './check.ts';
-import { ask, controlPlace, realFolder, serveControl } from './control.ts';
-import type { ControlPlace, ControlServer } from './control.ts';
+import { certified, openBlock } from './block.ts';
+import type { Surroundings } from './block.ts';
+import { printable } from './check.ts';
+import { ask, controlPlace, isList } from './control.ts';
 import { Refusal, messageOf } from './errors.ts';
-import { defaultCertificates } from './files.ts';
-import { createFolderSource } from './folder.ts';
-import { sizeOf } from './format.ts';
-import { writeGuides } from './guides.ts';
-import { RENEW, identify, startHost } from './host.ts';
-import type { HostOptions, HostStatus, Identified, NodeStanding, RunningHost } from './host.ts';
-import { Journal, eventJson, eventLine } from './journal.ts';
-import type { HostEvent, JournalEvent, LogsAnswer, LogsQuery } from './journal.ts';
+import { identify, startHost } from './host.ts';
+import type { HostStatus, NodeStanding } from './host.ts';
+import { eventJson, eventLine } from './journal.ts';
+import type { JournalEvent, LogsAnswer } from './journal.ts';
 import { defaultKeyPath, loadKey } from './key.ts';
-import type { Seeds } from './key.ts';
-import { keepPlace, placeFile, readPlace } from './place.ts';
-import type { Kept } from './place.ts';
-import { loadSecrets } from './secrets.ts';
-import type { Secrets } from './secrets.ts';
-import { defaultStorePath, openStore } from './store.ts';
-import type { HostStore } from './store.ts';
-import type { Box, Outcome } from './types.ts';
+import { mib } from './limits.ts';
+import { serve } from './serve.ts';
+import type { BlockStanding, ListReload, ListStatus } from './serve.ts';
+import { CRASHED_STATUS, sleep, stopSignal, uncaught } from './signals.ts';
 import { validateFolder } from './validate.ts';
-import { LOCAL_PAGE, WORLD_FILE, publishedList, reached, readWorld } from './world.ts';
-import type { WorldFile } from './world.ts';
-
-/**
- * What a command works with besides its words. A test gives its own; the command `mv-host` gives none
- * and gets the process's.
- */
-export interface Surroundings {
-  /** The environment: `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `HOME`. */
-  env: Record<string, string | undefined>;
-  /** Writes one line to standard output. The line is given without its line break. */
-  out(line: string): void;
-  /** Writes one line to standard error. The line is given without its line break. */
-  err(line: string): void;
-  /** Starts the host. See `startHost` in `./host.ts`. */
-  startHost(options: HostOptions): Promise<RunningHost>;
-  /** The public names two seeds give. See `identify` in `./host.ts`. */
-  identify(seeds: Seeds): Promise<Identified>;
-}
 
 /** How long `reload` waits for its verdict, in milliseconds: a reading and its check, with room to spare. */
 const RELOAD_TIMEOUT_MS = 120_000;
 /** How often `logs -f` asks for new events, in milliseconds. */
 const FOLLOW_EVERY_MS = 500;
-/** How long a host that was told to stop is given to leave, in milliseconds. */
-const STOP_TIMEOUT_MS = 5_000;
-/**
- * The status `run` exits with when the host stopped because something in it threw that nothing caught.
- * It is none of the others: 0 after a signal, 1 for a command that failed, 2 for a refusal, 3 when retired.
- */
-const CRASHED_STATUS = 4;
 
 /**
  * Carries out one command line, given without the program's name, and resolves with the status the
@@ -106,6 +69,8 @@ export async function main(words: string[], given: Partial<Surroundings> = {}): 
         return 0;
       case 'run':
         return await run(call, surroundings);
+      case 'serve':
+        return await serve(call, surroundings);
       case 'validate':
         return await validateFolder(call.folder, surroundings.out, surroundings.err);
       case 'api':
@@ -126,285 +91,30 @@ export async function main(words: string[], given: Partial<Surroundings> = {}): 
 }
 
 /**
- * A wait for the process to be told to stop: Ctrl-C, the terminate signal a service manager sends, or the
- * hang-up a terminal sends when it is closed.
- */
-interface StopSignal {
-  /** Resolves with the signal's name the first time the process is told. */
-  told: Promise<string>;
-  /** Stops listening for the signals. */
-  off(): void;
-}
-
-/**
- * Begins to listen for the signals that stop the process. `again` is called when the process is told a
- * second time, which means: do not wait for anything.
- */
-function stopSignal(again: () => void): StopSignal {
-  const heard: [string, () => void][] = [];
-  const told = new Promise<string>((settle) => {
-    let once = false;
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-      const listener = (): void => {
-        if (once) again();
-        once = true;
-        settle(signal);
-      };
-      heard.push([signal, listener]);
-      process.on(signal, listener);
-    }
-  });
-  return {
-    told,
-    off: (): void => {
-      for (const [signal, listener] of heard) process.off(signal, listener);
-    },
-  };
-}
-
-/**
- * Begins to listen for what is thrown in this process and caught by nobody: out of a timer, as a tick of
- * the host's world is run from one, out of a callback of a socket, or as a promise that failed unheard.
- * While it listens, such a throw does not end the process then and there, with nothing tidied up:
- * `heard` is called with what was thrown, each time. What it returns stops the listening, and what is
- * thrown after that is the platform's to deal with again.
- */
-function uncaught(heard: (error: unknown) => void): () => void {
-  process.on('uncaughtException', heard);
-  process.on('unhandledRejection', heard);
-  return (): void => {
-    process.off('uncaughtException', heard);
-    process.off('unhandledRejection', heard);
-  };
-}
-
-/**
- * Resolves after `ms` milliseconds. With `hold`, the wait keeps the process running; without, a process
- * that has nothing else left to do exits before it is over.
- */
-function sleep(ms: number, hold: boolean): Promise<void> {
-  return new Promise<void>((settle) => {
-    const timer = setTimeout(settle, ms);
-    if (!hold) timer.unref();
-  });
-}
-
-/**
- * `mv-host run`. It exits with 0 after a signal, with 3 when the host was retired, with 4 when something
- * in the host threw that nothing caught, and with 2 for a folder that is none or whose block.json does
- * not say the block's size, a box that no block may have where `--corner` puts it, a place to stand that
- * is not in the box, a world file or a key file that is not in order, or a control socket that is taken.
- *
- * However it ends, it ends the same way: `stopping` is printed with the reason, the check that runs is
- * ended, the host gives its block up and says goodbye, for which it has `STOP_TIMEOUT_MS`, and the control
- * socket is removed. After a throw that is done as far as the host still can, and what was thrown is
- * written to standard error. What is thrown while the host is leaving already is written there too, and
- * changes neither the leaving nor the status.
+ * `mv-host run`: hosts the one block it is given (`./block.ts`). It exits with 0 after a signal, with 3 when the
+ * host was retired, with 4 when something in the host threw that nothing caught, and with 2 for a folder that is
+ * none or whose block.json does not say the block's size, a box that no block may have where `--corner` puts it, a
+ * place to stand that is not in the box, a world file or a key file that is not in order, or a control socket that
+ * is taken.
  */
 async function run(call: RunCall, surroundings: Surroundings): Promise<number> {
-  const folder = resolve(call.folder);
-  const place: ControlPlace =
-    call.control !== undefined
-      ? { path: resolve(call.control), folder: undefined }
-      : await controlPlace(folder, surroundings.env);
-  await realFolder(folder);
-  const warn = (line: string): void => surroundings.err(`mv-host: ${line}`);
-  // The guides for whoever builds in the folder, as this checkout has them (./guides.ts), written one time after the
-  // other. What keeps them from being written is said once, and the folder is served all the same.
-  let unwritten: string | undefined;
-  let writing = Promise.resolve();
-  const guide = (): Promise<void> =>
-    (writing = writing.then(() =>
-      writeGuides(folder).then(
-        () => void (unwritten = undefined),
-        (error: unknown) => {
-          const line = `the guides for whoever builds in the folder cannot be written into it: ${messageOf(error)}`;
-          if (line !== unwritten) warn(line);
-          unwritten = line;
-        },
-      ),
-    ));
-  await guide();
-  // The size of the box is the folder's to say, so the folder is asked first. It is the size for as long as
-  // the host runs: see `HostBlock` in the engine for what a later change of it comes to.
-  const source = createFolderSource(folder);
-  const size = await sizeOf(source);
-  const world: WorldFile = call.nodes.length > 0 ? { nodes: call.nodes, areas: [], page: LOCAL_PAGE } : await readWorld(call.world === undefined ? WORLD_FILE : resolve(call.world));
-  // The rules of the box are those of the area it is in, if the world hands its district to one.
-  const box = call.corner && claimedBox(call.corner, size, world.areas);
-  const at = box && standingPlace(call.at, box);
-  const list = publishedList(world);
-  const reach = call.reach ?? [];
-  for (const { id } of reach) {
-    if (!world.nodes.some((node) => node.id === id)) warn(`--reach: the node ${id} is not on the list of nodes. Its address is used if it comes onto it`);
-  }
-  const rtcBind = call.rtcBind === 'auto' ? { address: await addressTowards(...reached(world.nodes, reach).map(({ url }) => url)), port: undefined } : call.rtcBind;
-  const keyFile = await loadKey(call.key ?? defaultKeyPath(surroundings.env));
-  if (keyFile.made) warn(`made the key file ${keyFile.path}`);
-  const names = 'certificate' in keyFile.seeds ? await certified(keyFile.path, keyFile.seeds, surroundings) : undefined;
-  // The host half's store is opened before anything is claimed, so that one that cannot be read stops the
-  // start. Its usual place is named by the identity, which is asked of the seeds as `mv-host key` asks it.
-  // So are the secrets the half may name, if there is a file of them.
-  let store: HostStore | undefined;
-  let secrets: Secrets | undefined;
-  if (call.hostHalf) {
-    const identity = (names ?? (await surroundings.identify(keyFile.seeds))).identity;
-    // The secrets are read first: a file that is not in order stops the start before the store is opened.
-    secrets = call.secrets === undefined ? undefined : loadSecrets(resolve(call.secrets), warn);
-    store = openStore(call.store !== undefined ? resolve(call.store) : defaultStorePath(surroundings.env, identity), warn);
-  }
-  // The place the block stood at the last time, unless the call asks for another.
-  const keptFile = placeFile(keyFile.path);
-  let kept: Kept | undefined = box ? undefined : await readPlace(keptFile, warn);
-  if (call.near && call.near.join() !== kept?.near?.join()) kept = undefined;
-  const near = call.near ?? kept?.near ?? null;
-  const ground = box
-    ? { box, at }
-    : {
-        place: {
-          size: [size[0], size[2], size[1]] as [number, number, number],
-          near: near ?? ([0, 0] as [number, number]),
-          // As it was kept, also where the rules no longer allow a block: the host then moves it.
-          ...(kept === undefined ? {} : { before: [kept.corner[0], kept.corner[1], kept.size[0], kept.size[2], kept.size[1]] as Box }),
-        },
-      };
-
-  const journal = new Journal();
-  journal.listen((event: JournalEvent) => surroundings.out(call.json ? eventJson(event) : eventLine(event)));
-
-  // The socket is made before the host starts, so that a second host for the folder claims nothing.
-  // Whoever asks before the host runs is answered once it does.
-  let running: (host: RunningHost) => void = () => {};
-  const host = new Promise<RunningHost>((settle) => void (running = settle));
-  let control: ControlServer;
-  try {
-    control = await serveControl(place, {
-      status: async (): Promise<HostStatus> => (await host).status(),
-      reload: async (): Promise<Outcome> => (await host).reload(),
-      logs: (query: LogsQuery): LogsAnswer => journal.answer(query),
-    });
-  } catch (error) {
-    store?.close();
-    throw error;
-  }
+  const block = await openBlock(call, surroundings, {
+    event: (event) => surroundings.out(call.json ? eventJson(event) : eventLine(event)),
+    warn: (line) => surroundings.err(`mv-host: ${line}`),
+  });
   // Told twice, the process does not wait for the host to leave, but what its store holds is written.
   const signal = stopSignal(() => {
-    control.closeNow();
-    store?.close();
+    block.closeNow();
     process.exit(0);
   });
-  // The first throw that nothing caught ends the host; one that comes while it leaves is only said.
-  let broke: (error: unknown) => void = () => {};
-  const crashed = new Promise<{ error: unknown }>((settle) => void (broke = (error): void => settle({ error })));
-  let leaving = false;
-  const calm = uncaught((error: unknown): void => {
-    if (leaving) surroundings.err(`mv-host: the host failed while it left: ${thrownText(error)}`);
-    else broke(error);
-  });
-  // Nothing is served that was not checked: a host has no way to be started without its check.
-  const check: HostCheck = createCheck();
-
+  const calm = uncaught(block.broke);
   try {
-    // What is reported before the host has said who it is waits, so that `started` is the first line.
-    let early: { event: HostEvent; t: number }[] | undefined = [];
-    // And nothing is printed after `stopping`: what happens while the host leaves is its leaving.
-    let stopping = false;
-    const startedAt = Date.now();
-    const starting = surroundings.startHost({
-      folder,
-      ...(surroundings.env.DISCORD_WEBHOOK_URL ? { discordWebhook: surroundings.env.DISCORD_WEBHOOK_URL } : {}),
-      source,
-      check,
-      nodes: world.nodes,
-      ...(world.areas.length > 0 ? { areas: world.areas } : {}),
-      ...(call.reach ? { reach } : {}),
-      ...(list === undefined ? {} : { follows: { url: list }, worldApi: () => void guide() }),
-      page: world.page,
-      ...ground,
-      maxVisitors: call.maxVisitors,
-      identity: keyFile.seeds,
-      rtc: { bind: rtcBind.address, port: rtcBind.port, ...(call.announce !== undefined ? { announce: call.announce } : {}) },
-      files: { how: call.files, folder: defaultCertificates(surroundings.env) },
-      uploadBytesPerSecond: call.uploadBytesPerSecond,
-      hostHalf: call.hostHalf,
-      ...(store === undefined ? {} : { store }),
-      ...(secrets === undefined ? {} : { secrets }),
-      report: (event: HostEvent): void => {
-        if (event.event === 'block-placed') {
-          const [x, z] = event.box;
-          keepPlace(keptFile, { corner: [x, z], size, near }, warn);
-        }
-        if (stopping) return;
-        if (early) early.push({ event, t: Date.now() });
-        else journal.add(event);
-      },
-      warn,
-    });
-    // A host that fails to start while the process is being stopped has nobody left to tell.
-    starting.catch(() => {});
-    const started = await Promise.race([starting, signal.told, crashed]);
-    if (typeof started === 'string' || 'error' in started) {
-      // Told to stop, or broken, before the host ran: nothing was printed of it, and nothing is now. The
-      // host that is still starting is waited for and stopped, so that it leaves as any other does.
-      if (typeof started !== 'string') {
-        surroundings.err(`mv-host: the host failed while it started: ${thrownText(started.error)}`);
-      }
-      stopping = true;
-      leaving = true;
-      const left = starting.then((host) => host.stop()).catch(() => {});
-      await Promise.race([Promise.all([left, check.stop()]), sleep(STOP_TIMEOUT_MS, false)]);
-      return typeof started === 'string' ? 0 : CRASHED_STATUS;
-    }
-
-    const now = started.status();
-    journal.add(
-      {
-        event: 'started',
-        folder,
-        key: now.key,
-        identity: now.identity,
-        box: box ?? null,
-        maxVisitors: call.maxVisitors,
-        control: place.path,
-      },
-      startedAt,
-    );
-    for (const { event, t } of early) journal.add(event, t);
-    early = undefined;
-    running(started);
-
-    const ended = await Promise.race([signal.told, started.retired.then((): null => null), crashed]);
-    if (ended === null) journal.add({ event: 'stopping', reason: 'retired' });
-    else if (typeof ended === 'string') journal.add({ event: 'stopping', reason: 'signal', signal: ended });
-    else {
-      journal.add({ event: 'stopping', reason: 'crashed', error: messageOf(ended.error) });
-      surroundings.err(`mv-host: the host failed: ${thrownText(ended.error)}`);
-    }
-    stopping = true;
-    leaving = true;
-    // The host stops first, so that it takes nothing more from a check, and then the check is ended. A
-    // host that broke may break again as it leaves, which changes nothing about what is done here.
-    const left = started.stop().catch((error: unknown) => {
-      surroundings.err(`mv-host: the host failed while it left: ${thrownText(error)}`);
-    });
-    await Promise.race([Promise.all([left, check.stop()]), sleep(STOP_TIMEOUT_MS, false)]);
-    if (ended === null) return 3;
-    return typeof ended === 'string' ? 0 : CRASHED_STATUS;
+    const ended = await block.host(signal.told.then((name) => ({ reason: 'signal', signal: name })));
+    return { stopped: 0, retired: 3, crashed: CRASHED_STATUS }[ended];
   } finally {
-    // The host closes it as it stops; this is for a host that never started, or did not finish leaving.
-    store?.close();
-    await control.close();
     signal.off();
     calm();
   }
-}
-
-/**
- * What was thrown, for the person who runs the host: where it was thrown from if it says so, which is
- * the error's own text and the path it took through the program, and else what it says.
- */
-function thrownText(error: unknown): string {
-  return error instanceof Error && typeof error.stack === 'string' ? error.stack : messageOf(error);
 }
 
 /** The contract a block's program is written against: the one file it is written in. */
@@ -416,13 +126,14 @@ async function api(surroundings: Surroundings): Promise<number> {
   return 0;
 }
 
-/** The path of the control socket a command speaks to: the one it was given, or the folder's usual one. */
+/** The path of the control socket a command speaks to: the one it was given, or the usual one of the folder or the list. */
 async function controlOf(
   call: { folder: string | undefined; control: string | undefined },
   surroundings: Surroundings,
 ): Promise<string> {
   if (call.control !== undefined) return resolve(call.control);
-  return (await controlPlace(resolve(call.folder ?? ''), surroundings.env)).path;
+  const path = resolve(call.folder ?? '');
+  return (await controlPlace(path, surroundings.env, await isList(path))).path;
 }
 
 /** The members of an answer, if it is an object and not `{"error":...}`, which is thrown as what the host said. */
@@ -444,16 +155,28 @@ function stringsOf(list: unknown): string[] {
  * `mv-host reload`: the running host reads its folder now. It prints `loaded <manifest>` when a new
  * scene is in force and `unchanged <manifest>` when the folder is what was in force already, and exits
  * with 0. Otherwise it prints what is wrong, one line each, then `not loaded, in force: <manifest>` or
- * `not loaded, nothing in force`, and exits with 1.
+ * `not loaded, nothing in force`, and exits with 1. For a list it says which blocks were started, stopped and
+ * started anew, or what is wrong with the list.
  */
 async function reload(call: ReloadCall, surroundings: Surroundings): Promise<number> {
   const path = await controlOf(call, surroundings);
   const outcome = membersOf(await ask(path, { cmd: 'reload' }, RELOAD_TIMEOUT_MS));
+  if (outcome.ok === true && typeof outcome.list === 'string') {
+    const { started, stopped, changed, restart } = outcome as unknown as ListReload & { ok: true };
+    const said = Object.entries({ started, stopped, 'started anew': changed }).filter(([, names]) => names.length > 0);
+    surroundings.out(said.length === 0 ? 'unchanged' : said.map(([what, names]) => `${what}: ${names.join(', ')}`).join('; '));
+    if (restart) surroundings.out('what the blocks share is another now: start mv-host serve again to have it');
+    return 0;
+  }
   if (outcome.ok === true) {
     surroundings.out(`${outcome.changed === true ? 'loaded' : 'unchanged'} ${String(outcome.manifest)}`);
     return 0;
   }
   for (const line of stringsOf(outcome.errors)) surroundings.out(line);
+  if (typeof outcome.list === 'string') {
+    surroundings.out('the list was not taken, and all blocks are as they were');
+    return 1;
+  }
   surroundings.out(
     typeof outcome.inForce === 'string' ? `not loaded, in force: ${outcome.inForce}` : 'not loaded, nothing in force',
   );
@@ -513,6 +236,7 @@ function programLines(program: HostStatus['program'] | undefined): string[] {
   const how =
     program.state === 'none' ? 'none: nothing in force has an inside to run'
     : program.state === 'waiting' ? `waiting, starts again in ${Math.ceil((program.retryMs ?? 0) / 1000)} s`
+    : program.state === 'asleep' ? 'asleep until somebody comes'
     : program.state;
   return [
     `program    ${how}, epoch ${program.epoch}, ${program.welcomed} welcomed, ${program.inside} inside`,
@@ -580,6 +304,34 @@ function httpsLines(https: HostStatus['https'] | undefined): string[] {
   return [`https      ${printable(address)}, ${sent}, certificate until ${new Date(until).toISOString()}, renewed before${open}`];
 }
 
+/** What a host was given and has used, as lines of text: none for one that is not limited. */
+function limitLines({ limits }: HostStatus): string[] {
+  const { storage, traffic } = limits ?? {};
+  return [
+    ...(storage ? [`storage    ${mib(storage.used)} of ${mib(storage.most)}`] : []),
+    ...(traffic ? [`traffic    ${mib(traffic.sent)} of ${mib(traffic.most)} today${traffic.spent ? `, so nobody can come in before ${new Date(traffic.until).toISOString()}` : ''}`] : []),
+  ];
+}
+
+/** How the blocks of a list stand, as lines of text: one or two for each. */
+function listLines({ https, blocks }: ListStatus): string[] {
+  const line = ({ name, folder, state, why, retryMs, host }: BlockStanding): string[] => {
+    const how =
+      host === null ? `${state}${why === null ? '' : `: ${printable(why)}`}${retryMs === null ? '' : `, tried again in ${Math.ceil(retryMs / 1000)} s`}`
+      : [
+          host.block.live ? 'live' : 'not live',
+          ...(host.block.box === null ? [] : [`at ${host.block.box[0]},${host.block.box[1]}`]),
+          `${host.visitors.length} ${host.visitors.length === 1 ? 'visitor' : 'visitors'}`,
+          `program ${host.program.state}`,
+          ...limitLines(host).map((said) => said.replace(/ +/, ' ')),
+          ...(host.folderErrors.length === 0 ? [] : ['its folder is not in order']),
+        ].join(', ');
+    return [`${name.padEnd(Math.max(10, ...blocks.map((block) => block.name.length)))} ${how}`, `${' '.repeat(4)}${folder}`];
+  };
+  const address = https.address === null ? `off, visitors link over UDP: ${printable(https.reason ?? '')}` : `${printable(https.address)}/<name>`;
+  return [`https      ${address}`, ...blocks.flatMap(line)];
+}
+
 /** A status as lines of text for a person. */
 function statusLines(now: HostStatus): string[] {
   const { box, maxVisitors, live, refused, place } = now.block;
@@ -604,6 +356,7 @@ function statusLines(now: HostStatus): string[] {
     `links      ${now.links.open} open, ${now.links.opening} opening`,
     ...httpsLines(now.https),
     ...programLines(now.program),
+    ...limitLines(now),
     `counters   ${Object.entries(now.counters).map(([name, value]) => `${name} ${value}`).join(', ')}`,
   ];
   // A host of an older version says nothing of it.
@@ -613,8 +366,8 @@ function statusLines(now: HostStatus): string[] {
 }
 
 /**
- * `mv-host status`: what the running host is doing. With `--json` it prints the `HostStatus` as one
- * line of JSON, exactly as the host gave it; without, as lines of text.
+ * `mv-host status`: what the running host is doing. With `--json` it prints the `HostStatus`, or for a
+ * list the `ListStatus`, as one line of JSON, exactly as the host gave it; without, as lines of text.
  */
 async function status(call: StatusCall, surroundings: Surroundings): Promise<number> {
   const path = await controlOf(call, surroundings);
@@ -625,7 +378,8 @@ async function status(call: StatusCall, surroundings: Surroundings): Promise<num
     return 0;
   }
   try {
-    for (const line of statusLines(members as unknown as HostStatus)) surroundings.out(line);
+    const lines = Array.isArray(members.blocks) ? listLines(members as unknown as ListStatus) : statusLines(members as unknown as HostStatus);
+    for (const line of lines) surroundings.out(line);
   } catch {
     throw new Error('the host answered with something that is not a status');
   }
@@ -646,16 +400,4 @@ async function key(call: KeyCall, surroundings: Surroundings): Promise<number> {
   surroundings.out(`device ${names.key}`);
   if (names.expires !== undefined) surroundings.out(`expires ${new Date(names.expires).toISOString()}`);
   return 0;
-}
-
-/**
- * Who a key file that a page made names, once its certificate was found to be for its device seed and not run
- * out. It throws a `Refusal` with status 2 that says what to do when it is not.
- */
-async function certified(path: string, seeds: Seeds, surroundings: Surroundings): Promise<Identified> {
-  try {
-    return await surroundings.identify(seeds);
-  } catch (error) {
-    throw new Refusal(`the key file ${path} cannot be used: ${messageOf(error)}. ${RENEW[0]!.toUpperCase()}${RENEW.slice(1)}`);
-  }
 }

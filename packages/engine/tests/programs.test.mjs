@@ -662,6 +662,133 @@ test('a start that throws is a half that ended, and a reload starts at once and 
   assert.equal(one.heard('ended').at(-1)[3], 1_000);
 });
 
+/** The format of the tests' folder, whose block file may say `sleeps`. As in a block of the first contract, the scene does not hold the block file. */
+const sleeping = (sleeps) => (reading) => ({ ...reading, ...(sleeps() ? { sleeps: true } : {}) });
+
+test('a program that sleeps has no half while nobody is at the block, and the first who comes is welcomed by the next one', async (t) => {
+  const store = { kept: [['score', '7']], read: () => store.kept, write: () => {} };
+  const { made, joined, pass, heard, programs, visitor } = await byHand(t, { reads: sleeping(() => true), store });
+  // It starts with the first scene though nobody is there, so that whoever builds sees it fail, and stays for the whole time.
+  await pass(299_950);
+  assert.deepEqual([made.length, made[0].stopped, programs.status().state], [1, false, 'running']);
+  await pass(50);
+  assert.deepEqual([made[0].stopped, programs.status().state, programs.status().epoch], [true, 'asleep', 1]);
+  const why = 'nobody is at the block, and the program starts again when somebody comes';
+  assert.deepEqual(heard('ended'), [[1, 'asleep', why, undefined]]);
+  assert.deepEqual(programs.status().lastEnd, { epoch: 1, why: 'asleep', message: why });
+  assert.equal(programs.status().retryMs, undefined);
+  // It stays asleep for as long as nobody comes, and what the old half still says is not heard.
+  made[0].on.log(0, 'a late word');
+  made[0].on.ended('exit', 'the process went');
+  await pass(3_600_000);
+  assert.deepEqual([made.length, programs.status().state, heard('ended').length, heard('log').length], [1, 'asleep', 1, 0]);
+
+  // Somebody comes: the half starts at once, with no tick in between, with what the store keeps, and welcomes them once it has built.
+  const first = await joined(1);
+  assert.deepEqual([made.length, programs.status().state, programs.status().epoch], [2, 'starting', 2]);
+  assert.deepEqual(made[1].program.saved, [['score', '7']]);
+  assert.equal(first.welcomes.length, 0);
+  made[1].on.built();
+  await pass();
+  assert.deepEqual(first.welcomes.map(({ epoch, you }) => [epoch, you]), [[2, 1]]);
+  // While somebody is there it does not sleep, also if they neither move nor say anything.
+  await pass(900_000);
+  assert.deepEqual([made[1].stopped, programs.status().state], [false, 'running']);
+
+  // The time counts from when the last one left, and somebody who is back before it is over finds the same half.
+  first.leave();
+  await pass(200_000);
+  const second = await joined(2);
+  await pass(200_000);
+  assert.equal(made[1].stopped, false);
+  second.leave();
+  await pass(299_950);
+  assert.equal(made[1].stopped, false);
+  await pass(50);
+  assert.deepEqual([made[1].stopped, programs.status().state], [true, 'asleep']);
+  // A visit that never asks to be let in wakes it as well: the page of somebody who comes asks a moment later.
+  visitor(3).arrive();
+  assert.deepEqual([made.length, programs.status().state], [3, 'starting']);
+});
+
+test('a program that says nothing of sleeping never does, and one that no longer sleeps is woken though its scene is the same', async (t) => {
+  let sleeps = false;
+  const { made, pass, hosting, programs, manifest } = await byHand(t, { reads: sleeping(() => sleeps) });
+  await pass(86_400_000);
+  assert.deepEqual([made.length, made[0].stopped, programs.status().state], [1, false, 'running']);
+  /** Reads the folder again as another reading, whose scene is the same. */
+  const read = async (says) => {
+    sleeps = says;
+    const before = [hosting.program(), manifest()];
+    const outcome = hosting.reload();
+    await pass();
+    assert.deepEqual(await outcome, { ok: true, manifest: before[1], changed: false });
+    assert.ok(hosting.program() === before[0], 'the program in force is another object');
+    assert.equal(hosting.program().sleeps, says);
+  };
+  // A reload starts the half also while nobody is there.
+  await read(true);
+  assert.deepEqual([made.length, programs.status().state], [2, 'starting']);
+  made[1].on.built();
+  await pass(300_000);
+  assert.equal(programs.status().state, 'asleep');
+  await read(true);
+  assert.deepEqual([made.length, programs.status().state], [3, 'starting']);
+  made[2].on.built();
+  await pass(300_000);
+  assert.equal(programs.status().state, 'asleep');
+  sleeps = false;
+  await read(false);
+  made[3].on.built();
+  await pass(86_400_000);
+  assert.deepEqual([made.length, programs.status().state], [4, 'running']);
+});
+
+test('a half that ended by itself is started again after its wait, whether or not somebody is there, and is not asleep', async (t) => {
+  const { made, pass, visitor, programs } = await byHand(t, { built: false, reads: sleeping(() => true) });
+  made[0].on.ended('exit', 'it threw');
+  assert.equal(programs.status().state, 'waiting');
+  // Coming and going starts nothing before the wait is over.
+  visitor(1).arrive();
+  visitor(1).leave();
+  assert.deepEqual([made.length, programs.status().state], [1, 'waiting']);
+  await pass(1_000);
+  assert.deepEqual([made.length, programs.status().state], [2, 'starting']);
+  // One that takes long to start is not taken for one that nobody needs: the time counts from when it has built.
+  await pass(600_000);
+  assert.equal(programs.status().state, 'starting');
+  made[1].on.built();
+  await pass(299_950);
+  assert.equal(programs.status().state, 'running');
+  await pass(50);
+  assert.equal(programs.status().state, 'asleep');
+});
+
+test('a half that sleeps ends its process, and the next has what the store kept and nothing else', async (t) => {
+  const kept = new Map();
+  const store = { read: () => [...kept], write: (key, json) => void (json === null ? kept.delete(key) : kept.set(key, json)) };
+  const source = `
+import { world, app, store } from 'mv';
+export function init() {
+  if (!world.isHost) return;
+  const before = store.get('starts') ?? 0;
+  store.set('starts', before + 1);
+  app.state.starts = before + 1;
+  app.on('mark', () => { app.state.marked = true; });
+}`;
+  const { until, heard, programs, visitor, manifest } = await hostWorld(t, { source, reads: sleeping(() => true), store, sleepAfterMs: 700 });
+  await until(() => programs.status().state === 'running', 20_000, 'the first half');
+  const { pid } = halves.at(-1);
+  await until(() => programs.status().state === 'asleep', 5_000, 'the sleep');
+  assert.deepEqual([...kept], [['starts', '1']]);
+  if (pid) await until(() => !alive(pid), 5_000, 'the end of the process');
+  const one = visitor(1).arrive().link();
+  one.join(manifest());
+  await until(() => one.welcomes.length === 1, 20_000, 'the welcome');
+  assert.deepEqual([one.welcomes[0].epoch, JSON.parse(one.welcomes[0].state)], [2, { starts: 2 }]);
+  assert.deepEqual(heard('ended').map(([epoch, why]) => [epoch, why]), [[1, 'asleep']]);
+});
+
 test('the half is ticked twenty times a second by a world that ticks that fast, and as often as the world by one that is slower', async (t) => {
   const { made, pass } = await byHand(t);
   const [half] = made;

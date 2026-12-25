@@ -190,7 +190,7 @@ test('a folder that cannot be used is status 2: a line for each thing wrong, eac
 
   const several = await validate(t, { 'block.json': { size: [10, 4], main: '../main.js', scene: 1 }, 'main.js': main });
   assert.deepEqual([several.status, several.lines], [2, [
-    'block.json: "scene" is not a member a block.json has, which are "size", "main", "files" and "api"',
+    'block.json: "scene" is not a member a block.json has, which are "size", "main", "files", "api" and "sleeps"',
     'block.json: "size" must be [x, y, z] in whole metres, each at least 1, x and z at most 232 and y at most 64, and is [10,4]',
     'block.json: the path "../main.js" has a part that is . or .., and a path names a file in the folder plainly',
   ]]);

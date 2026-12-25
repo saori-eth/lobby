@@ -67,8 +67,8 @@ test('a block.json that is not text, not JSON or not one object is refused in on
 
 test('a member a block.json does not have is refused by its name', () => {
   assert.deepEqual(refused({ size: [6, 4, 6], parts: [], name: 'a lamp' }), [
-    'block.json: "parts" is not a member a block.json has, which are "size", "main", "files" and "api"',
-    'block.json: "name" is not a member a block.json has, which are "size", "main", "files" and "api"',
+    'block.json: "parts" is not a member a block.json has, which are "size", "main", "files", "api" and "sleeps"',
+    'block.json: "name" is not a member a block.json has, which are "size", "main", "files", "api" and "sleeps"',
   ]);
 });
 
@@ -181,7 +181,7 @@ test('a path starts in the folder, stays in it and is at most 128 bytes, and no 
 
 test('everything wrong with a block.json is said at once', () => {
   assert.deepEqual(refused({ size: [6, 4], main: 3, files: ['../a.js', '../a.js'], lights: 2 }), [
-    'block.json: "lights" is not a member a block.json has, which are "size", "main", "files" and "api"',
+    'block.json: "lights" is not a member a block.json has, which are "size", "main", "files", "api" and "sleeps"',
     `block.json: "size" must be ${SIZE_RULE}, and is [6,4]`,
     'block.json: "main" must be the path of the file that is run, and is 3',
     'block.json: "files" names "../a.js" twice',

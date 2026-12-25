@@ -109,6 +109,9 @@ export interface FolderReading {
 
   /** The version of the contract the block file says the program is written for, if the folder loaded and it says one. */
   api?: number;
+
+  /** Whether the block file says that the program's host half may be stopped while nobody is at the block. */
+  sleeps?: boolean;
 }
 
 /**
@@ -209,6 +212,12 @@ export interface ProgramInForce {
 
   /** Whether the program has an inside, as the check found it. Undefined if there was no check, or it did not look. */
   inside: boolean | undefined;
+
+  /**
+   * Whether its host half may be stopped while nobody is at the block, as the block file said at the last reading that was
+   * put in force. It may be another than before though the scene is the same, since not every scene holds its block file.
+   */
+  readonly sleeps: boolean;
 }
 
 /**
@@ -660,8 +669,9 @@ export class HostBlock extends System<HostingEvents> {
   #sceneFiles = 0;
   #outside: Outside | null | undefined;
 
-  /** The program in force: the reading that was last put in force, with its bytes. Undefined while there is none. */
+  /** The program in force: the reading that was last put in force, with its bytes. Undefined while there is none. And whether its host half may sleep. */
   #program: ProgramInForce | undefined;
+  #sleeps = false;
 
   /** The goodbye that `destroy` began. */
   #left: Promise<void> | undefined;
@@ -738,6 +748,14 @@ export class HostBlock extends System<HostingEvents> {
       sceneLoads: this.#sceneLoads,
       sceneLoadFailures: this.#sceneLoadFailures,
     };
+  }
+
+  /**
+   * Takes at most this many visitors from now on. If that is fewer than before, everybody's visit ends first. With 0 the
+   * block keeps its ground and is seen from the street, and nobody can come in.
+   */
+  limitVisitors(maxVisitors: number): void {
+    this.#ground!.limit(maxVisitors);
   }
 
   /** The boxes of other blocks that this host has heard of, near where it stands. */
@@ -923,15 +941,20 @@ export class HostBlock extends System<HostingEvents> {
     this.#folderErrors = [];
     this.#sceneFiles = reading.files.length;
     this.#outside = read.outside;
+    this.#sleeps = reading.sleeps === true;
     if (changed) this.#sceneLoads += 1;
     // The program in force is the reading that made the scene. A reading that came to the same scene is the
     // same program, file for file, so what is held stays.
     if (changed || this.#program === undefined) {
       const ground = this.#ground!;
+      const sleeps = (): boolean => this.#sleeps;
       this.#program = {
         manifest,
         get box() {
           return ground.box;
+        },
+        get sleeps() {
+          return sleeps();
         },
         size: reading.size!,
         main: reading.main ?? programFiles[0]?.[0] ?? '',

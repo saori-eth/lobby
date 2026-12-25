@@ -44,6 +44,10 @@
  * - `files` is every file of the program, the main file among them. It is the main file alone if
  *   left out. Files are named, not found by following imports, because a file read with `asset()`
  *   is not imported by anything.
+ * - `sleeps`, if it is `true`, has the host stop the program's copy at the host while nobody is at
+ *   the block, and start it when somebody comes (THE OTHER END OF THE BLOCK). It costs the host
+ *   some 40 MB of memory and a share of its processor day and night otherwise. Leave it out for a
+ *   block in which something goes on by itself. A host from before `sleeps` refuses the folder.
  * - Any other member is an error, named in the message. So is a file named twice.
  * - A path uses `/`, starts in the folder and stays in it: no `\`, no `:`, no leading `/`, no
  *   empty part, no `.` and no `..`. It is at most 128 bytes of UTF-8.
@@ -572,7 +576,7 @@
  *
  * The host half. A host that serves a version whose main file exports `init` runs the program once
  * more, in a process of its own that may read no file and reach no network itself, for as long as that
- * version is served:
+ * version is served, or with `"sleeps": true` in block.json while somebody is there:
  *
  * - The files are loaded as at a visitor (code at the top level runs), then `init(block)` is
  *   called and awaited, with `block` being
@@ -607,6 +611,13 @@
  *   may. It is then started again after 1 s, then after 5 s, then after 30 s, and from then on
  *   every 300 s; one that ran for a minute begins at 1 s again. A new version of the folder, or
  *   `mv-host reload <folder>`, starts it at once.
+ * - A block whose block.json says `"sleeps": true` has a host half only while there are visitors. Five
+ *   minutes after the last one went it is stopped, without a word to it, and it is started when the next
+ *   one is at the door, whose own copy loads meanwhile and is welcomed a fraction of a second later. Each
+ *   start is a new run: ONLY `store` IS KEPT, so what is to be there the next day goes in it as it
+ *   changes. Nothing goes on while nobody is there: no `frame`, no timer, no `fetch`. A garden that grows
+ *   overnight keeps when it was looked at last in `store` and works out the rest in `init`. Its scores in
+ *   `app.state` alone would be gone after a quiet hour: such a block does without `sleeps`.
  * - `mv-host status <folder>` says how the host half stands (`program running, epoch 3, 2 welcomed,
  *   1 inside`) and why it last ended, and `mv-host logs <folder>` shows what it wrote with
  *   `console.log` as `program-log` lines.
@@ -627,7 +638,7 @@
  *   of them: they are not in `others` however far into the box they walk.
  * - Every start of the host half is a new run with an EMPTY STATE: what the old run held in its
  *   variables and in `app.state` is gone, and only `store` is kept. A host half starts again when the
- *   folder changes, on a reload, and after it was ended. The
+ *   folder changes, on a reload, after it was ended, and in a block that `sleeps` when somebody comes. The
  *   visitors' copies run on: each has `world.me` 0 until the new run welcomes it, which brings the
  *   new state whole (a `state` event names the keys that differ). No event says that the host half
  *   went away. What a copy sent to a run that has ended is dropped, also when it was on its way.

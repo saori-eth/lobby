@@ -35,8 +35,9 @@ export const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 /**
  * A `FolderFormat` for a folder of one program: block.json is `{ "files": [...] }`, the first file is
  * the main one, the manifest is the names of the files' bytes as JSON, and its name is its SHA-256.
+ * `reads` may add to a reading that loaded.
  */
-export function programFormat(size = SIZE) {
+export function programFormat(size = SIZE, reads = (reading) => reading) {
   const named = (blockFile) => {
     try {
       const files = JSON.parse(textOf(blockFile)).files;
@@ -59,7 +60,7 @@ export function programFormat(size = SIZE) {
       if (names.length === 0) errors.push('block.json: names no file');
       if (errors.length > 0) return { files: names, errors };
       const manifest = bytesOf(JSON.stringify(names.map((name) => [name, nameOf(files.get(name))])));
-      return { files: names, errors: [], manifest, name: nameOf(manifest), size: [...size], main: names[0] };
+      return reads({ files: names, errors: [], manifest, name: nameOf(manifest), size: [...size], main: names[0] });
     },
   };
 }
@@ -302,14 +303,15 @@ export const halves = [];
  *
  *   * `settings` are handed to every `HostProgram` (its times, and what stands in for `/proc`).
  *   * `start`, if given, starts the halves in place of the real one; `null` hands the world none.
- *   * `restartMs` and `lastNumber` are the world's options of those names.
+ *   * `restartMs`, `sleepAfterMs`, `store` and `lastNumber` are the world's options of those names.
+ *   * `reads`, if given, is handed each reading of the folder that loaded and gives the one the hosting gets.
  *   * `check` is the hosting's check; without one a folder that loads is in force.
  *
  * What it gives: the systems, the folder, `said` (everything `HostPrograms` emitted, each as its name and
  * what came with it), `visitor(index)` (a stand-in, made once for each index), `manifest()` (the name of
  * the scene in force), `write(source)` (another main.js) and `until(test, ms, what)`.
  */
-export async function hostWorld(t, { source = '', settings = {}, start, restartMs, lastNumber, check, byHand = false, hostPrograms } = {}) {
+export async function hostWorld(t, { source = '', settings = {}, start, restartMs, sleepAfterMs, store, lastNumber, check, reads, byHand = false, hostPrograms } = {}) {
   const folder = new FakeFolder();
   folder.write('block.json', JSON.stringify({ files: ['main.js'] }));
   folder.write('main.js', source);
@@ -325,8 +327,8 @@ export async function hostWorld(t, { source = '', settings = {}, start, restartM
     return half;
   };
   await world.init({
-    hosting: { box: BOX, maxVisitors: 64, at: [25, 35], folder, format: programFormat(), pollMs: 100, ...(check ? { check } : {}) },
-    hostPrograms: hostPrograms ?? { ...(start === null ? {} : { start: start ?? real }), ...(restartMs ? { restartMs } : {}), ...(lastNumber ? { lastNumber } : {}) },
+    hosting: { box: BOX, maxVisitors: 64, at: [25, 35], folder, format: programFormat(SIZE, reads), pollMs: 100, ...(check ? { check } : {}) },
+    hostPrograms: hostPrograms ?? { ...(start === null ? {} : { start: start ?? real }), ...(restartMs ? { restartMs } : {}), ...(sleepAfterMs ? { sleepAfterMs } : {}), ...(store ? { store } : {}), ...(lastNumber ? { lastNumber } : {}) },
   });
   let ended = false;
   const end = () => {

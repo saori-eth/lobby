@@ -15,6 +15,7 @@ stuff
 *.key
 *.control
 *.key.place.json
+*.key.traffic.json
 *.pem
 *.store
 secrets.json

@@ -411,7 +411,7 @@ test('run exits with 2 for a call, a key file, a folder or a surrounding that is
   await mkdir(empty);
   await refused(['run', empty, '--node', NODE, '--corner', '12,12', '--key', key], env, new RegExp(`^mv-host: ${empty} cannot be hosted, because the size of its block is not known:\n  block\\.json: there is no such file in the folder$`));
   await writeFile(join(empty, 'block.json'), JSON.stringify({ api: PROGRAM_API, size: [10, 65, 10], lights: 2 }));
-  await refused(['run', empty, '--node', NODE, '--corner', '12,12', '--key', key], env, /is not known:\n  block\.json: "lights" is not a member a block\.json has, which are "size", "main", "files" and "api"\n  block\.json: "size" must be \[x, y, z\] in whole metres, each at least 1, x and z at most 232 and y at most 64, and is \[10,65,10\]$/);
+  await refused(['run', empty, '--node', NODE, '--corner', '12,12', '--key', key], env, /is not known:\n  block\.json: "lights" is not a member a block\.json has, which are "size", "main", "files", "api" and "sleeps"\n  block\.json: "size" must be \[x, y, z\] in whole metres, each at least 1, x and z at most 232 and y at most 64, and is \[10,65,10\]$/);
 
   await refused(words(), { HOME: top }, /^mv-host: XDG_RUNTIME_DIR is not set/);
   await refused(['run', join(top, 'absent'), '--node', NODE, '--corner', '12,12', '--key', key], env, /absent is not a folder$/);
@@ -517,6 +517,13 @@ test('a status says which sites the host half asked of the web, when it asked an
   // A host of an older version says nothing of it.
   await writeFile(file, JSON.stringify({ program }));
   assert.ok(!(await lines()).some((line) => line.startsWith('fetched')));
+  // One that sleeps says so, and a host that was given limits how much of them is used.
+  await writeFile(file, JSON.stringify({
+    program: { ...program, state: 'asleep' },
+    limits: { storage: { used: 1536 * 1024, most: 64 * 1024 * 1024 }, traffic: { sent: 4096 * 1024 * 1024, most: 4096 * 1024 * 1024, spent: true, until: Date.parse('2026-12-25T00:00:00Z') } },
+  }));
+  const limited = (await lines()).filter((line) => /^(program|storage|traffic) /.test(line));
+  assert.deepEqual(limited, ['program    asleep until somebody comes, epoch 1, 0 welcomed, 0 inside', 'storage    1.5 MiB of 64.0 MiB', 'traffic    4096.0 MiB of 4096.0 MiB today, so nobody can come in before 2026-12-25T00:00:00.000Z']);
   await writeFile(file, JSON.stringify({
     program: { ...program, fetched: [{ site: 'api.openai.com', requests: 12, failed: 1 }, { site: 'example.com', requests: 3, failed: 0 }, { site: 'bad\u001b[2J.example', requests: 1, failed: 1 }] },
   }));
@@ -529,7 +536,7 @@ test('mv-host --help prints the usage and exits with 0, and a call that is refus
   const help = await run(t, BIN, ['--help']);
   assert.equal(help.status, 0);
   assert.match(help.out, /^mv-host: a block's host\./);
-  for (const command of ['run', 'validate', '--api', 'reload', 'logs', 'status', 'key']) {
+  for (const command of ['run', 'serve', 'validate', '--api', 'reload', 'logs', 'status', 'key']) {
     assert.ok(help.out.includes(`mv-host ${command}`));
   }
   // What a host cannot do without is said where a person looks first.
@@ -541,8 +548,8 @@ test('mv-host --help prints the usage and exits with 0, and a call that is refus
   assert.equal(help.err, '');
   const none = await run(t, BIN, []);
   assert.deepEqual([none.status, none.out, none.err], [2, '', 'mv-host: no command was given\nmv-host: see mv-host --help']);
-  const unknown = await run(t, BIN, ['serve']);
-  assert.deepEqual([unknown.status, unknown.err], [2, 'mv-host: unknown command serve\nmv-host: see mv-host --help']);
+  const unknown = await run(t, BIN, ['host']);
+  assert.deepEqual([unknown.status, unknown.err], [2, 'mv-host: unknown command host\nmv-host: see mv-host --help']);
 });
 
 test('mv-host --api prints the contract a program is written against, as its one file holds it', async (t) => {
