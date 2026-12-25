@@ -209,6 +209,7 @@
 //!   once when the world's list changes or one of the two nodes welcomes the client.
 //! * A place that gives no answer, or an error that is not about the one file, is asked for nothing for
 //!   [`AVATAR_REST_MS`], doubling up to [`AVATAR_REST_MAX_MS`], so that one that is down does not hold up every file.
+//!   A 5xx of a cache is about the one file, which it could not get from its node: it is asked for the next all the same.
 //!   One that gives other bytes than the file's, as many as the file has, rests that longest time at once. One that
 //!   gives more or fewer is only passed over: whoever named the file may have said a wrong length. A node that welcomes the client is
 //!   asked again, and its cache too.

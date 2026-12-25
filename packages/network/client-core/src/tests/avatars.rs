@@ -605,6 +605,53 @@ fn a_place_that_is_down_holds_up_one_file_and_not_the_next() {
 }
 
 #[test]
+fn a_cache_that_could_not_get_one_file_is_asked_for_the_next() {
+    // What a cache answers, and whether that is about the one file only.
+    let answers = [(500, true), (502, true), (503, true), (522, true), (0, false), (403, false), (429, false)];
+    for (status, one_file) in answers {
+        let mut client = signed_in(&[N0, N1]);
+        let mut files = (0..=255).map(|n| file(n, 100)).filter(|(_, name)| two(&[N0, N1], *name)[0] == N0);
+        let ((_, one), (bytes, other)) = (files.next().unwrap(), files.next().unwrap());
+        told(&mut client, N0, true, Some("https://one.example"), T);
+        client.want_avatar(one, T);
+        let (number, slot, cache) = fetch(&mut client);
+        assert_eq!((slot, cache), (N0, true));
+        client.avatar_fetched(number, status, b"", T);
+        // The node behind it is next, and says itself that it may send no more. That is about all it has.
+        let (number, slot, cache) = fetch(&mut client);
+        assert_eq!((slot, cache), (N0, false));
+        client.avatar_fetched(number, 503, b"", T);
+        assert_eq!(fetch(&mut client).1, N1);
+        // The cache may have had the next file for long.
+        client.want_avatar(other, T);
+        let (number, slot, cache) = fetch(&mut client);
+        assert_eq!((slot, cache), if one_file { (N0, true) } else { (N1, false) }, "{status}");
+        assert!(client.avatar_fetched(number, 200, &bytes, T));
+    }
+}
+
+#[test]
+fn a_cache_that_lied_rests_whatever_else_it_answers() {
+    let mut client = signed_in(&[N0, N1]);
+    let mut files = (0..=255).map(|n| file(n, 100)).filter(|(_, name)| two(&[N0, N1], *name)[0] == N0);
+    let ((mut bytes, one), (_, other), (_, last)) =
+        (files.next().unwrap(), files.next().unwrap(), files.next().unwrap());
+    told(&mut client, N0, true, Some("https://one.example"), T);
+    client.want_avatar(one, T);
+    client.want_avatar(other, T);
+    let asked = fetches(&drain(&mut client));
+    assert!(asked.iter().all(|(_, slot, cache, _)| *slot == N0 && cache.is_some()));
+    let number = |name| asked.iter().find(|(.., file)| *file == name).unwrap().0;
+    bytes[50] ^= 1;
+    client.avatar_fetched(number(one), 200, &bytes, T);
+    client.avatar_fetched(number(other), 502, b"", T);
+    drain(&mut client);
+    client.want_avatar(last, T);
+    let (_, slot, cache) = fetch(&mut client);
+    assert_eq!((slot, cache), (N0, false));
+}
+
+#[test]
 fn a_node_without_files_is_not_asked_and_an_unknown_one_is() {
     let (bytes, name) = file(1, 100);
     let mut client = client(1);

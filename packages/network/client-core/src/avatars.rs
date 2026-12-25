@@ -41,7 +41,8 @@ pub const AVATAR_RETRY_MS: u64 = 5_000;
 /// The longest wait after failures. See [`AVATAR_RETRY_MS`].
 pub const AVATAR_RETRY_MAX_MS: u64 = 60_000;
 /// How long the client asks a place for nothing after it gave no answer, or one that is an error whatever the file, in
-/// milliseconds. It doubles with each in a row, up to [`AVATAR_REST_MAX_MS`].
+/// milliseconds. It doubles with each in a row, up to [`AVATAR_REST_MAX_MS`]. A 404 is about the one file, and so is a
+/// 5xx of a cache, which could not get that file from its node.
 pub const AVATAR_REST_MS: u64 = 30_000;
 /// The longest such rest, and the rest of a place that gave other bytes than the file's. See [`AVATAR_REST_MS`].
 pub const AVATAR_REST_MAX_MS: u64 = 600_000;
@@ -276,14 +277,19 @@ impl Client {
         right
     }
 
-    /// This place did not give the file: the next is asked, and this one is left alone for a while unless all it said
-    /// is that it does not have this one.
+    /// This place did not give the file: the next is asked, and this one is left alone for a while unless what it said
+    /// is about this file only.
     fn avatar_failed(&mut self, hash: [u8; 32], place: Place, status: u16, now_ms: u64) {
         if let Some(want) = self.avatars.wants.get_mut(&hash) {
             want.tried.push(place);
         }
         if status == 404 {
             self.avatars.resting.remove(&place);
+            return;
+        }
+        // It could not get this one from its node, which may be down or have sent as much as it may. Those it has are
+        // as good as before, and it is there for just that.
+        if place.cache && (500..600).contains(&status) {
             return;
         }
         let rest = self.avatars.resting.get(&place);

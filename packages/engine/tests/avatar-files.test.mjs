@@ -354,6 +354,36 @@ test('a node that has sent as much as it may says so, and the page goes on to th
   assert.equal((await fetch(`${all[0].url.replace('ws', 'http')}/blobs/${name}.bin`)).status, 503);
 });
 
+test('a cache goes on giving out what it has when its node has sent as much as it may', opts, async (t) => {
+  // Both name a cache, and there is only one here, which gets everything from the first.
+  const all = await nodesOf(t, 2, (index) => ['--cdn-url', CACHE, '--avatar-traffic', index === 0 ? '1' : '100']);
+  const cache = await cacheOf(t, all[0]);
+  // Two people whose files the same node holds first.
+  const theirs = async () => {
+    for (;;) {
+      const owner = await owned(t, all, {}, WORN);
+      if ((await ranked(t, all, owner.name))[0] === all[0]) return owner;
+    }
+  };
+  const [known, unknown] = [await theirs(), await theirs()];
+  await everybodyGets([await page(t, all, { cache })], known.name, known.bytes);
+  assert.equal(cache.kept.size, 1);
+  // The rest of what the node may send goes to others, who ask it itself.
+  const address = `${all[0].url.replace('ws', 'http')}/blobs/${known.name}.bin`;
+  while ((await fetch(address)).status === 200);
+
+  // Someone wants the file that the cache does not have, and then the one it has.
+  const viewer = await page(t, all, { cache });
+  viewer.network.wantAvatarFile(unknown.name, WORN);
+  await until('the other node gave the file', () => viewer.came.length === 1);
+  assert.deepEqual(viewer.asked(), [all[0].id, all[1].id]);
+  const { asked, fetched } = cache;
+  viewer.network.wantAvatarFile(known.name, WORN);
+  await until('the cache gave the file', () => viewer.came.length === 2);
+  assert.ok(same(viewer.came[1][1], known.bytes));
+  assert.deepEqual([viewer.asked().length, cache.asked - asked, cache.fetched - fetched], [2, 1, 0]);
+});
+
 test('a node that holds none is left out by everybody', opts, async (t) => {
   const all = await nodesOf(t, 2, (index) => ['--avatar-traffic', index === 0 ? '0' : '100']);
   const owner = await page(t, all);

@@ -27,7 +27,8 @@
 //! ([`NodeAvatars::address`](crate::NodeAvatars::address)): the same blob is then at `<address>/blobs/<name>.bin`, and
 //! the cache gets it from the node's own address when it is first asked for it. Whoever fetches a blob asks a node's
 //! cache first and then the node. The nodes are not told whether a cache is any good, and it is trusted with nothing:
-//! what it gives is checked like everything else, and the node itself is next.
+//! what it gives is checked like everything else, and the node itself is next. A 5xx of a cache says that it could not
+//! get that one blob from its node; it goes on giving out those it has while the node is down or may send no more.
 
 use blake3::hazmat::{HasherExt, Mode, merge_subtrees_non_root, merge_subtrees_root};
 use serde::{Deserialize, Serialize};
