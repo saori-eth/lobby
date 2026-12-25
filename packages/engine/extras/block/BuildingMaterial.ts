@@ -27,7 +27,7 @@ export const MIRRORED = 0.5;
 export const reach = uniform(1).setGroup(renderGroup), pixel = uniform(0.0013).setGroup(renderGroup);
 
 /** So many footprints are in a row of their table, and so many there may be. */
-const SIDE = 16, MOST = SIDE * 1024;
+const SIDE = 16, MOST = SIDE * 4096;
 const plans = (rows: number, was?: Float32Array) => {
   const numbers = new Float32Array(rows * SIDE * ROW);
   if (was) numbers.set(was);

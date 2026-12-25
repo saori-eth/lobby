@@ -8,7 +8,7 @@ impl Refusal {
         match self.why {
             "too many vertices" | "wrong vertex count" => "mesh-vertices",
             "too many triangles" | "wrong triangle count" => "mesh-triangles",
-            "too many shapes" | "too many profiles and tapers" => "mesh-budget",
+            "too many shapes" | "too many profiles" => "mesh-budget",
             "unknown finish" | "unknown sheet" | "invalid paint" | "unknown shape or invalid profile size" => {
                 "mesh-kind"
             }

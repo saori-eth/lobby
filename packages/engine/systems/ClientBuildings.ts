@@ -124,6 +124,8 @@ export class ClientBuildings extends System {
 
   destroy(): void { this.#stop(); }
 
+  /** Whether it draws at all. */
+  get works(): boolean { return !!this.#worker; }
   /** How many blocks are known and how many of their drawings are still to come, for a test or the console. */
   get known(): { blocks: number; waiting: number; bytes: number } { return { blocks: this.#buildings.size, waiting: this.#drawings?.waiting ?? 0, bytes: this.#drawings?.stats.bytes ?? 0 }; }
   /** Whether something is still on its way to the graphics card. */

@@ -122,7 +122,8 @@ export class Exterior extends Entity {
   }
 
   #available(index: number) {
-    return index === 2 ? this.hasFull : !!this.#layers[index].shapes?.length;
+    // ../systems/ClientBuildings draws all of it in a moment, and the preview will do until then.
+    return index === 2 ? this.hasFull && !this.world.buildings?.works : !!this.#layers[index].shapes?.length;
   }
 
   /** Fall back to a present representation. Hysteresis stops swaying at a

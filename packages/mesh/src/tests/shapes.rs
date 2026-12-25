@@ -112,16 +112,23 @@ fn paint_is_the_last_record_and_bounded_and_a_shape_names_one_of_five_sheets() {
 }
 
 #[test]
-fn repeated_templates_are_free_but_distinct_tapers_are_bounded() {
-    let mut bytes = Vec::new();
-    for i in 1i16..=16 {
+fn tapers_and_repeated_profiles_are_free_but_distinct_profiles_are_bounded() {
+    let mut tapers = Vec::new();
+    for i in 1i16..=300 {
         let mut record = shape(2, &[0, 1, 0, 0, 20, 0, 2, 1]);
         record[20..22].copy_from_slice(&i.to_le_bytes());
-        bytes.extend(record);
+        tapers.extend(record);
     }
-    assert_eq!(check(&bytes.repeat(2), SIZE), Ok(2048));
-    bytes.extend(shape(2, &[0, 1, 0, 0, 20, 0, 2, 1]));
-    assert_eq!(check(&bytes, SIZE), Err("too many profiles and tapers"));
+    assert!(check(&tapers, SIZE).is_ok());
+    let profile = |i: i16| {
+        let mut record = shape(4, &[0, 1, 0, 0, 2, 0, 2, 2, 0, 2]);
+        record[14..16].copy_from_slice(&(i + 256).to_le_bytes());
+        record
+    };
+    let mut bytes: Vec<u8> = (0..crate::shapes::MAX_PROFILES as i16).flat_map(profile).collect();
+    assert!(check(&bytes.repeat(2), SIZE).is_ok());
+    bytes.extend(profile(crate::shapes::MAX_PROFILES as i16));
+    assert_eq!(check(&bytes, SIZE), Err("too many profiles"));
 }
 
 #[test]

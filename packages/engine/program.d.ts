@@ -1277,7 +1277,7 @@
  *     shapes                                            4,096
  *     sheets                                                5
  *     strokes on them all together                        160
- *     distinct extrusion profiles and tapers                16
+ *     distinct extrusion profiles                         256
  *     milliseconds at a visitor (outsideMs)             4,000
  *     milliseconds at the host                            500
  *
@@ -2595,7 +2595,7 @@ declare module 'mv' {
    * Why the shared rule refused a drawing.
    * - mesh-vertices, mesh-triangles: invalid cost.
    * - mesh-length: incomplete or malformed records.
-   * - mesh-budget: too many shapes or distinct profiles and tapers.
+   * - mesh-budget: too many shapes or distinct profiles.
    * - mesh-kind: unknown shape, finish or sheet.
    * - mesh-shape: degenerate solid or invalid footprint.
    * - mesh-outside: dimensions or placement outside the allowed box.

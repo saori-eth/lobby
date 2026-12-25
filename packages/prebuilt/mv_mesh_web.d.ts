@@ -25,13 +25,13 @@ export class Limits {
      */
     readonly maxMeshVertices: number;
     /**
+     * Distinct outlines of extrusions.
+     */
+    readonly maxProfiles: number;
+    /**
      * Record count.
      */
     readonly maxShapes: number;
-    /**
-     * Distinct extrusion profiles and nontrivial tapers.
-     */
-    readonly maxTemplates: number;
     /**
      * Visitor clock.
      */
@@ -90,8 +90,8 @@ export interface InitOutput {
     readonly __wbg_get_limits_maxMeshLen: (a: number) => number;
     readonly __wbg_get_limits_maxMeshTriangles: (a: number) => number;
     readonly __wbg_get_limits_maxMeshVertices: (a: number) => number;
+    readonly __wbg_get_limits_maxProfiles: (a: number) => number;
     readonly __wbg_get_limits_maxShapes: (a: number) => number;
-    readonly __wbg_get_limits_maxTemplates: (a: number) => number;
     readonly __wbg_get_limits_visitorOutsideMs: (a: number) => number;
     readonly __wbg_limits_free: (a: number, b: number) => void;
     readonly __wbg_verdict_free: (a: number, b: number) => void;

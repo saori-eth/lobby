@@ -191,7 +191,7 @@ test('every row of the LIMITS tables is the number the code holds a program to',
     shapes: RULE.maxShapes,
     sheets: WALLS.sheets,
     'strokes on them all together': WALLS.strokes,
-    'distinct extrusion profiles and tapers': RULE.maxTemplates,
+    'distinct extrusion profiles': RULE.maxProfiles,
     'milliseconds at a visitor (outsideMs)': RULE.visitorOutsideMs,
     'milliseconds at the host': RULE.hostOutsideMs,
   });

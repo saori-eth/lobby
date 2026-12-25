@@ -53,19 +53,19 @@ export class Limits {
         return ret >>> 0;
     }
     /**
+     * Distinct outlines of extrusions.
+     * @returns {number}
+     */
+    get maxProfiles() {
+        const ret = wasm.__wbg_get_limits_maxProfiles(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * Record count.
      * @returns {number}
      */
     get maxShapes() {
         const ret = wasm.__wbg_get_limits_maxShapes(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * Distinct extrusion profiles and nontrivial tapers.
-     * @returns {number}
-     */
-    get maxTemplates() {
-        const ret = wasm.__wbg_get_limits_maxTemplates(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**

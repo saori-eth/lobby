@@ -44,7 +44,7 @@ same(
     hostOutsideMs: limits.hostOutsideMs,
     visitorOutsideMs: limits.visitorOutsideMs,
     maxShapes: limits.maxShapes,
-    maxTemplates: limits.maxTemplates,
+    maxProfiles: limits.maxProfiles,
   },
   native.limits,
 );

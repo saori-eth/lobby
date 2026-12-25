@@ -36,8 +36,8 @@ pub fn rise(height: u32) -> f64 {
     if height > TALL { 4. } else { 1. }
 }
 
-/// Bound uncommon geometry to keep one exterior from splitting the scene into hundreds of draws.
-pub const MAX_TEMPLATES: usize = 16;
+/// How many outlines of extrusions may differ in one building. A page keeps each once, however many shapes have it.
+pub const MAX_PROFILES: usize = 256;
 /// Vertices at full detail, summed across all instances.
 pub const MAX_VERTICES: u32 = 131_072;
 
@@ -118,7 +118,6 @@ pub fn check(bytes: &[u8], size: [u32; 3]) -> Result<Stats, Refusal> {
     };
     let mut vertices = 0;
     let mut profiles = Vec::new();
-    let mut tapers = Vec::new();
     let mut rest = bytes;
     let mut count = 0;
     let mut triangles = 0;
@@ -200,13 +199,10 @@ pub fn check(bytes: &[u8], size: [u32; 3]) -> Result<Stats, Refusal> {
                         .and_then(|()| fits(i, get(i + 3), r1))
                         .map_err(outside("beam or cylinder outside block"))?;
                 }
-                if kind == 1 {
-                    (24, 12)
-                } else {
-                    if a != b && a * b != 0. && !tapers.iter().any(|&(u, v)| a * v == b * u) {
-                        tapers.push((a, b));
-                    }
-                    if a * b == 0. { (67, 32) } else { (100, 64) }
+                match kind {
+                    1 => (24, 12),
+                    _ if a * b == 0. => (67, 32),
+                    _ => (100, 64),
                 }
             }
             _ => {
@@ -243,8 +239,8 @@ pub fn check(bytes: &[u8], size: [u32; 3]) -> Result<Stats, Refusal> {
                 (3 * n, n)
             }
         };
-        if profiles.len() + tapers.len() > MAX_TEMPLATES {
-            return Err("too many profiles and tapers".into());
+        if profiles.len() > MAX_PROFILES {
+            return Err("too many profiles".into());
         }
         vertices += v;
         triangles += t;

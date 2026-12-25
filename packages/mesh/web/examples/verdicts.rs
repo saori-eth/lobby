@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 fn main() {
     print!(
-        r#"{{"limits":{{"maxMeshVertices":{MAX_VERTICES},"maxMeshTriangles":{MAX_TRIANGLES},"maxMeshLen":{MAX_BYTES},"hostOutsideMs":500,"visitorOutsideMs":4000,"maxShapes":{MAX_SHAPES},"maxTemplates":{MAX_TEMPLATES}}},"verdicts":["#
+        r#"{{"limits":{{"maxMeshVertices":{MAX_VERTICES},"maxMeshTriangles":{MAX_TRIANGLES},"maxMeshLen":{MAX_BYTES},"hostOutsideMs":500,"visitorOutsideMs":4000,"maxShapes":{MAX_SHAPES},"maxProfiles":{MAX_PROFILES}}},"verdicts":["#
     );
     let mut comma = "";
     let mut emit = |vertices, triangles, bytes: &[u8]| {

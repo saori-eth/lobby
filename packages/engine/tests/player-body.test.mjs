@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import './resolve-ts.mjs';
 import { IDLE, INSIDE, STREET, at, physicsWorld } from './physics-world.mjs';
 
-const { PLAYER, STEP_UP } = await import('../extras/world/PlayerBody.ts');
+const { CEILING, PLAYER, STEP_UP } = await import('../extras/world/PlayerBody.ts');
 
 const ahead = { ...IDLE, z: -1 };
 const jump = { ...IDLE, lift: 1 };
@@ -146,11 +146,12 @@ test('half a push goes half as fast, two keys no faster than one, and crouching 
   near(body.velocity.length(), 1.15, 1e-3);
 });
 
-test('nobody flies higher than 80 m', async () => {
+test('nobody flies higher than the ceiling, which is over the highest block', async () => {
   const { body, tick } = await physicsWorld();
   body.toggleFlying(true);
-  tick(6, { ...jump, boost: 1 }, { speeds: STREET });
-  near(body.position.y, 80, 1e-4);
+  tick(40, { ...jump, boost: 1 }, { speeds: STREET });
+  assert.ok(CEILING > 500);
+  near(body.position.y, CEILING, 1e-4);
   assert.equal(body.velocity.y, 0);
 });
 

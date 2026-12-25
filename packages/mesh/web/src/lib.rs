@@ -20,9 +20,9 @@ pub struct Limits {
     /// Record count.
     #[wasm_bindgen(readonly,js_name=maxShapes)]
     pub shapes: u32,
-    /// Distinct extrusion profiles and nontrivial tapers.
-    #[wasm_bindgen(readonly,js_name=maxTemplates)]
-    pub templates: u32,
+    /// Distinct outlines of extrusions.
+    #[wasm_bindgen(readonly,js_name=maxProfiles)]
+    pub profiles: u32,
     /// Host clock.
     #[wasm_bindgen(readonly,js_name=hostOutsideMs)]
     pub host: u32,
@@ -39,7 +39,7 @@ pub fn limits() -> Limits {
         triangles: shapes::MAX_TRIANGLES,
         bytes: shapes::MAX_BYTES as u32,
         shapes: shapes::MAX_SHAPES as u32,
-        templates: shapes::MAX_TEMPLATES as u32,
+        profiles: shapes::MAX_PROFILES as u32,
         host: mv_mesh::HOST_OUTSIDE_MS,
         visitor: mv_mesh::VISITOR_OUTSIDE_MS,
     }
