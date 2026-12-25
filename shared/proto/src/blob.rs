@@ -3,6 +3,31 @@
 //!
 //! The rule for names and checking is written on [`BlobRef`], and the rules of the channel on
 //! [`PeerBlob`].
+//!
+//! # Blobs of a node
+//!
+//! Some blobs are held by nodes, for people who are not linked to whoever they are of ([`avatars.rs`](crate::NodeAvatars)
+//! has the first kind). A node answers `GET /blobs/<name>.bin` on the address its WebSocket listens on, as it does for
+//! [`SkylineTile`](crate::SkylineTile), where `<name>` is the blob's name as 64 lower-case hex digits. The path is the
+//! same for every kind, since the name says all there is to say. [`blob_from_path`] reads it. The answer is:
+//!
+//! * `200` with the blob as the body, `Content-Type: application/octet-stream`, `X-Content-Type-Options: nosniff` and
+//!   `Cache-Control: public, max-age=31536000, immutable`: what a name stands for never changes.
+//! * `404` when the node does not have the blob, and for every other path that begins with `/blobs`. One blob has one
+//!   path: capital letters and a query are refused too, or a cache would fetch the same blob from the node once for
+//!   each way to write it.
+//! * `503` when the node has sent as much as it may for now.
+//!
+//! Every answer but the `200` has `Cache-Control: no-store`, or a cache would go on saying that a blob is missing after
+//! the node got it. Every answer has `Access-Control-Allow-Origin: *`.
+//!
+//! # A cache in front
+//!
+//! A node may name an address at which a cache of these blobs can be reached
+//! ([`NodeAvatars::address`](crate::NodeAvatars::address)): the same blob is then at `<address>/blobs/<name>.bin`, and
+//! the cache gets it from the node's own address when it is first asked for it. Whoever fetches a blob asks a node's
+//! cache first and then the node. The nodes are not told whether a cache is any good, and it is trusted with nothing:
+//! what it gives is checked like everything else, and the node itself is next.
 
 use blake3::hazmat::{HasherExt, Mode, merge_subtrees_non_root, merge_subtrees_root};
 use serde::{Deserialize, Serialize};
@@ -36,6 +61,52 @@ pub const MAX_AVATAR_FILE_LEN: u32 = 64 * 1024;
 /// The longest file of what a person rides, in bytes ([`PersonFile::Mount`]). It is short because who rides is not
 /// drawn before it is there.
 pub const MAX_MOUNT_FILE_LEN: u32 = 4 * 1024;
+
+/// The longest address of a cache a node may name, in bytes. See [`is_cache_address`].
+pub const MAX_CACHE_ADDRESS_LEN: usize = 256;
+
+/// What the path of every blob on a node begins with. See [`blob_path`].
+pub const BLOBS_PREFIX: &str = "/blobs";
+
+/// The path of the blob named `hash` on a node, and below the address of a cache: `/blobs/<name>.bin`.
+pub fn blob_path(hash: &[u8; 32]) -> String {
+    use std::fmt::Write;
+    let mut path = format!("{BLOBS_PREFIX}/");
+    for byte in hash {
+        let _ = write!(path, "{byte:02x}");
+    }
+    path + ".bin"
+}
+
+/// The name of the blob a request's path asks for, if it is the one path that blob has ([`blob_path`]).
+pub fn blob_from_path(path: &str) -> Option<[u8; 32]> {
+    let name = path.strip_prefix(BLOBS_PREFIX)?.strip_prefix('/')?.strip_suffix(".bin")?;
+    let digits: &[u8; 64] = name.as_bytes().try_into().ok()?;
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    };
+    let mut hash = [0; 32];
+    for (byte, pair) in hash.iter_mut().zip(digits.as_chunks::<2>().0) {
+        *byte = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(hash)
+}
+
+/// Whether `address` has the form of a cache's address ([`NodeAvatars::address`](crate::NodeAvatars::address)):
+/// `https://`, a host, then a port and a path if there are any, with no login, query or fragment and no `/` at its end.
+/// Whether the host is one is for whoever connects to it to find out.
+pub fn is_cache_address(address: &str) -> bool {
+    let Some(rest) = address.strip_prefix("https://") else { return false };
+    let place = rest.split('/').next().unwrap_or_default();
+    let fits = |byte: u8| byte.is_ascii_alphanumeric() || b"_-.~!$&'()*+,;=:@%/[]".contains(&byte);
+    address.len() <= MAX_CACHE_ADDRESS_LEN
+        && !place.is_empty()
+        && !place.contains('@')
+        && !rest.ends_with('/')
+        && rest.bytes().all(fits)
+}
 
 /// What a person has the people around them fetch, when it takes more than fits in what they say of themselves
 /// ([`PeerReliable::About`](crate::PeerReliable::About)): at most one file of each kind. See [`PeerBlob`], *Who sends

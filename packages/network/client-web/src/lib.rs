@@ -477,7 +477,7 @@ impl ClientOptions {
 /// | `friend-seen` | `peer`, `text`, `cell` | know that somebody who is followed and follows back is in this cell, new or moved; `text` is their identity in hex |
 /// | `friend-gone` | `peer` | know it has no such friend at `peer` any more |
 /// | `fetch-skyline` | `text`, `cell`, `etag` | fetch a tile of previews over plain HTTP from the node whose id in hex is `text`: `GET` [`skyline_path`] of the tile `cell` (its x and z) on the node's address, `http(s)://` where its WebSocket is `ws(s)://`, sending `If-None-Match: etag` if `etag` is not empty, and hand the answer to [`WebClient::skyline_fetched`], or say it failed with [`WebClient::skyline_fetch_failed`] |
-/// | `fetch-avatar` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one avatar file in `blobs`: `GET` [`avatar_path`] of it below `address`, or, if there is no `address`, on the address of the node whose id in hex is `text`, as for `fetch-skyline`. Take in no more than its length, and hand what came to [`WebClient::avatar_fetched`] with the number `request` |
+/// | `fetch-avatar` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one avatar file in `blobs`: `GET` [`blob_path`] of it below `address`, or, if there is no `address`, on the address of the node whose id in hex is `text`, as for `fetch-skyline`. Take in no more than its length, and hand what came to [`WebClient::avatar_fetched`] with the number `request` |
 /// | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
 /// | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
 /// | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes; `text` is the blob's name in hex |
@@ -980,11 +980,11 @@ pub fn skyline_path(x: i32, z: i32) -> String {
     SkylineTile { x, z }.path()
 }
 
-/// The path of the avatar file with this name in hex on a node and below the address of a cache, `/avatars/<name>.bin`,
-/// for `fetch-avatar`. `None` if the name is not 64 hex digits. See `mv_proto::avatar_path`.
+/// The path of the blob with this name in hex on a node and below the address of a cache, `/blobs/<name>.bin`, for
+/// `fetch-avatar`. `None` if the name is not 64 hex digits. See `mv_proto::blob_path`.
 #[wasm_bindgen]
-pub fn avatar_path(name: &str) -> Option<String> {
-    Some(mv_proto::avatar_path(&unhex(name)?))
+pub fn blob_path(name: &str) -> Option<String> {
+    Some(mv_proto::blob_path(&unhex(name)?))
 }
 
 /// The most bytes an avatar file may have (`mv_proto::MAX_AVATAR_LEN`).
@@ -4701,13 +4701,13 @@ mod tests {
             let cache = cache.map(Into::into);
             output(ClientOutput::FetchAvatar { fetch: 9, node, cache, file }, None).unwrap()
         };
-        let asked = fetch(Some("https://avatars.example"));
+        let asked = fetch(Some("https://cdn.example"));
         assert_eq!((asked.kind, asked.request(), asked.text()), ("fetch-avatar", 9, "ab".repeat(32)));
-        assert_eq!(asked.address.as_deref(), Some("https://avatars.example"));
+        assert_eq!(asked.address.as_deref(), Some("https://cdn.example"));
         assert_eq!((asked.blobs(), asked.lengths()), (vec![name.clone()], vec![300]));
         assert_eq!(fetch(None).address(), None);
-        assert_eq!(avatar_path(&name), Some(format!("/avatars/{name}.bin")));
-        assert_eq!((avatar_path("abc"), blob_name(&[])), (None, None));
+        assert_eq!(blob_path(&name), Some(format!("/blobs/{name}.bin")));
+        assert_eq!((blob_path("abc"), blob_name(&[])), (None, None));
 
         // A client that knows the world's list asks its nodes, and takes nothing but the file.
         let mut client = WebClient::new(&[1; 32], &[2; 32], 1_000.0).unwrap();

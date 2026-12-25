@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use mv_node::{NodeHandle, NodeOptions, NodeServer, avatar_config, node_id};
 use mv_proto::{
     AvatarAnswer, AvatarRefusal, BLOB_CHUNK_LEN, BlobRef, ClientToNode, Message, NODE_VERSION, NodeAvatars,
-    NodeToClient, avatar_path,
+    NodeToClient, blob_path,
 };
 use mv_ws::Client;
 
@@ -62,7 +62,7 @@ async fn give(client: &mut Client, file: BlobRef, bytes: &[u8]) {
 }
 
 async fn fetch(addr: SocketAddr, file: BlobRef) -> Answer {
-    get(addr, &avatar_path(&file.hash), None).await
+    get(addr, &blob_path(&file.hash), None).await
 }
 
 #[tokio::test]
@@ -89,19 +89,19 @@ async fn a_node_takes_a_file_from_its_owner_and_hands_it_to_everybody() {
     ] {
         assert_eq!(found.header(name), Some(value), "{name}");
     }
-    let path = avatar_path(&wanted.hash);
+    let path = blob_path(&wanted.hash);
     let head = request(addr, &format!("HEAD {path} HTTP/1.1\r\nHost: x\r\n\r\n")).await;
     assert_eq!((head.status, head.body.len(), head.header("content-length")), (200, 0, Some("186000")));
 
     // Nothing but the one path of a file, and never an answer that a cache may keep.
-    let name = &path["/avatars/".len()..path.len() - 4];
+    let name = &path["/blobs/".len()..path.len() - 4];
     let others = [
-        "/avatars".into(),
-        "/avatars/".into(),
-        format!("/avatars/{name}"),
+        "/blobs".into(),
+        "/blobs/".into(),
+        format!("/blobs/{name}"),
         format!("{path}?1"),
-        format!("/avatars/{}.bin", name.to_uppercase()),
-        format!("/avatars/x/../{name}.bin"),
+        format!("/blobs/{}.bin", name.to_uppercase()),
+        format!("/blobs/x/../{name}.bin"),
     ];
     for path in &others {
         let answer = get(addr, path, None).await;
@@ -160,13 +160,13 @@ async fn a_node_that_has_sent_its_share_says_so_to_whoever_comes_next() {
 
 #[tokio::test]
 async fn a_node_says_where_its_cache_is_and_one_that_holds_none_says_that() {
-    let address = "https://avatars.example.com/";
+    let address = "https://cdn.example.com/";
     let with = async |gigabytes| {
         node(|options| options.config.avatars = avatar_config(Some(gigabytes), Some(address)).unwrap()).await
     };
     let (some, none) = (with(100).await, with(0).await);
     let (_client, told) = join(&some.url(), 1).await;
-    assert_eq!(told, NodeAvatars { holds: true, address: Some("https://avatars.example.com".into()) });
+    assert_eq!(told, NodeAvatars { holds: true, address: Some("https://cdn.example.com".into()) });
     let (mut client, told) = join(&none.url(), 1).await;
     assert_eq!(told, NodeAvatars { holds: false, address: None });
     let (wanted, _) = file(1, 100);

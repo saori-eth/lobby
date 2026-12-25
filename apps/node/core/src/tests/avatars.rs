@@ -412,7 +412,7 @@ fn traffic_is_a_steady_rate_with_an_hours_share_at_the_start_and_a_days_at_most(
 
 #[test]
 fn a_node_with_no_traffic_for_them_holds_none_and_says_so() {
-    let address = Some("https://avatars.example.com".to_owned());
+    let address = Some("https://cdn.example.com".to_owned());
     for (traffic, told) in [
         (0, NodeAvatars { holds: false, address: None }),
         (1_000_000_000, NodeAvatars { holds: true, address: address.clone() }),

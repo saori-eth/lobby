@@ -208,7 +208,7 @@ async function startWeb(dir, nodePort) {
     // A local tool probes loopback ports with a plain GET and publishes those that answer. Its probes get no answer.
     if (request.headers['user-agent'] === 'devhub') return request.socket.destroy();
     const { pathname } = new URL(request.url, 'http://127.0.0.1');
-    if (pathname.startsWith('/avatars/')) {
+    if (pathname.startsWith('/blobs/')) {
       get(`http://127.0.0.1:${nodePort}${pathname}`, (answer) => {
         web.asked.push(`${answer.statusCode} ${pathname}`);
         answer.pipe(response.writeHead(answer.statusCode, answer.headers));
@@ -603,7 +603,7 @@ async function startPerson(node, at) {
 
 async function avatars() {
   const [behind, port] = [await freePort(), await freePort()];
-  const own = await startNode(behind, '--avatar-url', `https://127.0.0.1:${port}`);
+  const own = await startNode(behind, '--cdn-url', `https://127.0.0.1:${port}`);
   started.push(() => own.kill());
   const site = await startWeb(page, behind);
   started.push(site.close);
@@ -613,7 +613,7 @@ async function avatars() {
   const key = newKey();
   const day = 24 * 60 * 60 * 1000;
   const server = createSecureServer({ key: key.export({ type: 'pkcs8', format: 'pem' }), cert: certificateFor('127.0.0.1', key, key, Date.now() - day, Date.now() + 6 * day) }, async (request, response) => {
-    if (!request.url.startsWith('/avatars/')) return request.socket.destroy();
+    if (!request.url.startsWith('/blobs/')) return request.socket.destroy();
     const answer = await fetch(`http://127.0.0.1:${behind}${request.url}`);
     const body = Buffer.from(await answer.arrayBuffer());
     if (cache.altered) body[0] ^= 1;
@@ -627,7 +627,7 @@ async function avatars() {
   const until = async (what, met) => {
     for (const end = Date.now() + WAIT_MS; !met(); await sleep(50)) check(Date.now() < end, `gave up waiting until ${what}: ${JSON.stringify({ cache, direct: direct() })}`);
   };
-  const direct = () => site.asked.filter((line) => line.includes('/avatars/'));
+  const direct = () => site.asked.filter((line) => line.includes('/blobs/'));
   /** Has ann's file be these bytes, and tells the others when a page does (ClientPersonFiles). */
   const show = async (bytes) => {
     let ready;
@@ -635,7 +635,7 @@ async function avatars() {
     const name = ann.setAvatarFile(bytes);
     await until('others can have the file', () => ready === name);
     ann.setAbout(new TextEncoder().encode(JSON.stringify({ avatarFile: `${name}:${bytes.length}` })));
-    return `200 /avatars/${name}.bin`;
+    return `200 /blobs/${name}.bin`;
   };
   await until('ann is signed in', () => ann.nodes()[0]?.ready);
   const first = await show(randomBytes(60_000));

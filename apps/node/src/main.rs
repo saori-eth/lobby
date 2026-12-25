@@ -17,7 +17,7 @@ mv-node: a metaverse node
 USAGE:
     mv-node [--bind <addr:port>] [--id <64 hex digits>] [--world-file <path>]
             [--world <64 hex digits> ...] [--max-relay <kB a second>]
-            [--avatar-traffic <GB a month>] [--avatar-url <https address>]
+            [--avatar-traffic <GB a month>] [--cdn-url <https address>]
             [--max-connections <n>] [--stats <seconds>]
 
 Set DISCORD_WEBHOOK_URL on one node for Discord notifications when players enter and leave.
@@ -60,8 +60,8 @@ OPTIONS:
                              What is not used is saved up for a day at most. When it is used up, people
                              fetch from the file's other node. The files take up to 64 MB of memory. 0 to
                              hold none [default: 100]
-    --avatar-url <address>   Where a CDN of this node's avatar files is, such as
-                             https://avatars.example.com. Set the CDN up to fetch from this node's own
+    --cdn-url <address>      Where a CDN of this node's avatar files is, such as
+                             https://cdn.example.com. Set the CDN up to fetch from this node's own
                              address: people then ask it first, and it asks this node once for each file.
                              It sees the internet address of everybody who looks at an avatar. The address
                              begins with https:// and has no login, query or fragment. See docs/node.md
@@ -95,7 +95,7 @@ fn parse_args() -> Result<Args, String> {
         max_connections: 20_000,
         stats: 10,
     };
-    let (mut avatar_traffic, mut avatar_url) = (None, None);
+    let (mut avatar_traffic, mut cdn_url) = (None, None);
     let mut words = std::env::args().skip(1);
     while let Some(flag) = words.next() {
         let mut value = || words.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -110,14 +110,14 @@ fn parse_args() -> Result<Args, String> {
                 args.relay = relay_limits(kilobytes).map_err(|e| format!("{flag}: {e}"))?;
             }
             "--avatar-traffic" => avatar_traffic = Some(value()?.parse().map_err(|e| format!("{flag}: {e}"))?),
-            "--avatar-url" => avatar_url = Some(value()?),
+            "--cdn-url" => cdn_url = Some(value()?),
             "--max-connections" => args.max_connections = value()?.parse().map_err(|e| format!("{flag}: {e}"))?,
             "--stats" => args.stats = value()?.parse().map_err(|e| format!("--stats: {e}"))?,
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    args.avatars = avatar_config(avatar_traffic, avatar_url.as_deref())?;
+    args.avatars = avatar_config(avatar_traffic, cdn_url.as_deref())?;
     Ok(args)
 }
 
@@ -172,7 +172,7 @@ async fn main() {
         std::process::exit(1);
     });
     if args.avatars.traffic == 0 && args.avatars.address.is_some() {
-        eprintln!("warning: --avatar-url is of no use with --avatar-traffic 0, and nobody is told of it");
+        eprintln!("warning: --cdn-url is of no use with --avatar-traffic 0, and nobody is told of it");
     }
     options.config.avatars = args.avatars;
     options.config.relay = args.relay;

@@ -785,7 +785,7 @@ pub enum ClientOutput {
         /// The tag of what the client holds of the tile, if it holds any.
         etag: Option<String>,
     },
-    /// Fetch an avatar file over HTTPS or plain HTTP: `GET` its path ([`mv_proto::avatar_path`]) on the address of the
+    /// Fetch an avatar file over HTTPS or plain HTTP: `GET` its path ([`mv_proto::blob_path`]) on the address of the
     /// `node`, as for [`ClientOutput::FetchSkyline`], or below that of the node's `cache` if one is named here. Take in
     /// no more than the file's length, and hand what came to [`Client::avatar_fetched`]. See the crate docs under
     /// *Avatar files*.
@@ -794,7 +794,7 @@ pub enum ClientOutput {
         fetch: u32,
         /// The node to ask, by name.
         node: NodeId,
-        /// The address of the cache to ask in place of the node: one that [`mv_proto::is_avatar_address`] takes.
+        /// The address of the cache to ask in place of the node: one that [`mv_proto::is_cache_address`] takes.
         cache: Option<String>,
         /// The file.
         file: BlobRef,

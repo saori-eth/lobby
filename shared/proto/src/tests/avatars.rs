@@ -23,7 +23,7 @@ fn the_messages_for_avatar_files_keep_their_indices_and_a_part_fits_a_message() 
     assert_eq!(ClientToNode::decode(&part.encode()), Ok(part));
 
     assert_eq!(NodeToClient::Avatars(NodeAvatars::default()).encode(), [25, 0, 0]);
-    let told = NodeAvatars { holds: true, address: Some("https://avatars.example.com".into()) };
+    let told = NodeAvatars { holds: true, address: Some("https://cdn.example.com".into()) };
     let told = NodeToClient::Avatars(told);
     assert_eq!(told.encode()[..3], [25, 1, 1]);
     assert_eq!(NodeToClient::decode(&told.encode()), Ok(told));
@@ -42,27 +42,27 @@ fn the_messages_for_avatar_files_keep_their_indices_and_a_part_fits_a_message() 
 #[test]
 fn a_file_has_one_path_and_no_other_is_read_as_one() {
     let hash = *blake3::hash(b"hello").as_bytes();
-    let path = avatar_path(&hash);
-    assert_eq!(path, "/avatars/ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f.bin");
-    assert_eq!(avatar_from_path(&path), Some(hash));
+    let path = blob_path(&hash);
+    assert_eq!(path, "/blobs/ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f.bin");
+    assert_eq!(blob_from_path(&path), Some(hash));
     let name = hex(&hash);
     for other in [
-        format!("/avatars/{name}"),
-        format!("/avatars/{name}.bin?again=1"),
-        format!("/avatars/{name}.bin/"),
-        format!("/avatars/{}.bin", name.to_uppercase()),
-        format!("/avatars/{}.bin", &name[1..]),
-        format!("/avatars/0{name}.bin"),
-        format!("/avatars//{name}.bin"),
-        format!("/avatarsx/{name}.bin"),
-        format!("avatars/{name}.bin"),
-        format!("/avatars/{}.bin", name.replace('e', "g")),
-        format!("/avatars/{}é.bin", &name[2..]),
-        "/avatars".into(),
-        "/avatars/".into(),
+        format!("/blobs/{name}"),
+        format!("/blobs/{name}.bin?again=1"),
+        format!("/blobs/{name}.bin/"),
+        format!("/blobs/{}.bin", name.to_uppercase()),
+        format!("/blobs/{}.bin", &name[1..]),
+        format!("/blobs/0{name}.bin"),
+        format!("/blobs//{name}.bin"),
+        format!("/blobsx/{name}.bin"),
+        format!("blobs/{name}.bin"),
+        format!("/blobs/{}.bin", name.replace('e', "g")),
+        format!("/blobs/{}é.bin", &name[2..]),
+        "/blobs".into(),
+        "/blobs/".into(),
         "/".into(),
     ] {
-        assert_eq!(avatar_from_path(&other), None, "{other}");
+        assert_eq!(blob_from_path(&other), None, "{other}");
     }
 }
 
@@ -148,26 +148,26 @@ fn the_nodes_of_an_area_hold_no_avatar_files() {
 
 #[test]
 fn the_address_of_a_cache_is_https_and_has_no_login_query_or_fragment() {
-    let longest = format!("https://{}", "a".repeat(MAX_AVATAR_ADDRESS_LEN - 8));
-    for good in ["https://avatars.example.com", "https://a.example:8443/of/world", "https://[::1]:8443", &longest] {
-        assert!(is_avatar_address(good), "{good}");
+    let longest = format!("https://{}", "a".repeat(MAX_CACHE_ADDRESS_LEN - 8));
+    for good in ["https://cdn.example.com", "https://a.example:8443/of/world", "https://[::1]:8443", &longest] {
+        assert!(is_cache_address(good), "{good}");
     }
     let wrong = [
         "",
         "https://",
         "https:///a",
-        "http://avatars.example.com",
-        "wss://avatars.example.com",
-        "https://me:secret@avatars.example.com",
-        "https://me@avatars.example.com",
-        "https://avatars.example.com/",
-        "https://avatars.example.com?a=b",
-        "https://avatars.example.com/a#b",
-        "https://avatars.example.com/a b",
-        "https://avatars.example.com/a\nb",
+        "http://cdn.example.com",
+        "wss://cdn.example.com",
+        "https://me:secret@cdn.example.com",
+        "https://me@cdn.example.com",
+        "https://cdn.example.com/",
+        "https://cdn.example.com?a=b",
+        "https://cdn.example.com/a#b",
+        "https://cdn.example.com/a b",
+        "https://cdn.example.com/a\nb",
         &(longest.clone() + "a"),
     ];
     for address in wrong {
-        assert!(!is_avatar_address(address), "{address}");
+        assert!(!is_cache_address(address), "{address}");
     }
 }

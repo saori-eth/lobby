@@ -30,7 +30,7 @@ import type { NodeAddress, Transport, TransportEvents } from '../extras/transpor
 import { areaArgs, sameAreas, worldError } from '../extras/world/WorldList';
 import type { Area } from '../extras/world/WorldList';
 import type { VoiceChannels, VoiceChannelEvents } from '../extras/voice/VoiceNetwork';
-import init, { ClientOptions, WebClient, avatar_path, blob_name, max_avatar_len, skyline_path } from '../wasm/mv_client_web';
+import init, { ClientOptions, WebClient, blob_name, blob_path, max_avatar_len, skyline_path } from '../wasm/mv_client_web';
 
 /**
  * Why the nodes refused a visit to a block (`mv_proto::VisitRefusal`), as packages/network/client-web spells it.
@@ -989,7 +989,7 @@ export class Network extends System<NetworkEvents> {
    * be such a file; before `ready` and after `leave` it finds none. Wanting it twice changes nothing.
    */
   wantAvatarFile(name: string, length: number): boolean {
-    if (!this.#ready || this.#left || this.#destroyed || !avatar_path(name) || !(length >= 1 && length <= max_avatar_len())) return false;
+    if (!this.#ready || this.#left || this.#destroyed || !blob_path(name) || !(length >= 1 && length <= max_avatar_len())) return false;
     if (this.#avatarsWanted.has(name)) return true;
     this.#avatarsWanted.add(name);
     /** Whether the state machine was asked, or the file was here: whichever comes first of the store and the wait for it. */
@@ -2004,7 +2004,7 @@ export class Network extends System<NetworkEvents> {
       this.#pump();
     };
     const failed = (): void => settle(0, new Uint8Array());
-    const wanted = { path: avatar_path(name)!, length, most: max_avatar_len(), signal, came };
+    const wanted = { path: blob_path(name)!, length, most: max_avatar_len(), signal, came };
     const address = this.#nodes.find((link) => link.address.id === node && link.address.url)?.address;
     const fetching = cache === undefined ? address && this.#transport.fetchAvatar?.(address, wanted) : this.#transport.fetchCached?.(cache, wanted);
     // Never at once: this is called while the state machine's outputs are carried out.

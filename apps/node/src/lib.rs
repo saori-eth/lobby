@@ -14,7 +14,7 @@
 //! On the same port the node serves the previews it holds over plain HTTP, by tiles
 //! (`GET /skyline/<x>/<z>`, see [`SkylineTile`]), from its loop: a tile's body is kept by the state machine,
 //! so answering takes no time. In the same way it hands out the avatar files it holds
-//! (`GET /avatars/<name>.bin`, see [`mv_proto::avatar_path`]). `GET /version` answers with the release it is of and the newest versions of the
+//! (`GET /blobs/<name>.bin`, see [`mv_proto::blob_path`]). `GET /version` answers with the release it is of and the newest versions of the
 //! protocol, as JSON, and any other plain request with a page that names the node.
 //!
 //! TLS is left to a reverse proxy in front of the node, as is usual for relays.
@@ -40,8 +40,8 @@ use mv_node_core::{
 };
 use mv_proto::mv_identity::Bytes32;
 use mv_proto::{
-    AVATARS_PREFIX, ClientToNode, MAX_AVATAR_ADDRESS_LEN, MAX_NODE_MESSAGE_LEN, Message, NODE_VERSION,
-    NODE_VERSION_OLDEST, NodeId, PEER_VERSION, RELEASE, SkylineTile, TilePathError, World, avatar_from_path,
+    BLOBS_PREFIX, ClientToNode, MAX_CACHE_ADDRESS_LEN, MAX_NODE_MESSAGE_LEN, Message, NODE_VERSION,
+    NODE_VERSION_OLDEST, NodeId, PEER_VERSION, RELEASE, SkylineTile, TilePathError, World, blob_from_path,
 };
 use mv_ws::{InfoPage, Response, Server, ServerConfig, ServerEvent};
 use tokio::sync::oneshot;
@@ -131,7 +131,7 @@ impl NodeServer {
         let mut server_config = ServerConfig::new(options.bind, MAX_NODE_MESSAGE_LEN);
         server_config.max_connections = options.max_connections;
         server_config.info = Some(info_page(&options.config.id));
-        server_config.routes = vec![SkylineTile::PREFIX.into(), AVATARS_PREFIX.into(), VERSION_PATH.into()];
+        server_config.routes = vec![SkylineTile::PREFIX.into(), BLOBS_PREFIX.into(), VERSION_PATH.into()];
         let server = Server::bind(server_config).await?;
         let stun = tokio::net::UdpSocket::bind(server.local_addr())
             .await
@@ -306,10 +306,10 @@ fn tile_response(node: &mut Node, path: &str, if_none_match: Option<&str>) -> Re
     Response { status, headers: headers.map(|(name, value)| (name.into(), value.into())).into(), body }
 }
 
-/// What the node answers a request for a path under `/avatars` with: see *The endpoint* in the docs of `avatars.rs` in
+/// What the node answers a request for a path under `/blobs` with: see *Blobs of a node* in the docs of `blob.rs` in
 /// [`mv_proto`].
-fn avatar_response(node: &mut Node, path: &str, head: bool, now: u64) -> Response {
-    let Some(hash) = avatar_from_path(path) else { return Response::status(404) };
+fn blob_response(node: &mut Node, path: &str, head: bool, now: u64) -> Response {
+    let Some(hash) = blob_from_path(path) else { return Response::status(404) };
     let body = match node.avatar_file(&hash, head, now) {
         AvatarFile::Found(bytes) => bytes,
         AvatarFile::Missing => return Response::status(404),
@@ -339,8 +339,8 @@ fn handle(node: &mut Node, now: u64, event: ServerEvent, counters: &mut NodeCoun
         ServerEvent::Request { path, reply, .. } if path.split('?').next() == Some(VERSION_PATH) => {
             reply.send(version_response());
         }
-        ServerEvent::Request { path, head, reply, .. } if path.starts_with(AVATARS_PREFIX) => {
-            let response = avatar_response(node, &path, head, now);
+        ServerEvent::Request { path, head, reply, .. } if path.starts_with(BLOBS_PREFIX) => {
+            let response = blob_response(node, &path, head, now);
             counters.avatar_requests += 1;
             counters.avatars_missing += u64::from(response.status == 404);
             counters.avatars_refused += u64::from(response.status == 503);
@@ -505,13 +505,13 @@ pub fn avatar_config(gigabytes: Option<u64>, address: Option<&str>) -> Result<Av
         config.traffic =
             gigabytes.checked_mul(1_000_000_000).ok_or_else(|| format!("--avatar-traffic: at most {most}"))?;
     }
-    config.address = address.map(avatar_address).transpose().map_err(|error| format!("--avatar-url: {error}"))?;
+    config.address = address.map(cdn_address).transpose().map_err(|error| format!("--cdn-url: {error}"))?;
     Ok(config)
 }
 
 /// The address of a cache of avatar files as the node names it to pages: without a `/` at its end.
-fn avatar_address(text: &str) -> Result<String, String> {
-    let wrong = |what: &str| Err(format!("{text} {what}. It is like https://avatars.example.com"));
+fn cdn_address(text: &str) -> Result<String, String> {
+    let wrong = |what: &str| Err(format!("{text} {what}. It is like https://cdn.example.com"));
     let address = text.trim_end_matches('/');
     let Some(rest) = address.strip_prefix("https://") else {
         return wrong("does not begin with https://, and a page fetches from nothing else");
@@ -525,8 +525,8 @@ fn avatar_address(text: &str) -> Result<String, String> {
     if !world::is_place(rest) {
         return wrong("is not an address");
     }
-    if address.len() > MAX_AVATAR_ADDRESS_LEN {
-        return wrong(&format!("is longer than {MAX_AVATAR_ADDRESS_LEN} bytes"));
+    if address.len() > MAX_CACHE_ADDRESS_LEN {
+        return wrong(&format!("is longer than {MAX_CACHE_ADDRESS_LEN} bytes"));
     }
     Ok(address.to_owned())
 }
@@ -653,29 +653,29 @@ mod tests {
 
         let address = |text: &str| avatar_config(None, Some(text)).map(|config| config.address.unwrap());
         for (text, taken) in [
-            ("https://avatars.example.com", "https://avatars.example.com"),
-            ("https://avatars.example.com/", "https://avatars.example.com"),
+            ("https://cdn.example.com", "https://cdn.example.com"),
+            ("https://cdn.example.com/", "https://cdn.example.com"),
             ("https://cdn.example.com:8443/lobby/", "https://cdn.example.com:8443/lobby"),
         ] {
             assert_eq!(address(text), Ok(taken.to_owned()));
             // What the node takes, clients do not refuse.
-            assert!(mv_proto::is_avatar_address(taken));
+            assert!(mv_proto::is_cache_address(taken));
         }
         for (text, what) in [
-            ("http://avatars.example.com", "does not begin with https://"),
-            ("avatars.example.com", "does not begin with https://"),
+            ("http://cdn.example.com", "does not begin with https://"),
+            ("cdn.example.com", "does not begin with https://"),
             ("", "does not begin with https://"),
-            ("https://me:secret@avatars.example.com", "has a login in it"),
-            ("https://me@avatars.example.com/x", "has a login in it"),
-            ("https://avatars.example.com?key=1", "has a query or a fragment"),
-            ("https://avatars.example.com/#top", "has a query or a fragment"),
+            ("https://me:secret@cdn.example.com", "has a login in it"),
+            ("https://me@cdn.example.com/x", "has a login in it"),
+            ("https://cdn.example.com?key=1", "has a query or a fragment"),
+            ("https://cdn.example.com/#top", "has a query or a fragment"),
             ("https://", "does not begin with https://"),
-            ("https://avatars example.com", "is not an address"),
-            ("https://avatars.example.com:99999", "is not an address"),
-            ("https://avatars.example.com/a b", "is not an address"),
+            ("https://cdn example.com", "is not an address"),
+            ("https://cdn.example.com:99999", "is not an address"),
+            ("https://cdn.example.com/a b", "is not an address"),
         ] {
             let error = address(text).unwrap_err();
-            assert!(error.starts_with("--avatar-url: ") && error.contains(what), "{text}: {error}");
+            assert!(error.starts_with("--cdn-url: ") && error.contains(what), "{text}: {error}");
         }
         assert!(address(&format!("https://example.com/{}", "a".repeat(300))).unwrap_err().contains("longer than 256"));
     }

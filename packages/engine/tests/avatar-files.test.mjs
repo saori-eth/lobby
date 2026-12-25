@@ -2,7 +2,7 @@
 // (../systems/ClientPersonFiles.ts, whose way from page to page ./person-files.test.mjs has): through real
 // `mv-node`s on loopback (./node.mjs), and through a cache in front of one, which is this file's: it fetches from its node
 // when it is first asked for a file, keeps what it may, remembers a miss it is not told to forget, and counts. The nodes
-// name it as https://avatars.test, and the script of the page's frame, which is the real one (../extras/transport/filesFrame.js),
+// name it as https://cdn.test, and the script of the page's frame, which is the real one (../extras/transport/filesFrame.js),
 // is run here with a `fetch` that knows where that is. Files are random bytes: nobody looks into them here.
 //
 // `MV_OLD_TREE` names a checkout of an earlier version, as for apps/host/tests/updates.test.mjs, with its WASM in place
@@ -39,7 +39,7 @@ const NO_OLD = NO_NODE || (OLD_TREE ? false : 'MV_OLD_TREE names no checkout of 
 /** How large a file is that the nodes are tried with, and one that somebody wears here: about as large as they are, and the largest. */
 const SIZE = 186_000, WORN = 18_300, MOST = 65_536;
 /** Where the nodes say their cache is. */
-const CACHE = 'https://avatars.test';
+const CACHE = 'https://cdn.test';
 const opts = { skip: NO_NODE, timeout: 120_000 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const same = (a, b) => a !== undefined && Buffer.compare(a, b) === 0;
@@ -67,7 +67,7 @@ async function cacheOf(t, origin) {
   };
   const server = createServer(async (request, response) => {
     // It passes on nothing but files. Whatever else looks at a port on loopback is not counted.
-    if (!request.url.startsWith('/avatars/')) return void response.writeHead(404).end();
+    if (!request.url.startsWith('/blobs/')) return void response.writeHead(404).end();
     it.asked += 1;
     if (it.mode === 'down') return void request.socket.destroy();
     if (!kept.has(request.url)) kept.set(request.url, get(request.url));
@@ -98,7 +98,7 @@ function frameTo(url) {
     addEventListener: (_, heard) => listeners.push(heard),
     fetch: (address, options) => {
       assert.deepEqual([options.mode, options.credentials, options.redirect, options.cache], ['cors', 'omit', 'error', 'no-store']);
-      assert.ok(address.startsWith(`${CACHE}/avatars/`), address);
+      assert.ok(address.startsWith(`${CACHE}/blobs/`), address);
       return fetch(address.replace(CACHE, url), options);
     },
   });
@@ -242,7 +242,7 @@ async function everybodyGets(viewers, name, bytes, ms) {
 const many = (count, make) => Promise.all(Array.from({ length: count }, make));
 
 test('with a cache in front the node sends a file once to 100 viewers, and without one a hundred times', opts, async (t) => {
-  const nodes = await nodesOf(t, 2, () => ['--avatar-url', CACHE]);
+  const nodes = await nodesOf(t, 2, () => ['--cdn-url', CACHE]);
   const { bytes, name } = await owned(t, nodes);
   const [first, second] = await ranked(t, nodes, name);
   const cache = await cacheOf(t, first);
@@ -265,7 +265,7 @@ test('with a cache in front the node sends a file once to 100 viewers, and witho
 });
 
 test('a cache that is down, alters bytes or answers with an error is passed over, and the node itself gives the file', opts, async (t) => {
-  const nodes = await nodesOf(t, 2, () => ['--avatar-url', CACHE]);
+  const nodes = await nodesOf(t, 2, () => ['--cdn-url', CACHE]);
   const { bytes, name } = await owned(t, nodes);
   const [first, second] = await ranked(t, nodes, name);
   const cache = await cacheOf(t, first);
@@ -309,7 +309,7 @@ test('with the first node down the file comes from the second, with both down it
 
 test('nodes that start again with nothing have the file back from its owner, and a miss is not remembered by the cache', opts, async (t) => {
   // Only the file's first node has a cache.
-  const nodes = await nodesOf(t, 2, (index) => (index === 0 ? ['--avatar-url', CACHE] : []));
+  const nodes = await nodesOf(t, 2, (index) => (index === 0 ? ['--cdn-url', CACHE] : []));
   let bytes, name;
   do {
     bytes = new Uint8Array(randomBytes(SIZE));
@@ -351,7 +351,7 @@ test('a node that has sent as much as it may says so, and the page goes on to th
   await everybodyGets(viewers, name, bytes);
   const [one, other] = [await counted(all[0]), await counted(all[1])];
   assert.deepEqual([one.sent, one.refused, other.sent], [7 * SIZE, 5, 5 * SIZE]);
-  assert.equal((await fetch(`${all[0].url.replace('ws', 'http')}/avatars/${name}.bin`)).status, 503);
+  assert.equal((await fetch(`${all[0].url.replace('ws', 'http')}/blobs/${name}.bin`)).status, 503);
 });
 
 test('a node that holds none is left out by everybody', opts, async (t) => {
@@ -495,7 +495,7 @@ test('where the nodes hold none, are gone or say nothing, files go from page to 
   const spent = await meeting(t, nodes);
   const { name } = await owned(t, nodes, {}, WORN);
   let status;
-  do ({ status } = await fetch(`${nodes[0].url.replace('ws', 'http')}/avatars/${name}.bin`)); while (status === 200);
+  do ({ status } = await fetch(`${nodes[0].url.replace('ws', 'http')}/blobs/${name}.bin`)); while (status === 200);
   assert.equal(status, 503);
   spent.ann.wears(file);
   await until('bob has it', () => same(spent.bob.of(spent.ann), file));
@@ -516,7 +516,7 @@ test('where the nodes hold none, are gone or say nothing, files go from page to 
 });
 
 test('whoever says a wrong length of somebody else\'s file has nobody leave the nodes or their cache alone', opts, async (t) => {
-  const nodes = await nodesOf(t, 2, () => ['--avatar-url', CACHE]);
+  const nodes = await nodesOf(t, 2, () => ['--cdn-url', CACHE]);
   const cache = await cacheOf(t, nodes[0]);
   const { hub, ann, bob } = await meeting(t, nodes, { cache });
   const carl = await page(t, nodes, { hub, at: [14, 10] });

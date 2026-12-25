@@ -516,7 +516,7 @@ impl Avatars {
 }
 
 impl Node {
-    /// What the node answers `GET /avatars/<hash>.bin` with (*The endpoint* in the docs of `avatars.rs` in
+    /// What the node answers `GET /blobs/<hash>.bin` with (*Blobs of a node* in the docs of `blob.rs` in
     /// [`mv_proto`]). If it lacks the file and a session has offered it, that session is asked to send it, which is an
     /// output like any other.
     ///

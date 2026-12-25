@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use mv_proto::{
     AVATARS_VERSION, AvatarAnswer, AvatarRefusal, BLOB_CHUNK_LEN, BlobRef, ClientToNode, NodeAvatars, NodeId,
-    avatar_parts, is_avatar_address, is_avatar_len,
+    avatar_parts, is_avatar_len, is_cache_address,
 };
 
 use crate::{Client, ClientEvent, ClientOutput, NodeSlot};
@@ -310,7 +310,7 @@ impl Client {
     pub(crate) fn avatars_told(&mut self, slot: NodeSlot, mut said: NodeAvatars, now_ms: u64) {
         let Some(node) = self.nodes.get(&slot) else { return };
         let id = node.id;
-        said.address = said.address.filter(|address| is_avatar_address(address));
+        said.address = said.address.filter(|address| is_cache_address(address));
         if said.holds {
             self.avatars.holders.entry(slot).or_default();
             for want in self.avatars.wants.values_mut() {

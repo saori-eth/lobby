@@ -208,21 +208,21 @@ fn a_bad_address_for_avatar_files_is_refused_at_the_start_with_the_reason() {
         (out, err, ended.flatten())
     };
     for (address, what) in [
-        ("http://avatars.example.com", "does not begin with https://"),
-        ("https://me:secret@avatars.example.com", "has a login in it"),
-        ("https://avatars.example.com/?key=1", "has a query or a fragment"),
-        ("https://avatars_/ example.com", "is not an address"),
+        ("http://cdn.example.com", "does not begin with https://"),
+        ("https://me:secret@cdn.example.com", "has a login in it"),
+        ("https://cdn.example.com/?key=1", "has a query or a fragment"),
+        ("https://cdn_/ example.com", "is not an address"),
     ] {
-        let (out, err, code) = run(&["--avatar-url", address]);
+        let (out, err, code) = run(&["--cdn-url", address]);
         assert_eq!((out.as_str(), code), ("", Some(2)), "{address}");
         let first = err.lines().next().unwrap();
-        assert!(first.starts_with("error: --avatar-url: ") && first.contains(what), "{first}");
+        assert!(first.starts_with("error: --cdn-url: ") && first.contains(what), "{first}");
     }
     let (_, err, code) = run(&["--avatar-traffic", "-5"]);
     assert!(code == Some(2) && err.starts_with("error: --avatar-traffic: "), "{err}");
 
-    let (out, err, _) = run(&["--avatar-traffic", "250", "--avatar-url", "https://avatars.example.com"]);
+    let (out, err, _) = run(&["--avatar-traffic", "250", "--cdn-url", "https://cdn.example.com"]);
     assert!(out.starts_with("mv-node listening on ") && err.is_empty(), "{out}{err}");
-    let (out, err, _) = run(&["--avatar-traffic", "0", "--avatar-url", "https://avatars.example.com"]);
-    assert!(out.starts_with("mv-node listening on ") && err.starts_with("warning: --avatar-url is of no use"), "{err}");
+    let (out, err, _) = run(&["--avatar-traffic", "0", "--cdn-url", "https://cdn.example.com"]);
+    assert!(out.starts_with("mv-node listening on ") && err.starts_with("warning: --cdn-url is of no use"), "{err}");
 }

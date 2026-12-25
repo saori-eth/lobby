@@ -11,37 +11,14 @@
 //!   ([`World::avatar_nodes`](crate::World::avatar_nodes)).
 //! * Its owner's page offers it to those two over its connections there ([`ClientToNode::AvatarOffer`]
 //!   (crate::ClientToNode::AvatarOffer)), and sends it to each that says it lacks it.
-//! * Everybody else fetches it from the nodes over plain HTTP (*The endpoint*), or from a cache that stands in front
-//!   of one (*A cache in front*), and believes nothing before its length and hash are right.
+//! * Everybody else fetches it from the nodes over plain HTTP, or from a cache that stands in front of one
+//!   (*Blobs of a node* in the docs of [`blob`](crate::blob)), in this order: the first node's cache, the first node,
+//!   the second node's cache, the second node. They believe nothing before its length and hash are right.
 //! * Whoever gets it from none of them asks its owner for it on the link between the two, if they are joined and it is
 //!   short enough for that ([`PersonFile::Avatar`](crate::PersonFile::Avatar)).
 //! * A node keeps files in memory only, and drops those that were asked for longest ago when it has no room. One that
 //!   is asked for a file it lacks asks a session that offered it to send it again
 //!   ([`AvatarAnswer::Send`]). So nothing is kept for good but by its owner.
-//!
-//! # The endpoint
-//!
-//! A node answers `GET /avatars/<name>.bin` on the address its WebSocket listens on, as it does for
-//! [`SkylineTile`](crate::SkylineTile), where `<name>` is the file's hash as 64 lower-case hex digits.
-//! [`avatar_from_path`] reads such a path. The answer is:
-//!
-//! * `200` with the file as the body, `Content-Type: application/octet-stream`, `X-Content-Type-Options: nosniff` and
-//!   `Cache-Control: public, max-age=31536000, immutable`: what a name stands for never changes.
-//! * `404` when the node does not have the file, or holds none, and for every other path that begins with `/avatars`.
-//!   One file has one path: capital letters and a query are refused too, or a cache would fetch the same file from the
-//!   node once for each way to write it.
-//! * `503` when the node has sent as much as it may for now.
-//!
-//! Every answer but the `200` has `Cache-Control: no-store`, or a cache would go on saying that a file is missing after
-//! its owner sent it. Every answer has `Access-Control-Allow-Origin: *`.
-//!
-//! # A cache in front
-//!
-//! A node may name an address at which a cache of what it serves can be reached ([`NodeAvatars::address`]): the same
-//! file is then at `<address>/avatars/<name>.bin`, and the cache gets it from the node's own address when it is first
-//! asked for it. Whoever fetches a file asks, in this order: the first node's cache, the first node, the second node's
-//! cache, the second node. The nodes are not told whether a cache is any good, and it is trusted with nothing: what it
-//! gives is checked like everything else, and the node itself is next.
 
 use serde::{Deserialize, Serialize};
 
@@ -55,12 +32,6 @@ pub const AVATARS_VERSION: u16 = 5;
 /// fetched by nobody.
 pub const MAX_AVATAR_LEN: u32 = 256 * 1024;
 
-/// The longest address of a cache a node may name, in bytes. See [`NodeAvatars::address`].
-pub const MAX_AVATAR_ADDRESS_LEN: usize = 256;
-
-/// What the path of every avatar file on a node begins with.
-pub const AVATARS_PREFIX: &str = "/avatars";
-
 /// The context string from which the key that ranks nodes for an avatar file is derived. See [`avatar_nodes`].
 const HOLDER_CONTEXT: &str = "mv/avatar-holder/v1";
 
@@ -71,10 +42,11 @@ pub struct NodeAvatars {
     /// ask it.
     pub holds: bool,
     /// Where a cache of its files is, if it has one: an `https://` address with no login, query or fragment and no `/`
-    /// at its end, of at most [`MAX_AVATAR_ADDRESS_LEN`] bytes. See *A cache in front* in the docs of `avatars.rs`.
+    /// at its end, of at most [`MAX_CACHE_ADDRESS_LEN`](crate::MAX_CACHE_ADDRESS_LEN) bytes. See *A cache in front* in
+    /// the docs of [`blob`](crate::blob).
     ///
-    /// The node says what whoever runs it told it to. A client checks it before it uses it ([`is_avatar_address`]), and
-    /// takes one that is no such address for none.
+    /// The node says what whoever runs it told it to. A client checks it before it uses it
+    /// ([`is_cache_address`](crate::is_cache_address)), and takes one that is no such address for none.
     pub address: Option<String>,
 }
 
@@ -112,49 +84,9 @@ pub fn is_avatar_len(len: u32) -> bool {
     (1..=MAX_AVATAR_LEN).contains(&len)
 }
 
-/// Whether `address` has the form of a cache's address ([`NodeAvatars::address`]): `https://`, a host, then a port and a
-/// path if there are any, with no login, query or fragment and no `/` at its end. Whether the host is one is for whoever
-/// connects to it to find out.
-pub fn is_avatar_address(address: &str) -> bool {
-    let Some(rest) = address.strip_prefix("https://") else { return false };
-    let place = rest.split('/').next().unwrap_or_default();
-    let fits = |byte: u8| byte.is_ascii_alphanumeric() || b"_-.~!$&'()*+,;=:@%/[]".contains(&byte);
-    address.len() <= MAX_AVATAR_ADDRESS_LEN
-        && !place.is_empty()
-        && !place.contains('@')
-        && !rest.ends_with('/')
-        && rest.bytes().all(fits)
-}
-
 /// How many parts a file is sent in ([`crate::ClientToNode::AvatarPart`]).
 pub fn avatar_parts(file: BlobRef) -> usize {
     (file.len as usize).div_ceil(BLOB_CHUNK_LEN)
-}
-
-/// The path of an avatar file on a node, and below the address of a cache: `/avatars/<name>.bin`.
-pub fn avatar_path(hash: &[u8; 32]) -> String {
-    use std::fmt::Write;
-    let mut path = format!("{AVATARS_PREFIX}/");
-    for byte in hash {
-        let _ = write!(path, "{byte:02x}");
-    }
-    path + ".bin"
-}
-
-/// The name of the file a request's path asks for, if it is the one path that file has ([`avatar_path`]).
-pub fn avatar_from_path(path: &str) -> Option<[u8; 32]> {
-    let name = path.strip_prefix(AVATARS_PREFIX)?.strip_prefix('/')?.strip_suffix(".bin")?;
-    let digits: &[u8; 64] = name.as_bytes().try_into().ok()?;
-    let digit = |byte: u8| match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
-    };
-    let mut hash = [0; 32];
-    for (byte, pair) in hash.iter_mut().zip(digits.as_chunks::<2>().0) {
-        *byte = digit(pair[0])? << 4 | digit(pair[1])?;
-    }
-    Some(hash)
 }
 
 /// The nodes that hold the avatar file named `hash`, out of `nodes`: two, the first first, or as many as there are.
