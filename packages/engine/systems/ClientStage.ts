@@ -86,6 +86,13 @@ export class ClientStage extends System<StageEvents> {
   /** The lamps along the avenues around the rig. */
   #lamps!: Lamps;
 
+  /** The picture of the sky and the land on the horizon, for whatever mirrors them. */
+  get heaven(): { sky: THREE.Texture; ranges: Ranges } { return { sky: this.#heaven, ranges: this.#ranges }; }
+  #heaven!: THREE.Texture;
+
+  /** Whether the street stands still in this tick, since nobody sees it. */
+  #resting = false;
+
   /** What the people inside the visitor's block hang under, while the visitor is in one. */
   #inside: THREE.Object3D | null = null;
 
@@ -117,7 +124,7 @@ export class ClientStage extends System<StageEvents> {
     // Only a material that asks for the scene's fog gets it (the avatars' does). The ground, the sky
     // and the blocks fade by themselves.
     scene.fog = new THREE.Fog(new THREE.Color(...HORIZON), fogNear.value, fogFar.value);
-    const sky = unpainted();
+    const sky = (this.#heaven = unpainted());
     this.geometry = new StageGeometry(this, facadeMaterial(sky, this.#ranges, this.light, this.haze, false), facadeMaterial(sky, this.#ranges, this.light, this.haze, true));
     this.keep(...this.geometry.spares());
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -143,6 +150,8 @@ export class ClientStage extends System<StageEvents> {
 
   postLateUpdate(delta: number): void {
     if (!this.geometry) return;
+    // Whoever was inside of a block still is, unless ./ClientInteriors says otherwise in `gather`.
+    if ((this.#resting = !!this.world.interiors?.drawn)) return;
     this.prepare(this.world.graphics.view, window.innerHeight, delta);
   }
 
@@ -160,9 +169,11 @@ export class ClientStage extends System<StageEvents> {
     trimSky(this.#sky, view.position.y + land.under.value);
     this.#lookAround(view.position);
     this.#ground.mirrors = this.geometry.mirrors = this.#lamps.mirrors = this.glows.streaks.visible = this.world.graphics.mirrors ?? true;
+    this.world.buildings?.prepare(view, delta);
     const changed = this.world.outsides.prepare(view, height, delta, auto);
     if (changed) this.world.light?.redrawn();
     this.geometry.update(view, changed);
+    this.world.buildings?.draw(view, height, delta);
     return changed;
   }
 
@@ -171,6 +182,7 @@ export class ClientStage extends System<StageEvents> {
     const view = camera ?? this.world.graphics.view;
     this.#ground?.under(view, height, !!camera);
     this.geometry.update(view, false);
+    this.world.buildings?.draw(view, height, 0);
   }
 
   /** Has the horizon that is mirrored be that from where the eye is by now, or rather from where its own mirror image is, as far under the ground. */
@@ -187,7 +199,8 @@ export class ClientStage extends System<StageEvents> {
 
   /** The closest visible exterior surface along a world ray, in metres. */
   raycast(ray: THREE.Ray, near = 0, far = Infinity): StageHit | undefined {
-    return this.geometry.raycast(ray, near, far);
+    const hit = this.geometry.raycast(ray, near, far), other = this.world.buildings?.raycast(ray, near, hit?.distance ?? far);
+    return other ?? hit;
   }
 
   /** Puts something in the outside world. */
@@ -285,6 +298,10 @@ export class ClientStage extends System<StageEvents> {
         person.avatar.hang(this.scene, 'street');
         person.root.picture = 'street';
       }
+    }
+    if (!inside && this.#resting) {
+      this.#resting = false;
+      this.prepare(this.world.graphics.view, window.innerHeight, this.world.delta);
     }
     for (const node of this.dirtyNodes) node.clean();
     this.dirtyNodes.clear();

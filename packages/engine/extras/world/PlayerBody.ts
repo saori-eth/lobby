@@ -73,7 +73,7 @@ export const JUMP_HEIGHT = 1.5;
 /** The fastest fall, in metres a second. */
 const MAX_FALL = 30;
 /** As high as anybody's feet get, in metres. No block is this tall. */
-export const CEILING = 80;
+export const CEILING = 600;
 /** The highest ledge a person walks up onto, in metres. */
 export const STEP_UP = 0.55;
 /** How far under the feet the ground may be for somebody to stand on it, in metres. They are set down onto it. */

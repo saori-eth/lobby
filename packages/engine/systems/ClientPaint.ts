@@ -1,10 +1,13 @@
 // Has all sculpted avatars and all mounts painted that are around (../extras/paint): with one painter, on one picture that has room for the nearest of both,
 // a little of it in each picture of the world. Who is around is said by those who draw them (./ClientSculpts, ./ClientMounts), every time anew.
+// The painted walls of the blocks near by (../extras/block/WallPictures, ./ClientBuildings) have pictures of their own, which the same painter paints once everybody has theirs.
 import { System } from './System';
+import { WallPictures } from '../extras/block/WallPictures';
 import { Pictures, type Sitter } from '../extras/paint/Pictures';
 
 export class ClientPaint extends System {
   #pictures!: Pictures;
+  walls!: WallPictures;
   /** Whether this is a phone, or can do no more than one. */
   light = false;
 
@@ -15,6 +18,7 @@ export class ClientPaint extends System {
   init(): void {
     this.light = matchMedia('(pointer: coarse)').matches || this.world.graphics.backend !== 'webgpu';
     this.#pictures = new Pictures(this.light);
+    this.walls = new WallPictures(this.light);
   }
 
   /** The renderer takes some tenths of a second to build what it paints with, so that is done before anybody comes by. */
@@ -28,9 +32,18 @@ export class ClientPaint extends System {
   failed(sitter: Sitter): boolean { return this.#pictures.failed(sitter); }
 
   /** Everybody has said by now who is around, and nothing is drawn yet. */
-  postLateUpdate(): void { this.#pictures.update(this.world.graphics.renderer); }
+  postLateUpdate(): void {
+    const { renderer } = this.world.graphics;
+    // The painter ends what it has begun before it goes on to another.
+    if (!this.walls.busy) this.#pictures.update(renderer);
+    // Nobody sees a wall from the inside of a block.
+    if (this.walls.busy || (this.#pictures.idle && !this.world.interiors?.drawn)) this.walls.update(renderer, this.#pictures.painter(renderer));
+  }
 
-  destroy(): void { this.#pictures?.dispose(); }
+  destroy(): void {
+    this.#pictures?.dispose();
+    this.walls?.dispose();
+  }
 }
 
 declare module '../World' {

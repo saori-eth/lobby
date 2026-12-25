@@ -11,6 +11,7 @@ import { ClientArrival } from './systems/ClientArrival';
 import { ClientChat } from './systems/ClientChat';
 import { ClientAuras } from './systems/ClientAuras';
 import { ClientAudio } from './systems/ClientAudio';
+import { ClientBuildings } from './systems/ClientBuildings';
 import { ClientContent } from './systems/ClientContent';
 import { ClientControls } from './systems/ClientControls';
 import { ClientCrowd } from './systems/ClientCrowd';
@@ -80,6 +81,7 @@ import { ClientVoice } from './systems/ClientVoice';
  *   * `content` is before `programs`, which hears from it when a program is whole, and `outsides`
  *     is before `programs` too, which hands it what to draw; `entities` is before all three, so that a
  *     block's box and its visit are up to date when they are asked for, and has the programs' records;
+ *   * `buildings` is after `stage`, whose sky it mirrors and which has it draw, and `network`, which tells it of the blocks;
  *   * `placing` goes by the camera, which `controls` has settled by `postLateUpdate`, and by where the
  *     person and the blocks are then, so it is after `entities`;
  *   * `ownBlock` is after `entities`, whose blocks it looks for one of the person's own among;
@@ -121,6 +123,7 @@ export function createClientWorld(): World {
   world.register('content', ClientContent);
   world.register('outsides', ClientOutsides);
   world.register('light', ClientLight);
+  world.register('buildings', ClientBuildings);
   world.register('arrival', ClientArrival);
   world.register('ownBlock', ClientOwnBlock);
   world.register('wallet', ClientWallet);

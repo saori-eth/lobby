@@ -62,6 +62,9 @@ export class Pictures {
   /** What was painted last. */
   get sheet(): THREE.RenderTarget | undefined { return this.#painter?.sheet; }
 
+  /** The painter, for whoever has something else painted while there is nothing to do here. */
+  painter(renderer: THREE.WebGPURenderer): Painter { this.prepare(renderer); return this.#painter!; }
+
   /** Whether this one cannot be painted. */
   failed(sitter: Sitter): boolean { return this.#failed.has(sitter); }
 

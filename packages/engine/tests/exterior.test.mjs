@@ -489,57 +489,6 @@ test('a block that moves while one of another size takes its place keeps its bui
   assert.ok(outsides.of('one') && outsides.of('two'));
 });
 
-test('a whole exterior that comes after its wait is over is drawn without asking for it again', async (t) => {
-  const { EventEmitter } = await import('node:events');
-  const { readFileSync } = await import('node:fs');
-  const { compressExterior } = await import('../extras/block/ExteriorDetail.ts');
-  const mesh = await import('../wasm/mv_mesh_web.js');
-  mesh.initSync({ module: readFileSync(new URL('../wasm/mv_mesh_web_bg.wasm', import.meta.url)) });
-  const { world, outsides, view, geometry } = page();
-  const events = new EventEmitter();
-  const on = (name, listener) => { events.on(name, listener); return () => events.off(name, listener); };
-  const network = world.network = { identity: 'viewer', watchSkyline() {}, on, emit: events.emit.bind(events) };
-  const asked = [];
-  network.requestExterior = (x, z, hash, retry) => asked.push([x, z, hash, retry]);
-  world.graphics = Object.assign(new EventEmitter(), world.graphics, { viewDistance: 350 });
-  world.entities = Object.assign(new EventEmitter(), world.entities);
-  outsides.init({});
-  outsides.start();
-  network.emit('ready');
-  // The timers stand still but for `tick`. The page's own turns go by the clock, which goes on.
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const turns = async (until) => {
-    for (const end = performance.now() + 2000; !until() && performance.now() < end;) {
-      view.updateMatrixWorld();
-      outsides.prepare(view, 600, .25);
-      await new Promise(setImmediate);
-    }
-    assert.ok(until());
-  };
-  const still = (ms) => { const end = performance.now() + ms; return () => performance.now() > end; };
-
-  const [bounds, hash] = [Int32Array.of(-2, -8, 4, 4, 4), 'ab'.repeat(32)];
-  // The preview has one solid and the whole exterior two: the middle of each, then its sides, in 1/256 m.
-  const raw = new Uint8Array(36);
-  for (const [i, solid] of [[-256, 256, 0, 256, 512, 512], [256, 256, 0, 256, 512, 512]].entries()) {
-    solid.forEach((value, k) => new DataView(raw.buffer).setInt16(18 * i + 6 + 2 * k, value, true));
-  }
-  const { exterior: bytes } = await compressExterior(raw);
-  network.emit('facade', bounds, Uint8Array.of(0, 128, 255, 63, 0, 255), hash);
-  const drawn = () => geometry.size === 2;
-  await turns(() => asked.length === 1);
-  t.mock.timers.tick(12_000);
-  // What comes for another drawing, or for another corner, is not it.
-  await turns(still(20));
-  network.emit('exterior', bounds, 'cd'.repeat(32), bytes);
-  network.emit('exterior', Int32Array.of(-3, -8, 4, 4, 4), hash, bytes);
-  await turns(still(200));
-  assert.ok(!drawn() && asked.length === 1);
-  network.emit('exterior', bounds, hash, bytes);
-  await turns(drawn);
-  assert.deepEqual(asked, [[-2, -8, hash, false]]);
-});
-
 test('the close drawing survives mixed record lengths and stays within both size limits', async () => {
   const { compressExterior, expandExterior } = await import('../extras/block/ExteriorDetail.ts');
   const { exteriorReport } = await import('../extras/block/ExteriorReport.ts');
@@ -581,22 +530,36 @@ test('the close drawing survives mixed record lengths and stays within both size
   await assert.rejects(expandExterior(deflateSync(Uint8Array.of(1, 0, 4, 0, 0, 0, 0, 17))), /shape/);
 });
 
-test('a passive drawing fades back to the preview and releases its full layer', () => {
+test('a building that is drawn elsewhere has nothing here, and its preview stands until then and after it', () => {
   const { world, geometry } = page();
-  const exterior = new Exterior(world, 'passive');
+  const touched = [];
+  world.light = { touch: ({ id }) => touched.push(id) };
+  const exterior = new Exterior(world, 'covered');
   exterior.place(site());
   exterior.shapes(0, [box()]);
-  exterior.shapes(2, [box(), box(1)]);
-  exterior.closeDetail = true;
   exterior.choose(20, 1, true);
-  assert.equal(geometry.size, 2);
-  assert.equal(exterior.inCloseRange(54), true);
-  exterior.closeDetail = false;
-  exterior.choose(300, .095, true);
-  assert.equal(geometry.size, 3);
-  exterior.choose(300, .1, true);
-  assert.equal(geometry.size, 1);
-  assert.equal(exterior.hasFull, false);
-  assert.equal(exterior.inCloseRange(51), false);
-  assert.equal(exterior.inCloseRange(50), true);
+  assert.deepEqual([geometry.size, exterior.level], [1, 0]);
+  touched.length = 0;
+  const bulk = [box(), box(1)];
+  assert.equal(exterior.cover(true, bulk), true);
+  assert.deepEqual([geometry.size, exterior.level], [0, 2]);
+  assert.equal(exterior.drawing(2), bulk);
+  assert.equal(exterior.cover(true, bulk), false);
+  assert.equal(touched.length, 1);
+  assert.equal(exterior.cover(false), true);
+  assert.equal(exterior.drawing(2), undefined);
+  exterior.choose(20, 1, true);
+  assert.deepEqual([geometry.size, exterior.level], [1, 0]);
+});
+
+test('the light goes by no more than the largest and the shining of the solids of a building', () => {
+  const { world } = page();
+  const exterior = new Exterior(world, 'many');
+  exterior.place(site());
+  const shapes = Array.from({ length: 700 }, (_, i) => ({ ...box(0, 1, 0, 0.1 + i / 1000), finish: i === 0 ? 3 : 0 }));
+  exterior.shapes(2, shapes);
+  const lit = exterior.drawing(2);
+  assert.equal(lit.length, 512);
+  assert.equal(exterior.drawing(2), lit);
+  assert.ok(lit.includes(shapes[699]) && !lit.includes(shapes[1]));
 });

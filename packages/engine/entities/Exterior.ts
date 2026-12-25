@@ -2,6 +2,7 @@ import * as T from 'three/webgpu';
 import { Entity } from './Entity';
 import type { BlockInfo } from './Block';
 import type { Shape } from '../extras/block/ExteriorShapes';
+import { BULK, bulkOf } from '../extras/block/buildingParts';
 import type { Coverage, StageHandle } from '../extras/block/ClientStageGeometry';
 import type { PlacedMesh } from '../sandbox/wire';
 
@@ -30,10 +31,11 @@ export class Exterior extends Entity {
   #level?: Level;
   #site?: Site;
   #edges = [0, 0, 0, 1];
+  #covered = false;
+  #bulk?: readonly Shape[];
+  #most?: { of: Shape[]; bulk: Shape[] };
   previewSite?: Site;
   owner?: string;
-  // Set only for passive level 2 drawings. False while fading back to the preview.
-  closeDetail?: boolean;
   retained = false;
   description?: PlacedMesh;
   bytes = 0;
@@ -41,7 +43,8 @@ export class Exterior extends Entity {
   triangles = 0;
 
   get site() { return this.#site; }
-  get level() { return this.#level; }
+  /** What is drawn of it, 2 being all of it, either here or by ../systems/ClientBuildings. */
+  get level() { return this.#covered ? 2 : this.#level; }
   inCloseRange(distance: number): boolean {
     return distance <= (this.#level === 2 ? KEEP_DETAIL_M : CLOSE_DETAIL_M);
   }
@@ -61,8 +64,26 @@ export class Exterior extends Entity {
     this.world.light?.touch(this);
   }
 
-  /** The solids of a level, if it is there. */
-  drawing(level: Level): readonly Shape[] | undefined { return this.#layers[level].shapes; }
+  /** The solids that a level is lit by, if it is there: of all of it no more than the light takes. */
+  drawing(level: Level): readonly Shape[] | undefined {
+    const { shapes } = this.#layers[level];
+    if (level < 2) return shapes;
+    if (this.#bulk) return this.#bulk;
+    if (shapes && this.#most?.of !== shapes) this.#most = { of: shapes, bulk: bulkOf(shapes, BULK) };
+    return shapes && this.#most!.bulk;
+  }
+
+  /** Whether ../systems/ClientBuildings draws it, so that nothing of it is drawn from here, and the solids that it is lit by then if somebody is near. Gives back whether that is new. */
+  cover(covered: boolean, bulk?: readonly Shape[]): boolean {
+    if (bulk !== this.#bulk) {
+      this.#bulk = bulk;
+      this.world.light?.touch(this);
+    }
+    if (covered) this.hide();
+    if (covered === this.#covered) return false;
+    this.#covered = covered;
+    return true;
+  }
 
   shapes(level: Level, shapes: Shape[]): void {
     this.clear(level);
@@ -94,7 +115,7 @@ export class Exterior extends Entity {
     if (layer.start !== layer.end) this.#level = undefined;
     this.world.light?.touch(this);
     if (level !== 2) return;
-    this.closeDetail = undefined;
+    this.#most = undefined;
     this.description = undefined;
     this.vertices = this.triangles = this.bytes = 0;
     this.retained = false;
@@ -112,7 +133,6 @@ export class Exterior extends Entity {
     const medium = previous !== undefined && previous >= 1 ? 69 : 82;
     let next: Level = !auto || pixels >= full ? 2 : pixels >= medium ? 1 : 0;
     if (this.description && this.inCloseRange(distance)) next = 2;
-    if (this.closeDetail !== undefined) next = this.closeDetail ? 2 : pixels >= medium ? 1 : 0;
     while (next > 0 && !this.#available(next)) next--;
     while (next < 2 && !this.#available(next)) next++;
     this.#level = next;
@@ -130,7 +150,6 @@ export class Exterior extends Entity {
       this.#layers[i].end = this.#edges[i+1];
       this.#sync(i, this.#layers[i]);
     }
-    if (this.closeDetail === false && this.#edges[2] === 1) this.clear(2);
     return changed;
   }
 
