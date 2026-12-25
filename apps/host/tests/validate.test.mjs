@@ -55,7 +55,7 @@ test('the block folders of the repository pass, each with the counts of its outs
     const lines = ended.out.split('\n');
     const block = JSON.parse(await readFile(join(FOLDERS[name], 'block.json'), 'utf8'));
     assert.equal(lines[0], 'outside: ok');
-    const counted = new RegExp(`^  ${vertices} of 65535 vertices, ${triangles} of 32768 triangles, (\\d+) of 500 ms$`).exec(lines[1]);
+    const counted = new RegExp(`^  ${vertices} of 131072 vertices, ${triangles} of 65536 triangles, (\\d+) of 500 ms$`).exec(lines[1]);
     assert.ok(counted, `${name}: ${lines[1]}`);
     assert.ok(Number(counted[1]) >= 1 && Number(counted[1]) <= 500);
     const reach = new RegExp(`^  reaches ([0-9.]+) x ([0-9.]+) x ([0-9.]+) m of its ${block.size.join(' x ')} m box$`).exec(lines[2]);
@@ -78,10 +78,16 @@ test('validate refuses a drawing above the compressed limit and says how much to
   assert.equal(Number(size) - Number(excess), 16384);
 });
 
+test('validate says what is wrong with a sheet that a wall is painted with', async (t) => {
+  const result = await validate(t, { 'main.js': outsideOf("  mesh.box(0, 1, 0, 1, 1, 1, 0, mesh.sheet({ size: [2, 1], color: 'red' }));") });
+  assert.deepEqual([result.status, result.lines[0]], [1, 'outside: REFUSED after building (sheet)'], result.out);
+  assert.match(result.lines[1], /the color of sheet 1 is a colour like #/);
+});
+
 test('a program that draws is ok, with its counts, its reach and what its main file exports', async (t) => {
   const drawn = await validate(t, { 'main.js': outsideOf('  mesh.box(0, 0.5, 0, 1, 1, 1);') });
   assert.deepEqual([drawn.status, drawn.err], [0, '']);
-  assert.match(drawn.lines[1], /^ {2}24 of 65535 vertices, 12 of 32768 triangles, \d+ of 500 ms$/);
+  assert.match(drawn.lines[1], /^ {2}24 of 131072 vertices, 12 of 65536 triangles, \d+ of 500 ms$/);
   assert.match(drawn.lines[3], /^  Compressed exterior uses \d+ of 16384 bytes\.$/);
   assert.deepEqual([drawn.lines[0], drawn.lines[2], ...drawn.lines.slice(4)], [
     'outside: ok',
@@ -126,7 +132,8 @@ test('each way an outside fails is status 1, with the kind in brackets and the p
     ['file-missing', { 'main.js': "import './gone.js';\nexport function outside() {}\n" }, /^ {2}main\.js:1:1: .*gone\.js/],
     ['syntax', { 'main.js': 'export function outside( {\n' }, /^ {2}main\.js: /],
     ['no-program', { 'main.js': 'export const size = 3;\n' }, /^ {2}/],
-    ['shapes', { 'main.js': outsideOf('  for(let i=0;i<513;i++) mesh.box(0,1,0,1,1,1);') }, /^ {2}/],
+    ['shapes', { 'main.js': outsideOf('  for(let i=0;i<4097;i++) mesh.box(0,1,0,1,1,1);') }, /^ {2}/],
+    ['argument', { 'main.js': outsideOf('  mesh.sheet({ far: "brick" });') }, /^ {2}main\.js:2:8: sheet\(\): unknown far/],
     ['argument', { 'main.js': outsideOf("  mesh.box(0, 0.5, 0, 1, 1, 1, { sparkle: true });") }, /^ {2}main\.js:2:8: box\(\): /],
   ];
   for (const [kind, files, reason] of cases) {
@@ -188,7 +195,7 @@ test('a folder that cannot be used is status 2: a line for each thing wrong, eac
   const several = await validate(t, { 'block.json': { size: [10, 4], main: '../main.js', scene: 1 }, 'main.js': main });
   assert.deepEqual([several.status, several.lines], [2, [
     'block.json: "scene" is not a member a block.json has, which are "size", "main", "files", "api" and "sleeps"',
-    'block.json: "size" must be [x, y, z] in whole metres, each at least 1, x and z at most 232 and y at most 64, and is [10,4]',
+    'block.json: "size" must be [x, y, z] in whole metres, each at least 1, x and z at most 232, and y at most 64 or 10 times the longer of x and z, whichever is more, up to 500, and is [10,4]',
     'block.json: the path "../main.js" has a part that is . or .., and a path names a file in the folder plainly',
   ]]);
 
@@ -233,11 +240,11 @@ test('what comes out of the child is printed as what it should be or not at all'
     { files: ['main.js'], errors: [], size: [10, 4, 10], main: 'main.js' },
     1,
     { verdict: { is: 'drawn', vertices: 0, triangles: 0, raw: new Uint8Array(0), reach: [0, 0, 0, 0, 0, 0] }, inside: false, ms: 0.2, log: [[2, 'x\u001by'], [7, 'odd level']] },
-    { vertices: 65535, triangles: 32768, ms: 500 },
+    { vertices: 131072, triangles: 65536, ms: 500 },
   );
   assert.deepEqual(lines, [
     'outside: ok',
-    '  0 of 65535 vertices, 0 of 32768 triangles, 1 of 500 ms',
+    '  0 of 131072 vertices, 0 of 65536 triangles, 1 of 500 ms',
     '  reaches 0 x 0 x 0 m of its 10 x 4 x 10 m box',
     'program: 1 file, 1 byte; main.js exports outside',
     '  main.js exports no init: the block has no inside',

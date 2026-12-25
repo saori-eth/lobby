@@ -1,6 +1,6 @@
 // The solids of the street as light meets them: what a ray hits, what shines, and what colour comes back.
 //
-// A block's outside is a list of at most 512 exact solids (../block/ExteriorShapes), and that is all this needs. A ray is
+// A block's outside is a list of at most 4,096 exact solids (../block/ExteriorShapes), and that is all this needs. A ray is
 // taken to a solid's own frame and tested against the solid itself, not against its triangles, so nothing here depends on
 // how finely anybody draws. The solids of a block are in a tree of boxes (`Building`), and what is around a place is a
 // handful of buildings. It is plain arithmetic: it runs in a worker (./lightWorker) and in Node.

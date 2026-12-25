@@ -17,7 +17,8 @@
 // (`packages/engine/program.d.ts`). Two of them are said by this check alone, of a child that was ended: `memory`
 // (it held more memory than a program's child may) and `ended` (it ended by itself, or wrote what no
 // program's runtime writes). The place is as much of file, line and column as is known. REFUSED: a mesh
-// was drawn and broke the mesh rule or the compressed size limit (`exterior-size`).
+// was drawn and broke the mesh rule or the compressed size limit (`exterior-size`), or something is wrong
+// with a sheet it is painted with (`sheet`).
 //
 // Everything in a FAILED line but its first three words comes out of the child, where the program runs
 // beside the runtime that reports on it, so none of it is believed to be what it should: a kind that is
@@ -30,7 +31,7 @@
 // serves nothing on the strength of it, and asks again a little later. That is also what happens on
 // every reading where the OS cannot report process memory. No unmonitored program runs.
 
-import { compressExterior, exteriorReport } from '../../../packages/engine/extras/block/ExteriorDetail.ts';
+import { exteriorReport } from '../../../packages/engine/extras/block/ExteriorReport.ts';
 import { apiNote } from '../../../packages/engine/extras/host/HostFolder.ts';
 import { outsideCheck } from './engine.ts';
 import type { Checked, FolderCheck, FolderReading } from './types.ts';
@@ -39,6 +40,15 @@ import type { Checked, FolderCheck, FolderReading } from './types.ts';
 export type OutsideResult = import('../../../packages/engine/sandbox/hostside/OutsideCheck.ts').OutsideResult;
 type OutsideVerdict = import('../../../packages/engine/sandbox/hostside/OutsideCheck.ts').OutsideVerdict;
 type RunningCheck = import('../../../packages/engine/sandbox/hostside/OutsideCheck.ts').RunningCheck;
+/** The drawing a host publishes of an outside that was drawn, or why there is none. */
+export type Compression = import('../../../packages/engine/extras/block/ExteriorDetail.ts').Compression;
+
+/** Packs what was drawn, if anything was, as it is published. */
+export async function drawingOf({ verdict }: OutsideResult): Promise<Compression | undefined> {
+  if (verdict.is !== 'drawn') return undefined;
+  const { compressExterior } = await import('../../../packages/engine/extras/block/ExteriorDetail.ts');
+  return compressExterior(verdict.raw);
+}
 /** What a test may change of a check: see `OutsideSettings` there. The command line changes nothing of it. */
 export type CheckSettings = import('../../../packages/engine/sandbox/hostside/OutsideCheck.ts').OutsideSettings;
 
@@ -91,7 +101,7 @@ function place(found: { file?: string; line?: number; column?: number }): string
  * A verdict that does not pass, as the two parts a host and `mv-host validate` both say: the verdict with
  * its kind or code in brackets, and the reason. `undefined` for a verdict that passes.
  */
-export function notPassed(verdict: OutsideVerdict, compressedBytes?: number | null): { verdict: string; reason: string } | undefined {
+export function notPassed(verdict: OutsideVerdict, drawing?: Compression): { verdict: string; reason: string } | undefined {
   if (verdict.is === 'failed') {
     const kind = A_KIND.test(verdict.kind) ? verdict.kind : 'ended';
     return { verdict: `outside: FAILED while running (${kind})`, reason: `${place(verdict)}${printable(verdict.message)}` };
@@ -99,15 +109,16 @@ export function notPassed(verdict: OutsideVerdict, compressedBytes?: number | nu
   if (verdict.is === 'refused') {
     return { verdict: `outside: REFUSED after building (${verdict.code})`, reason: verdict.message };
   }
-  const detail = exteriorReport(compressedBytes);
+  if (drawing?.wrong !== undefined) return { verdict: 'outside: REFUSED after building (sheet)', reason: printable(drawing.wrong) };
+  const detail = exteriorReport(drawing?.compressedBytes);
   if (detail?.refused) return { verdict: 'outside: REFUSED after building (exterior-size)', reason: detail.text };
   return undefined;
 }
 
 /** What a host is told of a check that was made: no line, what was drawn and whether the program has an inside, or the one line that says why not. */
-export function checkedOf(result: OutsideResult, compressedBytes?: number | null): Checked {
+export function checkedOf(result: OutsideResult, drawing?: Compression): Checked {
   const { verdict } = result;
-  const wrong = notPassed(verdict, compressedBytes);
+  const wrong = notPassed(verdict, drawing);
   if (wrong) return { errors: [`${wrong.verdict}: ${wrong.reason}`] };
   // Whether the program has an inside is its own word, heard in the same run: a host runs the host half only of one that has.
   if (verdict.is !== 'drawn') return { errors: [], outside: null, inside: result.inside };
@@ -146,8 +157,8 @@ export function createCheck(settings: CheckSettings = {}): HostCheck {
     if (stopped) one.stop();
     try {
       const result = await one.done;
-      const detail = result.verdict.is === 'drawn' ? await compressExterior(result.verdict.raw) : undefined;
-      const checked = checkedOf(result, detail?.compressedBytes);
+      const detail = await drawingOf(result);
+      const checked = checkedOf(result, detail);
       // What is wrong may well be that the contract has changed since the program was written.
       const note = apiNote(reading.api);
       if (checked.errors.length > 0 && note !== undefined) checked.errors.push(note);
@@ -156,7 +167,7 @@ export function createCheck(settings: CheckSettings = {}): HostCheck {
         const { pack } = await import('../../../packages/engine/extras/block/FacadePreview.ts');
         checked.outside.compressedBytes = detail.compressedBytes;
         checked.exterior = detail.exterior;
-        checked.facade = pack(decodeShapes(result.verdict.raw), reading.size!);
+        checked.facade = pack(decodeShapes(result.verdict.raw, reading.size![1]), reading.size!);
       }
       return checked;
     } finally {

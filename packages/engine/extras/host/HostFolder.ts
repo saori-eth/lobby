@@ -11,7 +11,7 @@
 //     { "size": [6, 4, 6], "main": "main.js", "files": ["lantern.js", "main.js"] }
 //
 // - `size` is needed: the block's box along x, y (up) and z, three whole numbers of metres. Each is at
-//   least 1; x and z are at most MAX_SIDE_M and y at most MAX_HEIGHT_M.
+//   least 1; x and z are at most MAX_SIDE_M and y at most what `mostHeight` gives for them.
 // - `main` is the path of the file that is run. It is DEFAULT_MAIN if left out.
 // - `files` is every file of the program, as a list of 1 to MAX_FILES paths, the main file among them
 //   and none of them twice. It is the main file alone if left out.
@@ -136,12 +136,17 @@ export const MAX_FILE_BYTES = 16 * 1024 * 1024;
 export const MAX_PROGRAM_BYTES = 64 * 1024 * 1024;
 
 /**
- * The longest side of a block's box along x and z, and its greatest height, in whole metres (`BLOCK_MAX_SIDE_M`,
- * `BLOCK_MAX_HEIGHT_M`). In the four districts around the start of the world a side is at most 60 m
+ * The longest side of a block's box along x and z, in whole metres (`BLOCK_MAX_SIDE_M`). In the four districts around the start of the world a side is at most 60 m
  * (`BLOCK_MAX_SIDE_CENTRAL_M`), which is a rule of the ground and not of the folder.
  */
 export const MAX_SIDE_M = 232;
-export const MAX_HEIGHT_M = 64;
+/**
+ * How tall a block may be, in whole metres (`BLOCK_MAX_HEIGHT_M`, `BLOCK_ANY_HEIGHT_M`, `BLOCK_MAX_SLENDER`): any may be
+ * `ANY_HEIGHT_M`, and one that is wide enough `MAX_SLENDER` times the longer of its sides, up to `MAX_HEIGHT_M`.
+ */
+export const MAX_HEIGHT_M = 500, ANY_HEIGHT_M = 64, MAX_SLENDER = 10;
+/** The most metres that a block of these sides may be tall (`mv_proto::most_height`). */
+export const mostHeight = (width: number, depth: number): number => Math.min(MAX_HEIGHT_M, Math.max(ANY_HEIGHT_M, MAX_SLENDER * Math.max(width, depth)));
 
 /** The members a block.json has. */
 const MEMBERS = ['size', 'main', 'files', 'api', 'sleeps'];
@@ -228,11 +233,11 @@ export function readBlockFile(bytes: Uint8Array): { block: Block } | { errors: s
     if (!MEMBERS.includes(key)) say(`${shown(key)} is not a member a block.json has, which are "size", "main", "files", "api" and "sleeps"`);
   }
 
-  const most = [MAX_SIDE_M, MAX_HEIGHT_M, MAX_SIDE_M];
   const size = said.size;
+  const most = [MAX_SIDE_M, Array.isArray(size) ? mostHeight(Number(size[0]) || 0, Number(size[2]) || 0) : 0, MAX_SIDE_M];
   const sized = Array.isArray(size) && size.length === 3 && size.every((side, axis) => typeof side === 'number' && Number.isInteger(side) && side >= 1 && side <= most[axis]!);
   if (!sized) {
-    const rule = `[x, y, z] in whole metres, each at least 1, x and z at most ${MAX_SIDE_M} and y at most ${MAX_HEIGHT_M}`;
+    const rule = `[x, y, z] in whole metres, each at least 1, x and z at most ${MAX_SIDE_M}, and y at most ${ANY_HEIGHT_M} or ${MAX_SLENDER} times the longer of x and z, whichever is more, up to ${MAX_HEIGHT_M}`;
     say(size === undefined ? `it has no "size", which is needed: the block's box as ${rule}` : `"size" must be ${rule}, and is ${shown(size)}`);
   }
 

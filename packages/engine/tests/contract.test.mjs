@@ -41,6 +41,9 @@ const { INSIDE, JUMP_HEIGHT, PLAYER } = await import('../extras/world/PlayerBody
 const mesh = await import('../wasm/mv_mesh_web.js');
 mesh.initSync({ module: readFileSync(new URL('../wasm/mv_mesh_web_bg.wasm', import.meta.url)) });
 const RULE = mesh.limits();
+const { SHEETS, WALL_BYTES } = await import('../extras/block/WallSheets.ts');
+const { LIMITS: STROKES } = await import('../extras/paint/Strokes.ts');
+const WALLS = { sheets: SHEETS, strokes: STROKES.paint, bytes: WALL_BYTES };
 
 const TEXTS = {
   wire: read('../sandbox/wire.ts'),
@@ -166,7 +169,7 @@ test('every row of the LIMITS tables is the number the code holds a program to',
 
   /** Rows of a label and a number. */
   const rows = (list) => Object.fromEntries(list.map((row) => {
-    const found = /^(.*?)\s{2,}([\d,.]+)$/.exec(row);
+    const found = /^(.*?)\s{2,}([\d,.]+)(?:\s{3,}\(.*\))?$/.exec(row);
     assert.ok(found, `this row of the contract is no label and a number: "${row}"`);
     return [found[1], number(found[2])];
   }));
@@ -186,6 +189,8 @@ test('every row of the LIMITS tables is the number the code holds a program to',
     triangles: RULE.maxMeshTriangles,
     'bytes of the finished mesh': RULE.maxMeshLen,
     shapes: RULE.maxShapes,
+    sheets: WALLS.sheets,
+    'strokes on them all together': WALLS.strokes,
     'distinct extrusion profiles and tapers': RULE.maxTemplates,
     'milliseconds at a visitor (outsideMs)': RULE.visitorOutsideMs,
     'milliseconds at the host': RULE.hostOutsideMs,
@@ -214,12 +219,13 @@ test('the numbers the contract repeats in its sentences are the code\'s', () => 
     assert.ok(found, `the contract no longer says ${pattern}`);
     assert.deepEqual(found.slice(1).map(number), numbers, `the contract says "${found[0]}"`);
   };
-  said(/x and z are at most (\d+) and y at most (\d+)\./, block.MAX_SIDE_M, block.MAX_HEIGHT_M);
+  said(/x and z are at most (\d+) and y at most (\d+)\. Any block may be (\d+) high; above that, y is at most (\d+) times the longer/, block.MAX_SIDE_M, block.MAX_HEIGHT_M, block.ANY_HEIGHT_M, block.MAX_SLENDER);
   said(/It is at most (\d+) bytes of UTF-8\./, block.MAX_PATH_BYTES);
   said(/is limited: ([\d,]+) ms at a visitor and ([\d,]+) ms at the host\./, RULE.visitorOutsideMs, RULE.hostOutsideMs);
-  said(/one mesh of at most ([\d,]+) vertices and ([\d,]+) triangles\./, RULE.maxMeshVertices, RULE.maxMeshTriangles);
-  const exteriorBytes = constant(read('../extras/block/ExteriorDetail.ts'), 'LIMIT');
-  said(/compressed exterior must fit in ([\d,]+) bytes\./, exteriorBytes);
+  said(/one mesh of at most ([\d,]+) shapes, ([\d,]+) vertices and ([\d,]+) triangles\./, RULE.maxShapes, RULE.maxMeshVertices, RULE.maxMeshTriangles);
+  said(/A mesh has at most (\d+) sheets with (\d+) strokes together, and packed they take at most ([\d,]+) of/, WALLS.sheets, WALLS.strokes, WALLS.bytes);
+  const exteriorBytes = constant(read('../extras/block/ExteriorReport.ts'), 'LIMIT');
+  said(/compressed exterior, with what its walls are painted with, must fit in ([\d,]+) bytes,/, exteriorBytes);
   assert.match(read('../../../shared/proto/src/skyline.rs'), new RegExp(`const EXTERIOR_BYTES: usize = ${exteriorBytes};`));
   said(/A side is at most ([\d,]+) texels\./, wire.LIMITS.textureSide);
   said(/`console\.log`, `warn` and `error` go to the author's tools, (\d+) lines a second at most and (\d+) characters a line\./, wire.MAX_LOGS_A_SECOND, wire.MAX_TEXT_CHARS);
@@ -364,7 +370,7 @@ test('FailureKind is every kind of failure the runtime and the host\'s check can
 test('RefusalCode is every code the rule of meshes can refuse with', () => {
   const body = /pub fn code\(&self\) -> &'static str \{([\s\S]*?)\n    \}/.exec(TEXTS.place);
   assert.ok(body, 'the rule no longer has a function code');
-  const codes = [...body[1].matchAll(/=> "([a-z-]+)"/g)].map((match) => match[1]).sort();
+  const codes = [...body[1].matchAll(/=> (?:\{\s*)?"([a-z-]+)"/g)].map((match) => match[1]).sort();
   assert.equal(codes.length, 7);
   assert.deepEqual(union(MODULE, 'RefusalCode'), codes);
   for (const code of codes) assert.match(MODULE, new RegExp(`^   \\* - (?:[a-z-]+, )*${code}(?:, [a-z-]+)*: `, 'm'), `the contract does not say what ${code} is`);

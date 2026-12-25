@@ -118,7 +118,7 @@ self.__mv_outside = (function () {
     const size = [+block.size[0], +block.size[1], +block.size[2]];
     const given = Object.freeze({ size: Object.freeze(size), random: random(block.name || []) });
     // A writer of its own for the one call: nothing kept from anywhere else can reach this mesh.
-    const mesh = new MeshBuilder();
+    const mesh = new MeshBuilder(size[1]);
     let result;
     // Called as a plain function: the two arguments are all it is handed, and `this` is nothing.
     try { const draw = namespace.outside; result = draw(mesh, given); } catch (error) { out.fail = thrown(error, MeshError); return out; }

@@ -121,7 +121,7 @@ test('the front faces the person placing the block', () => {
 test('sides and heights are whole and within a block\'s', () => {
   assert.deepEqual([sideOf(1), sideOf(12.4), sideOf(999)], [LEAST_SIDE_M, 12, MOST_SIDE_M]);
   assert.equal(MOST_SIDE_M, 232);
-  assert.deepEqual([heightOf(0), heightOf(7.6), heightOf(900)], [4, 8, 64]);
+  assert.deepEqual([heightOf(0, 6, 6), heightOf(7.6, 6, 6), heightOf(900, 6, 6), heightOf(900, 12, 20), heightOf(900, 60, 6)], [4, 8, 64, 200, 500]);
   assert.deepEqual([usualHeight(6, 60), usualHeight(16, 24), usualHeight(60, 60)], [5, 8, 20]);
 });
 

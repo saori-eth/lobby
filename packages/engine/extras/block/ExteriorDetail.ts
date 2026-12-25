@@ -1,7 +1,11 @@
 // The outside of a block as its host sends it, compressed with zlib. Group matching
 // bytes across shapes, so runs of identical finishes and dimensions stay cheap.
-const LIMIT = 16384;
-const MAX_SHAPES = 512;
+// What the shapes are painted with comes after them, packed (./WallSheets).
+import { LIMIT } from './ExteriorReport';
+import { cutPaint } from './ExteriorShapes';
+import { WALL_BYTES, packWalls, sheetsOf, unpackWalls, type WallSheet } from './WallSheets';
+
+const MAX_SHAPES = 4096;
 const MAX_RECORD = 74;
 
 function length(kind: number, points: number): number {
@@ -12,26 +16,30 @@ function length(kind: number, points: number): number {
 }
 
 /** Report the compressed size even when the drawing is too large to publish. */
-interface Compression {
+export interface Compression {
   compressedBytes: number | null;
   exterior?: Uint8Array;
+  /** What is wrong with what it is painted with, in words for its author. Then there is no drawing. */
+  wrong?: string;
 }
 
-export function exteriorReport(bytes: number | null | undefined): { text: string; refused: boolean } | undefined {
-  if (bytes === undefined || bytes === 0) return;
-  if (bytes !== null && bytes <= LIMIT) {
-    return { text: `Compressed exterior uses ${bytes} of ${LIMIT} bytes.`, refused: false };
-  }
-  if (bytes === null) return { text: 'Exterior compression unavailable. The host cannot check its size.', refused: true };
-  return {
-    text: `Compressed exterior is ${bytes} bytes, over the ${LIMIT}-byte limit. Reduce it by at least ${bytes - LIMIT} ${bytes - LIMIT === 1 ? 'byte' : 'bytes'}.`,
-    refused: true,
-  };
+/** The outside of a block: the records of its shapes (./ExteriorShapes), not checked yet, and the sheets they are painted with. */
+export interface Expanded {
+  shapes: Uint8Array;
+  sheets: WallSheet[];
 }
 
 /** Only called on an already checked outside. A host must refuse a drawing it cannot measure. */
-export async function compressExterior(raw: Uint8Array): Promise<Compression> {
-  if (!raw.length) return { compressedBytes: 0 };
+export async function compressExterior(given: Uint8Array): Promise<Compression> {
+  if (!given.length) return { compressedBytes: 0 };
+  const { shapes: raw, text } = cutPaint(given);
+  let walls: Uint8Array = new Uint8Array();
+  try {
+    if (text !== undefined) walls = packWalls(sheetsOf(text));
+  } catch (error) {
+    return { compressedBytes: null, wrong: (error as Error).message };
+  }
+  if (walls.length > WALL_BYTES) return { compressedBytes: null, wrong: `the sheets take ${walls.length} bytes, and at most ${WALL_BYTES} are allowed: use fewer strokes` };
   try {
     const records: Uint8Array[] = [];
     for (let i = 0; i < raw.length;) {
@@ -40,12 +48,13 @@ export async function compressExterior(raw: Uint8Array): Promise<Compression> {
       records.push(raw.subarray(i, end));
       i = end;
     }
-    const bytes = new Uint8Array(raw.length + 2);
+    const bytes = new Uint8Array(2 + raw.length + walls.length);
     new DataView(bytes.buffer).setUint16(0, records.length, true);
     let to = 2;
     for (let column = 0; column < MAX_RECORD; column++) {
       for (const record of records) if (column < record.length) bytes[to++] = record[column];
     }
+    bytes.set(walls, to);
     const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'));
     const packed = new Uint8Array(await new Response(stream).arrayBuffer());
     return { compressedBytes: packed.length, exterior: packed.length <= LIMIT ? packed : undefined };
@@ -54,11 +63,11 @@ export async function compressExterior(raw: Uint8Array): Promise<Compression> {
   }
 }
 
-/** Bound inflation before unpacking. The caller still has to run the mesh rule. */
-export async function expandExterior(packed: Uint8Array): Promise<Uint8Array> {
+/** Bound inflation before unpacking. The caller still has to run the mesh rule on the shapes. */
+export async function expandExterior(packed: Uint8Array): Promise<Expanded> {
   if (!packed.length || packed.length > LIMIT) throw Error('Invalid exterior length');
   const reader = new Blob([packed.slice()]).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
-  const bytes = new Uint8Array(2 + MAX_SHAPES * MAX_RECORD);
+  const bytes = new Uint8Array(2 + MAX_SHAPES * MAX_RECORD + WALL_BYTES);
   let end = 0;
   for (;;) {
     const { done, value } = await reader.read();
@@ -76,13 +85,13 @@ export async function expandExterior(packed: Uint8Array): Promise<Uint8Array> {
   for (let i = 0; i < count; i++) {
     offsets.push(offsets[i] + length(bytes[2 + i], bytes[2 + 5 * count + i]));
   }
-  if (offsets[count] !== end - 2) throw Error('Invalid exterior length');
-  const raw = new Uint8Array(end - 2);
+  if (offsets[count] > end - 2) throw Error('Invalid exterior length');
+  const raw = new Uint8Array(offsets[count]);
   let from = 2;
   for (let column = 0; column < MAX_RECORD; column++) {
     for (let i = 0; i < count; i++) {
       if (offsets[i] + column < offsets[i + 1]) raw[offsets[i] + column] = bytes[from++];
     }
   }
-  return raw;
+  return { shapes: raw, sheets: unpackWalls(bytes.slice(from, end)) };
 }

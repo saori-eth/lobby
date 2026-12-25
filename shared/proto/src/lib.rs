@@ -221,8 +221,12 @@ pub const DISTRICT_SIZE_M: i32 = 256;
 pub const BLOCK_MARGIN_M: i32 = 12;
 /// The least ground between two blocks, in metres: a lane. See [`BlockBounds::clear_of`].
 pub const BLOCK_GAP_M: i32 = 10;
-/// The tallest a block may be, in metres.
-pub const BLOCK_MAX_HEIGHT_M: u16 = 64;
+/// The tallest a block may be, in metres, if it is wide enough for it. See [`most_height`].
+pub const BLOCK_MAX_HEIGHT_M: u16 = 500;
+/// How tall any block may be, however narrow it is, in metres. See [`most_height`].
+pub const BLOCK_ANY_HEIGHT_M: u16 = 64;
+/// How many times as tall as its longer side a block may be above [`BLOCK_ANY_HEIGHT_M`]. See [`most_height`].
+pub const BLOCK_MAX_SLENDER: u16 = 10;
 /// The longest a block may be along x or along z, in metres: a district less the margin at both of
 /// its edges. See [`BlockBounds`].
 pub const BLOCK_MAX_SIDE_M: u16 = (DISTRICT_SIZE_M - 2 * BLOCK_MARGIN_M) as u16;
@@ -772,10 +776,11 @@ pub enum ClientToNode {
     /// Version 2. Replace the claim's preview and close drawing together.
     /// The first field is as in PublishFacade. The second is the checked exterior
     /// shape stream (mv_mesh::shapes) in columns, zlib compressed, at most
-    /// [`Facade::EXTERIOR_BYTES`], and [`Facade::EXTERIOR_BYTES_BEFORE`] below version 5. Inflate to at most 37 KiB plus two bytes:
-    /// the shape count (1..=512, little-endian u16), then byte zero of each
+    /// [`Facade::EXTERIOR_BYTES`], and [`Facade::EXTERIOR_BYTES_BEFORE`] below version 5. Inflate to at most 300 KiB:
+    /// the shape count (1..=4096, little-endian u16), then byte zero of each
     /// record in order, then byte one, and so on, skipping records shorter
     /// than the column. The kind and point count columns determine lengths.
+    /// What is left after the last column, at most 4 KiB, is what the shapes are painted with (`extras/block/walls.ts`).
     /// Nodes never inflate it. Viewers check shapes against the claim before use.
     /// PublishFacade alone replaces both and withdraws any previous drawing.
     /// A node may publish a change later if an identity makes many of them, and then only the newest
@@ -1088,7 +1093,7 @@ pub fn district_owner(district: District, nodes: &[NodeId]) -> Option<NodeId> {
 /// so a node that arbitrates a district can decide every claim in it without asking anybody, and an
 /// avenue twice the margin wide stays free between any two districts. The largest block is a district less
 /// its margins on a side ([`BLOCK_MAX_SIDE_M`]), or [`BLOCK_MAX_SIDE_CENTRAL_M`] in the four around the
-/// start, and [`BLOCK_MAX_HEIGHT_M`] tall.
+/// start, and as tall as [`most_height`] says.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct BlockBounds {
     /// The corner with the lowest x and z, as `[x, z]`.
@@ -1105,8 +1110,11 @@ pub enum BoundsError {
     /// A side or the height is zero.
     #[error("a block must be at least a metre each way")]
     Empty,
-    /// The box is taller than [`BLOCK_MAX_HEIGHT_M`].
-    #[error("a block may be at most {BLOCK_MAX_HEIGHT_M} m tall")]
+    /// The box is taller than one this wide may be ([`most_height`]).
+    #[error(
+        "a block may be at most {BLOCK_MAX_HEIGHT_M} m tall, and above {BLOCK_ANY_HEIGHT_M} m at most \
+         {BLOCK_MAX_SLENDER} times as tall as its longer side"
+    )]
     TooTall,
     /// The box comes nearer than [`BLOCK_MARGIN_M`] to an edge of the district its lowest corner is
     /// in, or crosses one.
@@ -1120,6 +1128,16 @@ pub enum BoundsError {
     /// [`BLOCK_MAX_SIDE_M`].
     #[error("a block is longer than its area allows")]
     TooWide,
+}
+
+/// The most metres a block of these sides may be tall: [`BLOCK_ANY_HEIGHT_M`] for any, and for one whose longer
+/// side is more than a tenth of that ([`BLOCK_MAX_SLENDER`]) so many times this side, up to [`BLOCK_MAX_HEIGHT_M`].
+///
+/// Those who speak a node version below 5 know of [`BLOCK_ANY_HEIGHT_M`] alone. Such a node refuses the claim of a
+/// taller block, and such a client leaves the block out, as if nobody had told it of one.
+pub fn most_height(size: [u16; 2]) -> u16 {
+    let slender = size[0].max(size[1]).saturating_mul(BLOCK_MAX_SLENDER);
+    slender.clamp(BLOCK_ANY_HEIGHT_M, BLOCK_MAX_HEIGHT_M)
 }
 
 impl BlockBounds {
@@ -1147,7 +1165,7 @@ impl BlockBounds {
         if self.size[0] == 0 || self.size[1] == 0 || self.height == 0 {
             return Err(BoundsError::Empty);
         }
-        if self.height > BLOCK_MAX_HEIGHT_M {
+        if self.height > most_height(self.size) {
             return Err(BoundsError::TooTall);
         }
         let district = self.district();
@@ -2127,6 +2145,14 @@ mod tests {
         assert_eq!(bounds([20, 20], [0, 5]).check(), Err(BoundsError::Empty));
         assert_eq!(BlockBounds { min: [20, 20], size: [5, 5], height: 0 }.check(), Err(BoundsError::Empty));
         assert_eq!(BlockBounds { min: [20, 20], size: [5, 5], height: 65 }.check(), Err(BoundsError::TooTall));
+        for (size, most) in
+            [([1, 1], 64), ([6, 6], 64), ([6, 7], 70), ([30, 12], 300), ([50, 1], 500), ([232, 232], 500)]
+        {
+            assert_eq!(most_height(size), most);
+            let min = [268, 268];
+            assert!(BlockBounds { min, size, height: most }.check().is_ok(), "{size:?}");
+            assert_eq!(BlockBounds { min, size, height: most + 1 }.check(), Err(BoundsError::TooTall), "{size:?}");
+        }
         assert_eq!(bounds([i32::MAX, i32::MIN], [u16::MAX, u16::MAX]).check(), Err(BoundsError::OutsideDistrict));
     }
 

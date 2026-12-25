@@ -13,7 +13,7 @@ const block = await import('../extras/host/HostFolder.ts');
 const client = await import('../wasm/mv_client_web.js');
 client.initSync({ module: readFileSync(new URL('../wasm/mv_client_web_bg.wasm', import.meta.url)) });
 
-const { BLOCK_FILE, BLOCK_FILE_LIMIT, DEFAULT_MAIN, MAX_FILES, MAX_FILE_BYTES, MAX_HEIGHT_M, MAX_PATH_BYTES, MAX_PROGRAM_BYTES, MAX_SIDE_M } = block;
+const { BLOCK_FILE, BLOCK_FILE_LIMIT, DEFAULT_MAIN, MAX_FILES, MAX_FILE_BYTES, MAX_HEIGHT_M, MAX_PATH_BYTES, MAX_PROGRAM_BYTES, MAX_SIDE_M, mostHeight } = block;
 
 const bytesOf = (text) => new TextEncoder().encode(text);
 
@@ -42,13 +42,14 @@ const refused = (said) => {
   return reading.errors;
 };
 
-const SIZE_RULE = `[x, y, z] in whole metres, each at least 1, x and z at most ${MAX_SIDE_M} and y at most ${MAX_HEIGHT_M}`;
+const SIZE_RULE = `[x, y, z] in whole metres, each at least 1, x and z at most ${MAX_SIDE_M}, and y at most 64 or 10 times the longer of x and z, whichever is more, up to ${MAX_HEIGHT_M}`;
 
 test('the limits are the ones the manifest and the node hold a block to', () => {
   assert.deepEqual(
     [BLOCK_FILE, DEFAULT_MAIN, BLOCK_FILE_LIMIT, MAX_FILES, MAX_PATH_BYTES, MAX_FILE_BYTES, MAX_PROGRAM_BYTES, MAX_SIDE_M, MAX_HEIGHT_M],
-    ['block.json', 'main.js', 262144, 1024, 128, 16777216, 67108864, 232, 64],
+    ['block.json', 'main.js', 262144, 1024, 128, 16777216, 67108864, 232, 500],
   );
+  assert.deepEqual([[1, 1], [6, 7], [30, 12], [50, 1], [232, 232]].map(([x, z]) => mostHeight(x, z)), [64, 70, 300, 500, 500]);
   assert.deepEqual(
     [FORMAT.blockFile, FORMAT.blockFileLimit, FORMAT.fileLimit, FORMAT.totalLimit],
     ['block.json', BLOCK_FILE_LIMIT, MAX_FILE_BYTES, MAX_PROGRAM_BYTES],
@@ -85,7 +86,9 @@ test('size is needed, and is three whole numbers in range before anything is pac
     [6, 4, '6'],
     [6, null, 6],
     [MAX_SIDE_M + 1, 4, 6],
-    [6, MAX_HEIGHT_M + 1, 6],
+    [60, MAX_HEIGHT_M + 1, 60],
+    [6, 65, 6],
+    [7, 201, 20],
     [6, 4, MAX_SIDE_M + 1],
     // What 16 bits would cut to a box a block can have: 65542 is 6, and 65540 is 4.
     [65542, 4, 6],
@@ -103,7 +106,7 @@ test('size is needed, and is three whole numbers in range before anything is pac
   assert.deepEqual(refused('{ "size": [6, 4, NaN] }').length, 1, 'JSON has no NaN');
 
   // The largest box and the smallest are boxes, and y may be higher than x and z may be long.
-  for (const size of [[1, 1, 1], [MAX_SIDE_M, MAX_HEIGHT_M, MAX_SIDE_M], [6, 4, 6]]) {
+  for (const size of [[1, 1, 1], [MAX_SIDE_M, MAX_HEIGHT_M, MAX_SIDE_M], [7, 200, 20], [6, 64, 6], [6, 4, 6]]) {
     const reading = load({ size }, { 'main.js': '// main' });
     assert.deepEqual([reading.errors, reading.size], [[], size]);
   }

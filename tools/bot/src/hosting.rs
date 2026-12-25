@@ -6,8 +6,7 @@
 use std::time::Duration;
 
 use mv_proto::{
-    BLOCK_MARGIN_M, BLOCK_MAX_HEIGHT_M, BLOCK_MAX_SIDE_CENTRAL_M, BLOCK_MAX_SIDE_M, BlockBounds, DISTRICT_SIZE_M,
-    District,
+    BLOCK_MARGIN_M, BLOCK_MAX_SIDE_CENTRAL_M, BLOCK_MAX_SIDE_M, BlockBounds, DISTRICT_SIZE_M, District, most_height,
 };
 
 /// How a bot hosts.
@@ -52,7 +51,7 @@ pub fn bounds_around(at: [f32; 2], size: [u16; 2], height: u16) -> BlockBounds {
         let wanted = (f64::from(middle) - f64::from(side) / 2.0).round() as i64;
         wanted.clamp(lowest, highest).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
     });
-    BlockBounds { min, size, height: height.clamp(1, BLOCK_MAX_HEIGHT_M) }
+    BlockBounds { min, size, height: height.clamp(1, most_height(size)) }
 }
 
 #[cfg(test)]
@@ -76,10 +75,10 @@ mod tests {
     #[test]
     fn a_box_too_large_or_of_no_size_is_made_to_fit() {
         let huge = bounds_around([20.0, 20.0], [500, 0], 900);
-        assert_eq!(huge, BlockBounds { min: [12, 20], size: [60, 1], height: 64 });
+        assert_eq!(huge, BlockBounds { min: [12, 20], size: [60, 1], height: 500 });
         assert!(huge.check().is_ok());
         let away = bounds_around([300.0, 300.0], [500, 0], 900);
-        assert_eq!(away, BlockBounds { min: [268, 300], size: [232, 1], height: 64 });
+        assert_eq!(away, BlockBounds { min: [268, 300], size: [232, 1], height: 500 });
         assert!(away.check().is_ok());
     }
 

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BLOCK_MAX_HEIGHT_M, BLOCK_MAX_SIDE_M, BlobRef};
+use crate::{BLOCK_MAX_HEIGHT_M, BLOCK_MAX_SIDE_M, BlobRef, most_height};
 
 /// The first byte of every encoded [`Manifest`]: which form the bytes after it have. A receiver
 /// refuses a manifest that starts with any other byte ([`ManifestError::Version`]). A change to
@@ -100,7 +100,7 @@ pub const MAX_PROGRAM_LEN: u64 = 64 * 1024 * 1024;
 /// receiver uses no part of it and fetches none of its blobs.
 ///
 /// * The box is one a block can have: no side is 0, `size[0]` and `size[2]` are at most
-///   [`BLOCK_MAX_SIDE_M`] and `size[1]` is at most [`BLOCK_MAX_HEIGHT_M`].
+///   [`BLOCK_MAX_SIDE_M`] and `size[1]` is at most what [`most_height`] gives for them.
 /// * It lists at most [`MAX_MANIFEST_BLOBS`] blobs, and has at least one file and at most
 ///   [`MAX_PROGRAM_FILES`]. Not every list can be at its limit with the longest paths at once:
 ///   the encoding has its own limit.
@@ -187,7 +187,7 @@ pub enum ManifestError {
     /// A side of the box is 0, or the box is larger than a block can be.
     #[error(
         "the box has a side of 0 or is larger than a block can be, \
-         {BLOCK_MAX_SIDE_M} by {BLOCK_MAX_HEIGHT_M} by {BLOCK_MAX_SIDE_M} m"
+         {BLOCK_MAX_SIDE_M} by {BLOCK_MAX_HEIGHT_M} by {BLOCK_MAX_SIDE_M} m, or too tall for how wide it is"
     )]
     Size,
     /// There are more than [`MAX_MANIFEST_BLOBS`] blobs.
@@ -283,7 +283,7 @@ impl Manifest {
     ///    ([`ManifestError::ProgramTooLong`]).
     pub fn validate(&self) -> Result<(), ManifestError> {
         let [x, y, z] = self.size;
-        if x == 0 || y == 0 || z == 0 || x > BLOCK_MAX_SIDE_M || y > BLOCK_MAX_HEIGHT_M || z > BLOCK_MAX_SIDE_M {
+        if x == 0 || y == 0 || z == 0 || x > BLOCK_MAX_SIDE_M || y > most_height([x, z]) || z > BLOCK_MAX_SIDE_M {
             return Err(ManifestError::Size);
         }
         if self.blobs.len() > MAX_MANIFEST_BLOBS {
@@ -526,11 +526,22 @@ mod tests {
 
     #[test]
     fn the_box_is_one_a_block_can_have() {
-        assert_eq!((BLOCK_MAX_SIDE_M, BLOCK_MAX_HEIGHT_M), (232, 64));
-        for size in [[1, 1, 1], [232, 64, 232], [232, 1, 1], [1, 64, 1], [1, 1, 232]] {
+        assert_eq!((BLOCK_MAX_SIDE_M, BLOCK_MAX_HEIGHT_M), (232, 500));
+        for size in [[1, 1, 1], [232, 500, 232], [232, 1, 1], [1, 64, 1], [1, 1, 232], [20, 200, 7], [7, 200, 20]] {
             assert_eq!(Manifest { size, ..manifest() }.validate(), Ok(()), "{size:?}");
         }
-        for size in [[0, 3, 4], [4, 0, 4], [4, 3, 0], [0, 0, 0], [233, 3, 4], [4, 65, 4], [4, 3, 233], [4, 233, 233]] {
+        for size in [
+            [0, 3, 4],
+            [4, 0, 4],
+            [4, 3, 0],
+            [0, 0, 0],
+            [233, 3, 4],
+            [4, 65, 4],
+            [20, 201, 7],
+            [232, 501, 232],
+            [4, 3, 233],
+            [4, 233, 233],
+        ] {
             assert_eq!(refused(&Manifest { size, ..manifest() }), ManifestError::Size, "{size:?}");
         }
         assert_eq!(refused(&Manifest { size: [u16::MAX; 3], ..manifest() }), ManifestError::Size);

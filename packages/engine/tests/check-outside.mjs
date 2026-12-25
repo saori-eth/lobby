@@ -273,7 +273,7 @@ function placeOf(error, base) {
 /** One run of `outside`: the finished mesh. Throws a CheckError of the contract's kind. */
 function draw(outside, size, seed, base) {
   const { MeshBuilder, MeshError } = loadWriter();
-  const writer = new MeshBuilder();
+  const writer = new MeshBuilder(size[1]);
   const block = Object.freeze({ size: Object.freeze([...size]), random: random(seed) });
   const thrown = (error) => {
     const told = new CheckError(error instanceof MeshError ? error.code : 'threw', error instanceof Error ? error.message : `outside threw ${String(error)}, which is not an Error`);

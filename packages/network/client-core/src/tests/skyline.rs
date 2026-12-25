@@ -67,7 +67,7 @@ fn a_preview_needs_a_subscription_an_allowed_box_whole_solids_and_a_node_that_de
     assert_eq!(drain(&mut c), [], "it is asked for once");
 
     assert_eq!(send(&mut c, N2, &[set(bounds, 1)]), [], "the third node decides nothing there");
-    assert_eq!(send(&mut c, N0, &[set(BlockBounds { height: 65, ..bounds }, 1)]), []);
+    assert_eq!(send(&mut c, N0, &[set(BlockBounds { height: 501, ..bounds }, 1)]), []);
     for parts in [vec![], vec![0; 6], vec![255; 6], vec![255; 7], SOLID.repeat(7), SOLID.repeat(37)] {
         assert_eq!(send(&mut c, N0, &[FacadeDelta::Set(Facade { bounds, parts })]), []);
     }

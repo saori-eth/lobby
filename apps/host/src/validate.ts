@@ -7,7 +7,7 @@
 // WHAT IT PRINTS, on standard output, and the status it ends with:
 //
 //     outside: ok                                                                      status 0
-//       1071 of 65535 vertices, 800 of 32768 triangles, 14 of 500 ms
+//       1071 of 131072 vertices, 800 of 65536 triangles, 14 of 500 ms
 //       reaches 5.04 x 2.5 x 5.04 m of its 6 x 3 x 6 m box
 //       Compressed exterior uses 213 of 16384 bytes.
 //     program: 6 files, 1429 bytes; main.js exports outside
@@ -39,12 +39,12 @@
 
 import { readFile } from 'node:fs/promises';
 
-import { compressExterior, exteriorReport } from '../../../packages/engine/extras/block/ExteriorDetail.ts';
+import { exteriorReport } from '../../../packages/engine/extras/block/ExteriorReport.ts';
 import { apiNote } from '../../../packages/engine/extras/host/HostFolder.ts';
 import { initSync, limits } from '../../../packages/engine/wasm/mv_mesh_web.js';
 
-import { notPassed, printable, startCheck } from './check.ts';
-import type { OutsideResult } from './check.ts';
+import { drawingOf, notPassed, printable, startCheck } from './check.ts';
+import type { Compression, OutsideResult } from './check.ts';
 import { realFolder } from './control.ts';
 import { engineImports } from './engine.ts';
 import { messageOf } from './errors.ts';
@@ -77,12 +77,12 @@ export function report(
   bytes: number,
   result: OutsideResult,
   most: { vertices: number; triangles: number; ms: number },
-  compressedBytes?: number | null,
+  drawing?: Compression,
 ): string[] {
   const { verdict } = result;
   const main = reading.main ?? '';
   const lines: string[] = [];
-  const wrong = notPassed(verdict, compressedBytes);
+  const wrong = notPassed(verdict, drawing);
   if (wrong) {
     lines.push(wrong.verdict, `  ${wrong.reason}`);
   } else {
@@ -94,7 +94,7 @@ export function report(
         `  ${verdict.vertices} of ${most.vertices} vertices, ${verdict.triangles} of ${most.triangles} triangles, ${Math.ceil(result.ms)} of ${most.ms} ms`,
         `  reaches ${metres(highX - lowX)} x ${metres(highY - lowY)} x ${metres(highZ - lowZ)} m of its ${x} x ${y} x ${z} m box`,
       );
-      const detail = exteriorReport(compressedBytes);
+      const detail = exteriorReport(drawing?.compressedBytes);
       if (detail) lines.push(`  ${detail.text}`);
     } else {
       lines.push('outside: none', `  ${main} exports no outside: the block has no look from the street`);
@@ -146,9 +146,9 @@ export async function validateFolder(
   const most = { vertices: rule.maxMeshVertices, triangles: rule.maxMeshTriangles, ms: rule.hostOutsideMs };
   rule.free();
   const bytes = [...program.values()].reduce((sum, file) => sum + file.length, 0);
-  const detail = result.verdict.is === 'drawn' ? await compressExterior(result.verdict.raw) : undefined;
-  for (const line of report(reading, bytes, result, most, detail?.compressedBytes)) out(line);
+  const detail = await drawingOf(result);
+  for (const line of report(reading, bytes, result, most, detail)) out(line);
   const note = apiNote(reading.api);
   if (note !== undefined) out(`note: ${note}`);
-  return notPassed(result.verdict, detail?.compressedBytes) ? 1 : 0;
+  return notPassed(result.verdict, detail) ? 1 : 0;
 }

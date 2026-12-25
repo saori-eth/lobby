@@ -590,14 +590,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use mv_proto::mv_identity::{DeviceIdentity, IdentityId};
 use mv_proto::{
-    AVATARS_VERSION, BLOCK_MAX_HEIGHT_M, BlobRef, Block, BlockBounds, ByeReason, ClaimRefusal, ClientToNode,
-    DATAGRAM_BURST_MS, DATAGRAMS_PER_S, DOMAIN_NODE_AUTH, DOMAIN_SIGNAL, District, DistrictNodes, FILES_VERSION,
-    Friend, MAX_FILES_ADDRESS_LEN, MAX_PROGRAM_PAYLOAD_LEN, MAX_SECTION_LEN, MAX_SIGNAL_PAYLOAD_LEN, MAX_VISITS,
+    AVATARS_VERSION, BlobRef, Block, BlockBounds, ByeReason, ClaimRefusal, ClientToNode, DATAGRAM_BURST_MS,
+    DATAGRAMS_PER_S, DOMAIN_NODE_AUTH, DOMAIN_SIGNAL, District, DistrictNodes, FILES_VERSION, Friend,
+    MAX_FILES_ADDRESS_LEN, MAX_PROGRAM_PAYLOAD_LEN, MAX_SECTION_LEN, MAX_SIGNAL_PAYLOAD_LEN, MAX_VISITS,
     NODE_SILENT_MS, NODE_VERSION, NODE_VERSION_OLDEST, NodeId, NodeToClient, PEER_VERSION, PEER_VERSION_OLDEST,
     POSE_INTERVAL_SLOWEST_MS, PROGRAM_BURST_MS, PROGRAM_BYTES_PER_S, PROGRAM_MESSAGES_PER_S, PROGRAM_SLACK_MS,
     PeerDatagram, PeerKey, PeerReliable, PeerUpdate, PeerVersion, Pose, Posed, RejectReason, Rooms, SessionParams,
-    Signal, SkylineTile, Transform, Vec3, VisitRefusal, World, auth_message, distance, is_initiator, pose_interval_ms,
-    sequence_newer, signal_message,
+    Signal, SkylineTile, Transform, Vec3, VisitRefusal, World, auth_message, distance, is_initiator, most_height,
+    pose_interval_ms, sequence_newer, signal_message,
 };
 
 mod avatars;
@@ -3790,11 +3790,11 @@ fn heartbeat_ms(params: &SessionParams) -> u64 {
     target.max(u64::from(params.announce_min_interval_ms)).max(1)
 }
 
-/// Whether a box could be a block in some world: it is not empty and not too tall. Whether it is one in this
+/// Whether a box could be a block in some world: it is not empty, and not too tall for how wide it is. Whether it is one in this
 /// world, by the rules of its district, is asked of [`World::check`] each time it matters, since the world
 /// may change while what a node told of it stays.
 fn plausible(bounds: &BlockBounds) -> bool {
-    bounds.size[0] > 0 && bounds.size[1] > 0 && bounds.height > 0 && bounds.height <= BLOCK_MAX_HEIGHT_M
+    bounds.size[0] > 0 && bounds.size[1] > 0 && bounds.height > 0 && bounds.height <= most_height(bounds.size)
 }
 
 /// Whether a node is off the world's list. With an empty one nobody can tell, and none is.

@@ -11,7 +11,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
-import { exteriorReport } from '../../../packages/engine/extras/block/ExteriorDetail.ts';
+import { exteriorReport } from '../../../packages/engine/extras/block/ExteriorReport.ts';
 import type { NodeAddress } from '../../../packages/engine/extras/transport/Transport.ts';
 import { USAGE, parseArgs } from './args.ts';
 import type { Call, KeyCall, LogsCall, ReloadCall, RunCall, StatusCall } from './args.ts';

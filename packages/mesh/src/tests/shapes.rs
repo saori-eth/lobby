@@ -50,9 +50,9 @@ fn reject_crossings_degeneracies_and_out_of_box_extrusions() {
 #[test]
 fn enforce_each_budget_and_reject_truncation() {
     let mut cube = shape(0, &[0, 20, 0, 10, 30, 10]);
-    assert_eq!(check(&cube.repeat(MAX_SHAPES), SIZE), Ok(6144));
+    assert_eq!(check(&cube.repeat(MAX_SHAPES), SIZE), Ok(49_152));
     assert_eq!(check(&cube.repeat(MAX_SHAPES + 1), SIZE), Err("too many shapes"));
-    assert_eq!(check(&shape(3, &[0, 10, 0, 1, 1, 1]).repeat(114), SIZE), Err("too many triangles"));
+    assert_eq!(check(&shape(3, &[0, 10, 0, 1, 1, 1]).repeat(228), SIZE), Err("too many triangles"));
     for i in 1..cube.len() {
         assert!(check(&cube[..i], SIZE).is_err());
     }
@@ -61,6 +61,53 @@ fn enforce_each_budget_and_reject_truncation() {
         cube[at] = 255;
         assert!(check(&cube, SIZE).is_err());
         cube[at] = old;
+    }
+}
+
+#[test]
+fn heights_of_a_tall_block_are_in_64ths_of_a_metre() {
+    let slab = |bottom: i16, tall: i16| {
+        let mut bytes = vec![0, 0, 9, 9, 9, 0];
+        bytes.extend([0, bottom + tall / 2, 0, 2560, tall, 2560].into_iter().flat_map(i16::to_le_bytes));
+        bytes
+    };
+    // The same numbers are a fourth as high in a block that is not above the line.
+    let place = |bytes: &[u8], height| crate::shapes::check(bytes, [50, height, 50]).map(|stats| stats.reach[4]);
+    assert_eq!(place(&slab(0, 127 * 256), 127), Ok(127.));
+    assert!(place(&slab(0, 127 * 256), 500).is_err(), "it is 508 m tall there");
+    assert_eq!(place(&slab(0, 500 * 64), 500), Ok(500.));
+    let post = |top: i16| {
+        let mut bytes = vec![4, 0, 9, 9, 9, 3];
+        bytes.extend([0, top, 0, 0, 256, 0, 0, 256].into_iter().flat_map(i16::to_le_bytes));
+        bytes
+    };
+    assert_eq!(place(&post(300 * 64), 300), Ok(300.));
+    assert!(place(&post(301 * 64), 300).is_err());
+    let mast = shape(2, &[0, 0, 0, 0, 100, 0, 1, 1]);
+    assert_eq!(place(&mast, 400), Ok(400.));
+}
+
+#[test]
+fn paint_is_the_last_record_and_bounded_and_a_shape_names_one_of_five_sheets() {
+    let mut cube = shape(0, &[0, 20, 0, 10, 30, 10]);
+    let paint = |sheets: u8, text: &[u8]| {
+        let [a, b, c, _] = (text.len() as u32).to_le_bytes();
+        [&[5, sheets, a, b, c, 0][..], text].concat()
+    };
+    cube[1] = 4 | 5 << 3;
+    assert_eq!(check(&cube, SIZE), Ok(12), "it is plain without a sheet");
+    assert_eq!(check(&[&cube[..], &paint(5, b"[  ]")].concat(), SIZE), Ok(12));
+    assert_eq!(check(&[&cube[..], &paint(1, &vec![b' '; crate::shapes::MAX_PAINT])].concat(), SIZE), Ok(12));
+    for bad in [paint(0, b"[]"), paint(6, b"[]"), paint(1, b"[ ]"), paint(1, &vec![b' '; crate::shapes::MAX_PAINT + 2])]
+    {
+        assert_eq!(check(&[&cube[..], &bad].concat(), SIZE), Err("invalid paint"));
+    }
+    for bad in [[&paint(1, b"[]")[..], &cube].concat(), [&paint(1, b"[]")[..], &paint(1, b"[]")].concat()] {
+        assert_eq!(check(&bad, SIZE), Err("paint is not the last record"));
+    }
+    for (finish, why) in [(5, "unknown finish"), (6 << 3, "unknown sheet")] {
+        cube[1] = finish;
+        assert_eq!(check(&cube, SIZE), Err(why));
     }
 }
 

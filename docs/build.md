@@ -11,7 +11,7 @@ This is the one guide to building a block, wherever it is hosted. `mv-host`, whi
 | What you can build | Exports from `mv` | Find in `program.d.ts` |
 | --- | --- | --- |
 | Folder, block.json (also `sleeps`: no copy at the host while nobody is there), imports, coordinates and lifecycle | — | `api/start` |
-| Exterior mesh seen from the street | — | `api/outside` |
+| Exterior mesh seen from the street, painted walls | — | `api/outside` |
 | 3D scenes, lights, textures and materials with Three.js | `scene`, `flush` | `api/scene` |
 | Read files listed in block.json | `asset` | `api/files` |
 | World settings, players, tracked hands and movement | `world` | `api/world` |
@@ -151,8 +151,8 @@ Look at all four sides, and from all four walls: people walk round it and can co
 
 The contract's LIMITS says all of them. Those that shape a block from the start:
 
-- **The outside:** one mesh of at most 65,535 vertices and 32,768 triangles, 512 shapes, done in 500 ms at the host. Keep it plain: the inside is where the work goes.
-- **Exterior size** must fit in 16,384 compressed bytes so nodes can send full detail before a visit. Nearly everything the other limits allow does. The host refuses an oversized upload. If an edit fails, the last working version stays live. Save as often as you like: after 20 changes in a short time, people on the street see the newest at most a minute later. Check the size with `mv-host validate` or `mv-host status`. To reduce it, try fewer shapes or reuse dimensions and colours. Measure again after each edit.
+- **The outside:** one mesh of at most 4,096 shapes, 131,072 vertices and 65,536 triangles, done in 500 ms at the host. Bricks, frames, signs and other flat detail are painted on the walls with `mesh.sheet` and need no shapes (PAINTED WALLS in the contract).
+- **Exterior size** must fit in 16,384 compressed bytes, painted walls included, so nodes can send full detail before a visit. That is about 1,500 shapes that all differ, or 4,096 that repeat as storeys do. The host refuses an oversized upload. If an edit fails, the last working version stays live. Save as often as you like: after 20 changes in a short time, people on the street see the newest at most a minute later. Check the size with `mv-host validate` or `mv-host status`. To reduce it, try fewer shapes or reuse dimensions and colours. Measure again after each edit.
 - **The inside** may draw as many objects, triangles, instances and materials as you like, within 1 GiB of geometry, textures and sound. What bounds it is the visitor's machine: a heavy inside takes longer to open and draws fewer pictures a second. Make many of one thing an instanced mesh, and try it on a phone or an ordinary laptop as well as on yours. There are 32 lights, of which 2 cast shadows, and textures go up to 4,096 on a side. What would pass a limit is left out and reported, and the rest is drawn.
 - **What is solid:** 4,096 solid objects, each instance counted, and 300,000 of their triangles. Beyond, what comes later is drawn and passable. Grass, leaves and small clutter are passable anyway.
 - **The files:** 1,024, all named in `block.json`'s `files`, 64 MiB together and 16 MiB each. Visitors download them at the door and hold them in memory, phones too, so smaller is better: 13 MB took under 3 seconds from a rented server an ocean away, and about 70 over WebRTC, which is how a home computer sends them.
@@ -219,7 +219,7 @@ Run `mv-host` on the owner’s computer or on a Linux VPS. Use the top of a dedi
 **For a new block, ask where it should go and how big it should be.** Ask both together, using any details the owner already gave. Wait for their choices or permission to choose before claiming ground. For an existing block, preserve its size and placement unless asked to change them.
 
 - **Where?** Offer a free spot near the world start, a spot near a point they choose, or an exact corner. They can also draw the place and the size on the ground themselves (**Block** on the tablet), or walk to a point and read X and Z from **Find My**.
-- **How big?** Ask for the footprint and height in whole metres. Offer the starter (12 × 12 m, 6 m high) or suggest dimensions that fit their idea. The maximum footprint is 60 × 60 m in the four central districts and 232 × 232 m farther out. The height limit is 64 m. If a choice won't fit, explain why and ask which part to change.
+- **How big?** Ask for the footprint and height in whole metres. Offer the starter (12 × 12 m, 6 m high) or suggest dimensions that fit their idea. The maximum footprint is 60 × 60 m in the four central districts and 232 × 232 m farther out. Any block may be up to 64 m high, and a wide one up to 10 times its longer side: 30 m wide allows 300 m. Nothing is higher than 500 m. If a choice won't fit, explain why and ask which part to change.
 
 For a new block, copy the starter into a fresh folder. Skip this command for an existing block.
 

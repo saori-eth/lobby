@@ -410,8 +410,8 @@ test('run exits with 2 for a call, a key file, a folder or a surrounding that is
   const empty = join(top, 'empty');
   await mkdir(empty);
   await refused(['run', empty, '--node', NODE, '--corner', '12,12', '--key', key], env, new RegExp(`^mv-host: ${empty} cannot be hosted, because the size of its block is not known:\n  block\\.json: there is no such file in the folder$`));
-  await writeFile(join(empty, 'block.json'), JSON.stringify({ api: PROGRAM_API, size: [10, 65, 10], lights: 2 }));
-  await refused(['run', empty, '--node', NODE, '--corner', '12,12', '--key', key], env, /is not known:\n  block\.json: "lights" is not a member a block\.json has, which are "size", "main", "files", "api" and "sleeps"\n  block\.json: "size" must be \[x, y, z\] in whole metres, each at least 1, x and z at most 232 and y at most 64, and is \[10,65,10\]$/);
+  await writeFile(join(empty, 'block.json'), JSON.stringify({ api: PROGRAM_API, size: [10, 101, 10], lights: 2 }));
+  await refused(['run', empty, '--node', NODE, '--corner', '12,12', '--key', key], env, /is not known:\n  block\.json: "lights" is not a member a block\.json has, which are "size", "main", "files", "api" and "sleeps"\n  block\.json: "size" must be \[x, y, z\] in whole metres, each at least 1, x and z at most 232, and y at most 64 or 10 times the longer of x and z, whichever is more, up to 500, and is \[10,101,10\]$/);
 
   await refused(words(), { HOME: top }, /^mv-host: XDG_RUNTIME_DIR is not set/);
   await refused(['run', join(top, 'absent'), '--node', NODE, '--corner', '12,12', '--key', key], env, /absent is not a folder$/);

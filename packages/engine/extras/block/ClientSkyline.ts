@@ -145,7 +145,7 @@ export class ClientSkyline {
         }
       }
       if (!current()) return;
-      const [raw] = await Promise.all([expandExterior(bytes), initMesh()]);
+      const [{ shapes: raw }] = await Promise.all([expandExterior(bytes), initMesh()]);
       if (!current()) return;
       const { x, y, z } = site.size;
       const { shapes } = readShapes(raw, [x, y, z]);

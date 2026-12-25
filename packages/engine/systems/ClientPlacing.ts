@@ -145,7 +145,7 @@ export class ClientPlacing extends System<PlacingEvents> {
   /** Makes the box this many metres higher, or lower by less than 0. */
   higher(metres: number): void {
     if (!this.active) return;
-    this.#height = heightOf(this.#tall + metres);
+    this.#height = heightOf(this.#tall + metres, this.#box[2], this.#box[3]);
     this.emit('changed');
   }
 
@@ -184,7 +184,8 @@ export class ClientPlacing extends System<PlacingEvents> {
   }
 
   get #tall(): number {
-    return this.#height ?? usualHeight(this.#box[2], this.#box[3]);
+    const [, , width, depth] = this.#box;
+    return this.#height === undefined ? usualHeight(width, depth) : heightOf(this.#height, width, depth);
   }
 
   /** The side the person stands before. */

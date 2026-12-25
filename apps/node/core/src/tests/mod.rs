@@ -1019,7 +1019,7 @@ fn bounds_that_break_the_rules_are_refused_as_out_of_bounds() {
     let mut node = node();
     sign_in(&mut node, &device(1), 1, T0);
     let across_an_edge = bounds([250, 12], [10, 10]);
-    let too_tall = BlockBounds { min: [12, 12], size: [10, 10], height: 65 };
+    let too_tall = BlockBounds { min: [12, 12], size: [10, 10], height: 101 };
     let empty = bounds([12, 12], [0, 10]);
     for bad in [across_an_edge, too_tall, empty] {
         claim(&mut node, 1, bad, T0);

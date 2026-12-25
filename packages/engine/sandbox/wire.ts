@@ -207,10 +207,10 @@ export const MAX_LOGS_A_SECOND = 20;
  * this number, so that a mesh made by another runtime is made again.
  */
 export const OUTSIDE_API = 2;
-/** Full-detail costs. The byte cap is 512 of the largest (16-point) records. */
-export const MAX_MESH_VERTICES = 65_535;
-export const MAX_MESH_TRIANGLES = 32_768;
-export const MAX_MESH_BYTES = 37_888;
+/** Full-detail costs. The byte cap is 4,096 of the largest (16-point) records and 64 KiB of text of what they are painted with. */
+export const MAX_MESH_VERTICES = 131_072;
+export const MAX_MESH_TRIANGLES = 65_536;
+export const MAX_MESH_BYTES = 368_646;
 /** The longest side of a box a mesh can be held to, in whole metres: the rule takes a box as three whole numbers of 16 bits. */
 export const MAX_BOX_SIDE = 65_535;
 /**

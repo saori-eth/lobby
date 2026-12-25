@@ -37,8 +37,9 @@ USAGE:
 
 THE FOLDER holds a file block.json and the files of one program, which is JavaScript:
     { "size": [6, 3, 6], "main": "main.js", "files": ["main.js", "parts/lamp.js"] }
-size is the block's box in whole metres along x, y (up) and z, at most [232, 64, 232], and is
-needed (at most 60 along x and z in the four districts around the start of the world). main is main.js if left out. files is every file of the program, and the main file
+size is the block's box in whole metres along x, y (up) and z, and is needed. x and z are at most 232
+(60 in the four districts around the start of the world), and y at most 64, or 10 times the longer of
+x and z if that is more, up to 500. main is main.js if left out. files is every file of the program, and the main file
 alone if left out. Only block.json and the files it names are read, each a plain file in the
 folder: a link is not followed, wherever it points. With "sleeps": true the program's host half
 runs only while somebody is at the block. mv-host --api prints what a program may do.

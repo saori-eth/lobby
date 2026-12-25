@@ -37,9 +37,10 @@
  *   the author of an older one what to read (docs/versions.md), and refuses one newer than itself.
  *   Without it nobody can tell, and the host says so.
  * - `size` is needed: the box the program is written for, along x, y (up) and z, in whole metres.
- *   Each side is at least 1; x and z are at most 232 and y at most 64. In the four districts around
- *   the start of the world, x and z are at most 60. The host claims exactly this box, and a visitor
- *   draws and runs nothing of a program while the block's box is another.
+ *   Each side is at least 1; x and z are at most 232 and y at most 500. Any block may be 64 high;
+ *   above that, y is at most 10 times the longer of x and z, so a block 30 wide may be 300 high. In the
+ *   four districts around the start of the world, x and z are at most 60. The host claims exactly this
+ *   box, and a visitor draws and runs nothing of a program while the block's box is another.
  * - `main` is the file that is run. It is "main.js" if left out.
  * - `files` is every file of the program, the main file among them. It is the main file alone if
  *   left out. Files are named, not found by following imports, because a file read with `asset()`
@@ -183,10 +184,11 @@
  *   visitor and 500 ms at the host. A timeout ends the sandbox with the failure `clock`.
  * - `init` must not rely on `outside` having run: for a version whose mesh the browser already
  *   holds, `outside` is not called again.
- * - The full exterior fits in one mesh of at most 65,535 vertices and 32,768 triangles.
+ * - The full exterior fits in one mesh of at most 4,096 shapes, 131,072 vertices and 65,536 triangles.
  *   The host and visitor check every shape against the box and recompute the full costs.
  *   A refused drawing cannot be served. The visitor can still enter if its own drawing failed.
- * - The compressed exterior must fit in 16,384 bytes. A larger drawing fails the host check.
+ * - The compressed exterior, with what its walls are painted with, must fit in 16,384 bytes, which is
+ *   about 1,500 shapes that all differ, or 4,096 that repeat as storeys do. A larger drawing fails the host check.
  *   Nodes can share the full exterior before a visit. Check the size
  *   with mv-host validate. A failed edit leaves the last working version live.
  *
@@ -205,10 +207,38 @@
  * it. Large pale walls take the light best. A post or a bar that stands alone and is less than
  * half a metre wide casts no shadow. There is nothing to call or to set.
  *
- * Coordinates and dimensions round to the nearest 1/256 metre. Leave a little space at
- * the edges. For a box resting exactly on the floor, use a height in steps of 1/128 metre
- * and half that for its centre. A failed drawing call spoils the drawing even if caught.
+ * Coordinates and dimensions round to the nearest 1/256 metre, and in a block more than 127 m
+ * high its heights to the nearest 1/64. Leave a little space at
+ * the edges. For a box resting exactly on the floor, use a height in steps of 1/128 metre (1/32 in
+ * such a tall block) and half that for its centre. A failed drawing call spoils the drawing even if caught.
  * The writer belongs to one call of `outside`. Do not keep it.
+ *
+ * PAINTED WALLS
+ *
+ * Bricks, joints, frames of windows, a sign with letters: paint what is flat and leave the shapes for
+ * what stands out. `mesh.sheet(...)` makes a sheet, so many metres wide and high, and what it returns
+ * is given to a shape in place of a finish. It goes over the upright sides of the shape again and
+ * again like wallpaper, or with `once` one time over each side. Tops and undersides stay plain.
+ *
+ *     const brick = mesh.sheet({ size: [2.4, 1.2], color: '#7a4436', paint: [
+ *       { ribs: [30, 2, 90], color: '#c9b8a0', raise: -1 },
+ *     ] });
+ *     const panes = mesh.sheet({ size: [3, 3], far: 'windows', color: '#2c363b', finish: 'metal', paint: [
+ *       { area: [[20, 60], [130, 60], [130, 250], [20, 250]], color: '#ffffff', finish: 'glow' },
+ *     ] });
+ *     mesh.box(0, 15, 0, 20, 30, 20, 0x7a4436, brick).box(0, 15, 10, 12, 27, 0.2, 0xffd9a0, panes);
+ *
+ * - `size` is in metres, each side from 0.1 to 25. `color` is what is under the strokes, and `finish`
+ *   what that is made of (paint if left out). What has the finish `glow` is light.
+ * - `paint` is a list of strokes, each over the ones before it (`SheetStroke`), in centimetres from the
+ *   lower left corner of the sheet, seen from the street. What `raise` lifts or sinks catches the light.
+ * - From some 170 m away the paint is not seen: there the shape has its own colour, and is made of
+ *   what `far` says, a finish as any shape has (matte if left out). So give the shape the colour its
+ *   sheet has on the whole. With `far: 'windows'` what glows on the sheet are windows: some are lit and others
+ *   not, all in the colour of the shape.
+ * - A mesh has at most 5 sheets with 160 strokes together, and packed they take at most 4,096 of the
+ *   16,384 bytes. A brick wall takes some 60. What is wrong with a sheet is said by `mv-host validate`,
+ *   and a host serves nothing until it is mended.
  *
  * api/scene
  * THE INSIDE
@@ -1237,14 +1267,16 @@
  *     bytes of one file                            16,777,216
  *     bytes of all the files together              67,108,864
  *     metres of the box along x and along z               232
- *     metres of the box along y                            64
+ *     metres of the box along y                           500   (above 64: 10 times the longer of x and z)
  *
  * Of the outside:
  *
- *     vertices                                         65,535
- *     triangles                                        32,768
- *     bytes of the finished mesh                       37,888
- *     shapes                                              512
+ *     vertices                                        131,072
+ *     triangles                                        65,536
+ *     bytes of the finished mesh                      368,646
+ *     shapes                                            4,096
+ *     sheets                                                5
+ *     strokes on them all together                        160
  *     distinct extrusion profiles and tapers                16
  *     milliseconds at a visitor (outsideMs)             4,000
  *     milliseconds at the host                            500
@@ -1318,7 +1350,7 @@
  * the check itself could not be made on this machine, which is no word about the folder.
  *
  *     outside: ok
- *       2787 of 65535 vertices, 1616 of 32768 triangles, 35 of 500 ms
+ *       2787 of 131072 vertices, 1616 of 65536 triangles, 35 of 500 ms
  *       reaches 17.9 x 7.83 x 23.95 m of its 18 x 8 x 24 m box
  *     program: 5 files, 19562 bytes; main.js exports outside and init
  *       this check runs the outside alone: init, enter, frame and leave were not run
@@ -1332,7 +1364,8 @@
  * FAILED means the program did not run to the end of `outside`: the line names the file, line and
  * column, and the kind in brackets is one of `FailureKind` below. REFUSED means the mesh was made
  * and did not pass the rule every visitor applies to it: the code in brackets is one of
- * `RefusalCode`, and a shape is named by its place in the order they were drawn, from 1. While the
+ * `RefusalCode`, and a shape is named by its place in the order they were drawn, from 1. The code `sheet`
+ * is the host's alone: what a wall is painted with cannot be read, or is too long. While the
  * inside runs, the page says what it refused or could not do by a `ReportKind`, which the author's
  * tools show.
  *
@@ -1470,20 +1503,78 @@ declare module 'mv' {
 
   export type Finish = 'matte' | 'metal' | 'glass' | 'emissive' | 'windows';
 
+  /** What an upright side is painted with (PAINTED WALLS). */
+  export interface SheetLook {
+    /** How wide and how high it is in metres, each from 0.1 to 25. */
+    size: readonly [wide: number, high: number];
+    /** Once over each side, and not again and again. */
+    once?: boolean;
+    /** What a shape with this sheet is made of from far off. Matte if left out. */
+    far?: Finish;
+    /** Under the strokes, such as '#7a4436'. */
+    color: string;
+    finish?: SheetFinish;
+    paint?: readonly SheetStroke[];
+  }
+
+  type SheetFinish = 'paint' | 'satin' | 'leather' | 'metal' | 'chrome' | 'rubber' | 'carbon' | 'glass' | 'glow';
+
+  /**
+   * One stroke on a sheet. All lengths are centimetres, x to the right and y up from the lower left corner. It is one of
+   * `line`, `area`, `ring`, `disc` and `text`, or none of them for the whole sheet, and has a `color`, a `finish` or a `raise`.
+   */
+  export interface SheetStroke {
+    /** 2 to 24 places. Say its `width`. */
+    line?: readonly (readonly [x: number, y: number])[];
+    /** 3 to 24 corners. With a `width` only its border. */
+    area?: readonly (readonly [x: number, y: number])[];
+    ring?: readonly [x: number, y: number, radius: number];
+    disc?: readonly [x: number, y: number, radius: number];
+    /** 1 to 8 capital letters, digits or -+./!?:# from where it begins, so high, turned by so many degrees. */
+    text?: readonly [text: string, x: number, y: number, height: number, degrees?: number];
+    width?: number;
+    /** Such as '#7a4436'. */
+    color?: string;
+    finish?: SheetFinish;
+    /** How far it stands out, or in if below zero, from -100 to 100. */
+    raise?: number;
+    /** How wide its edge is. */
+    soft?: number;
+    /** 0 to 100: how much of it there is, and how much of it is missing here and there. */
+    strength?: number;
+    patchy?: number;
+    /** Only marks along the line, the ring or the border, so long and so wide: one `every` so far, or so many `times`. */
+    marks?: readonly [long: number, wide: number];
+    every?: number;
+    times?: number;
+    /** Only bars: how far apart, how wide each is, and turned by so many degrees (0 upright, 90 level). */
+    ribs?: readonly [apart: number, wide: number, degrees?: number];
+    /** What it goes over into, a colour or 'none', and which way in degrees: 0 along x or the line, 90 along y. */
+    fade?: string | readonly [into: string, degrees?: number];
+    /** A line without corners, and marks that are round. */
+    smooth?: boolean;
+    round?: boolean;
+  }
+
+  /** A sheet of one mesh, to be given to its shapes in place of a finish. */
+  export interface Sheet { readonly sheet: number }
+
   /** Colours are integers from 0 to 0xffffff in RGB order. Defaults to white matte. */
   export interface MeshWriter {
     readonly shapes: number;
     readonly vertices: number;
     readonly triangles: number;
+    /** A sheet for the shapes of this mesh (PAINTED WALLS). At most 5. */
+    sheet(look: SheetLook): Sheet;
     /** Axis-aligned, specified by centre and full dimensions. */
-    box(x: number, y: number, z: number, width: number, height: number, depth: number, colour?: number, finish?: Finish): this;
+    box(x: number, y: number, z: number, width: number, height: number, depth: number, colour?: number, finish?: Finish | Sheet): this;
     /** Rectangular beam between two end centres. */
-    beam(a: Vec3, b: Vec3, width: number, depth: number, colour?: number, finish?: Finish): this;
+    beam(a: Vec3, b: Vec3, width: number, depth: number, colour?: number, finish?: Finish | Sheet): this;
     /** Radii at the two ends. Give one end radius zero for a cone. */
-    cylinder(a: Vec3, b: Vec3, baseRadius: number, topRadius: number, colour?: number, finish?: Finish): this;
-    ellipsoid(center: Vec3, radii: Vec3, colour?: number, finish?: Finish): this;
+    cylinder(a: Vec3, b: Vec3, baseRadius: number, topRadius: number, colour?: number, finish?: Finish | Sheet): this;
+    ellipsoid(center: Vec3, radii: Vec3, colour?: number, finish?: Finish | Sheet): this;
     /** A strictly convex footprint of 3 to 16 corners in either winding. Omit the repeated closing point. */
-    extrusion(profile: readonly (readonly [x: number, z: number])[], bottom: number, top: number, colour?: number, finish?: Finish): this;
+    extrusion(profile: readonly (readonly [x: number, z: number])[], bottom: number, top: number, colour?: number, finish?: Finish | Sheet): this;
   }
 
   /** What `outside` is told of the block. It is frozen. */
@@ -2490,7 +2581,7 @@ declare module 'mv' {
    * - vertices, triangles: a drawing call needed more than a mesh may have.
    * - not-finite: a drawing call was given NaN, an infinity or something that is not a number.
    * - shapes: too many drawing calls.
-   * - argument: invalid point, dimension, colour or finish.
+   * - argument: invalid point, dimension, colour, finish or sheet.
    * - output: what `outside` left behind is not a mesh. The program reached past the writer.
    * - clock: the mesh was not finished in the time an outside has.
    * - memory: at the host's check, the program took more memory than a check may.
@@ -2505,7 +2596,7 @@ declare module 'mv' {
    * - mesh-vertices, mesh-triangles: invalid cost.
    * - mesh-length: incomplete or malformed records.
    * - mesh-budget: too many shapes or distinct profiles and tapers.
-   * - mesh-kind: unknown shape or finish.
+   * - mesh-kind: unknown shape, finish or sheet.
    * - mesh-shape: degenerate solid or invalid footprint.
    * - mesh-outside: dimensions or placement outside the allowed box.
    */

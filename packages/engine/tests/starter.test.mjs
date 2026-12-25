@@ -65,7 +65,7 @@ test('starter: at any size the outside stays in its box and looks the same from 
   for (const size of [[6, 4, 6], [6, 20, 60], [60, 4, 6], [13, 7, 31], [60, 64, 60]]) {
     const found = await checkFolder(folder({ size, files: Object.keys(files) }, files));
     assert.equal(found.failed?.message ?? found.refused?.message, undefined, String(size));
-    const shapes = decodeShapes(new Uint8Array(found.outside.buffer));
+    const shapes = decodeShapes(new Uint8Array(found.outside.buffer), size[1]);
     const [body, ...rest] = shapes;
     assert.ok(body.values.slice(3).every((side, axis) => side > (size[axis] * 28) / 31), `${size}: the body fills its box`);
     // A box by its middle and sides, a beam by its two ends in either order. Places are kept in steps of 1/256 m,

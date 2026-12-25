@@ -10,16 +10,16 @@
 
 import { MAX_SIDE_M, START_CLEAR_M, bestCorner, clearIn, districtSpan, fromStart, inDistrict, laneBetween, mostSideAt, rulesAt } from './BlockPlace';
 import type { AreaGround, Ground, Side } from './BlockPlace';
+import { mostHeight } from '../host/HostFolder';
 
 /** The shortest side and the least height of a box somebody draws, in metres. Less is no room to be in, and the starter needs as much. */
 export const LEAST_SIDE_M = 6;
 export const LEAST_HEIGHT_M = 4;
 /**
- * The longest side and the greatest height a block has, in metres, on open ground. Around the start of the world a
+ * The longest side a block has, in metres, on open ground. Around the start of the world a
  * side is shorter (`MAX_SIDE_CENTRAL_M`), and an area may allow another (`mostSideAt`).
  */
 export const MOST_SIDE_M = MAX_SIDE_M;
-export const MOST_HEIGHT_M = 64;
 
 /** How far off somebody may point, in metres. A node tells of the blocks two cells of 64 m around, so what is taken is known that far. */
 export const REACH_M = 90;
@@ -31,9 +31,9 @@ export type Floor = [x: number, z: number, width: number, depth: number];
 
 const held = (value: number, low: number, high: number): number => Math.min(high, Math.max(low, value));
 
-/** A side or a height as a whole number of metres that a drawn box may have. */
+/** A side as a whole number of metres that a drawn box may have, and a height that one of these sides may. */
 export const sideOf = (metres: number): number => held(Math.round(metres), LEAST_SIDE_M, MOST_SIDE_M);
-export const heightOf = (metres: number): number => held(Math.round(metres), LEAST_HEIGHT_M, MOST_HEIGHT_M);
+export const heightOf = (metres: number, width: number, depth: number): number => held(Math.round(metres), LEAST_HEIGHT_M, mostHeight(width, depth));
 
 /** The height a box gets that nobody gave one: half its shorter side, from that of a room to that of a hall. */
 export const usualHeight = (width: number, depth: number): number => held(Math.round(Math.min(width, depth) / 2), 5, 20);

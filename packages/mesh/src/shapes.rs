@@ -3,20 +3,43 @@
 //!
 //! Each record has six bytes (shape, finish, sRGB, profile point count),
 //! then little-endian signed 16-bit coordinates in 1/256 m. The origin is
-//! the centre of the floor, so a side is below 256 m. Only an extrusion has a nonzero point count.
+//! the centre of the floor, so a side is below 256 m. In a block taller than [`TALL`] metres every
+//! height and every extent upward is in 1/64 m instead ([`rise`]). Only an extrusion has a nonzero point count.
 //! The renderer's most detailed templates determine the triangle charges.
+//!
+//! The lowest three bits of the finish say what the shape is made of. The other five are the number of the
+//! sheet it is painted with, from 1 to [`MAX_SHEETS`], or 0 for none.
+//!
+//! What the sheets are may come after the last shape, as the author wrote it: a record of the kind [`PAINT`],
+//! whose other five bytes are the number of sheets, the length of the text (three bytes, little-endian) and 0,
+//! and then so many bytes of text. This rule bounds the text and looks no further: whoever paints from it, or
+//! packs it for others, checks it (`extras/block/walls.ts`). A shape may name a sheet that is not there, and is then plain.
 
 /// Upper bound per building, including boxes and beams.
-pub const MAX_SHAPES: usize = 512;
+pub const MAX_SHAPES: usize = 4096;
 /// Every instance counts even when two shapes share their geometry.
-pub const MAX_TRIANGLES: u32 = 32_768;
-/// Largest possible description, all records with sixteen-point profiles.
-pub const MAX_BYTES: usize = MAX_SHAPES * (6 + 34 * 2);
+pub const MAX_TRIANGLES: u32 = 65_536;
+/// Largest possible description, all records with sixteen-point profiles and as much paint as there may be.
+pub const MAX_BYTES: usize = MAX_SHAPES * (6 + 34 * 2) + 6 + MAX_PAINT;
+/// The most sheets a building is painted with.
+pub const MAX_SHEETS: u8 = 5;
+/// The most bytes of text that say what is on them. The length is even, as that of every record.
+pub const MAX_PAINT: usize = 65_536;
+/// The kind of the record that holds this text.
+pub const PAINT: u8 = 5;
+
+/// Up to this many metres of height a block has all its numbers in 1/256 m, which is as far as 16 bits go.
+pub const TALL: u32 = 127;
+
+/// How many 1/256 m one step of a height is in a block of this height.
+pub fn rise(height: u32) -> f64 {
+    if height > TALL { 4. } else { 1. }
+}
 
 /// Bound uncommon geometry to keep one exterior from splitting the scene into hundreds of draws.
 pub const MAX_TEMPLATES: usize = 16;
 /// Vertices at full detail, summed across all instances.
-pub const MAX_VERTICES: u32 = 65_535;
+pub const MAX_VERTICES: u32 = 131_072;
 
 #[derive(Debug, PartialEq)]
 /// Full tessellation charges and bounds.
@@ -76,7 +99,7 @@ const KINDS: [&str; 5] = ["box", "beam", "cylinder", "ellipsoid", "extrusion"];
 /// any of it. Returns full-detail costs and the reach from the lowest corner.
 pub fn check(bytes: &[u8], size: [u32; 3]) -> Result<Stats, Refusal> {
     let [x, y, z] = size;
-    if !(1..=232).contains(&x) || !(1..=64).contains(&y) || !(1..=232).contains(&z) {
+    if !(1..=232).contains(&x) || !(1..=500).contains(&y) || !(1..=232).contains(&z) {
         return Err("invalid block size".into());
     }
     if bytes.len() > MAX_BYTES {
@@ -99,14 +122,33 @@ pub fn check(bytes: &[u8], size: [u32; 3]) -> Result<Stats, Refusal> {
     let mut rest = bytes;
     let mut count = 0;
     let mut triangles = 0;
+    let step = rise(y);
     while !rest.is_empty() {
+        if rest[0] == PAINT {
+            let (header, text) = rest.split_first_chunk::<6>().ok_or("short header")?;
+            let length = u32::from_le_bytes([header[2], header[3], header[4], 0]) as usize;
+            if !(1..=MAX_SHEETS).contains(&header[1])
+                || header[5] != 0
+                || !length.is_multiple_of(2)
+                || length > MAX_PAINT
+            {
+                return Err("invalid paint".into());
+            }
+            if text.len() != length {
+                return Err("paint is not the last record".into());
+            }
+            break;
+        }
         count += 1;
         if count > MAX_SHAPES {
             return Err("too many shapes".into());
         }
         let (header, tail) = rest.split_first_chunk::<6>().ok_or("short header")?;
-        if header[1] > 4 {
+        if header[1] & 7 > 4 {
             return Err("unknown finish".into());
+        }
+        if header[1] >> 3 > MAX_SHEETS {
+            return Err("unknown sheet".into());
         }
         let points = header[5] as usize;
         let fields = match (header[0], points) {
@@ -120,7 +162,8 @@ pub fn check(bytes: &[u8], size: [u32; 3]) -> Result<Stats, Refusal> {
         let shape = Some((count, KINDS[header[0] as usize]));
         let refused = |why| Refusal { why, shape, beyond: None };
         let outside = |why| move |beyond| Refusal { why, shape, beyond: Some(beyond) };
-        let get = |i: usize| i16::from_le_bytes([data[i * 2], data[i * 2 + 1]]) as f64;
+        let up = |i: usize| if header[0] == 4 { i < 2 } else { i == 1 || i == 4 };
+        let get = |i: usize| i16::from_le_bytes([data[i * 2], data[i * 2 + 1]]) as f64 * if up(i) { step } else { 1. };
         let (v, t) = match header[0] {
             // Box side lengths or ellipsoid radii.
             kind @ (0 | 3) => {

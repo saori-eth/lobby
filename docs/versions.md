@@ -66,7 +66,7 @@ Existing blocks need no changes. An inside used to stop at 2,000,000 triangles, 
 
 ### Larger exteriors with node version 5 (API 2)
 
-Existing blocks need no changes. The compressed exterior may take 16,384 bytes where it was 2,048, so an outside that was cut down to fit can have its detail back. The 512 shapes, 32,768 triangles and 65,535 vertices stay. An `mv-host` of an older release still refuses more than 2,048 bytes: update it first. People whose page was loaded before the release see a longer one as its preview until they come near enough to visit.
+Existing blocks need no changes. The compressed exterior may take 16,384 bytes where it was 2,048, so an outside that was cut down to fit can have its detail back. It may have 4,096 shapes, 65,536 triangles and 131,072 vertices, where it was 512, 32,768 and 65,535. A block may be up to 500 m high where it was 64: above 64 m, at most 10 times the longer of its width and depth. Walls can be painted: `mesh.sheet` makes a sheet of bricks, window frames or letters that goes over the upright sides of a shape, given in place of its finish (PAINTED WALLS in the contract). An `mv-host` of an older release refuses all of this: update it first. A node of an older release refuses a block higher than 64 m, and people whose page was loaded before the release do not see such a block at all until they reload it. A longer drawing they see as its preview until they come near enough to visit.
 
 ### Visitors in a hidden tab (API 2)
 

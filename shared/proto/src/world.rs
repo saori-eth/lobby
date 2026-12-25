@@ -19,8 +19,8 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    BLOCK_GAP_M, BLOCK_MARGIN_M, BLOCK_MAX_HEIGHT_M, BLOCK_MAX_SIDE_CENTRAL_M, BLOCK_MAX_SIDE_M, BlockBounds,
-    BoundsError, DISTRICT_SIZE_M, District, DistrictNodes, NodeId, avatar_nodes, district_nodes,
+    BLOCK_GAP_M, BLOCK_MARGIN_M, BLOCK_MAX_SIDE_CENTRAL_M, BLOCK_MAX_SIDE_M, BlockBounds, BoundsError, DISTRICT_SIZE_M,
+    District, DistrictNodes, NodeId, avatar_nodes, district_nodes, most_height,
 };
 
 /// The most areas a world holds.
@@ -281,7 +281,7 @@ impl World {
         if bounds.size[0] == 0 || bounds.size[1] == 0 || bounds.height == 0 {
             return Err(BoundsError::Empty);
         }
-        if bounds.height > BLOCK_MAX_HEIGHT_M {
+        if bounds.height > most_height(bounds.size) {
             return Err(BoundsError::TooTall);
         }
         let district = bounds.district();

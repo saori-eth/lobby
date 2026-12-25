@@ -100,7 +100,7 @@ export class ClientOutsides extends System {
     const block = this.world.entities.blocks.get(host);
     if (!placed || !block) return this.gone(host);
     const exterior = this.#get(host, block);
-    const full = decodeShapes(new Uint8Array(placed.buffer));
+    const full = decodeShapes(new Uint8Array(placed.buffer), block.size.y);
     if (!exterior.previewSite) {
       const { x, y, z } = block.size;
       const size = [x, y, z];
