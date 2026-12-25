@@ -420,6 +420,8 @@ pub struct ClientSpec {
     pub exterior: Vec<u8>,
     /// A cold viewer approaching this corner requests its drawing when advertised.
     pub approach: Option<[i32; 2]>,
+    /// How far it wants to know the blocks, in metres, or 0 (`Client::watch_blocks`).
+    pub far_m: u16,
     /// When it comes online, in milliseconds since the start. `None` means when it is added.
     pub join_at_ms: Option<u64>,
     /// Makes this client another device of the same person as an earlier client.
@@ -496,6 +498,7 @@ impl ClientSpec {
             facade: None,
             exterior: Vec::new(),
             approach: None,
+            far_m: 0,
             join_at_ms: None,
             same_person_as: None,
             sees: Sees::Street,
@@ -531,6 +534,12 @@ impl ClientSpec {
     /// Connects it to these nodes only.
     pub fn on_nodes(mut self, nodes: &[NodeHandle]) -> Self {
         self.nodes = Some(nodes.to_vec());
+        self
+    }
+
+    /// Has it find out which blocks there are within so many metres (see [`ClientSpec::far_m`]).
+    pub fn knowing_blocks(mut self, metres: u16) -> Self {
+        self.far_m = metres;
         self
     }
 

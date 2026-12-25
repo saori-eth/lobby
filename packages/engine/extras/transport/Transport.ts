@@ -195,13 +195,14 @@ export interface Transport {
   fetchSkyline?(address: NodeAddress, path: string, etag: string, signal: AbortSignal): Promise<SkylineAnswer>;
 
   /**
-   * Asks the node at `address` for an avatar file or a block's exterior (`fetch-avatar` and `fetch-exterior` of the state
-   * machine), as `fetchSkyline` does for a tile (./TransportAvatars). A transport without it has no file from any node: each request counts as failed.
+   * Asks the node at `address` for an avatar file, a block's exterior or a list of blocks (`fetch-avatar`, `fetch-exterior`
+   * and `fetch-list` of the state machine), as `fetchSkyline` does for a tile (./TransportAvatars). A transport without it has
+   * no file from any node: each request counts as failed.
    */
   fetchAvatar?(address: NodeAddress, request: AvatarRequest): Promise<AvatarAnswer>;
 
   /**
-   * Asks the cache in front of a node for an avatar file or a block's exterior. The node named its `address`, which the state machine has looked
+   * Asks the cache in front of a node for one of those. The node named its `address`, which the state machine has looked
    * at no further than for its form. Without it every file comes from a node itself.
    */
   readonly fetchCached?: (address: string, request: AvatarRequest) => Promise<AvatarAnswer>;

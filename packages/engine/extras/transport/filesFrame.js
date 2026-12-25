@@ -1,5 +1,5 @@
 // The one script of the frame that connects to blocks' hosts over HTTPS for the page (./FilesFrame.ts): it fetches
-// their files and holds the WebSockets of the links to them. It also fetches avatar files from the caches in front of the
+// their files and holds the WebSockets of the links to them. It also fetches files from the caches in front of the
 // world's nodes (./AvatarCache.ts).
 //
 // The page may connect to the world's own servers and to nothing else (deploy/page-policy.mjs), and a block's
@@ -14,9 +14,10 @@
 //
 //   up    'ready', once
 //   down  { t: 'get', id, url, length }   fetch this; a file longer than `length` is not the file
+//   down  { t: 'get', id, url, length, upTo: true }   the same, where nobody knows how long it is, but for `length` at most
 //   down  { t: 'leave', id }              nobody waits for it any more, and nothing more is said of it
 //   up    { t: 'some', id, bytes }        so many bytes have come, now and then
-//   up    { t: 'whole', id, buffer }      all `length` bytes, moved and not copied
+//   up    { t: 'whole', id, buffer }      all `length` bytes, or as many as there are with `upTo`, moved and not copied
 //   up    { t: 'none', id }               it could not be had
 //   up    { t: 'status', id, status }     the answer has begun, and this is its status: whatever it is, one of the two follows
 //
@@ -34,7 +35,7 @@
   const EVERY_MS = 100;
   const open = new Map();
 
-  async function get({ id, url, length }) {
+  async function get({ id, url, length, upTo }) {
     const controller = new AbortController();
     open.set(id, controller);
     try {
@@ -60,8 +61,9 @@
           page.postMessage({ t: 'some', id, bytes: held }, '*');
         }
       }
-      if (held !== length) throw new Error();
-      if (open.delete(id)) page.postMessage({ t: 'whole', id, buffer: bytes.buffer }, '*', [bytes.buffer]);
+      if (held !== length && upTo !== true) throw new Error();
+      const { buffer } = held === length ? bytes : bytes.slice(0, held);
+      if (open.delete(id)) page.postMessage({ t: 'whole', id, buffer }, '*', [buffer]);
     } catch {
       controller.abort();
       if (open.delete(id)) page.postMessage({ t: 'none', id }, '*');

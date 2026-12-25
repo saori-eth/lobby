@@ -7,7 +7,8 @@
 //! # Blobs of a node
 //!
 //! Some blobs are held by nodes, for people who are not linked to whoever they are of ([`avatars.rs`](crate::NodeAvatars)
-//! has the first kind). A node answers `GET /blobs/<name>.bin` on the address its WebSocket listens on, as it does for
+//! has the first kind, [`FacadeDelta::Drawing`](crate::FacadeDelta::Drawing) the second and [`BlockList`](crate::BlockList)
+//! the third). A node answers `GET /blobs/<name>.bin` on the address its WebSocket listens on, as it does for
 //! [`SkylineTile`](crate::SkylineTile), where `<name>` is the blob's name as 64 lower-case hex digits. The path is the
 //! same for every kind, since the name says all there is to say. [`blob_from_path`] reads it. The answer is:
 //!

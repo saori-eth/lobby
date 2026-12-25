@@ -48,20 +48,20 @@ static OFFSETS: LazyLock<Vec<(i32, i32, i32)>> = LazyLock::new(|| {
     cells
 });
 
-struct Record {
+pub(super) struct Record {
     revision: u64,
-    prefix: Vec<u8>,
+    pub(super) prefix: Vec<u8>,
     extra: Vec<u8>,
-    drawing: Option<Drawing>,
+    pub(super) drawing: Option<Drawing>,
 }
 
 /// The whole exterior of a block, compressed as its host sent it.
-struct Drawing {
-    hash: [u8; 32],
+pub(super) struct Drawing {
+    pub(super) hash: [u8; 32],
     /// What a viewer of [`EXTERIORS_VERSION`] is told of it, and an older one: nothing if it could not take it.
     announcement: Vec<u8>,
     before: Vec<u8>,
-    bytes: Arc<[u8]>,
+    pub(super) bytes: Arc<[u8]>,
 }
 
 impl Drawing {
@@ -154,6 +154,15 @@ struct Tile {
     body: Option<Arc<[u8]>>,
 }
 
+/// What is held of the blocks at these corners.
+fn records_at<'a>(
+    corners: &'a BTreeSet<Corner>,
+    cells: &'a BTreeMap<Cell, Region>,
+    sites: &'a BTreeMap<Corner, Cell>,
+) -> impl Iterator<Item = &'a Record> {
+    corners.iter().filter_map(|key| cells.get(sites.get(key)?)?.records.get(key))
+}
+
 /// What the node answers a request for a tile's previews ([`Node::skyline_tile`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TileAnswer {
@@ -176,6 +185,8 @@ pub(super) struct Skyline {
     /// What every `ETag` of this run of the node begins with, so that one from before a restart never matches.
     boot: u64,
     tiles: BTreeMap<SkylineTile, Tile>,
+    /// The tiles in which a block or its drawing changed since their lists were made (`lists.rs`).
+    pub(super) unlisted: BTreeSet<SkylineTile>,
     // A building is kept in the cell of its middle, so a large one comes
     // into view when the viewer is as near as with a small one.
     cells: BTreeMap<Cell, Region>,
@@ -367,8 +378,7 @@ impl Skyline {
         let Some(entry) = self.tiles.get_mut(&tile) else { return (etag(0), Arc::from(&[][..])) };
         let (cells, sites) = (&self.cells, &self.sites);
         let body = entry.body.get_or_insert_with(|| {
-            let records: Vec<&Record> =
-                (entry.corners.iter()).filter_map(|key| cells.get(sites.get(key)?)?.records.get(key)).collect();
+            let records: Vec<&Record> = records_at(&entry.corners, cells, sites).collect();
             let mut bytes = Vec::new();
             for part in records.iter().map(|r| &r.prefix).chain(records.iter().map(|r| &r.extra)) {
                 if bytes.len() + part.len() <= SkylineTile::MAX_BYTES {
@@ -378,6 +388,21 @@ impl Skyline {
             Arc::from(bytes)
         });
         (etag(entry.revision), body.clone())
+    }
+
+    /// What is held of the blocks in a tile, in the order of their corners.
+    pub(super) fn records(&self, tile: SkylineTile) -> impl Iterator<Item = &Record> {
+        self.tiles.get(&tile).into_iter().flat_map(|entry| records_at(&entry.corners, &self.cells, &self.sites))
+    }
+
+    /// Takes so many bytes from what may still be sent over HTTP, if there is that much.
+    pub(super) fn pay(&mut self, bytes: usize, traffic: u64, now: u64) -> bool {
+        self.credit.refill(traffic, now);
+        let covered = self.credit.covers(bytes);
+        if covered {
+            self.credit.spend(bytes);
+        }
+        covered
     }
 
     pub(super) fn request(&mut self, peer: PeerKey, key: Corner, hash: [u8; 32], now: u64) {
@@ -451,6 +476,7 @@ impl Skyline {
         self.changed(cell);
         self.revision += 1;
         self.tile_changed(key, false);
+        self.unlisted.insert(SkylineTile::of(District::of(key[0], key[1])));
     }
 
     fn publish(&mut self, mut facade: Facade, bytes: Vec<u8>, room: usize) {
@@ -496,6 +522,7 @@ impl Skyline {
         self.cells.entry(cell).or_default().records.insert(key, record);
         self.sites.insert(key, cell);
         self.changed(cell);
+        self.unlisted.insert(SkylineTile::of(District::of(key[0], key[1])));
         if refresh_tile {
             self.tile_changed(key, true);
         }
@@ -585,19 +612,16 @@ impl Node {
         self.skyline.publish(Facade { bounds, parts }, bytes, room);
     }
 
-    /// What the node answers `GET /blobs/<hash>.bin` with if that names an exterior it has (*Blobs of a node* in the
-    /// docs of `blob.rs` in [`mv_proto`]). `head` is for a `HEAD`, which is sent no body and costs nothing.
+    /// What the node answers `GET /blobs/<hash>.bin` with if that names an exterior it has, or a list of blocks (*Blobs of
+    /// a node* in the docs of `blob.rs` in [`mv_proto`]). `head` is for a `HEAD`, which is sent no body and costs nothing.
     pub fn exterior_file(&mut self, hash: &[u8; 32], head: bool, now_ms: u64) -> AvatarFile {
         let now = self.advance(now_ms);
-        let Some((bytes, _)) = self.skyline.drawings.held.get(hash) else { return AvatarFile::Missing };
-        if !head {
-            self.skyline.credit.refill(self.config.exteriors.traffic, now);
-            if !self.skyline.credit.covers(bytes.len()) {
-                return AvatarFile::Spent;
-            }
-            self.skyline.credit.spend(bytes.len());
+        let drawing = self.skyline.drawings.held.get(hash).map(|(bytes, _)| bytes);
+        let Some(bytes) = drawing.or_else(|| self.lists.get(hash)).cloned() else { return AvatarFile::Missing };
+        if !head && !self.skyline.pay(bytes.len(), self.config.exteriors.traffic, now) {
+            return AvatarFile::Spent;
         }
-        AvatarFile::Found(bytes.clone())
+        AvatarFile::Found(bytes)
     }
 
     // Coordination and relay go first. A blocked writer costs no preparation

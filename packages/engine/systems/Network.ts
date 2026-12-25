@@ -262,8 +262,17 @@ export interface NetworkEvents {
    * none any more.
    */
   facade: [bounds: Int32Array, parts: Uint8Array, detail: string];
-  /** A requested compressed drawing. Only the current preview's hash can answer. */
+  /** A requested compressed drawing. Only the hash that `facade` or `farBlock` told of last can answer. */
   exterior: [bounds: Int32Array, hash: string, bytes: Uint8Array];
+  /** No place gave a requested drawing, and no node can be asked for it on a connection. Ask again after a while. */
+  exteriorMissed: [bounds: Int32Array, hash: string];
+  /**
+   * What is known of the block at this corner has changed, after `watchBlocks`: every block out to there is told of,
+   * near and far, however it became known. `hash` names its drawing, for `requestExterior`, and `length` says how many
+   * bytes that has, or 0 if nobody said. Without a drawing `hash` is empty and `solids` are the first of its preview. With
+   * neither the block is gone.
+   */
+  farBlock: [bounds: Int32Array, hash: string, length: number, solids: Uint8Array];
   /**
    * The node with this id has sent `percent` of the previews around the place where the visitor arrived. One
    * too old to have any says 100 as soon as it is signed in to. It starts again after `nodeLost`.
@@ -455,8 +464,10 @@ const SKYLINE_FETCH_MS = 12_000;
 const FILE_SILENT_MS = 5_000;
 const AVATAR_FETCH_MS = 25_000;
 const EXTERIOR_FETCH_MS = 10_000;
+/** The same for a list of blocks. */
+const LIST_FETCH_MS = 25_000;
 
-/** A fetch of a file under way: its name in hex, and what ends it. */
+/** A fetch of a file under way: its name in hex, or its path if it has none, and what ends it. */
 interface FileFetch { name: string; controller: AbortController }
 
 /** Where a file is asked for: at the cache at `cache`, or else at the node with the id `node`. */
@@ -694,6 +705,8 @@ export class Network extends System<NetworkEvents> {
 
   /** The fetches of blocks' exteriors under way, by their numbers. */
   readonly #exteriorFetches = new Map<number, FileFetch>();
+  /** And those of lists of blocks. */
+  readonly #listFetches = new Map<number, FileFetch>();
 
   /** What `counters` gives, but for what the state machine counts itself. */
   #blobBytesSent = 0;
@@ -1336,12 +1349,22 @@ export class Network extends System<NetworkEvents> {
   }
 
   /**
-   * Has the whole exterior of the block at this corner looked for, by the name that came with `facade`, for `exterior` to
-   * tell of: at its nodes over HTTP and at their caches, and then on a node's connection. Nothing says that it did not
-   * come. Asking again gives up the place that is asked now, and `retry` has the other node send it.
+   * Has the whole exterior of the block at this corner looked for, by the name that came with `facade` or `farBlock`, for
+   * `exterior` to tell of: at its nodes over HTTP and at their caches, and then on a node's connection. If there is none
+   * to ask on, `exteriorMissed` says so, and else nothing says that it did not come. Asking again gives up the place that
+   * is asked now, and `retry` has the other node send it.
    */
   requestExterior(x: number, z: number, hash: string, retry: boolean): void {
     this.#machine().request_exterior(x, z, hash, retry, Date.now());
+    this.#pump();
+  }
+
+  /**
+   * Has every block out to `metres` told of (`farBlock`), of at most 8192, from lists that nodes give out over HTTP and
+   * their caches keep. It takes some requests a minute. With 0 it ends, and all that was told is taken back.
+   */
+  watchBlocks(metres: number): void {
+    this.#machine().watch_blocks(Math.max(0, Math.min(65535, Math.round(metres))), Date.now());
     this.#pump();
   }
 
@@ -1488,12 +1511,12 @@ export class Network extends System<NetworkEvents> {
 
   /**
    * Gives up the timer of the state machine's next deadline, every wait before connecting to a node again and
-   * every limit on a sign-in, and every fetch of a tile of previews, an avatar file, an exterior or a blob.
+   * every limit on a sign-in, and every fetch of a tile of previews, an avatar file, an exterior, a list or a blob.
    */
   #stopTimers(): void {
     for (const fetching of this.#skylineFetches.values()) fetching.abort();
     this.#skylineFetches.clear();
-    for (const fetches of [this.#avatarFetches, this.#exteriorFetches]) {
+    for (const fetches of [this.#avatarFetches, this.#exteriorFetches, this.#listFetches]) {
       for (const { controller } of fetches.values()) controller.abort();
       fetches.clear();
     }
@@ -1810,6 +1833,9 @@ export class Network extends System<NetworkEvents> {
         case 'fetch-exterior':
           this.#fetchExterior(output.request, { node: output.text, cache: output.address }, output.blobs[0]!, output.lengths[0]!);
           break;
+        case 'fetch-list':
+          this.#fetchList(output.request, { node: output.text, cache: output.address }, output.path, output.length, output.most);
+          break;
         case 'skyline-progress':
           this.emit('skylineProgress', this.#nodes[output.node]?.address.id ?? '', output.bytes[0]);
           break;
@@ -1818,6 +1844,12 @@ export class Network extends System<NetworkEvents> {
           break;
         case 'exterior':
           if (output.bounds) this.emit('exterior', output.bounds, output.text, output.bytes);
+          break;
+        case 'exterior-missed':
+          if (output.bounds) this.emit('exteriorMissed', output.bounds, output.text);
+          break;
+        case 'far-block':
+          if (output.bounds) this.emit('farBlock', output.bounds, output.text, output.length ?? 0, output.bytes);
           break;
         case 'crowd': {
           // Nine numbers for each person: the node's number, where their feet are, their velocity and two bytes of colour.
@@ -2018,6 +2050,12 @@ export class Network extends System<NetworkEvents> {
       this.#client.exterior_fetched(request, status, body, Date.now()));
   }
 
+  /** The same for a list of blocks, or an index of those, as `fetch-list` asks. Of an index nobody knows the `length`. */
+  #fetchList(request: number, place: FilePlace, path: string, length: number | undefined, most: number): void {
+    this.#fetchFile(this.#listFetches, request, path, place, { path, length, most }, LIST_FETCH_MS, (status, body) =>
+      this.#client.list_fetched(request, status, body, Date.now()));
+  }
+
   /**
    * Has the transport fetch a file, and hands `report` what came: the status and the body, or 0 and nothing if no answer
    * came within `fetchMs`. `report` is not called for a fetch that is no longer among `fetches`. A node with no address the
@@ -2025,7 +2063,7 @@ export class Network extends System<NetworkEvents> {
    */
   #fetchFile(
     fetches: Map<number, FileFetch>, request: number, name: string, { node, cache }: FilePlace,
-    file: { path: string; length: number; most: number }, fetchMs: number, report: (status: number, body: Uint8Array) => void,
+    file: { path: string; length: number | undefined; most: number }, fetchMs: number, report: (status: number, body: Uint8Array) => void,
   ): void {
     const controller = new AbortController();
     fetches.set(request, { name, controller });

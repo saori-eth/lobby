@@ -120,7 +120,7 @@ impl State {
 
 /// How long after a fetch of `tile` from `node` the next is due: [`TILE_REFRESH_MS`], or
 /// [`TILE_EMPTY_REFRESH_MS`] for an `empty` tile, give or take an eighth.
-fn refresh_ms(node: NodeId, tile: SkylineTile, empty: bool) -> u64 {
+pub(crate) fn refresh_ms(node: NodeId, tile: SkylineTile, empty: bool) -> u64 {
     let id = &node.0.0;
     let mut mixed = u64::from_le_bytes([id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7]]);
     mixed ^= (tile.x as u32 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -132,7 +132,7 @@ fn refresh_ms(node: NodeId, tile: SkylineTile, empty: bool) -> u64 {
 }
 
 /// How long after the `failures`th failure in a row the next fetch is due.
-fn retry_ms(failures: u32) -> u64 {
+pub(crate) fn retry_ms(failures: u32) -> u64 {
     TILE_RETRY_MS.saturating_mul(1 << failures.saturating_sub(1).min(16)).min(TILE_RETRY_MAX_MS)
 }
 

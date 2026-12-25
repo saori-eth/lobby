@@ -16,10 +16,10 @@ use mv_node_core::{AvatarFile, ConnId, Node, NodeConfig, NodeOutput, NodeStats, 
 use mv_proto::mv_identity::{Bytes32, IdentityId};
 use mv_proto::{
     BLOB_CHUNK_LEN, BlobRef, Block, BlockBounds, ByeReason, CELL_SIZE_M, Cell, ClaimRefusal, ClientToNode, District,
-    MAX_BLOB_REQUESTS, MAX_PEER_BLOB_LEN, MAX_SECTION_LEN, Manifest, Message, NODE_SILENT_MS, NODE_VERSION, NodeId,
-    NodeToClient, POSE_INTERVAL_SLOWEST_MS, PROGRAM_BURST_MS, PROGRAM_BYTES_PER_S, PROGRAM_MESSAGES_PER_S, PeerBlob,
-    PeerDatagram, PeerKey, PeerReliable, PersonFile, Pose, RejectReason, SkylineTile, Transform, Vec3, VisitRefusal,
-    World, chunk_values, is_initiator, sequence_newer,
+    ListRegion, Look, MAX_BLOB_REQUESTS, MAX_PEER_BLOB_LEN, MAX_SECTION_LEN, Manifest, Message, NODE_SILENT_MS,
+    NODE_VERSION, NodeId, NodeToClient, POSE_INTERVAL_SLOWEST_MS, PROGRAM_BURST_MS, PROGRAM_BYTES_PER_S,
+    PROGRAM_MESSAGES_PER_S, PeerBlob, PeerDatagram, PeerKey, PeerReliable, PersonFile, Pose, RejectReason, SkylineTile,
+    Transform, Vec3, VisitRefusal, World, blob_from_path, blob_path, chunk_values, is_initiator, sequence_newer,
 };
 
 use crate::config::{
@@ -142,10 +142,10 @@ enum Ev {
         tile: SkylineTile,
         answer: Option<(u16, Option<String>, Arc<[u8]>)>,
     },
-    /// A client's request for an avatar file reaches a node.
-    AvatarAtNode { client: u32, epoch: u32, node: u16, exterior: bool, fetch: u32, hash: [u8; 32] },
+    /// A client's request for a file reaches a node.
+    FileAtNode { client: u32, epoch: u32, node: u16, fetch: Fetch, path: String },
     /// The answer to it reaches the client: its status and body, or 0 and none if the fetch failed.
-    AvatarAtClient { client: u32, epoch: u32, exterior: bool, fetch: u32, status: u16, body: Arc<[u8]> },
+    FileAtClient { client: u32, epoch: u32, fetch: Fetch, status: u16, body: Arc<[u8]> },
     /// Something the scenario scheduled.
     Action(Action),
     /// The world is measured.
@@ -260,9 +260,9 @@ struct SimNode {
     tile_requests: u64,
     tiles_unchanged: u64,
     tile_bytes: u64,
-    /// Requests for avatar files over HTTP, and the bytes of the files sent.
-    avatar_requests: u64,
-    avatar_bytes: u64,
+    /// Requests for files over HTTP, and the bytes of those sent.
+    file_requests: u64,
+    file_bytes: u64,
     /// Real time spent in its state machine and in coding its messages.
     cpu: Duration,
     /// Signed-in sessions, summed over the samples in the window.
@@ -529,6 +529,14 @@ pub struct PairStats {
     pub pose_age_ms: Option<u64>,
 }
 
+/// A file that a client asks a node for over HTTP: what for, and the number of the fetch, which each kind counts apart.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fetch {
+    Avatar(u32),
+    Exterior(u32),
+    List(u32),
+}
+
 /// A simulated client.
 struct SimClient {
     /// The nodes it connects to, if not those its client wants.
@@ -540,11 +548,14 @@ struct SimClient {
     exterior: Vec<u8>,
     approach: Option<[i32; 2]>,
     drawings_received: usize,
+    /// See [`ClientSpec::far_m`], and the blocks its client told of then.
+    far_m: u16,
+    far: BTreeMap<[i32; 2], (BlockBounds, Look)>,
     /// Its person's avatar file ([`Action::SetAvatar`]), the names of those of others that it wanted and got, and the
-    /// fetches it has under way, by number, with what each is for.
+    /// fetches of those it has under way.
     avatar: Option<Vec<u8>>,
     avatars: BTreeSet<[u8; 32]>,
-    fetching: BTreeMap<(bool, u32), [u8; 32]>,
+    fetching: BTreeMap<u32, [u8; 32]>,
     /// The fault [`ClientSpec::keeping_first_nodes`] plants.
     keeps_first_nodes: bool,
     /// The list of nodes it goes by.
@@ -1020,8 +1031,8 @@ impl Sim {
             tile_requests: 0,
             tiles_unchanged: 0,
             tile_bytes: 0,
-            avatar_requests: 0,
-            avatar_bytes: 0,
+            file_requests: 0,
+            file_bytes: 0,
             cpu: Duration::ZERO,
             sessions_sum: 0,
             samples: 0,
@@ -1129,6 +1140,8 @@ impl Sim {
             exterior: spec.exterior.clone(),
             approach: spec.approach,
             drawings_received: 0,
+            far_m: spec.far_m,
+            far: BTreeMap::new(),
             avatar: None,
             avatars: BTreeSet::new(),
             fetching: BTreeMap::new(),
@@ -1365,10 +1378,10 @@ impl Sim {
         self.nodes[node.0 as usize].core.as_ref().map(Node::stats)
     }
 
-    /// How often a node was asked for an avatar file over HTTP since it was added, and the bytes of the files it sent.
-    pub fn avatar_traffic(&self, node: NodeHandle) -> (u64, u64) {
+    /// How often a node was asked for a file over HTTP since it was added, and the bytes of the files it sent.
+    pub fn file_traffic(&self, node: NodeHandle) -> (u64, u64) {
         let node = &self.nodes[node.0 as usize];
-        (node.avatar_requests, node.avatar_bytes)
+        (node.file_requests, node.file_bytes)
     }
 
     /// The nodes that hold the avatar file with this name ([`World::avatar_nodes`]), the first first, by the list as it
@@ -1796,12 +1809,12 @@ impl Sim {
                 self.tile_at_client(client, epoch, node, tile, answer);
                 P_CLIENT_HTTP
             }
-            Ev::AvatarAtNode { client, epoch, node, exterior, fetch, hash } => {
-                self.avatar_at_node(client, epoch, node, (exterior, fetch), hash);
+            Ev::FileAtNode { client, epoch, node, fetch, path } => {
+                self.file_at_node(client, epoch, node, fetch, &path);
                 P_NODE_HTTP
             }
-            Ev::AvatarAtClient { client, epoch, exterior, fetch, status, body } => {
-                self.avatar_at_client(client, epoch, (exterior, fetch), status, &body);
+            Ev::FileAtClient { client, epoch, fetch, status, body } => {
+                self.file_at_client(client, epoch, fetch, status, &body);
                 P_CLIENT_HTTP
             }
             Ev::Action(action) => {
@@ -2006,6 +2019,7 @@ impl Sim {
         if let Some(parts) = &client.facade {
             core.set_exterior(parts.clone(), client.exterior.clone());
         }
+        core.watch_blocks(client.far_m);
         core.set_avatar(client.avatar.clone(), unix);
         client.fetching.clear();
         // In a world with areas which nodes it wants depends on where it stands, which a page tells its
@@ -2274,6 +2288,7 @@ impl Sim {
         let client = &mut self.clients[c as usize];
         client.core = None;
         client.previews.clear();
+        client.far.clear();
         client.content = None;
         client.serving = None;
         client.uplink_free_at_us = 0;
@@ -2678,8 +2693,14 @@ impl Sim {
                 self.transport_send(c, peer, false, message.encode(), PeerDatagram::MAX_LEN);
             }
             ClientOutput::FetchSkyline { node, tile, etag } => self.fetch_tile(c, node, tile, etag),
-            ClientOutput::FetchAvatar { fetch, node, file, .. } => self.fetch_avatar(c, (false, fetch), node, file),
-            ClientOutput::FetchExterior { fetch, node, file, .. } => self.fetch_avatar(c, (true, fetch), node, file),
+            ClientOutput::FetchAvatar { fetch, node, file, .. } => {
+                self.clients[c as usize].fetching.insert(fetch, file.hash);
+                self.fetch_file(c, Fetch::Avatar(fetch), node, blob_path(&file.hash));
+            }
+            ClientOutput::FetchExterior { fetch, node, file, .. } => {
+                self.fetch_file(c, Fetch::Exterior(fetch), node, blob_path(&file.hash));
+            }
+            ClientOutput::FetchList { fetch, node, path, .. } => self.fetch_file(c, Fetch::List(fetch), node, path),
             ClientOutput::Event(event) => self.client_event(c, event, pose_sent_at),
         }
     }
@@ -2760,53 +2781,53 @@ impl Sim {
         self.pump_client(c, None);
     }
 
-    /// The client asks a node for an avatar file over HTTP, as [`Sim::fetch_tile`] does for a tile. No node of the
-    /// simulation names a cache.
-    fn fetch_avatar(&mut self, c: u32, (exterior, fetch): (bool, u32), node: NodeId, file: BlobRef) {
+    /// The client asks a node for a file over HTTP, as [`Sim::fetch_tile`] does for a tile. No node of the simulation
+    /// names a cache.
+    fn fetch_file(&mut self, c: u32, fetch: Fetch, node: NodeId, path: String) {
         let client = &mut self.clients[c as usize];
         let epoch = client.epoch;
         client.counters.http_tx_bytes += HTTP_REQUEST_HEAD_BYTES;
-        client.fetching.insert((exterior, fetch), file.hash);
         let Some(NodeHandle(n)) = self.node_named(node) else {
-            let body = Arc::from(&[][..]);
-            let ev = Ev::AvatarAtClient { client: c, epoch, exterior, fetch, status: 0, body };
+            let ev = Ev::FileAtClient { client: c, epoch, fetch, status: 0, body: Arc::from(&[][..]) };
             return self.push(self.now + 1, ev);
         };
         let at = self.now + HTTP_TRIPS_TO_NODE * self.latency(c, n);
-        self.push(at, Ev::AvatarAtNode { client: c, epoch, node: n, exterior, fetch, hash: file.hash });
+        self.push(at, Ev::FileAtNode { client: c, epoch, node: n, fetch, path });
     }
 
-    /// The node answers a request for an avatar file from its state machine, which may ask the file's owner for it.
-    fn avatar_at_node(&mut self, c: u32, epoch: u32, n: u16, (exterior, fetch): (bool, u32), hash: [u8; 32]) {
+    /// The node answers a request for a file from its state machine, which may ask an avatar's owner for it.
+    fn file_at_node(&mut self, c: u32, epoch: u32, n: u16, fetch: Fetch, path: &str) {
         let latency = self.latency(c, n);
         let unix = self.unix();
         let node = &mut self.nodes[n as usize];
         let none: Arc<[u8]> = Arc::from(&[][..]);
         let Some(core) = node.core.as_mut() else {
-            let ev = Ev::AvatarAtClient { client: c, epoch, exterior, fetch, status: 0, body: none };
+            let ev = Ev::FileAtClient { client: c, epoch, fetch, status: 0, body: none };
             return self.push(self.now + HTTP_DEAD_NODE_MS, ev);
         };
         let started = Instant::now();
-        let answer = match exterior {
-            true => core.exterior_file(&hash, false, unix),
-            false => core.avatar_file(&hash, false, unix),
+        let answer = match (ListRegion::from_path(path), blob_from_path(path), fetch) {
+            (Some(region), ..) => core.block_index(region, false, unix),
+            (None, Some(hash), Fetch::Avatar(_)) => core.avatar_file(&hash, false, unix),
+            (None, Some(hash), Fetch::Exterior(_) | Fetch::List(_)) => core.exterior_file(&hash, false, unix),
+            (None, None, _) => AvatarFile::Missing,
         };
         node.cpu += started.elapsed();
-        node.avatar_requests += 1;
+        node.file_requests += 1;
         let (status, body) = match answer {
             AvatarFile::Found(body) => {
-                node.avatar_bytes += body.len() as u64;
+                node.file_bytes += body.len() as u64;
                 (200, body)
             }
             AvatarFile::Missing => (404, none),
             AvatarFile::Spent => (503, none),
         };
-        self.push(self.now + latency, Ev::AvatarAtClient { client: c, epoch, exterior, fetch, status, body });
+        self.push(self.now + latency, Ev::FileAtClient { client: c, epoch, fetch, status, body });
         self.pump_node(n);
     }
 
-    /// The answer to a fetch of an avatar file, or its failure, reaches the client.
-    fn avatar_at_client(&mut self, c: u32, epoch: u32, (exterior, fetch): (bool, u32), status: u16, body: &[u8]) {
+    /// The answer to a fetch of a file, or its failure, reaches the client.
+    fn file_at_client(&mut self, c: u32, epoch: u32, fetch: Fetch, status: u16, body: &[u8]) {
         let unix = self.unix();
         let client = &mut self.clients[c as usize];
         if client.epoch != epoch {
@@ -2816,11 +2837,15 @@ impl Sim {
         if status != 0 {
             client.counters.http_rx_bytes += HTTP_ANSWER_HEAD_BYTES + body.len() as u64;
         }
-        let hash = client.fetching.remove(&(exterior, fetch));
-        if exterior {
-            core.exterior_fetched(fetch, status, body, unix);
-        } else if core.avatar_fetched(fetch, status, body, unix) {
-            client.avatars.extend(hash);
+        match fetch {
+            Fetch::Exterior(number) => core.exterior_fetched(number, status, body, unix),
+            Fetch::List(number) => core.list_fetched(number, status, body, unix),
+            Fetch::Avatar(number) => {
+                let hash = client.fetching.remove(&number);
+                if core.avatar_fetched(number, status, body, unix) {
+                    client.avatars.extend(hash);
+                }
+            }
         }
         self.pump_client(c, None);
     }
@@ -2985,6 +3010,14 @@ impl Sim {
                 };
             }
             ClientEvent::Exterior { .. } => self.clients[c as usize].drawings_received += 1,
+            ClientEvent::FarBlock { bounds, look } => {
+                let far = &mut self.clients[c as usize].far;
+                match look {
+                    Some(look) => far.insert(bounds.min, (bounds, look)),
+                    None => far.remove(&bounds.min),
+                };
+            }
+            ClientEvent::ExteriorMissed { .. } => {}
             ClientEvent::SkylineProgress { .. } | ClientEvent::Crowd { .. } => {}
             // What a person says of themselves here is the names of their files.
             ClientEvent::PeerAbout { peer, statement } => {
@@ -5259,6 +5292,11 @@ impl ClientRef<'_> {
     /// The previews of buildings it is shown, by the corners of their boxes, with the bytes of each.
     pub fn previews(&self) -> BTreeMap<[i32; 2], usize> {
         self.state().previews.clone()
+    }
+
+    /// The blocks near and far that its client told of ([`ClientSpec::knowing_blocks`]), by the corners of their boxes.
+    pub fn far_blocks(&self) -> BTreeMap<[i32; 2], (BlockBounds, Look)> {
+        self.state().far.clone()
     }
 
     /// The names of the avatar files it wanted ([`Action::WantAvatar`]) and got.

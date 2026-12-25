@@ -212,7 +212,7 @@ use mv_client_core::{
 use mv_content::{Content, ContentConfig, ContentEvent, ContentOutput, Progress, StoreRequest};
 use mv_proto::mv_identity::{Bytes32, DeviceCert, DeviceIdentity, DeviceKey, DevicePublicKey, IdentityId, RootKey};
 use mv_proto::{
-    Area, BlobRef, BlockBounds, ClaimRefusal, District, GroundRules, MAX_BLOB_LEN, MAX_PROGRAM_FILES,
+    Area, BlobRef, BlockBounds, ClaimRefusal, District, GroundRules, Look, MAX_BLOB_LEN, MAX_PROGRAM_FILES,
     MAX_PROGRAM_PAYLOAD_LEN, Manifest, ManifestError, Message, NodeId, NodeToClient, PeerDatagram, PeerKey,
     PeerReliable, PersonFile, Pose, ProgramFile, SkylineTile, Transform, VisitRefusal, World, WorldError,
 };
@@ -454,6 +454,8 @@ impl ClientOptions {
 /// | `skyline-progress` | `node`, `bytes` | the first byte is how many percent of the first neighbourhood this node has delivered: 100 at once from one too old to have previews |
 /// | `crowd` | `whole`, `crowd` | show these people out to the view distance as dots, after [`WebClient::watch_crowd`]: with `whole` they are everybody and whoever is not among them is gone, else they are those near and the others stay as they were. An empty whole one comes when the node that was asked is lost or watching stops: the next node's numbers are its own |
 /// | `exterior` | `bounds`, `text`, `bytes` | compressed exterior named by text |
+/// | `exterior-missed` | `bounds`, `text` | know that no place gave the exterior named by `text` and no node can be asked for it on a connection: ask again after a while if it is still wanted |
+/// | `far-block` | `bounds`, `text`, `length`, `bytes` | know the block at the minimum corner, near or far, new or changed, after [`WebClient::watch_blocks`]. Its exterior is named by `text` and has `length` bytes, 0 if that is not known; or `text` is empty, and `bytes` are the solids of its preview. With neither the block is gone |
 /// | `facade` | `bounds`, `bytes`, `text` | replace the preview at the minimum corner, or remove it if empty. Text names the optional exterior |
 /// | `block-seen` | `peer`, `text`, `bounds` | show the block `peer` hosts, new or changed; `text` is its owner's identity in hex |
 /// | `block-gone` | `peer` | remove the block `peer` hosted |
@@ -479,6 +481,7 @@ impl ClientOptions {
 /// | `fetch-skyline` | `text`, `cell`, `etag` | fetch a tile of previews over plain HTTP from the node whose id in hex is `text`: `GET` [`skyline_path`] of the tile `cell` (its x and z) on the node's address, `http(s)://` where its WebSocket is `ws(s)://`, sending `If-None-Match: etag` if `etag` is not empty, and hand the answer to [`WebClient::skyline_fetched`], or say it failed with [`WebClient::skyline_fetch_failed`] |
 /// | `fetch-avatar` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one avatar file in `blobs`: `GET` [`blob_path`] of it below `address`, or, if there is no `address`, on the address of the node whose id in hex is `text`, as for `fetch-skyline`. Take in no more than its length, and hand what came to [`WebClient::avatar_fetched`] with the number `request` |
 /// | `fetch-exterior` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one exterior drawing in `blobs` in the same way, and hand what came to [`WebClient::exterior_fetched`] |
+/// | `fetch-list` | `request`, `text`, `address`, `path`, `length`, `most` | fetch a list of blocks in the same way, at this `path`, and hand what came to [`WebClient::list_fetched`]. Take in no more than `most` bytes; `length` is how many there are, if that is known |
 /// | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
 /// | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
 /// | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes; `text` is the blob's name in hex |
@@ -579,6 +582,9 @@ pub struct Output {
     etag: Option<String>,
     request: u32,
     address: Option<String>,
+    path: String,
+    length: Option<u32>,
+    most: u32,
 }
 
 #[wasm_bindgen]
@@ -708,17 +714,36 @@ impl Output {
         self.etag.clone().unwrap_or_default()
     }
 
-    /// The number of the fetch, for `fetch-avatar`, to answer with.
+    /// The number of the fetch, for `fetch-avatar`, `fetch-exterior` and `fetch-list`, to answer with. Each of the three
+    /// counts its own.
     #[wasm_bindgen(getter)]
     pub fn request(&self) -> u32 {
         self.request
     }
 
-    /// The `https://` address of the cache to ask in place of the node, for `fetch-avatar`, if there is one to ask. A
+    /// The `https://` address of the cache to ask in place of the node, for the same three, if there is one to ask. A
     /// node named it, and the client has looked at no more than its form.
     #[wasm_bindgen(getter)]
     pub fn address(&self) -> Option<String> {
         self.address.clone()
+    }
+
+    /// The path to fetch, for `fetch-list`: on a node, and below the address of a cache.
+    #[wasm_bindgen(getter)]
+    pub fn path(&self) -> String {
+        self.path.clone()
+    }
+
+    /// How many bytes the list has, for `fetch-list`, if that is known, and the exterior, for `far-block`.
+    #[wasm_bindgen(getter)]
+    pub fn length(&self) -> Option<u32> {
+        self.length
+    }
+
+    /// The most bytes there may be, for `fetch-list`.
+    #[wasm_bindgen(getter)]
+    pub fn most(&self) -> u32 {
+        self.most
     }
 }
 
@@ -744,6 +769,9 @@ impl Output {
             etag: None,
             request: 0,
             address: None,
+            path: String::new(),
+            length: None,
+            most: 0,
         }
     }
 
@@ -1163,6 +1191,20 @@ impl WebClient {
         self.settle(time(now_ms));
     }
 
+    /// Be told of every block out to `metres`, of at most 8192, as `far-block` outputs; 0 stops it and takes back what was
+    /// told. See `Client::watch_blocks` in `mv-client-core`.
+    pub fn watch_blocks(&mut self, metres: u16, now_ms: f64) {
+        self.client.watch_blocks(metres);
+        self.settle(time(now_ms));
+    }
+
+    /// What came of the fetch with this number, as a `fetch-list` asked: the answer's status and its body, or a status of
+    /// 0 and no body if there was no answer. Every answer is handed back. See `Client::list_fetched` in `mv-client-core`.
+    pub fn list_fetched(&mut self, request: u32, status: u16, body: &[u8], now_ms: f64) {
+        self.client.list_fetched(request, status, body, time(now_ms));
+        self.settle(time(now_ms));
+    }
+
     /// Be told of the people on the street out to `radius` metres, of at most 1000, by one node, as `crowd`
     /// outputs; 0 stops it. A change of radius asks again. See `Client::watch_crowd` in `mv-client-core`.
     pub fn watch_crowd(&mut self, radius: u16, now_ms: f64) {
@@ -1176,7 +1218,7 @@ impl WebClient {
         self.settle(time(now_ms));
     }
 
-    /// Request an advertised exterior after a local cache miss.
+    /// Request an exterior that a `facade` or a `far-block` named, after a local cache miss.
     pub fn request_exterior(&mut self, x: i32, z: i32, name: &str, retry: bool, now_ms: f64) {
         if let Some(hash) = unhex(name) {
             self.client.request_exterior([x, z], hash, retry, time(now_ms));
@@ -2111,6 +2153,8 @@ impl WebClient {
             | ClientEvent::SkylineProgress { .. }
             | ClientEvent::Crowd { .. }
             | ClientEvent::Exterior { .. }
+            | ClientEvent::ExteriorMissed { .. }
+            | ClientEvent::FarBlock { .. }
             | ClientEvent::Facade { .. }
             | ClientEvent::BlockSeen { .. }
             | ClientEvent::BlockGone { .. }
@@ -2282,6 +2326,15 @@ fn output(output: ClientOutput, claimed: Option<(BlockBounds, u16)>) -> Option<O
             blobs: vec![file],
             ..Output::new("fetch-exterior")
         },
+        ClientOutput::FetchList { fetch, node, cache, path, len, most } => Output {
+            request: fetch,
+            text: hex(&node.0.0),
+            address: cache,
+            path,
+            length: len,
+            most,
+            ..Output::new("fetch-list")
+        },
         ClientOutput::Event(ClientEvent::NodeReady { node }) => Output::for_node("node-ready", node),
         ClientOutput::Event(ClientEvent::NodeLost { node, reason }) => {
             Output { text: lost_reason(reason), ..Output::for_node("node-lost", node) }
@@ -2312,6 +2365,17 @@ fn output(output: ClientOutput, claimed: Option<(BlockBounds, u16)>) -> Option<O
         }
         ClientOutput::Event(ClientEvent::Exterior { bounds, hash, bytes }) => {
             Output { bounds: Some(bounds_numbers(bounds, 0)), text: hex(&hash), bytes, ..Output::new("exterior") }
+        }
+        ClientOutput::Event(ClientEvent::ExteriorMissed { bounds, hash }) => {
+            Output { bounds: Some(bounds_numbers(bounds, 0)), text: hex(&hash), ..Output::new("exterior-missed") }
+        }
+        ClientOutput::Event(ClientEvent::FarBlock { bounds, look }) => {
+            let block = Output { bounds: Some(bounds_numbers(bounds, 0)), ..Output::new("far-block") };
+            match look {
+                Some(Look::Drawing(hash, len)) => Output { text: hex(&hash), length: Some(len), ..block },
+                Some(Look::Solids(parts)) => Output { bytes: parts, ..block },
+                None => block,
+            }
         }
         ClientOutput::Event(ClientEvent::Facade { facade, detail }) => Output {
             text: detail.map_or_else(String::new, |hash| hex(&hash)),
@@ -4710,6 +4774,46 @@ mod tests {
         let mut client = WebClient::new(&[1; 32], &[2; 32], 1_000.0).unwrap();
         assert!(client.skyline_fetch_failed(&"ab".repeat(32), 0, 0, 1_000.0).is_ok());
         assert!(client.skyline_fetched(&"ab".repeat(32), 0, 0, 200, Some(String::new()), &[], 1_000.0).is_ok());
+        assert!(client.poll().is_none());
+    }
+
+    #[test]
+    fn a_fetch_of_a_list_names_its_path_and_a_far_block_what_it_looks_like() {
+        let node = NodeId(Bytes32([0xab; 32]));
+        let cache = Some("https://cdn.example".to_owned());
+        let path = "/blocks/0/-1.bin".to_owned();
+        let asked =
+            output(ClientOutput::FetchList { fetch: 3, node, cache, path: path.clone(), len: None, most: 900 }, None);
+        let asked = asked.unwrap();
+        assert_eq!((asked.kind, asked.request(), asked.text(), asked.path()), ("fetch-list", 3, "ab".repeat(32), path));
+        assert_eq!(
+            (asked.address().as_deref(), asked.length(), asked.most()),
+            (Some("https://cdn.example"), None, 900)
+        );
+
+        let bounds = BlockBounds { min: [-5, 9], size: [20, 30], height: 40 };
+        let told = |look| {
+            let told = output(ClientOutput::Event(ClientEvent::FarBlock { bounds, look }), None).unwrap();
+            assert_eq!((told.kind, told.bounds), ("far-block", Some([-5, 9, 20, 30, 40, 0])));
+            (told.text(), told.length(), told.bytes)
+        };
+        assert_eq!(told(Some(Look::Drawing([1; 32], 700))), ("01".repeat(32), Some(700), vec![]));
+        assert_eq!(told(Some(Look::Solids(vec![1; 6]))), (String::new(), None, vec![1; 6]));
+        assert_eq!(told(None), (String::new(), None, vec![]));
+
+        // A client that knows the world's list asks its nodes, for as long as it wants to know.
+        let mut client = WebClient::new(&[1; 32], &[2; 32], 1_000.0).unwrap();
+        client.client.set_world(World::plain(vec![node]));
+        client.set_pose(&[0.0; POSE_FLOATS], 1_000.0).unwrap();
+        while client.poll().is_some() {}
+        client.watch_blocks(1_000, 1_000.0);
+        client.tick(1_000.0);
+        let asked = client.poll().unwrap();
+        assert_eq!((asked.kind, asked.most), ("fetch-list", mv_proto::MAX_LIST_INDEX_LEN));
+        client.list_fetched(asked.request, 404, &[], 1_000.0);
+        client.watch_blocks(0, 1_000.0);
+        while client.poll().is_some() {}
+        client.tick(100_000.0);
         assert!(client.poll().is_none());
     }
 

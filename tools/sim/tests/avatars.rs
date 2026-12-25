@@ -69,8 +69,8 @@ fn everybody_gets_the_largest_file_and_the_first_node_sends_it_to_them_all() {
     world.want(name);
     world.sim.run_for(5_000);
     assert_eq!(world.with(name), 100);
-    assert_eq!(world.sim.avatar_traffic(first), (100, 100 * u64::from(MAX_AVATAR_LEN)));
-    assert_eq!(world.sim.avatar_traffic(second), (0, 0));
+    assert_eq!(world.sim.file_traffic(first), (100, 100 * u64::from(MAX_AVATAR_LEN)));
+    assert_eq!(world.sim.file_traffic(second), (0, 0));
     assert_eq!(world.sim.report().violations(), 0, "{}", world.sim.report());
 }
 
@@ -98,7 +98,7 @@ fn with_the_first_node_down_the_second_gives_the_file_and_with_both_down_nobody_
     // A fetch from a dead node fails after ten seconds here. A page gives up after five.
     world.sim.run_for(20_000);
     assert_eq!(world.with(name), 20);
-    assert_eq!(world.sim.avatar_traffic(second).0, 20);
+    assert_eq!(world.sim.file_traffic(second).0, 20);
 
     let (bytes, name) = (2..=255)
         .map(|n| file(n, 100_000))
@@ -152,7 +152,7 @@ fn a_node_of_version_4_is_left_out_on_both_sides() {
         assert!(sim.client(viewer).avatars().contains(&name.hash));
         let held = nodes.map(|node| sim.node_stats(node).unwrap().avatars);
         assert_eq!(held.iter().sum::<usize>(), 1);
-        assert_eq!(sim.avatar_traffic(ranked[old]), (0, 0), "it is asked for nothing");
+        assert_eq!(sim.file_traffic(ranked[old]), (0, 0), "it is asked for nothing");
         assert_eq!(sim.report().violations(), 0, "{}", sim.report());
     }
 }
@@ -176,7 +176,7 @@ fn many_files_come_a_few_at_a_time() {
         world.sim.schedule(now, Action::WantAvatar(world.viewers[0], *name));
     }
     world.sim.run_for(50);
-    let asked = || (0..3).map(|n| world.sim.avatar_traffic(NodeHandle(n)).0).sum::<u64>();
+    let asked = || (0..3).map(|n| world.sim.file_traffic(NodeHandle(n)).0).sum::<u64>();
     assert!(asked() <= AVATAR_FETCHES as u64);
     world.sim.run_for(15_000);
     assert_eq!(world.sim.client(world.viewers[0]).avatars().len(), 30);

@@ -6,7 +6,10 @@ mod common;
 mod http;
 
 use mv_node::{NodeHandle, NodeOptions, NodeServer, exterior_config, node_id};
-use mv_proto::{BlobRef, BlockBounds, ClientToNode, Facade, Message, NodeToClient, blob_path};
+use mv_proto::{
+    BlobRef, BlockBounds, BlockList, ClientToNode, Facade, ListIndex, ListRegion, ListedBlock, Look, Message,
+    NodeToClient, SkylineTile, blob_path,
+};
 use mv_ws::Client;
 
 use common::{next_message, sign_in};
@@ -85,5 +88,55 @@ async fn a_node_with_no_traffic_for_exteriors_gives_none_over_http() {
     let path = publish(&mut host, &[5; 100]).await;
     let answer = get(node.local_addr(), &path, None).await;
     assert_eq!((answer.status, answer.header("cache-control")), (503, NEVER_KEPT));
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn a_node_says_which_blocks_it_holds_by_lists_that_an_index_names() {
+    let node = node(|_| {}).await;
+    let addr = node.local_addr();
+    let mut host = sign_in(&node.url(), 1).await;
+    publish(&mut host, &[5; 100]).await;
+
+    let region = ListRegion { x: 0, z: 0 };
+    let answer = get(addr, &region.path(), None).await;
+    assert_eq!(answer.status, 200);
+    for (name, value) in [
+        ("content-type", "application/octet-stream"),
+        ("x-content-type-options", "nosniff"),
+        ("cache-control", "public, max-age=30"),
+        ("access-control-allow-origin", "*"),
+    ] {
+        assert_eq!(answer.header(name), Some(value), "{name}");
+    }
+    let index = ListIndex::decode(region, &answer.body).unwrap();
+    let [(tile, list)] = index.lists[..] else { panic!("one tile has a block") };
+    assert_eq!(tile, SkylineTile { x: 0, z: 0 });
+    let body = get(addr, &blob_path(&list.hash), None).await;
+    assert_eq!((body.status, body.header("cache-control")), (200, Some("public, max-age=31536000, immutable")));
+    let look = Look::Drawing(BlobRef::of(&[5; 100]).unwrap().hash, 100);
+    let bounds = BlockBounds { min: [300, 20], size: [40, 40], height: 20 };
+    assert_eq!(BlockList::decode(tile, &body.body), Some(vec![ListedBlock { bounds, look }]));
+
+    // A region with nothing in it has an index all the same.
+    let empty = ListRegion { x: -5, z: 9 };
+    let answer = get(addr, &empty.path(), None).await;
+    assert_eq!(ListIndex::decode(empty, &answer.body).unwrap().lists, []);
+    let head = request(addr, &format!("HEAD {} HTTP/1.1\r\nHost: x\r\n\r\n", region.path())).await;
+    assert_eq!((head.status, head.body.len()), (200, 0));
+    for path in ["/blocks", "/blocks/0/0", "/blocks/0/0.bin?1", "/blocks/00/0.bin"] {
+        let answer = get(addr, path, None).await;
+        assert_eq!((answer.status, answer.header("cache-control")), (404, NEVER_KEPT), "{path}");
+    }
+    assert_eq!(node.counters().index_requests, 7);
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn a_node_with_no_traffic_for_exteriors_gives_no_index() {
+    let node = node(|options| options.config.exteriors = exterior_config(Some(0)).unwrap()).await;
+    let answer = get(node.local_addr(), "/blocks/0/0.bin", None).await;
+    assert_eq!((answer.status, answer.header("cache-control")), (503, NEVER_KEPT));
+    assert_eq!(node.counters().exteriors_refused, 1);
     node.stop().await;
 }

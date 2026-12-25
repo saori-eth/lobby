@@ -114,7 +114,7 @@ impl Client {
             let tiles = fetched.iter().flat_map(|node| self.tiles.facades_in(*node, district));
             corners.extend(tiles.map(|facade| facade.bounds.min));
         }
-        for corner in corners {
+        for corner in corners.iter().copied() {
             let (facade, detail) = match self.preview(corner) {
                 Some(facade) if self.previews.get(&corner) == Some(&facade) => continue,
                 Some(facade) => {
@@ -129,6 +129,7 @@ impl Client {
             };
             self.outputs.push_back(ClientOutput::Event(ClientEvent::Facade { facade, detail }));
         }
+        self.reconcile_far(corners);
     }
 
     /// The preview at this corner, of what the nodes send now and what they said of their tiles.
@@ -220,6 +221,7 @@ impl Client {
         // What has changed is settled once for the whole batch. A silhouette and its detail often come
         // together, and the stage then builds the instances of the building just once.
         let mut changed = Vec::new();
+        let (mut removed, mut sent) = (Vec::new(), Vec::new());
         for item in items {
             match item {
                 FacadeDelta::Arrival(_) => {}
@@ -242,7 +244,7 @@ impl Client {
                 }
                 FacadeDelta::Remove(corner) => {
                     node.details.remove(&corner);
-                    changed.extend(node.facades.remove(&corner).map(|old| old.bounds));
+                    removed.extend(node.facades.remove(&corner).map(|old| old.bounds));
                 }
                 FacadeDelta::Extend(corner, tail) => {
                     let Some(facade) = node.facades.get_mut(&corner) else { continue };
@@ -278,11 +280,15 @@ impl Client {
                         continue;
                     }
                     changed.push(facade.bounds);
+                    sent.push(corner);
                     node.details.remove(&corner);
                     changed.extend(node.facades.insert(corner, facade).map(|old| old.bounds));
                 }
             }
         }
+        self.previews_removed(slot, &removed);
+        sent.into_iter().for_each(|corner| self.preview_sent(corner));
+        changed.append(&mut removed);
         self.reconcile_previews(changed);
         if let Some(percent) = progress {
             self.outputs.push_back(ClientOutput::Event(ClientEvent::SkylineProgress { node: slot, percent }));

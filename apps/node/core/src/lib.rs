@@ -94,6 +94,7 @@ mod avatars;
 mod claims;
 mod crowd;
 mod friends;
+mod lists;
 mod publications;
 mod relay;
 mod rooms;
@@ -392,6 +393,8 @@ pub struct Node {
     /// People's avatar files. See [`ClientToNode::AvatarOffer`].
     avatars: avatars::Avatars,
     skyline: skyline::Skyline,
+    /// What says over HTTP which blocks there are, for whoever is far away.
+    lists: lists::Lists,
     publications: publications::Publications,
     /// The peers standing in each cell that has any, by `Session::cell`: who to tell when a
     /// block near that cell changes.
@@ -443,6 +446,7 @@ impl Node {
             claims: Claims::default(),
             avatars: avatars::Avatars::default(),
             skyline: skyline::Skyline::new(boot(&seed)),
+            lists: lists::Lists::default(),
             publications: publications::Publications::default(),
             watchers: BTreeMap::new(),
             changed_hosts: BTreeMap::new(),

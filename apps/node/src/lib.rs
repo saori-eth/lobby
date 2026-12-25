@@ -14,7 +14,8 @@
 //! On the same port the node serves the previews it holds over plain HTTP, by tiles
 //! (`GET /skyline/<x>/<z>`, see [`SkylineTile`]), from its loop: a tile's body is kept by the state machine,
 //! so answering takes no time. In the same way it hands out the avatar files it holds
-//! (`GET /blobs/<name>.bin`, see [`mv_proto::blob_path`]). `GET /version` answers with the release it is of and the newest versions of the
+//! (`GET /blobs/<name>.bin`, see [`mv_proto::blob_path`]), and says which blocks it holds in lists that are such blobs
+//! too, by an index of them (`GET /blocks/<x>/<z>.bin`, see [`ListRegion`]). `GET /version` answers with the release it is of and the newest versions of the
 //! protocol, as JSON, and any other plain request with a page that names the node.
 //!
 //! TLS is left to a reverse proxy in front of the node, as is usual for relays.
@@ -40,8 +41,9 @@ use mv_node_core::{
 };
 use mv_proto::mv_identity::Bytes32;
 use mv_proto::{
-    BLOBS_PREFIX, ClientToNode, MAX_CACHE_ADDRESS_LEN, MAX_NODE_MESSAGE_LEN, Message, NODE_VERSION,
-    NODE_VERSION_OLDEST, NodeId, PEER_VERSION, RELEASE, SkylineTile, TilePathError, World, blob_from_path,
+    BLOBS_PREFIX, ClientToNode, LIST_INDEX_KEPT_S, ListRegion, MAX_CACHE_ADDRESS_LEN, MAX_NODE_MESSAGE_LEN, Message,
+    NODE_VERSION, NODE_VERSION_OLDEST, NodeId, PEER_VERSION, RELEASE, SkylineTile, TilePathError, World,
+    blob_from_path,
 };
 use mv_ws::{InfoPage, Response, Server, ServerConfig, ServerEvent};
 use tokio::sync::oneshot;
@@ -97,18 +99,20 @@ pub struct NodeCounters {
     /// Bytes of the bodies of tiles answered `200`, without headers. A `HEAD` counts its body, though it is
     /// not sent.
     pub tile_bytes: u64,
-    /// Requests for avatar files and the exteriors of blocks over HTTP, answered or not.
+    /// Requests for avatar files, the exteriors of blocks and lists of blocks over HTTP, answered or not.
     pub blob_requests: u64,
-    /// Of those, the ones answered `404`: the node had neither of that name.
+    /// Of those, the ones answered `404`: the node had none of that name.
     pub blobs_missing: u64,
     /// Of those, the ones for an avatar file answered `503`: the node had sent as much as it may for then.
     pub avatars_refused: u64,
     /// Bytes of the avatar files sent, without headers.
     pub avatar_bytes_out: u64,
-    /// Requests for an exterior answered `503`.
+    /// Requests for an exterior, a list of blocks or an index of those answered `503`.
     pub exteriors_refused: u64,
-    /// Bytes of the exteriors sent over HTTP, without headers.
+    /// Bytes of the exteriors, lists and indexes sent over HTTP, without headers.
     pub exterior_bytes_out: u64,
+    /// Requests for an index of lists over HTTP, answered or not.
+    pub index_requests: u64,
 }
 
 /// A node that is listening but not yet serving. Call [`NodeServer::run`] or
@@ -135,7 +139,8 @@ impl NodeServer {
         let mut server_config = ServerConfig::new(options.bind, MAX_NODE_MESSAGE_LEN);
         server_config.max_connections = options.max_connections;
         server_config.info = Some(info_page(&options.config.id));
-        server_config.routes = vec![SkylineTile::PREFIX.into(), BLOBS_PREFIX.into(), VERSION_PATH.into()];
+        server_config.routes =
+            [SkylineTile::PREFIX, BLOBS_PREFIX, ListRegion::PREFIX, VERSION_PATH].map(String::from).into();
         let server = Server::bind(server_config).await?;
         let stun = tokio::net::UdpSocket::bind(server.local_addr())
             .await
@@ -236,7 +241,8 @@ impl NodeServer {
                          | tiles {} asked {} unchanged {} B \
                          | blobs {} asked {} missing \
                          | avatars {} held {} B {} refused {} B sent \
-                         | exteriors {} held {} B {} refused {} B sent",
+                         | exteriors {} held {} B {} refused {} B sent \
+                         | indexes {} asked",
                         counters.now.connections,
                         counters.now.sessions,
                         counters.now.placed,
@@ -259,6 +265,7 @@ impl NodeServer {
                         counters.now.exterior_bytes,
                         counters.exteriors_refused,
                         counters.exterior_bytes_out,
+                        counters.index_requests,
                     );
                 }
                 () = &mut stop => return,
@@ -316,6 +323,31 @@ fn tile_response(node: &mut Node, path: &str, if_none_match: Option<&str>) -> Re
     Response { status, headers: headers.map(|(name, value)| (name.into(), value.into())).into(), body }
 }
 
+/// The answer with a file, or why there is none, which no cache may keep. `kept` is the `Cache-Control` of a file.
+fn file_response(file: AvatarFile, kept: &str) -> Response {
+    let body = match file {
+        AvatarFile::Found(bytes) => bytes,
+        AvatarFile::Missing => return Response::status(404),
+        AvatarFile::Spent => return Response::status(503),
+    };
+    let headers =
+        [("Content-Type", "application/octet-stream"), ("X-Content-Type-Options", "nosniff"), ("Cache-Control", kept)];
+    Response { status: 200, headers: headers.map(|(name, value)| (name.into(), value.into())).into(), body }
+}
+
+/// What the node answers a request for a path under `/blocks` with: see the docs of `lists.rs` in [`mv_proto`].
+fn index_response(node: &mut Node, path: &str, head: bool, now: u64, counters: &mut NodeCounters) -> Response {
+    counters.index_requests += 1;
+    let Some(region) = ListRegion::from_path(path) else { return Response::status(404) };
+    let index = node.block_index(region, head, now);
+    match &index {
+        AvatarFile::Found(bytes) if !head => counters.exterior_bytes_out += bytes.len() as u64,
+        AvatarFile::Spent => counters.exteriors_refused += 1,
+        _ => {}
+    }
+    file_response(index, &format!("public, max-age={LIST_INDEX_KEPT_S}"))
+}
+
 /// What the node answers a request for a path under `/blobs` with: see *Blobs of a node* in the docs of `blob.rs` in
 /// [`mv_proto`].
 fn blob_response(node: &mut Node, path: &str, head: bool, now: u64, counters: &mut NodeCounters) -> Response {
@@ -340,20 +372,8 @@ fn blob_response(node: &mut Node, path: &str, head: bool, now: u64, counters: &m
             file
         }
     });
-    let body = match file {
-        AvatarFile::Found(bytes) => bytes,
-        AvatarFile::Missing => {
-            counters.blobs_missing += 1;
-            return Response::status(404);
-        }
-        AvatarFile::Spent => return Response::status(503),
-    };
-    let headers = [
-        ("Content-Type", "application/octet-stream"),
-        ("X-Content-Type-Options", "nosniff"),
-        ("Cache-Control", "public, max-age=31536000, immutable"),
-    ];
-    Response { status: 200, headers: headers.map(|(name, value)| (name.into(), value.into())).into(), body }
+    counters.blobs_missing += u64::from(file == AvatarFile::Missing);
+    file_response(file, "public, max-age=31536000, immutable")
 }
 
 /// Tells the state machine of one event of the server.
@@ -374,6 +394,9 @@ fn handle(node: &mut Node, now: u64, event: ServerEvent, counters: &mut NodeCoun
         }
         ServerEvent::Request { path, head, reply, .. } if path.starts_with(BLOBS_PREFIX) => {
             reply.send(blob_response(node, &path, head, now, counters));
+        }
+        ServerEvent::Request { path, head, reply, .. } if path.starts_with(ListRegion::PREFIX) => {
+            reply.send(index_response(node, &path, head, now, counters));
         }
         ServerEvent::Request { path, if_none_match, reply, .. } => {
             let response = tile_response(node, &path, if_none_match.as_deref());

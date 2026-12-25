@@ -7911,6 +7911,7 @@ mod crowd;
 mod files;
 mod friends;
 mod hosting;
+mod lists;
 mod packed;
 mod relay;
 mod rooms;

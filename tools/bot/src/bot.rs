@@ -1115,6 +1115,9 @@ impl Driver {
                 ClientOutput::FetchExterior { fetch, .. } => {
                     self.client.exterior_fetched(fetch, 0, &[], self.clock.now_ms());
                 }
+                ClientOutput::FetchList { fetch, .. } => {
+                    self.client.list_fetched(fetch, 0, &[], self.clock.now_ms());
+                }
                 ClientOutput::OpenLink { peer, initiator } => {
                     self.stats.link_opens += 1;
                     if self.config.direct || self.client.direct_only(peer) {
@@ -1217,6 +1220,8 @@ impl Driver {
             | ClientEvent::SkylineProgress { .. }
             | ClientEvent::Crowd { .. }
             | ClientEvent::Exterior { .. }
+            | ClientEvent::ExteriorMissed { .. }
+            | ClientEvent::FarBlock { .. }
             | ClientEvent::Facade { .. }
             | ClientEvent::BlockSeen { .. }
             | ClientEvent::BlockGone { .. }
@@ -1274,6 +1279,8 @@ impl Driver {
             // The content machine has it, and reports what comes of it.
             ClientEvent::SkylineProgress { .. }
             | ClientEvent::Exterior { .. }
+            | ClientEvent::ExteriorMissed { .. }
+            | ClientEvent::FarBlock { .. }
             | ClientEvent::Facade { .. }
             | ClientEvent::PeerScene { .. }
             | ClientEvent::PeerFiles { .. } => return,

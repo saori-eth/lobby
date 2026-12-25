@@ -97,6 +97,8 @@ export class ClientOptions {
  * | `skyline-progress` | `node`, `bytes` | the first byte is how many percent of the first neighbourhood this node has delivered: 100 at once from one too old to have previews |
  * | `crowd` | `whole`, `crowd` | show these people out to the view distance as dots, after [`WebClient::watch_crowd`]: with `whole` they are everybody and whoever is not among them is gone, else they are those near and the others stay as they were. An empty whole one comes when the node that was asked is lost or watching stops: the next node's numbers are its own |
  * | `exterior` | `bounds`, `text`, `bytes` | compressed exterior named by text |
+ * | `exterior-missed` | `bounds`, `text` | know that no place gave the exterior named by `text` and no node can be asked for it on a connection: ask again after a while if it is still wanted |
+ * | `far-block` | `bounds`, `text`, `length`, `bytes` | know the block at the minimum corner, near or far, new or changed, after [`WebClient::watch_blocks`]. Its exterior is named by `text` and has `length` bytes, 0 if that is not known; or `text` is empty, and `bytes` are the solids of its preview. With neither the block is gone |
  * | `facade` | `bounds`, `bytes`, `text` | replace the preview at the minimum corner, or remove it if empty. Text names the optional exterior |
  * | `block-seen` | `peer`, `text`, `bounds` | show the block `peer` hosts, new or changed; `text` is its owner's identity in hex |
  * | `block-gone` | `peer` | remove the block `peer` hosted |
@@ -122,6 +124,7 @@ export class ClientOptions {
  * | `fetch-skyline` | `text`, `cell`, `etag` | fetch a tile of previews over plain HTTP from the node whose id in hex is `text`: `GET` [`skyline_path`] of the tile `cell` (its x and z) on the node's address, `http(s)://` where its WebSocket is `ws(s)://`, sending `If-None-Match: etag` if `etag` is not empty, and hand the answer to [`WebClient::skyline_fetched`], or say it failed with [`WebClient::skyline_fetch_failed`] |
  * | `fetch-avatar` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one avatar file in `blobs`: `GET` [`blob_path`] of it below `address`, or, if there is no `address`, on the address of the node whose id in hex is `text`, as for `fetch-skyline`. Take in no more than its length, and hand what came to [`WebClient::avatar_fetched`] with the number `request` |
  * | `fetch-exterior` | `request`, `text`, `address`, `blobs`, `lengths` | fetch the one exterior drawing in `blobs` in the same way, and hand what came to [`WebClient::exterior_fetched`] |
+ * | `fetch-list` | `request`, `text`, `address`, `path`, `length`, `most` | fetch a list of blocks in the same way, at this `path`, and hand what came to [`WebClient::list_fetched`]. Take in no more than `most` bytes; `length` is how many there are, if that is known |
  * | `scene-known` | `peer`, `text` | show what is in the block `peer` hosts, in place of what was shown: [`WebClient::scene`] gives it; `text` is the manifest's name in hex |
  * | `scene-progress` | `peer`, `progress` | know how much of that scene has arrived |
  * | `blob-ready` | `peer`, `text` | know a blob of that scene is whole and checked: [`WebClient::blob`] gives its bytes; `text` is the blob's name in hex |
@@ -205,7 +208,7 @@ export class Output {
     free(): void;
     [Symbol.dispose](): void;
     /**
-     * The `https://` address of the cache to ask in place of the node, for `fetch-avatar`, if there is one to ask. A
+     * The `https://` address of the cache to ask in place of the node, for the same three, if there is one to ask. A
      * node named it, and the client has looked at no more than its form.
      */
     readonly address: string | undefined;
@@ -259,13 +262,25 @@ export class Output {
      */
     readonly kind: string;
     /**
+     * How many bytes the list has, for `fetch-list`, if that is known, and the exterior, for `far-block`.
+     */
+    readonly length: number | undefined;
+    /**
      * How many bytes each of the `blobs` has, for `download-blobs` and `fetch-avatar`.
      */
     readonly lengths: Uint32Array;
     /**
+     * The most bytes there may be, for `fetch-list`.
+     */
+    readonly most: number;
+    /**
      * Which node connection, for the kinds about a node.
      */
     readonly node: number;
+    /**
+     * The path to fetch, for `fetch-list`: on a node, and below the address of a cache.
+     */
+    readonly path: string;
     /**
      * The peer's key in hex, for the kinds about a peer.
      */
@@ -286,7 +301,8 @@ export class Output {
      */
     readonly progress: Float64Array | undefined;
     /**
-     * The number of the fetch, for `fetch-avatar`, to answer with.
+     * The number of the fetch, for `fetch-avatar`, `fetch-exterior` and `fetch-list`, to answer with. Each of the three
+     * counts its own.
      */
     readonly request: number;
     /**
@@ -530,6 +546,11 @@ export class WebClient {
      */
     link_signal(peer: string, payload: Uint8Array | number[], now_ms: number): void;
     /**
+     * What came of the fetch with this number, as a `fetch-list` asked: the answer's status and its body, or a status of
+     * 0 and no body if there was no answer. Every answer is handed back. See `Client::list_fetched` in `mv-client-core`.
+     */
+    list_fetched(request: number, status: number, body: Uint8Array | number[], now_ms: number): void;
+    /**
      * Check compressed data recalled from the browser's store.
      */
     static matches_exterior(name: string, bytes: Uint8Array | number[]): boolean;
@@ -635,7 +656,7 @@ export class WebClient {
      */
     release(now_ms: number): void;
     /**
-     * Request an advertised exterior after a local cache miss.
+     * Request an exterior that a `facade` or a `far-block` named, after a local cache miss.
      */
     request_exterior(x: number, z: number, name: string, retry: boolean, now_ms: number): void;
     /**
@@ -877,6 +898,11 @@ export class WebClient {
      */
     wanted_nodes(): string[];
     /**
+     * Be told of every block out to `metres`, of at most 8192, as `far-block` outputs; 0 stops it and takes back what was
+     * told. See `Client::watch_blocks` in `mv-client-core`.
+     */
+    watch_blocks(metres: number, now_ms: number): void;
+    /**
      * Be told of the people on the street out to `radius` metres, of at most 1000, by one node, as `crowd`
      * outputs; 0 stops it. A change of radius asks again. See `Client::watch_crowd` in `mv-client-core`.
      */
@@ -1048,8 +1074,11 @@ export interface InitOutput {
     readonly output_initiator: (a: number) => number;
     readonly output_interval: (a: number) => number;
     readonly output_kind: (a: number) => [number, number];
+    readonly output_length: (a: number) => number;
     readonly output_lengths: (a: number) => [number, number];
+    readonly output_most: (a: number) => number;
     readonly output_node: (a: number) => number;
+    readonly output_path: (a: number) => [number, number];
     readonly output_peer: (a: number) => [number, number];
     readonly output_people: (a: number) => number;
     readonly output_pose: (a: number) => any;
@@ -1094,6 +1123,7 @@ export interface InitOutput {
     readonly webclient_link_opened: (a: number, b: number, c: number, d: number) => void;
     readonly webclient_link_reliable: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly webclient_link_signal: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly webclient_list_fetched: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly webclient_matches_exterior: (a: number, b: number, c: number, d: number) => number;
     readonly webclient_new: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly webclient_next_deadline: (a: number) => [number, number];
@@ -1145,6 +1175,7 @@ export interface InitOutput {
     readonly webclient_want_avatar: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly webclient_want_person_file: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly webclient_wanted_nodes: (a: number) => [number, number];
+    readonly webclient_watch_blocks: (a: number, b: number, c: number) => void;
     readonly webclient_watch_crowd: (a: number, b: number, c: number) => void;
     readonly webclient_watch_skyline: (a: number, b: number, c: number) => void;
     readonly webclient_with_certificate: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];

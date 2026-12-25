@@ -203,6 +203,11 @@ impl State {
         self.said.get(&node)?.address.clone()
     }
 
+    /// Whether this node has said that it holds files, or that it does not, and which cache is in front of it.
+    pub(crate) fn has_said(&self, node: NodeId) -> bool {
+        self.said.contains_key(&node)
+    }
+
     /// The person's own file.
     pub(crate) fn own(&self) -> Option<BlobRef> {
         self.own.as_ref().map(|own| own.file)
@@ -368,6 +373,7 @@ impl Client {
         self.avatars.said.insert(id, said);
         self.avatars.dirty = true;
         self.service_avatars(now_ms);
+        self.lists_welcomed(id, now_ms);
     }
 
     /// A node answered an offer, or asks for the file again ([`NodeToClient::AvatarAnswer`]).

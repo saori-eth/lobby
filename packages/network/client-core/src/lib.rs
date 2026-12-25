@@ -216,6 +216,27 @@
 //! * At most [`AVATAR_FETCHES`] are under way at once, those that have waited longest first, and one that is not
 //!   answered in [`AVATAR_FETCH_TIMEOUT_MS`] counts as failed.
 //!
+//! # Blocks far away
+//!
+//! A node tells of the nearest blocks on its connection, and keeps its answers short. Which blocks there are out to
+//! several kilometres comes from lists over HTTP ([`BlockList`](mv_proto::BlockList), whose module docs in `mv_proto`
+//! have the endpoint), once the application wants to know it ([`Client::watch_blocks`]).
+//!
+//! * Of every tile with a district within the radius the client wants the list of the district's first node. While that
+//!   does not answer or is of a version without lists, it wants the second's as well, until the first's is here again.
+//!   What a node said last goes on counting until it says something else.
+//! * It asks for the index of a region at once, and then about every [`TILE_REFRESH_MS`], or every
+//!   [`TILE_EMPTY_REFRESH_MS`] where there was nothing. A list it fetches when an index names one that it does not have,
+//!   the nearest first. At most [`LIST_FETCHES`] of both are under way at once ([`ClientOutput::FetchList`],
+//!   [`Client::list_fetched`]).
+//! * Of a node with a cache it asks the cache first, and the node itself if that fails. An index from a cache that is
+//!   more than [`LIST_STALE_MS`](mv_proto::LIST_STALE_MS) old is not believed. Two nodes that name the same list are
+//!   asked for it once. Places that fail are left alone as with avatar files, and what no place gave is asked for again
+//!   after [`TILE_RETRY_MS`], doubling up to [`TILE_RETRY_MAX_MS`].
+//! * [`ClientEvent::FarBlock`] tells of every block that is known in whatever way. What nodes send on a connection counts
+//!   more than a list, which is up to two minutes old: a block that such a node takes back is gone at once, and lists that
+//!   still have it are not believed about it for [`LIST_GONE_MS`]. One that only went out of the node's view stays.
+//!
 //! # Visiting
 //!
 //! The client visits the blocks its avatar is near, without being asked: when the avatar comes
@@ -594,8 +615,10 @@ pub use avatars::{
 use hosting::{Asked, Claim, Refused, Wanted};
 pub use hosting::{CLAIM_AWAY_MS, CLAIM_CONTESTED_MS, CLAIM_NOT_OWNER_RETRY_MS, CLAIM_RETRY_MS, CLAIM_UNANSWERED_MS};
 pub use presence::PRESENCE_M;
+mod lists;
 mod skyline;
 pub use crowd::CrowdDot;
+pub use lists::{LIST_FETCHES, LIST_GONE_MS, LIST_RADIUS_MAX_M};
 mod tiles;
 pub use relay::RelayEvent;
 pub use rooms::{ROOM_KEPT_MS, Sight};
@@ -813,6 +836,22 @@ pub enum ClientOutput {
         /// The drawing.
         file: BlobRef,
     },
+    /// Fetch a list of blocks, or an index of those, as [`ClientOutput::FetchAvatar`] has an avatar file fetched, and hand
+    /// what came to [`Client::list_fetched`]. See the crate docs under *Blocks far away*.
+    FetchList {
+        /// The number of the fetch, to answer with. These are counted apart from those of other files.
+        fetch: u32,
+        /// The node to ask, by name.
+        node: NodeId,
+        /// The address of the cache to ask in place of the node.
+        cache: Option<String>,
+        /// The path on the node, and below the address of the cache.
+        path: String,
+        /// How many bytes it has, if that is known.
+        len: Option<u32>,
+        /// The most bytes it may have. No more than that is taken in.
+        most: u32,
+    },
     /// Something the application should know.
     Event(ClientEvent),
 }
@@ -852,6 +891,25 @@ pub enum ClientEvent {
         hash: [u8; 32],
         /// Compressed shape records.
         bytes: Vec<u8>,
+    },
+    /// No place gave the drawing that was asked for ([`Client::request_exterior`]), and there is no node to ask for it on
+    /// a connection. The caller asks again after a while, if it still wants it.
+    ExteriorMissed {
+        /// The block's box.
+        bounds: BlockBounds,
+        /// The drawing's name.
+        hash: [u8; 32],
+    },
+    /// What is known of the block at the corner of this box has changed, after [`Client::watch_blocks`]: how it looks, or
+    /// that none is there any more. It comes for every block that the client knows of, near and far, and whatever way it
+    /// heard of it. Visual data only.
+    FarBlock {
+        /// The block's box: the one it had, if it is gone.
+        bounds: BlockBounds,
+        /// The name and length of its drawing ([`Client::request_exterior`] gets it), or the solids of its preview if no
+        /// drawing is known. The length is 0 if the node that told of it is of a version that does not say. `None`: the
+        /// block is gone.
+        look: Option<mv_proto::Look>,
     },
     /// Signed in to a node (it sent [`NodeToClient::Welcome`]).
     NodeReady {
@@ -1258,6 +1316,8 @@ pub struct Client {
     avatars: avatars::State,
     /// Exterior drawings on their way. See `exteriors.rs`.
     exteriors: exteriors::State,
+    /// Lists of the blocks far away. See `lists.rs`.
+    lists: lists::State,
 }
 
 /// The section of a [`PeerDatagram::PoseWith`] and the peers it goes to.
@@ -1831,6 +1891,7 @@ impl Client {
             tiles: tiles::State::default(),
             avatars: avatars::State::default(),
             exteriors: exteriors::State::default(),
+            lists: lists::State::default(),
             relay_upload: relay::Upload::default(),
         }
     }
@@ -1865,6 +1926,7 @@ impl Client {
         let version = self.offers.remove(&expected).unwrap_or(NODE_VERSION);
         self.nodes.insert(node, Node::new(expected, version, now_ms));
         self.tiles.touch();
+        self.lists.touch();
     }
 
     /// A node sent a message.
@@ -1911,6 +1973,7 @@ impl Client {
                 self.outputs.push_back(ClientOutput::SendNode { node, message });
                 self.outputs.push_back(ClientOutput::Event(ClientEvent::NodeReady { node }));
                 self.avatars_welcomed(node);
+                self.lists.touch();
                 // Before the first announce, so that nobody is introduced from another room.
                 self.service_rooms(now_ms);
                 self.begin_following(node);
@@ -2290,6 +2353,7 @@ impl Client {
         }
         if pose.position.iter().all(|coordinate| coordinate.is_finite()) {
             self.tiles.moved(District::at(pose.position));
+            self.lists.moved(District::at(pose.position));
         }
         // Every interval is worked out again below, so which hosts this changed does not matter.
         self.settle_boxes();
@@ -2366,6 +2430,7 @@ impl Client {
             self.reconcile_block(host);
         }
         self.settle_previews();
+        self.lists_moved();
         self.settle_visits(None);
         self.refresh_hosts(None);
     }
@@ -2537,6 +2602,7 @@ impl Client {
         friends.into_iter().for_each(|peer| self.reconcile_friend(peer));
         self.forget_tiles();
         self.leave_avatars();
+        self.leave_lists();
         self.reconcile_previews_in(BTreeSet::new(), self.previews.keys().copied().collect());
         self.visitors_left(visitors);
         self.unsettle_claim();
@@ -2615,6 +2681,7 @@ impl Client {
         self.service_about(now_ms);
         self.service_emotes(now_ms);
         self.service_tiles(now_ms);
+        self.service_lists(now_ms);
         self.service_avatars(now_ms);
         for node in self.nodes.values_mut() {
             node.ask_at_ms.retain(|_, at_ms| *at_ms > now_ms);
@@ -2668,6 +2735,7 @@ impl Client {
             .chain(self.about_due_ms())
             .chain(self.emote_due_ms())
             .chain(self.tiles_due_ms())
+            .chain(self.lists_due_ms())
             .chain(self.avatars_due_ms())
             .min()
     }
@@ -2773,6 +2841,7 @@ impl Client {
         self.rooms.set_back(back_ms);
         self.avatars.set_back(back_ms);
         self.exteriors.resting.set_back(back_ms);
+        self.lists.set_back(back_ms);
         self.relay_upload.set_back(now_ms, back_ms);
     }
 
@@ -2801,6 +2870,7 @@ impl Client {
     fn lose_node(&mut self, slot: NodeSlot, reason: NodeLostReason, disconnect: bool, now_ms: u64) {
         let Some(mut node) = self.nodes.remove(&slot) else { return };
         self.tiles.touch();
+        self.lists.touch();
         self.avatars_lost(slot, now_ms);
         self.outputs.push_back(ClientOutput::Event(ClientEvent::NodeLost { node: slot, reason }));
         if disconnect {

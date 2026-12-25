@@ -202,16 +202,13 @@ impl SkylineTile {
             None if rest.is_empty() => return Err(TilePathError::NotFound),
             None => return Err(TilePathError::Elsewhere),
         };
-        let mut parts = rest.split('/');
-        let (Some(x), Some(z), None) = (parts.next(), parts.next(), parts.next()) else {
-            return Err(TilePathError::NotFound);
-        };
-        let number = |text: &str| {
-            let digits = text.strip_prefix('-').unwrap_or(text);
-            let plain = (1..=10).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit());
-            plain.then(|| text.parse::<i32>().ok()).flatten().ok_or(TilePathError::BadTile)
-        };
-        Ok(Self { x: number(x)?, z: number(z)? })
+        let (x, z) = tile_numbers(rest)?;
+        Ok(Self { x, z })
+    }
+
+    /// The tile's lowest corner, `[x, z]` in metres.
+    pub(crate) fn corner(&self) -> [i64; 2] {
+        [self.x, self.z].map(|number| i64::from(number) * i64::from(Self::SIZE_M))
     }
 
     /// How far the tile's nearest point is from `center` (`[x, z]`), over the ground, in metres. Zero inside it.
@@ -223,4 +220,18 @@ impl SkylineTile {
         };
         gap(center[0], self.x).hypot(gap(center[1], self.z))
     }
+}
+
+/// The two numbers of `<x>/<z>`, as a path has them.
+pub(crate) fn tile_numbers(text: &str) -> Result<(i32, i32), TilePathError> {
+    let mut parts = text.split('/');
+    let (Some(x), Some(z), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(TilePathError::NotFound);
+    };
+    let number = |text: &str| {
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        let plain = (1..=10).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit());
+        plain.then(|| text.parse::<i32>().ok()).flatten().ok_or(TilePathError::BadTile)
+    };
+    Ok((number(x)?, number(z)?))
 }

@@ -70,6 +70,7 @@ mod avatars;
 pub mod blob;
 mod crowd;
 mod exteriors;
+mod lists;
 pub mod manifest;
 mod pace;
 mod packed;
@@ -81,6 +82,7 @@ pub use avatars::*;
 pub use blob::*;
 pub use crowd::*;
 pub use exteriors::*;
+pub use lists::*;
 pub use manifest::*;
 pub use pace::*;
 pub use packed::*;
@@ -1849,6 +1851,7 @@ mod section_bytes {
 #[cfg(test)]
 mod tests {
     mod avatars;
+    mod lists;
     mod packed;
     mod routes;
     mod skyline;

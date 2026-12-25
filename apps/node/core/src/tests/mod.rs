@@ -9,6 +9,7 @@ use mv_proto::{DOMAIN_SIGNAL, DistrictNodes, MAX_NODE_MESSAGE_LEN, Message, dist
 use super::*;
 mod areas;
 mod avatars;
+mod lists;
 mod skyline;
 
 /// A plausible wall-clock time to start from.
