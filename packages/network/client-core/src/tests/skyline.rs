@@ -251,7 +251,7 @@ fn a_block_the_first_node_lists_stands_in_the_way_of_the_seconds_previews() {
 fn only_a_requested_drawing_from_a_matching_node_can_refine_the_current_preview() {
     let bounds = bounds_between(N0, N1, 0);
     let mut c = watcher(&[N0, N1], bounds);
-    let bytes = vec![5; 2048];
+    let bytes = drawing_first_at(N0, 2048);
     let hash = mv_proto::BlobRef::of(&bytes).unwrap().hash;
     let get = |node| ClientOutput::SendNode { node, message: ClientToNode::GetExterior(bounds.min, hash) };
     for node in [N0, N1] {
@@ -263,7 +263,7 @@ fn only_a_requested_drawing_from_a_matching_node_can_refine_the_current_preview(
     c.request_exterior(bounds.min, hash, false, T);
     assert_eq!(drain(&mut c), [get(N0)]);
     c.node_received(N1, answer.clone(), T);
-    c.node_received(N0, NodeToClient::Exterior(bounds.min, vec![4; 2048]), T);
+    c.node_received(N0, NodeToClient::Exterior(bounds.min, vec![!bytes[0]; 2048]), T);
     assert!(drain(&mut c).is_empty());
     c.request_exterior(bounds.min, hash, true, T);
     assert_eq!(drain(&mut c), [get(N1)]);
@@ -345,10 +345,19 @@ fn fetches(outputs: &[ClientOutput]) -> Vec<(u32, NodeSlot, bool)> {
     outputs.iter().filter_map(of).collect()
 }
 
+/// A drawing of this length that this node is asked for before the other, of N0 and N1.
+fn drawing_first_at(first: NodeSlot, len: usize) -> Vec<u8> {
+    let nodes = [N0, N1].map(|slot| challenge(slot).0);
+    let at_first = |bytes: &Vec<u8>| {
+        mv_proto::avatar_nodes(&mv_proto::BlobRef::of(bytes).unwrap().hash, &nodes)[0] == challenge(first).0
+    };
+    (0..=255).map(|byte| vec![byte; len]).find(at_first).unwrap()
+}
+
 #[test]
 fn a_drawing_is_looked_for_at_the_cache_the_node_the_other_node_and_then_on_a_connection() {
     let bounds = bounds_between(N0, N1, 0);
-    let bytes = vec![5; Facade::EXTERIOR_BYTES];
+    let bytes = drawing_first_at(N0, Facade::EXTERIOR_BYTES);
     let hash = mv_proto::BlobRef::of(&bytes).unwrap().hash;
     let told = |c: &mut Client| {
         for node in [N0, N1] {
@@ -375,7 +384,7 @@ fn a_drawing_is_looked_for_at_the_cache_the_node_the_other_node_and_then_on_a_co
     // One after the other fails: the cache has none, the node other bytes, the other node no answer.
     c.request_exterior(bounds.min, hash, false, T);
     for (number, place, status, body) in
-        [(2, (N0, true), 404, vec![]), (3, (N0, false), 200, vec![6; bytes.len()]), (4, (N1, false), 0, vec![])]
+        [(2, (N0, true), 404, vec![]), (3, (N0, false), 200, vec![!bytes[0]; bytes.len()]), (4, (N1, false), 0, vec![])]
     {
         assert_eq!(fetches(&drain(&mut c)), [(number, place.0, place.1)]);
         c.exterior_fetched(number, status, &body, T);
@@ -452,4 +461,60 @@ fn a_cache_that_could_not_get_one_drawing_is_asked_for_the_next() {
         c.request_exterior(other.min, hashes[1], false, T);
         assert_eq!(fetches(&drain(&mut c)), [(3, N0, one_drawing)], "{status}");
     }
+}
+
+#[test]
+fn the_two_nodes_of_a_block_share_the_first_requests_for_drawings() {
+    let bounds = bounds_between(N0, N1, 0);
+    for first in [N0, N1] {
+        let bytes = drawing_first_at(first, 3000);
+        let hash = mv_proto::BlobRef::of(&bytes).unwrap().hash;
+        let mut c = watcher(&[N0, N1], bounds);
+        for node in [N0, N1] {
+            send(&mut c, node, &[set(bounds, 1), FacadeDelta::Drawing(bounds.min, hash, 3000)]);
+        }
+        drain(&mut c);
+        c.request_exterior(bounds.min, hash, false, T);
+        assert_eq!(fetches(&drain(&mut c)), [(1, first, false)]);
+    }
+}
+
+#[test]
+fn a_drawing_that_comes_late_on_a_connection_is_told_of_and_what_was_asked_for_since_is_asked_for_again() {
+    let bounds = bounds_between(N0, N1, 0);
+    let other = BlockBounds { min: [bounds.min[0] + 40, bounds.min[1]], ..bounds };
+    let mut c = watcher(&[N0], bounds);
+    let drawings = [(bounds, vec![5; 2048]), (other, vec![6; 2048])];
+    let names = drawings.each_ref().map(|(_, bytes)| mv_proto::BlobRef::of(bytes).unwrap().hash);
+    for ((bounds, _), hash) in drawings.iter().zip(names) {
+        send(&mut c, N0, &[set(*bounds, 1), FacadeDelta::Detail(bounds.min, hash)]);
+    }
+    drain(&mut c);
+    let get = |of: usize| ClientOutput::SendNode {
+        node: N0,
+        message: ClientToNode::GetExterior(drawings[of].0.min, names[of]),
+    };
+    let answer = |of: usize| NodeToClient::Exterior(drawings[of].0.min, drawings[of].1.clone());
+    let came = |of: usize| {
+        let (bounds, bytes) = drawings[of].clone();
+        event(ClientEvent::Exterior { bounds, hash: names[of], bytes })
+    };
+    // Whoever asked for the first has given up on it and gone on to the second, of which the node takes no note.
+    c.request_exterior(bounds.min, names[0], false, T);
+    c.request_exterior(other.min, names[1], false, T + 12_000);
+    assert_eq!(drain(&mut c), [get(0), get(1)]);
+    c.node_received(N0, answer(0), T + 15_000);
+    assert_eq!(drain(&mut c), [get(1), came(0)]);
+    c.node_received(N0, answer(1), T + 16_000);
+    assert_eq!(drain(&mut c), [came(1)]);
+    // Each answers one request.
+    c.node_received(N0, answer(0), T + 16_000);
+    assert!(drain(&mut c).is_empty());
+    // A building that has changed is not asked for again.
+    c.request_exterior(bounds.min, names[0], false, T + 17_000);
+    c.request_exterior(other.min, names[1], false, T + 29_000);
+    send(&mut c, N0, &[set(other, 1)]);
+    drain(&mut c);
+    c.node_received(N0, answer(0), T + 30_000);
+    assert_eq!(drain(&mut c), [came(0)]);
 }

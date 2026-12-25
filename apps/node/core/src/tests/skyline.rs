@@ -411,3 +411,123 @@ fn drawings_are_files_by_name_within_their_room_and_traffic_and_go_with_their_bl
     n.received(ConnId(2), ClientToNode::Release, T0 + 3_600_000);
     assert_eq!((held(&n), n.exterior_file(&first, true, T0 + 3_600_000)), ((1, 10_000), AvatarFile::Missing));
 }
+
+/// Lets the time from `from` to `to` pass with these connections alive, and returns the names of the drawings that the
+/// first of them is told of.
+fn pass(n: &mut Node, conns: &[u64], from: u64, to: u64) -> Vec<[u8; 32]> {
+    for now in (from..to).step_by(1_000).chain([to]) {
+        for &conn in conns {
+            announce(n, conn, [12., 0., 12.], now);
+        }
+        n.tick(now);
+    }
+    let named = |record| if let FacadeDelta::Drawing(_, hash, _) = record { Some(hash) } else { None };
+    told_of(n, conns[0]).into_iter().filter_map(named).collect()
+}
+
+const PARTS: [u8; 6] = [0, 128, 255, 63, 0, 255];
+
+/// Publishes the drawing number `of`, which is `len` bytes long, and returns its name.
+fn publish_drawing(n: &mut Node, conn: u64, of: u8, len: usize, now: u64) -> [u8; 32] {
+    let bytes = vec![of; len];
+    let name = *blake3::hash(&bytes).as_bytes();
+    n.received(ConnId(conn), ClientToNode::PublishExterior(PARTS.to_vec(), bytes), now);
+    name
+}
+
+fn holds(n: &mut Node, name: &[u8; 32], now: u64) -> bool {
+    n.exterior_file(name, true, now) != AvatarFile::Missing
+}
+
+#[test]
+fn a_host_that_changes_its_exterior_too_often_waits_and_ends_with_its_newest() {
+    const EVERY: u64 = mv_proto::EXTERIOR_CHANGE_EVERY_MS;
+    const AT_ONCE: u8 = mv_proto::EXTERIOR_CHANGES as u8;
+    let at = BlockBounds { min: [12, 12], size: [4, 4], height: 6 };
+    let mut n = node();
+    for id in 1..=2 {
+        sign_in(&mut n, &device(id), id.into(), T0);
+    }
+    n.received(ConnId(2), ClientToNode::WatchSkyline(4), T0);
+    claim(&mut n, 1, at, T0);
+
+    // So many go through at once, and the same one again is no change.
+    let mut last = [0; 32];
+    for of in 0..AT_ONCE {
+        last = publish_drawing(&mut n, 1, of, 1_000, T0);
+        publish_drawing(&mut n, 1, of, 1_000, T0);
+        assert!(holds(&mut n, &last, T0), "{of}");
+    }
+    assert_eq!(pass(&mut n, &[2, 1], T0, T0 + 2_000), [last]);
+
+    // Of what comes after that the newest waits, and nobody is told of any until its time has come.
+    let first = publish_drawing(&mut n, 1, 100, 1_000, T0 + 2_000);
+    let newest = publish_drawing(&mut n, 1, 101, 1_000, T0 + 2_000);
+    assert!(pass(&mut n, &[2, 1], T0 + 2_000, T0 + EVERY - 1).is_empty());
+    assert!(holds(&mut n, &last, T0 + EVERY - 1) && !holds(&mut n, &newest, T0 + EVERY - 1));
+    assert!(n.next_deadline_ms().is_some_and(|due| due <= T0 + EVERY));
+    assert_eq!(pass(&mut n, &[2, 1], T0 + EVERY, T0 + EVERY + 2_000), [newest]);
+    assert!(!holds(&mut n, &last, T0 + EVERY + 2_000) && !holds(&mut n, &first, T0 + EVERY + 2_000));
+
+    // Going back to what is shown takes back what waits.
+    publish_drawing(&mut n, 1, 102, 1_000, T0 + EVERY + 2_000);
+    publish_drawing(&mut n, 1, 101, 1_000, T0 + EVERY + 2_000);
+    let now = T0 + 2 * EVERY + 2_000;
+    assert!(pass(&mut n, &[2, 1], T0 + EVERY + 2_000, now).is_empty());
+    assert!(holds(&mut n, &newest, now));
+
+    // Neither a new claim nor a new session gives more changes, and what was published last is there at once.
+    let last = publish_drawing(&mut n, 1, 103, 1_000, now);
+    assert!(holds(&mut n, &last, now));
+    n.received(ConnId(1), ClientToNode::Release, now);
+    n.disconnected(ConnId(1), now);
+    drain(&mut n);
+    sign_in(&mut n, &device(1), 3, now);
+    claim(&mut n, 3, at, now);
+    let next = publish_drawing(&mut n, 3, 104, 1_000, now);
+    assert!(!holds(&mut n, &next, now));
+    publish_drawing(&mut n, 3, 103, 1_000, now);
+    assert!(holds(&mut n, &last, now));
+
+    // What waits goes with the block.
+    publish_drawing(&mut n, 3, 105, 1_000, now);
+    n.received(ConnId(3), ClientToNode::Release, now);
+    pass(&mut n, &[2, 3], now, now + EVERY);
+    assert_eq!(n.stats().exteriors, 0);
+
+    // After so long all of it has come back.
+    let then = now + u64::from(AT_ONCE) * EVERY;
+    pass(&mut n, &[2, 3], now + EVERY, then);
+    drain(&mut n);
+    claim(&mut n, 3, at, then);
+    for of in 0..AT_ONCE {
+        let name = publish_drawing(&mut n, 3, of, 1_000, then);
+        assert!(holds(&mut n, &name, then), "{of}");
+    }
+    let over = publish_drawing(&mut n, 3, 200, 1_000, then);
+    assert!(!holds(&mut n, &over, then));
+}
+
+#[test]
+fn exteriors_that_wait_count_for_the_room() {
+    let mut config = NodeConfig::new(node_id());
+    config.exteriors = ExteriorConfig { traffic: 1_000_000_000, room: 25_000 };
+    let mut n = Node::new(config, [7; 32]);
+    for id in 1..=2 {
+        sign_in(&mut n, &device(id), id.into(), T0);
+        claim(&mut n, id.into(), BlockBounds { min: [12 + 20 * i32::from(id), 12], size: [4, 4], height: 6 }, T0);
+        drain(&mut n);
+    }
+    let held = |n: &Node| (n.stats().exteriors, n.stats().exterior_bytes);
+    for of in 0..=mv_proto::EXTERIOR_CHANGES as u8 {
+        publish_drawing(&mut n, 1, of, 10_000, T0);
+    }
+    // One is held and one waits, so there is no room for the other block's until that has taken the place of the first.
+    publish_drawing(&mut n, 2, 100, 10_000, T0);
+    assert_eq!(held(&n), (1, 10_000));
+    let now = T0 + mv_proto::EXTERIOR_CHANGE_EVERY_MS;
+    pass(&mut n, &[1, 2], T0, now);
+    assert_eq!(held(&n), (1, 10_000));
+    publish_drawing(&mut n, 2, 100, 10_000, now);
+    assert_eq!(held(&n), (2, 20_000));
+}

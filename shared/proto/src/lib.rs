@@ -776,6 +776,8 @@ pub enum ClientToNode {
     /// than the column. The kind and point count columns determine lengths.
     /// Nodes never inflate it. Viewers check shapes against the claim before use.
     /// PublishFacade alone replaces both and withdraws any previous drawing.
+    /// A node may publish a change later if an identity makes many of them, and then only the newest
+    /// (*How often it changes* in `exteriors.rs`).
     PublishExterior(Vec<u8>, Vec<u8>),
     /// Version 2. Request a drawing advertised by [`FacadeDelta::Detail`] on
     /// this connection. Best effort, one pending corner per viewer, no visit.

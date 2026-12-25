@@ -19,20 +19,23 @@ interface Preview {
   hash: string;
   retry: number;
   attempts: number;
+  /** Its whole exterior, if it came when nobody waited for it any more. */
+  late?: Uint8Array;
   /** Ends the wait for its whole exterior, if it is waited for. */
   leave?: () => void;
 }
 
 /**
  * How long a whole exterior is waited for before it is asked for again, in milliseconds. The network may ask four places
- * for it over HTTP first, and one that gives no answer takes up to five seconds and is left out from then on.
+ * for it over HTTP first, and one that gives no answer takes up to five seconds and is left out from then on. An answer
+ * over a connection may take longer when many wait for theirs. It is kept, then, and drawn at the next turn.
  */
 const REQUEST_MS = 12_000;
 
 /** How long the view distance has to stay put before the node is asked for another radius, in milliseconds. */
 const SUBSCRIBE_AFTER_MS = 400;
 
-const key = ({ min }: Site) => `site:${min.x},${min.z}`;
+const key = ({ min }: Pick<Site, 'min'>) => `site:${min.x},${min.z}`;
 
 export class ClientSkyline {
   readonly #world: World;
@@ -81,6 +84,12 @@ export class ClientSkyline {
       this.#sites.set(id, { site, bytes, hash, retry: 0, attempts: 0 });
       this.#show(id);
     });
+    network.on('exterior', ([x, z], hash, bytes) => {
+      const item = this.#sites.get(key({ min: { x, z } }));
+      if (!item || item.hash !== hash || item.leave) return;
+      item.late = bytes;
+      item.retry = 0;
+    });
   }
 
   /** Consider only nearby, visible sites. One miss at a time, nearest first,
@@ -118,7 +127,7 @@ export class ClientSkyline {
     // and distribute its per-owner allowance across hash prefixes.
     const bucket = hash.slice(0, 2);
     try {
-      let bytes = this.#recent.get(hash);
+      let bytes = this.#recent.get(hash) ?? item.late;
       if (!bytes) {
         const read = new Promise<Uint8Array | undefined>(done => this.#store.recall(bucket, [hash], (_, data) => done(data)));
         bytes = await within(read, undefined);
@@ -129,7 +138,7 @@ export class ClientSkyline {
         }
       }
       if (!bytes) {
-        bytes = await this.#request(item);
+        bytes = item.late ?? await this.#request(item);
         if (!bytes) {
           item.retry = performance.now() + Math.min(30000, 500 * 2 ** Math.min(item.attempts, 6));
           return;
@@ -145,6 +154,7 @@ export class ClientSkyline {
         if (this.#recent.size >= 128) this.#recent.delete(this.#recent.keys().next().value!);
         this.#recent.set(hash, bytes);
       }
+      item.late = undefined;
       exterior.shapes(2, shapes);
       exterior.closeDetail = true;
     } catch {

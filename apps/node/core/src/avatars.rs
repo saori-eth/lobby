@@ -122,22 +122,30 @@ impl Credit {
     }
 }
 
-/// How many files may still be taken in: a bucket of [`TAKEN_BURST`] that wins one back every [`TAKEN_EVERY_MS`].
+/// How often something may still be done: a bucket of `BURST` times that wins one back every `EVERY_MS`.
 #[derive(Clone, Copy, Default)]
-struct Allowance {
+pub(super) struct Allowance<const BURST: u64, const EVERY_MS: u64> {
     /// When it is full again.
-    full_ms: u64,
+    pub(super) full_ms: u64,
 }
 
-impl Allowance {
-    fn left(self, now: u64) -> bool {
-        self.full_ms.saturating_sub(now) <= (TAKEN_BURST - 1) * TAKEN_EVERY_MS
+impl<const BURST: u64, const EVERY_MS: u64> Allowance<BURST, EVERY_MS> {
+    pub(super) fn left(self, now: u64) -> bool {
+        self.next_ms() <= now
     }
 
-    fn take(&mut self, now: u64) {
-        self.full_ms = self.full_ms.max(now) + TAKEN_EVERY_MS;
+    /// From when on there is one left.
+    pub(super) fn next_ms(self) -> u64 {
+        self.full_ms.saturating_sub((BURST - 1) * EVERY_MS)
+    }
+
+    pub(super) fn take(&mut self, now: u64) {
+        self.full_ms = self.full_ms.max(now) + EVERY_MS;
     }
 }
+
+/// How many files of one identity may still be taken in.
+type Files = Allowance<TAKEN_BURST, TAKEN_EVERY_MS>;
 
 pub(super) struct File {
     pub(super) bytes: Arc<[u8]>,
@@ -155,10 +163,10 @@ pub(super) struct Person {
     /// Its place among those who offer that file, in `Avatars::offers`, while `sessions` has any.
     since: u64,
     /// Files it offers that the node lacks.
-    offered: Allowance,
+    offered: Files,
     /// Files the node asks it for by itself. Apart from the others: somebody who asks the node for the file over and
     /// over must not keep its owner from changing it.
-    asked: Allowance,
+    asked: Files,
     /// When its last session ended, if it has none.
     left_ms: Option<u64>,
 }

@@ -1328,7 +1328,8 @@ struct Node {
     facades: BTreeMap<[i32; 2], mv_proto::Facade>,
     /// The names of the drawings it has for them, with their lengths if it gives them as files.
     details: BTreeMap<[i32; 2], ([u8; 32], Option<u32>)>,
-    requested: Option<([i32; 2], [u8; 32])>,
+    /// The drawings it was asked for on the connection and has not sent, in the order they were asked for.
+    requested: Vec<([i32; 2], [u8; 32])>,
     /// This node is owed the preview of the own block, for a new claim or a changed preview, and gets
     /// it when the last claim is answered.
     facade_due: bool,
@@ -3404,7 +3405,7 @@ impl Node {
             asked: VecDeque::new(),
             facades: BTreeMap::new(),
             details: BTreeMap::new(),
-            requested: None,
+            requested: Vec::new(),
             facade_due: false,
             held: None,
             refused: None,

@@ -161,19 +161,24 @@ impl Client {
 
     pub(super) fn receive_exterior(&mut self, slot: NodeSlot, corner: Corner, bytes: Vec<u8>) {
         let Some(&(_, Some(hash))) = self.previews.get(&corner) else { return };
-        let node = self.nodes.get_mut(&slot).unwrap();
+        let node = &self.nodes[&slot];
         if bytes.len() > Facade::EXTERIOR_BYTES
-            || node.requested != Some((corner, hash))
+            || !node.requested.contains(&(corner, hash))
             || node.details.get(&corner).is_none_or(|(name, _)| *name != hash)
             || mv_proto::BlobRef::of(&bytes).is_none_or(|b| b.hash != hash)
         {
             return;
         }
+        // The node takes one request at a time and ignored what was asked of it while it had this one.
+        if let Some(&(corner, hash)) = node.requested.last().filter(|last| **last != (corner, hash))
+            && node.details.get(&corner).is_some_and(|(name, _)| *name == hash)
+        {
+            let message = ClientToNode::GetExterior(corner, hash);
+            self.outputs.push_back(ClientOutput::SendNode { node: slot, message });
+        }
         // A retry may have crossed the original reply.
-        for other in self.nodes.values_mut() {
-            if other.requested == Some((corner, hash)) {
-                other.requested = None;
-            }
+        for node in self.nodes.values_mut() {
+            node.requested.retain(|request| *request != (corner, hash));
         }
         self.exterior_came(corner, hash, bytes);
     }

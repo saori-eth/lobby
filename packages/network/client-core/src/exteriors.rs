@@ -11,11 +11,11 @@
 
 use std::collections::BTreeMap;
 
-use mv_proto::{BlobRef, ClientToNode, EXTERIORS_VERSION, Facade};
+use mv_proto::{BlobRef, ClientToNode, EXTERIORS_VERSION, Facade, avatar_nodes};
 
 use crate::avatars::{Place, Resting};
 use crate::skyline::Corner;
-use crate::{Client, ClientEvent, ClientOutput, NodeSlot};
+use crate::{Client, ClientEvent, ClientOutput, Node, NodeSlot};
 
 /// A drawing the caller is fetching.
 struct Fetch {
@@ -98,12 +98,15 @@ impl Client {
             return;
         }
         // Only the nodes that sent this very preview with this very drawing, and whose word counts there.
-        let sources: Vec<NodeSlot> = (self.nodes.iter())
+        let mut sources: Vec<NodeSlot> = (self.nodes.iter())
             .filter(|(_, node)| node.details.get(&corner).is_some_and(|(name, _)| *name == hash))
             .filter(|(_, node)| node.facades.get(&corner) == Some(facade))
             .filter(|(_, node)| self.word_on(node.id, &facade.bounds).is_some())
             .map(|(slot, _)| *slot)
             .collect();
+        // Which of them is first hangs on the drawing, as with avatar files: so they share the work.
+        let order = avatar_nodes(&hash, &sources.iter().map(|slot| self.nodes[slot].id).collect::<Vec<_>>());
+        sources.sort_by_key(|slot| order.iter().position(|id| *id == self.nodes[slot].id).unwrap_or(order.len()));
         let places = sources.iter().filter_map(|slot| {
             let node = &self.nodes[slot];
             let (_, len) = node.details.get(&corner)?;
@@ -124,7 +127,11 @@ impl Client {
         }
         let Some(&first) = sources.first() else { return };
         let node = if retry { *sources.get(1).unwrap_or(&first) } else { first };
-        self.nodes.get_mut(&node).expect("it is among them").requested = Some((corner, hash));
+        // An answer may still come long after the caller has gone on to another drawing: a node sends them slowly.
+        let Node { requested, details, .. } = self.nodes.get_mut(&node).expect("it is among them");
+        let told = |(at, name): &(Corner, [u8; 32])| details.get(at).is_some_and(|(told, _)| told == name);
+        requested.retain(|request| *request != (corner, hash) && told(request));
+        requested.push((corner, hash));
         self.outputs.push_back(ClientOutput::SendNode { node, message: ClientToNode::GetExterior(corner, hash) });
     }
 }

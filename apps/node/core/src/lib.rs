@@ -94,6 +94,7 @@ mod avatars;
 mod claims;
 mod crowd;
 mod friends;
+mod publications;
 mod relay;
 mod rooms;
 mod skyline;
@@ -391,6 +392,7 @@ pub struct Node {
     /// People's avatar files. See [`ClientToNode::AvatarOffer`].
     avatars: avatars::Avatars,
     skyline: skyline::Skyline,
+    publications: publications::Publications,
     /// The peers standing in each cell that has any, by `Session::cell`: who to tell when a
     /// block near that cell changes.
     watchers: BTreeMap<Cell, BTreeSet<PeerKey>>,
@@ -441,6 +443,7 @@ impl Node {
             claims: Claims::default(),
             avatars: avatars::Avatars::default(),
             skyline: skyline::Skyline::new(boot(&seed)),
+            publications: publications::Publications::default(),
             watchers: BTreeMap::new(),
             changed_hosts: BTreeMap::new(),
             visitors: BTreeMap::new(),
@@ -595,6 +598,7 @@ impl Node {
         self.tell_counts(now);
         self.tell_friends(now);
         self.keep_alive(now);
+        self.publish_waiting(now);
         self.skyline.tick(now);
         self.tick_avatars(now);
     }
@@ -606,8 +610,8 @@ impl Node {
         let expiry = self.expiries.first().map(|&(at, _)| at);
         let alive = self.alives.first().map(|&(at, _)| at);
         let (counts, friends, skyline) = (self.counts.due_ms(), self.friends.due_ms(), self.skyline.deadline());
-        let (crowds, avatars) = (self.crowds.due_ms(), self.avatars.due_ms());
-        [auth, expiry, alive, self.flush_at_ms, counts, friends, self.relay.retry, skyline, crowds, avatars]
+        let (crowds, avatars, waiting) = (self.crowds.due_ms(), self.avatars.due_ms(), self.publications.due_ms());
+        [auth, expiry, alive, self.flush_at_ms, counts, friends, self.relay.retry, skyline, crowds, avatars, waiting]
             .into_iter()
             .flatten()
             .min()
@@ -875,6 +879,8 @@ impl Node {
             && Some(old.bounds) != self.claims.get(&host).map(|b| b.bounds)
         {
             self.skyline.clear(old.bounds.min);
+            // A host publishes again for the box it claims next.
+            self.publications.withdraw(old.owner);
         }
         self.changed_hosts.entry(host).or_insert(previous);
         self.schedule_flush(now);

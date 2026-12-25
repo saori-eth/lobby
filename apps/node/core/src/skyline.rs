@@ -9,8 +9,11 @@
 //! The exteriors of blocks ([`Drawing`]) are kept beside them, up to [`ExteriorConfig::room`] in all: when that is full a
 //! block keeps its preview and has no drawing until its host publishes again. Newer viewers fetch them over HTTP by
 //! their names (`exteriors.rs` in [`mv_proto`]), older ones and those who get them nowhere else are sent them here.
+//! How often a host may change its own is in `publications.rs`.
 use super::avatars::{AvatarFile, Credit};
+use super::publications::Publication;
 use super::{Cell, ConnId, Node, NodeOutput, NodeToClient, PeerKey};
+use mv_identity::IdentityId;
 use mv_proto::{District, EXTERIORS_VERSION, Facade, FacadeDelta, SkylineTile};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -556,12 +559,30 @@ impl Node {
     pub(super) fn publish_facade(&mut self, peer: PeerKey, parts: Vec<u8>, bytes: Vec<u8>) {
         let newer = self.sessions.get(&peer).is_some_and(|session| session.version >= EXTERIORS_VERSION);
         let most = if newer { Facade::EXTERIOR_BYTES } else { Facade::EXTERIOR_BYTES_BEFORE };
-        if let Some(claim) = self.claims.get(&peer)
+        if let Some(owner) = self.claims.get(&peer).map(|claim| claim.owner)
             && Facade::valid_parts(&parts)
             && bytes.len() <= most
         {
-            self.skyline.publish(Facade { bounds: claim.bounds, parts }, bytes, self.config.exteriors.room);
+            let room = self.config.exteriors.room.saturating_sub(self.skyline.drawings.taken);
+            if let Some(new) = self.publications.offer(owner, Publication { parts, bytes }, room, self.now_ms) {
+                self.publish(owner, new);
+            }
         }
+    }
+
+    /// Publishes what had to wait, once its time has come.
+    pub(super) fn publish_waiting(&mut self, now: u64) {
+        while let Some((owner, new)) = self.publications.next(now) {
+            self.publish(owner, new);
+        }
+    }
+
+    fn publish(&mut self, owner: IdentityId, Publication { parts, bytes }: Publication) {
+        let claim = self.claims.host_for(&owner).and_then(|host| self.claims.get(&host));
+        let Some(bounds) = claim.map(|claim| claim.bounds) else { return };
+        // What waits has its share of the room.
+        let room = self.config.exteriors.room.saturating_sub(self.publications.taken());
+        self.skyline.publish(Facade { bounds, parts }, bytes, room);
     }
 
     /// What the node answers `GET /blobs/<hash>.bin` with if that names an exterior it has (*Blobs of a node* in the
