@@ -7,7 +7,8 @@
 //! height and every extent upward is in 1/64 m instead ([`rise`]). Only an extrusion has a nonzero point count.
 //! The renderer's most detailed templates determine the triangle charges.
 //!
-//! The lowest three bits of the finish say what the shape is made of. The other five are the number of the
+//! The lowest three bits of the finish say what the shape is made of: matte, metal, glass, light, a wall of windows or, of
+//! a box alone, a stack of open rooms ([`ROOMS`]). The other five are the number of the
 //! sheet it is painted with, from 1 to [`MAX_SHEETS`], or 0 for none.
 //!
 //! What of the shapes moves may come after the last of them, in one record ([`crate::motion`]).
@@ -25,6 +26,8 @@ pub const MAX_SHAPES: usize = 4096;
 pub const MAX_TRIANGLES: u32 = 65_536;
 /// Largest possible description, all records with sixteen-point profiles and as much paint as there may be.
 pub const MAX_BYTES: usize = MAX_SHAPES * (6 + 34 * 2) + motion::MAX_BYTES + 6 + MAX_PAINT;
+/// The finish of a box that is a stack of open rooms. Nothing else can be made of it.
+pub const ROOMS: u8 = 5;
 /// The most sheets a building is painted with.
 pub const MAX_SHEETS: u8 = 5;
 /// The most bytes of text that say what is on them. The length is even, as that of every record.
@@ -186,7 +189,7 @@ pub fn check(bytes: &[u8], size: [u32; 3]) -> Result<Stats, Refusal> {
             return Err("too many shapes".into());
         }
         let (header, tail) = rest.split_first_chunk::<6>().ok_or("short header")?;
-        if header[1] & 7 > 4 {
+        if header[1] & 7 > ROOMS || (header[1] & 7 == ROOMS && header[0] != 0) {
             return Err("unknown finish".into());
         }
         if header[1] >> 3 > MAX_SHEETS {

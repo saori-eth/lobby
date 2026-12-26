@@ -2,8 +2,8 @@
 // thinnest side grows from nothing, so that no part is there at once. What shines is never thinner than a pixel, and as much dimmer for it, so that a line of light far off neither breaks
 // up nor flickers.
 //
-// WHAT MOVES has its poses in a table (`Motions`), and each of its corners finds by the clock of the world between which two of them it is. How far off it is and what is on its walls
-// go by where it was drawn (`Corners.rest`).
+// WHAT MOVES has its poses in a table (`Motions`), and each of its corners finds by the clock of the world between which two of them it is. How far off it is, what is on its walls and what is in its
+// rooms go by where it was drawn: the eye is moved there instead (`Corners.rest`).
 
 import { abs, attribute, cameraPosition, clamp, cross, dot, floor, fract, int, ivec2, max, min, mix, normalGeometry, normalize, positionGeometry, renderGroup, select, smoothstep, texture, uniform, userData, varying, vec2, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
@@ -174,7 +174,7 @@ export function parted(goesAround: boolean, goes = false): Corners {
   return {
     placed: moved ? moved.world(placed) : placed,
     facing: moved ? moved.faces(facing) : facing,
-    ...(moved && { rest: { placed, facing, turn: moved.faces, glow: moved.glow } }),
+    ...(moved && { rest: { placed, facing, eye: moved.rest, turn: moved.faces, glow: moved.glow } }),
     tint: varying(vec4(colour, finish)).setInterpolation(THREE.InterpolationSamplingType.FLAT) as unknown as Vec4,
     // What is high up on a tower is not mirrored: its body is, down at the street.
     away: away as Float,
@@ -237,7 +237,7 @@ function ringOf(corners: number): THREE.BufferGeometry {
   return geometry;
 }
 
-const SOLIDS: readonly THREE.BufferGeometry[] = [new THREE.BoxGeometry(), ringOf(8), ringOf(16), new THREE.SphereGeometry(.5, 8, 6), new THREE.SphereGeometry(.5, 16, 10)];
+const SOLIDS: readonly THREE.BufferGeometry[] = [new THREE.BoxGeometry(), ringOf(8), ringOf(16), new THREE.SphereGeometry(.5, 8, 6), new THREE.SphereGeometry(.5, 16, 10), new THREE.BoxGeometry()];
 
 export type PartsMesh = THREE.Mesh<THREE.InstancedBufferGeometry>;
 export interface Drawn { form: number; mesh: PartsMesh; under: PartsMesh; buffer: THREE.InstancedInterleavedBuffer }

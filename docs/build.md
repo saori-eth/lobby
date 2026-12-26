@@ -11,7 +11,7 @@ This is the one guide to building a block, wherever it is hosted. `mv-host`, whi
 | What you can build | Exports from `mv` | Find in `program.d.ts` |
 | --- | --- | --- |
 | Folder, block.json (also `sleeps`: no copy at the host while nobody is there), imports, coordinates and lifecycle | — | `api/start` |
-| Exterior mesh seen from the street, painted walls, moving parts | — | `api/outside` |
+| Exterior mesh seen from the street, painted walls, open rooms, moving parts | — | `api/outside` |
 | 3D scenes, lights, textures and materials with Three.js | `scene`, `flush` | `api/scene` |
 | Read files listed in block.json | `asset` | `api/files` |
 | World settings, players, tracked hands and movement | `world` | `api/world` |
@@ -152,7 +152,7 @@ Look at all four sides, and from all four walls: people walk round it and can co
 
 The contract's LIMITS says all of them. Those that shape a block from the start:
 
-- **The outside:** one mesh of at most 4,096 shapes, 131,072 vertices and 65,536 triangles, done in 500 ms at the host. Bricks, frames, signs and other flat detail are painted on the walls with `mesh.sheet` and need no shapes (PAINTED WALLS in the contract). Wheels, cranes, lifts, turning signs and running lights move by themselves, for all at the same moment, with `mesh.motion` and `mesh.moving` (WHAT MOVES). They too must stay in the box on all of their way.
+- **The outside:** one mesh of at most 4,096 shapes, 131,072 vertices and 65,536 triangles, done in 500 ms at the host. Bricks, frames, signs and other flat detail are painted on the walls with `mesh.sheet` and need no shapes (PAINTED WALLS in the contract). A tower of lit rooms that one looks into is one box with the finish `'rooms'` (OPEN ROOMS). Wheels, cranes, lifts, turning signs and running lights move by themselves, for all at the same moment, with `mesh.motion` and `mesh.moving` (WHAT MOVES). They too must stay in the box on all of their way.
 - **Exterior size** must fit in 16,384 compressed bytes, painted walls included, so nodes can send full detail before a visit. That is about 1,500 shapes that all differ, or 4,096 that repeat as storeys do. The host refuses an oversized upload. If an edit fails, the last working version stays live. Save as often as you like: after 20 changes in a short time, people on the street see the newest at most a minute later. Check the size with `mv-host validate` or `mv-host status`. To reduce it, try fewer shapes or reuse dimensions and colours. Measure again after each edit.
 - **The inside** may draw as many objects, triangles, instances and materials as you like, within 1 GiB of geometry, textures and sound. What bounds it is the visitor's machine: a heavy inside takes longer to open and draws fewer pictures a second. Make many of one thing an instanced mesh, and try it on a phone or an ordinary laptop as well as on yours. There are 32 lights, of which 2 cast shadows, and textures go up to 4,096 on a side. What would pass a limit is left out and reported, and the rest is drawn.
 - **What is solid:** 4,096 solid objects, each instance counted, and 300,000 of their triangles. Beyond, what comes later is drawn and passable. Grass, leaves and small clutter are passable anyway.

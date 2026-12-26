@@ -9,7 +9,7 @@ import type { Shape } from '../block/ExteriorShapes';
 import { LEAST, REACH } from './lightGrid';
 
 /** What a solid is made of (`finish` in ../block/ExteriorShapes). */
-const METAL = 1, GLASS = 2, EMISSIVE = 3, WINDOWS = 4;
+const METAL = 1, GLASS = 2, EMISSIVE = 3, WINDOWS = 4, ROOMS = 5;
 
 /** Six numbers of a box: the low corner and then the high one. */
 type Box = Float64Array;
@@ -64,6 +64,8 @@ export const work = { done: 0 };
 const SHINE = 4, BULB = 26;
 /** The same for a wall of windows, of which only some are lit (../block/OutsideMaterial). */
 const WINDOW_SHINE = 3.3;
+/** What stands in for the light of open rooms that go with the city, which passes through all colours, as a colour of its own does for others (../block/RoomsMaterial). */
+const CITY = [0.42, 0.55, 0.6] as const;
 /** The longest side of a part of a shining solid that is taken for one place, in metres, on nearly every building. */
 const PART = 4;
 /** About so many parts at most the lights of a building are taken in. One that would have more has larger ones. */
@@ -160,7 +162,7 @@ export class Building {
     let many = 0;
     shapes.forEach(({ finish }, i) => {
       const [hx, hy, hz] = this.#half.subarray(i * 3, i * 3 + 3);
-      if (finish === EMISSIVE || finish === WINDOWS) many += 8 * (hx * hy + hy * hz + hx * hz) / PART ** 2 + Math.max(hx, hy, hz);
+      if (finish === EMISSIVE || finish === WINDOWS || finish === ROOMS) many += 8 * (hx * hy + hy * hz + hx * hz) / PART ** 2 + Math.max(hx, hy, hz);
     });
     this.#coarse = Math.max(1, many / PARTS);
     shapes.forEach((shape, i) => this.#light(shape, i, parts));
@@ -185,8 +187,8 @@ export class Building {
     // Display colours are taken for the square roots of linear ones, as the street's materials do (./StreetLight).
     for (const [c, shift] of [[0, 16], [1, 8], [2, 0]]) {
       const linear = ((colour >> shift & 255) / 255) ** 2;
-      this.paint[i * 3 + c] = finish === EMISSIVE ? 0.2 : finish === GLASS ? linear * 0.2 : finish === WINDOWS ? 0.03 : finish === METAL ? linear * 0.6 : linear;
-      this.shine[i * 3 + c] = finish === EMISSIVE ? linear : finish === WINDOWS ? linear * WINDOW_SHINE : 0;
+      this.paint[i * 3 + c] = finish === EMISSIVE ? 0.2 : finish === GLASS ? linear * 0.2 : finish === WINDOWS || finish === ROOMS ? 0.03 : finish === METAL ? linear * 0.6 : linear;
+      this.shine[i * 3 + c] = finish === EMISSIVE ? linear : finish === WINDOWS ? linear * WINDOW_SHINE : finish === ROOMS ? (colour === 0xffffff ? CITY[c] : linear) * WINDOW_SHINE : 0;
     }
     const form = this.#form.subarray(i * 3, i * 3 + 3), middle = this.#middle.subarray(i * 3, i * 3 + 3);
     const axes = this.#axes.subarray(i * 9, i * 9 + 9), half = this.#half.subarray(i * 3, i * 3 + 3);
@@ -276,7 +278,7 @@ export class Building {
    * inside another solid shines on nobody: of a plate of light through a house that is all but its rim.
    */
   #light({ kind, finish }: Shape, i: number, into: Lamp[]): void {
-    if (finish !== EMISSIVE && finish !== WINDOWS) return;
+    if (finish !== EMISSIVE && finish !== WINDOWS && finish !== ROOMS) return;
     let [r, g, b] = this.shine.subarray(i * 3, i * 3 + 3);
     if (r + g + b < 0.002) return;
     const [hx, hy, hz] = this.#half.subarray(i * 3, i * 3 + 3);
@@ -329,7 +331,7 @@ export class Building {
       const [wide, high] = [Math.hypot(...u) * 2, Math.hypot(...w) * 2];
       const [x, y, z] = put(m[0] + n[0] * 0.1, m[1] + n[1] * 0.1, m[2] + n[2] * 0.1);
       // The windows are in the walls. What of a face lies on the ground shines on nobody.
-      if ((finish === WINDOWS && Math.abs(ny) > 0.5) || (ny < -0.9 && y < 0.05) || wide * high < 0.05) return;
+      if ((finish !== EMISSIVE && Math.abs(ny) > 0.5) || (ny < -0.9 && y < 0.05) || wide * high < 0.05) return;
       const part = PART * Math.sqrt(this.#coarse), [us, ws] = [Math.ceil(wide / part), Math.ceil(high / part)];
       const places: (readonly [number, number])[] = [];
       for (let p = 0; p < us; p++) for (let q = 0; q < ws; q++) {

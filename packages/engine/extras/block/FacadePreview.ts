@@ -182,7 +182,8 @@ export function pack(given: Shape[], size: number[]) {
       }
     }
     const rgb = (colour>>12 & 0xf00) | (colour>>8 & 0xf0) | (colour>>4 & 15);
-    return { trim, score, min, max, type, finish, rgb, lo, hi };
+    // A preview knows nothing of open rooms, which are windows from afar.
+    return { trim, score, min, max, type, finish: Math.min(finish, 4), rgb, lo, hi };
   }).sort((a,b) => b.score-a.score);
   const structural = parts.filter(p => !p.trim);
   const selected = structural.length ? structural : parts.slice(0,6);

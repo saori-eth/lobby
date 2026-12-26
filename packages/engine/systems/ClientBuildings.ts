@@ -12,12 +12,13 @@ import { System } from './System';
 import type { WorldOptions } from '../World';
 import type { Site } from '../entities/Exterior';
 import { Footprints, MIRRORED, MIRRORS, Motions, detail, hour, parted, partsMesh, pixel, reach, steepness, type Drawn } from '../extras/block/BuildingMaterial';
-import { CIRCLES, FORMS, MIDDLE, MOVES, NEAR, ROW, drawnFrom, hit, many, seenFrom, steep, stilled, type Batch, type Footprint, type Parts } from '../extras/block/buildingParts';
+import { CIRCLES, FORMS, MIDDLE, MOVES, NEAR, ROOMS, ROW, drawnFrom, hit, many, seenFrom, steep, stilled, type Batch, type Footprint, type Parts } from '../extras/block/buildingParts';
 import type { Drawing, FromBuildings, ToBuildings } from '../extras/block/buildingWorker';
 import type { StageHit } from '../extras/block/ClientStageGeometry';
 import { Drawings } from '../extras/block/Drawings';
 import type { Motion, Shape } from '../extras/block/ExteriorShapes';
 import { facadeMaterial } from '../extras/block/OutsideMaterial';
+import { flow, roomsMaterial } from '../extras/block/RoomsMaterial';
 import { SEEN, sees, type Walled } from '../extras/block/WallPictures';
 import type { WallSheet } from '../extras/block/WallSheets';
 import { STREET_DISTANCE, blockDistance } from '../extras/world/streetDistance';
@@ -79,7 +80,7 @@ export class ClientBuildings extends System {
   budget = BUDGET;
   /** How far off blocks have all of their detail, in metres, if the budget lets them (`see`). */
   distance = blockDistance(null);
-  /** The time by which all that moves goes, in milliseconds, for a test: otherwise it is that of the world. */
+  /** The time by which the light of open rooms and all that moves goes, in milliseconds, for a test: otherwise it is that of the world. */
   tide?: number;
   /** What the last picture had: buffers, parts, and triangles with those that the ground mirrors; how many it would be without the budget. */
   readonly stats = { pieces: 0, parts: 0, triangles: 0, asked: 0, near: 0, reach: 1 };
@@ -90,8 +91,10 @@ export class ClientBuildings extends System {
       return;
     }
     const { stage, network } = this.world, { sky, ranges } = stage.heaven;
-    this.#materials = [false, true].flatMap((moves) => [false, true].map((goesAround) => facadeMaterial(sky, ranges, stage.light, stage.haze, false, parted(goesAround, moves))));
-    for (const form of [0, 1, MOVES, MOVES + 1]) { const { mesh, under } = partsMesh(form, 1, this.#materialOf(form)); stage.keep(mesh, under); }
+    this.#materials = [false, true].flatMap((moves) => [
+      ...[false, true].map((goesAround) => facadeMaterial(sky, ranges, stage.light, stage.haze, false, parted(goesAround, moves))), roomsMaterial(sky, stage.haze, parted(false, moves)),
+    ]);
+    for (const form of [0, 1, ROOMS, MOVES, MOVES + 1, MOVES + ROOMS]) { const { mesh, under } = partsMesh(form, 1, this.#materialOf(form)); stage.keep(mesh, under); }
     network.on('farBlock', ([x, z, width, depth, height], hash, _, solids) => this.#told({ min: { x, z }, size: { x: width, y: height, z: depth } }, hash, solids));
     network.on('ready', () => network.watchBlocks(KNOWS));
     this.#drawings = new Drawings(network, (id, hash, file) => {
@@ -135,7 +138,7 @@ export class ClientBuildings extends System {
   /** Whether something is still on its way to the graphics card. */
   get busy(): boolean { return this.#put.length > 0 || [...this.#near].some(({ chunks }) => !chunks); }
 
-  #materialOf(form: number): THREE.Material { return this.#materials[(FORMS[form].corners ? 1 : 0) + (form < MOVES ? 0 : 2)]; }
+  #materialOf(form: number): THREE.Material { return this.#materials[(form % MOVES === ROOMS ? 2 : FORMS[form].corners ? 1 : 0) + (form < MOVES ? 0 : 3)]; }
 
   // ---- what is known ----
 
@@ -366,6 +369,7 @@ export class ClientBuildings extends System {
   draw(view: THREE.PerspectiveCamera, height: number, delta: number): void {
     const eye = view.getWorldPosition(this.#eye), { graphics } = this.world;
     pixel.value = 2 / (height * view.projectionMatrix.elements[5]);
+    flow(this.tide ?? Date.now());
     hour.value = this.#hour;
     const fine = (detail.value = this.#detail);
     steepness.value = steep(fine);

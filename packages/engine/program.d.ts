@@ -197,7 +197,8 @@
  * Compose solids using `box`, `beam`, `cylinder`, `ellipsoid` and `extrusion`. Give each
  * a 24-bit colour and an optional finish. Glass reflects the sky and is opaque. Emissive
  * surfaces have bounded brightness. Windows use the colour for the lit rooms. The engine
- * chooses tessellation and may simplify the drawing at a distance. Put the character of
+ * chooses tessellation and may simplify the drawing at a distance. A box can be a stack of lit
+ * rooms (OPEN ROOMS). Put the character of
  * a place in its largest shapes. Give the inside its own geometry and materials.
  *
  * The street lights the drawing by itself, at night, from the same solids: the moon and its
@@ -213,6 +214,23 @@
  * such a tall block) and half that for its centre. A failed drawing call spoils the drawing even if caught.
  * The writer belongs to one call of `outside`. Do not keep it.
  *
+ * OPEN ROOMS
+ *
+ * A box with the finish `'rooms'` is a stack of rooms that are open to the street behind a pane: lit
+ * places with small houses, stairs, landings, tanks and plants in them, and some closed walls in between.
+ * One looks into them from wherever one stands, and into a room at a corner from both sides. The page makes
+ * them up by itself, so a tower of a thousand rooms is one shape.
+ *
+ *     mesh.box(0, 28, 0, 24, 56, 16, 0xffffff, 'rooms').box(10, 38.5, 0, 20, 7, 8, 0xffffff, 'rooms');
+ *
+ * - A room is about 8 m wide, 7 m high and 8 m deep. As many whole ones as fit best go into the box, so give
+ *   it sides that are multiples of that, or another size for one odd room.
+ * - White (0xffffff) rooms go with the light of the city, which passes through all colours in 12 seconds, room
+ *   by room, and is the same for all who look. Any other colour is the light that they keep.
+ * - Only `box` can have it, and a sheet cannot. What is in a room hangs on where in the world it is, and cannot be
+ *   chosen. The top of the box is a plain dark roof: put tanks, huts and rails there with shapes.
+ * - Keep two such boxes out of the same plane where they overlap, as with any two shapes.
+ *
  * WHAT MOVES
  *
  * Wheels, cranes, lifts, signs that turn and lights that run move by themselves on the street, all the time and for
@@ -223,7 +241,7 @@
  *     mesh.moving(turns, (mesh) => mesh.cylinder([0, 30, -1], [0, 30, 1], 24, 24, 0xc9d0d4, 'metal'));
  *     // Cabins that stay upright: one motion, and each so much later than the one before.
  *     const goes = mesh.motion({ seconds: 60, at: (t) => ({ move: [24 * Math.sin(2 * Math.PI * t), 24 * Math.cos(2 * Math.PI * t), 0] }) });
- *     for (let n = 0; n < 12; n++) mesh.moving(goes, (mesh) => mesh.box(0, 28, 0, 3, 3, 3, 0xffb45a, 'windows'), { delay: 5 * n });
+ *     for (let n = 0; n < 12; n++) mesh.moving(goes, (mesh) => mesh.box(0, 28, 0, 3, 3, 3, 0xffb45a, 'rooms'), { delay: 5 * n });
  *     // Lights that run.
  *     const runs = mesh.motion({ seconds: 1.2, at: (t) => ({ glow: Math.max(0.05, 1 - 3 * t) }) });
  *     for (let n = 0; n < 6; n++) mesh.moving(runs, (mesh) => { for (let i = n; i < 36; i += 6) mesh.box(i - 18, 5, 9, 0.3, 0.3, 0.3, 0xfff0c8, 'emissive'); }, { delay: 0.2 * n });
@@ -1566,7 +1584,8 @@ declare module 'mv' {
   /** A point or a direction. */
   export type Vec3 = readonly [x: number, y: number, z: number];
 
-  export type Finish = 'matte' | 'metal' | 'glass' | 'emissive' | 'windows';
+  /** `'rooms'` is for a box alone (OPEN ROOMS). */
+  export type Finish = 'matte' | 'metal' | 'glass' | 'emissive' | 'windows' | 'rooms';
 
   /** What an upright side is painted with (PAINTED WALLS). */
   export interface SheetLook {
@@ -1575,7 +1594,7 @@ declare module 'mv' {
     /** Once over each side, and not again and again. */
     once?: boolean;
     /** What a shape with this sheet is made of from far off. Matte if left out. */
-    far?: Finish;
+    far?: Exclude<Finish, 'rooms'>;
     /** Under the strokes, such as '#7a4436'. */
     color: string;
     finish?: SheetFinish;
@@ -1666,12 +1685,12 @@ declare module 'mv' {
     /** Axis-aligned, specified by centre and full dimensions. */
     box(x: number, y: number, z: number, width: number, height: number, depth: number, colour?: number, finish?: Finish | Sheet): this;
     /** Rectangular beam between two end centres. */
-    beam(a: Vec3, b: Vec3, width: number, depth: number, colour?: number, finish?: Finish | Sheet): this;
+    beam(a: Vec3, b: Vec3, width: number, depth: number, colour?: number, finish?: Exclude<Finish, 'rooms'> | Sheet): this;
     /** Radii at the two ends. Give one end radius zero for a cone. */
-    cylinder(a: Vec3, b: Vec3, baseRadius: number, topRadius: number, colour?: number, finish?: Finish | Sheet): this;
-    ellipsoid(center: Vec3, radii: Vec3, colour?: number, finish?: Finish | Sheet): this;
+    cylinder(a: Vec3, b: Vec3, baseRadius: number, topRadius: number, colour?: number, finish?: Exclude<Finish, 'rooms'> | Sheet): this;
+    ellipsoid(center: Vec3, radii: Vec3, colour?: number, finish?: Exclude<Finish, 'rooms'> | Sheet): this;
     /** A strictly convex footprint of 3 to 16 corners in either winding. Omit the repeated closing point. */
-    extrusion(profile: readonly (readonly [x: number, z: number])[], bottom: number, top: number, colour?: number, finish?: Finish | Sheet): this;
+    extrusion(profile: readonly (readonly [x: number, z: number])[], bottom: number, top: number, colour?: number, finish?: Exclude<Finish, 'rooms'> | Sheet): this;
   }
 
   /** What `outside` is told of the block. It is frozen. */

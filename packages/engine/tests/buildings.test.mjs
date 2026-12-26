@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import * as THREE from 'three/webgpu';
 import './resolve-ts.mjs';
 
-const { CIRCLES, FORMS, MIDDLE, NEAR, ROW, drawnFrom, hit, many, packed, partsOf, seenFrom, steep } = await import('../extras/block/buildingParts.ts');
+const { CIRCLES, FORMS, MIDDLE, NEAR, ROOMS, ROW, drawnFrom, hit, many, packed, partsOf, seenFrom, steep } = await import('../extras/block/buildingParts.ts');
 const { buildings } = await import('../extras/block/buildingWorker.ts');
 const { ClientBuildings } = await import('../systems/ClientBuildings.ts');
 const { Drawings } = await import('../extras/block/Drawings.ts');
@@ -60,6 +60,17 @@ test('a ray meets a bar, a ball, a cylinder, a cone and an outline where they ar
   const corner = [0, 4, -2, -2, 2, -2, 2, 0, 0, 0, 0, 2, -2, 2];
   close(meets(solid(4, [0, 4, -2, -2, 2, -2, 2, 2, -2, 2]), [0, 4, 10], [0, 0, -1]), 8);
   assert.ok(meets(solid(4, corner), [-1, 4, 10], [0, 0, -1]) > 0);
+});
+
+test('open rooms are bars that are drawn by themselves, and are seen from as far', () => {
+  const values = [0, 14, 0, 16, 28, 16], [rooms, wall] = partsOf([solid(0, values, 5), solid(0, values, 0)], 0, 0, 0);
+  assert.deepEqual([rooms.form, wall.form], [ROOMS, 0]);
+  assert.equal(rooms.far, wall.far);
+  const { batches } = packed([rooms, wall]);
+  assert.deepEqual(batches.map(({ form }) => form), [0, ROOMS]);
+  // What of them is the thinnest side leaves the finish as it is.
+  assert.equal(batches[1].numbers[9] % 8, 5);
+  close(hit(ROOMS, batches[1].numbers, 0, undefined, [0, 3, 20], [0, 0, -1]), 12);
 });
 
 test('footprints go along with the parts that have them, each once', () => {

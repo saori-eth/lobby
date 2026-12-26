@@ -105,9 +105,22 @@ fn paint_is_the_last_record_and_bounded_and_a_shape_names_one_of_five_sheets() {
     for bad in [[&paint(1, b"[]")[..], &cube].concat(), [&paint(1, b"[]")[..], &paint(1, b"[]")].concat()] {
         assert_eq!(check(&bad, SIZE), Err("paint is not the last record"));
     }
-    for (finish, why) in [(5, "unknown finish"), (6 << 3, "unknown sheet")] {
+    for (finish, why) in [(6, "unknown finish"), (6 << 3, "unknown sheet")] {
         cube[1] = finish;
         assert_eq!(check(&cube, SIZE), Err(why));
+    }
+}
+
+#[test]
+fn only_a_box_is_made_of_rooms() {
+    let mut solids =
+        [shape(0, &[0, 20, 0, 20, 40, 20]), shape(1, &[-8, 2, 0, 8, 18, 0, 2, 2]), shape(3, &[0, 20, 0, 10, 20, 10])];
+    for solid in &mut solids {
+        solid[1] = crate::shapes::ROOMS;
+    }
+    assert_eq!(check(&solids[0], SIZE), Ok(12));
+    for other in &solids[1..] {
+        assert_eq!(check(other, SIZE), Err("unknown finish"));
     }
 }
 

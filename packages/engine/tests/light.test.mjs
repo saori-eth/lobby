@@ -20,7 +20,7 @@ const { Haze } = await import('../extras/light/Haze.ts');
 const { land } = await import('../extras/world/relief.ts');
 const { raiseCountry } = await import('../extras/world/land.ts');
 
-const MATTE = 0, EMISSIVE = 3, WINDOWS = 4;
+const MATTE = 0, EMISSIVE = 3, WINDOWS = 4, ROOMS = 5;
 const box = (x, y, z, w, h, d, finish = MATTE, colour = 0xffffff) => ({ kind: 0, finish, colour, values: [x, y, z, w, h, d] });
 const dice = (seed) => () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
 
@@ -216,6 +216,17 @@ test('what is inside another solid shines on nobody, and a line sunk in a wall s
   // A post before the middle of a pane does not put it out.
   const pane = new Building([box(0, 5, 0, 3, 3, 0.4, EMISSIVE), box(0, 5, 0.3, 0.4, 8, 0.4)], 0, 0).lamps[0].filter(({ nz }) => nz > 0);
   assert.ok(pane.length === 1 && Math.abs(pane[0].x) > 0.2, JSON.stringify(pane.map(({ x, y, z }) => [x, y, z])));
+});
+
+test('open rooms light the street as windows do, in their own colour or in one that stands in for the light of the city', () => {
+  const lit = (finish, colour) => new Building([box(0, 14, 0, 16, 28, 16, finish, colour)], 0, 0).lamps[0];
+  const sum = (lamps) => ['r', 'g', 'b'].map((c) => lamps.reduce((all, lamp) => all + lamp[c], 0));
+  const amber = lit(ROOMS, 0xff8020);
+  assert.deepEqual(amber, lit(WINDOWS, 0xff8020));
+  // The roof is dark.
+  assert.ok(amber.length > 0 && amber.every(({ ny }) => ny === 0));
+  const [r, g, b] = sum(lit(ROOMS, 0xffffff)), white = sum(lit(WINDOWS, 0xffffff));
+  assert.ok(Math.min(r, g, b) > 0 && Math.max(r, g, b) < Math.max(...white), `${[r, g, b]} and ${white}`);
 });
 
 test('a lamp far off has its pool of light still, however many others there are', () => {

@@ -39,8 +39,8 @@ export interface Corners {
   within: THREE.Node<'vec2'>;
   /** From how far off the ground mirrors it, if it is seen from kilometres away. Then its windows stay windows however far they are, and the glass around them grows darker with the distance. */
   far?: number;
-  /** For what moves: where a corner is and faces as it was drawn, how a way on it is turned now, and how bright it is. What is on its walls goes by the first. */
-  rest?: { placed: THREE.Node<'vec3'>; facing: THREE.Node<'vec3'>; turn(way: THREE.Node<'vec3'>): THREE.Node<'vec3'>; glow: THREE.Node<'float'> };
+  /** For what moves: where a corner is and faces as it was drawn, where something in the world, such as the eye, would be then, how a way on it is turned now, and how bright it is. What is on its walls goes by the first. */
+  rest?: { placed: THREE.Node<'vec3'>; facing: THREE.Node<'vec3'>; eye(at: THREE.Node<'vec3'>): THREE.Node<'vec3'>; turn(way: THREE.Node<'vec3'>): THREE.Node<'vec3'>; glow: THREE.Node<'float'> };
   /** What the wall is painted with (./WallPictures): what the table says of its sheet and of its block, where on its side a corner is, and how many metres around it that is if the wall goes around something. */
   wall?: { at: THREE.Node<'vec4'>; from: THREE.Node<'vec4'>; spot: THREE.Node<'vec2'>; run?: THREE.Node<'float'> };
 }

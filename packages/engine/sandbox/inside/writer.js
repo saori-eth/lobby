@@ -36,7 +36,8 @@
     }
     return count;
   };
-  const finishes = ['matte', 'metal', 'glass', 'emissive', 'windows'];
+  const finishes = ['matte', 'metal', 'glass', 'emissive', 'windows', 'rooms'];
+  const ROOMS = 5;
 
   class MeshError extends Error {
     constructor(code, message) {
@@ -81,7 +82,7 @@
         const sheet = this.#sheets.findIndex(one => one.sheet === finish);
         if (sheet < 0) this._fail('argument', name + 'unknown finish, choose ' + finishes.join(', ') + ' or a sheet of this mesh');
         paint = this.#sheets[sheet].far | sheet + 1 << 3;
-      }
+      } else if (paint === ROOMS && kind) this._fail('argument', name + 'only a box can be made of rooms');
       if (!Number.isInteger(colour) || colour < 0 || colour > 0xffffff) this._fail('argument', name + 'colour must be a 24-bit number (0xRRGGBB)');
       const record = [kind, paint, colour >> 16, colour >> 8 & 255, colour & 255, points];
       const v = values.map((value, i) => {
@@ -129,7 +130,7 @@
       if (!look || typeof look !== 'object' || Array.isArray(look)) this._fail('argument', 'sheet(): expected an object with size, color and paint');
       if (this.#sheets.length === MAX_SHEETS) this._fail('argument', 'sheet(): an outside has at most ' + MAX_SHEETS + ' sheets');
       const far = finishes.indexOf(look.far === undefined ? 'matte' : look.far);
-      if (far < 0) this._fail('argument', 'sheet(): unknown far, choose ' + finishes.join(', '));
+      if (far < 0 || far === ROOMS) this._fail('argument', 'sheet(): unknown far, choose ' + finishes.slice(0, ROOMS).join(', '));
       let text;
       try { text = JSON.stringify(look); } catch (_) { this._fail('argument', 'sheet(): expected plain numbers, texts and lists'); }
       this.#paint.push(text.replace(/[^\x20-\x7e]/g, letter => '\\u' + letter.charCodeAt(0).toString(16).padStart(4, '0')));

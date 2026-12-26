@@ -11,7 +11,7 @@ import { POSE, type Motion, type Shape } from './ExteriorShapes';
 
 /**
  * What a solid is drawn from, with the numbers and the triangles of one. A bar and a ball fill the box between two places; the rest go around a footprint between them, with so many corners at
- * most. The first twelve numbers are the same for all: from where, how wide; to where, how deep; the colour, the finish with the side that is the thinnest and with the number of its painted
+ * most. A box of open rooms is a bar that is drawn by a material of its own (./RoomsMaterial). The first twelve numbers are the same for all: from where, how wide; to where, how deep; the colour, the finish with the side that is the thinnest and with the number of its painted
  * sheet, how far off it is drawn, and how high its block stands. Then come the footprint, how wide it is at either end, and how long a metre of the way around it is.
  */
 const STILL = [
@@ -20,11 +20,12 @@ const STILL = [
   { name: 'drum', numbers: 16, triangles: 60, corners: 16 },
   { name: 'ball', numbers: 12, triangles: 80, corners: 0 },
   { name: 'globe', numbers: 12, triangles: 288, corners: 0 },
+  { name: 'rooms', numbers: 12, triangles: 12, corners: 0 },
 ] as const;
 /** The same forms again for what moves. After the other numbers come the number of its motion, how much later than it the part is, how often that goes round in an hour, and in how many parts, below 0 if it stays in
  * each pose until the next; and the place that it turns around. */
 export const MOVES = STILL.length, FORMS = [...STILL.map((form) => ({ ...form, moves: 0 })), ...STILL.map((form) => ({ ...form, name: `moving ${form.name}`, numbers: form.numbers + 8, moves: form.numbers }))];
-export const [BAR, POST, DRUM, BALL, GLOBE] = STILL.map((_, form) => form);
+export const [BAR, POST, DRUM, BALL, GLOBE, ROOMS] = STILL.map((_, form) => form);
 
 /** What is drawn from farther than `NEAR` is at hand with all of its square of ground, in small squares or, from farther than `MIDDLE`, in large ones that are always there.
  * The rest of a building comes and goes, in storeys of so many metres. */
@@ -41,7 +42,7 @@ export const seenFrom = (away: number, detail: number): number => (detail >= 1 |
 export const steep = (detail: number): number => Math.max(1, (MIDDLE - NEAR * detail) / (MIDDLE - NEAR));
 
 /** What shines is seen from this many times as far. */
-const LIGHT = 3, SHINES = 3600, SEEN = 900, CLOSE = 165, LEAST = 46;
+const LIGHT = 3, OPEN = 5, SHINES = 3600, SEEN = 900, CLOSE = 165, LEAST = 46;
 /** What is round and no thicker than this many metres has half as many corners. */
 const THIN = 0.6;
 
@@ -102,6 +103,7 @@ export function partsOf(shapes: readonly Shape[], x: number, z: number, stands: 
       const by = kind === 0 ? 1 : 2;
       [from, to, wide, deep] = [[v[0], v[1] - v[4] * by / 2, v[2]], [v[0], v[1] + v[4] * by / 2, v[2]], v[3] * by, v[5] * by];
       if (kind === 3) { form = Math.max(wide, deep, v[4] * 2) > THIN * 2 ? GLOBE : BALL; sheet = 0; }
+      else if (finish === OPEN) form = ROOMS;
     }
     const [dx, dy, dz] = [0, 1, 2].map((i) => to[i] - from[i]), long = Math.hypot(dx, dy, dz), steep = Math.abs(dy) > long * 0.7;
     const sides = [wide, long, deep] as [number, number, number], thinnest = sides.indexOf(Math.min(...sides));
@@ -247,7 +249,7 @@ export function hit(moving: number, n: ArrayLike<number>, at: number, footprint:
   const cut = (c: number, s: number) => { if (Math.abs(s) < 1e-9) { if (c > 0) leave = -1; } else if (s < 0) enter = Math.max(enter, -c / s); else leave = Math.min(leave, -c / s); };
   cut(-o[1], -d[1]);
   cut(o[1] - long, d[1]);
-  if (form === BAR) {
+  if (form === BAR || form === ROOMS) {
     for (const [i, half] of [[0, wide / 2], [2, deep / 2]] as const) { cut(o[i] - half, d[i]); cut(-o[i] - half, -d[i]); }
   } else {
     const [base, top] = [n[at + 13], n[at + 14]], corners = FORMS[form].corners;

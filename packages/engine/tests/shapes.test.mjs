@@ -5,7 +5,7 @@ import { initSync, checkShapes } from '../wasm/mv_mesh_web.js';
 import '../sandbox/inside/writer.js';
 const { MeshBuilder } = globalThis.__mv_writer;
 import './resolve-ts.mjs';
-const { cutPaint, readShapes } = await import('../extras/block/ExteriorShapes.ts');
+const { cutPaint, readShapes } = await import('../extras/block/ExteriorShapes.ts'), { pack, unpack } = await import('../extras/block/FacadePreview.ts');
 
 initSync({ module: readFileSync(new URL('../wasm/mv_mesh_web_bg.wasm', import.meta.url)) });
 const size = [20, 32, 20];
@@ -60,6 +60,19 @@ test('the heights of a tall block come through on all five shapes', () => {
     const bytes = new Uint8Array(new MeshBuilder(height).box(0, height / 2, 0, 1, height, 1).finish().buffer);
     assert.equal(readShapes(bytes, [20, height, 20]).shapes[0].values[4], height);
   }
+});
+
+test('a box can be a stack of open rooms, and nothing else can', () => {
+  const bytes = new Uint8Array(new MeshBuilder(32).box(0, 14, 0, 16, 28, 16, 0xffffff, 'rooms').finish().buffer);
+  const { shapes, triangles } = readShapes(bytes, size);
+  assert.deepEqual([shapes[0].finish, triangles], [5, 12]);
+  // Whoever has only the preview of it sees windows, which a node lets through.
+  assert.deepEqual(unpack(pack(shapes, size), size).map(({ kind, finish }) => [kind, finish]), [[0, 4]]);
+  for (const draw of [(mesh) => mesh.beam([0, 0, 0], [0, 9, 0], 1, 1, 0, 'rooms'), (mesh) => mesh.cylinder([0, 0, 0], [0, 9, 0], 1, 1, 0, 'rooms'), (mesh) => mesh.ellipsoid([0, 5, 0], [1, 1, 1], 0, 'rooms')]) assert.throws(() => draw(new MeshBuilder(32)), /only a box can be made of rooms/);
+  assert.throws(() => new MeshBuilder(32).sheet({ size: [1, 1], color: '#405060', far: 'rooms' }), /unknown far, choose matte, metal, glass, emissive, windows$/);
+  const forged = bytes.slice();
+  forged[0] = 3;
+  assert.throws(() => readShapes(forged, size));
 });
 
 test('a shape is painted with a sheet of its own mesh, and what is on it comes after the shapes', () => {
