@@ -87,8 +87,9 @@ export function parted(goesAround: boolean): Corners {
   const far = is.z.mul(reach).mul(select(attribute('side', 'float').lessThan(0), MIRRORED, 1)), grown = smoothstep(far, far.mul(WHOLE), away).mul(userData('grown', 'float') as unknown as Float) as Float;
   const sheet = floor(is.y.div(32)), rest = is.y.sub(sheet.mul(32)), thinnest = floor(rest.div(8)), finish = rest.sub(thinnest.mul(8)), light = finish.equal(3), least = away.mul(pixel);
   const size = (side: Float, n: number) => { const now = side.mul(select(thinnest.equal(n), grown, 1)); return select(light, max(now, least.mul(grown)), now) as Float; };
-  // What is seen of a light is how far off it is drawn (`farOf`), and what it is made larger by it is dimmed by, though never to nothing.
-  const dim = select(light, clamp(is.z.div(3600).div(max(least, 0.0001)), 0.3, 1), 1) as Float;
+  // What a light is made larger by it is dimmed by, though never to nothing. How thick it is seen is in how far off it is drawn (`farOf`), which for a short one is less.
+  const [wide, deep] = [from.w, to.w], most = max(wide, long, deep), middle = wide.add(long).add(deep).sub(most).sub(wide.min(long).min(deep));
+  const dim = select(light, clamp(is.z.div(3600).div(most.div(12).clamp(0.001, 1)).min(middle).div(max(least, 0.0001)), 0.3, 1), 1) as Float;
   const colour = vec3(floor(is.x.div(65536)), floor(is.x.div(256)).mod(256), is.x.mod(256)).div(255).mul(dim);
   const { at, faces, spot, run } = goesAround ? footprinted(from.w as Float, to.w as Float, long) : boxed(from.w as Float, to.w as Float, long);
   const table = (n: number) => varying(select(sheet.greaterThan(0), told.load(ivec2(int(sheet.mod(TOLD).mul(2).add(n + .5)), int(floor(sheet.div(TOLD)).add(.5)))), vec4(-1))).setInterpolation(THREE.InterpolationSamplingType.FLAT) as unknown as Vec4;
