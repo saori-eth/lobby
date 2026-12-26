@@ -92,6 +92,10 @@ const SUPPRESS = 1 << 1;
 
 /** A turn that has a capsule, which PhysX lays along x, stand along y. */
 const UPRIGHT = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+const DOWN = new THREE.Vector3(0, -1, 0);
+
+/** What `under` lets down to find a floor: a foot as wide as somebody stands, from so far over their feet and to so far under them, in metres. */
+const UNDER = { foot: { radius: 0.27, height: 0.6 }, up: 0.3, far: 8 };
 
 /** Where a solid thing of an inside is in the world, and what it is in PhysX. */
 interface PlacedSolid {
@@ -170,6 +174,7 @@ export class ClientPhysics extends System {
   readonly #geometries = new Map<string, PhysXModule.PxGeometry>();
   readonly #quaternion = new THREE.Quaternion();
   readonly #center = new THREE.Vector3();
+  readonly #feet = new THREE.Vector3();
   readonly #matrix = new THREE.Matrix4();
   readonly #inverse = new THREE.Matrix4();
   /** For `drawnMove`: where a thing is drawn now, and where PhysX last put it. */
@@ -302,6 +307,16 @@ export class ClientPhysics extends System {
     let nearest = Infinity;
     for (let k = 0; k < results.getNbAnyHits(); k += 1) nearest = Math.min(nearest, results.getAnyHit(k).distance);
     return nearest <= distance ? nearest : undefined;
+  }
+
+  /**
+   * How high what is under somebody is whose feet are at `feet`: a floor of a block, a step, or the ground, which is at 0. It is looked for as wide as they stand, so that whoever stands at an
+   * edge stands on it, and no farther down than anybody can tell.
+   */
+  under(feet: THREE.Vector3): number {
+    if (feet.y <= UNDER.up) return 0;
+    const hit = this.sweep(UNDER.foot, this.#feet.copy(feet).setY(feet.y + UNDER.up), DOWN, UNDER.up + UNDER.far);
+    return hit ? THREE.MathUtils.clamp(feet.y + UNDER.up - hit.distance, 0, feet.y) : 0;
   }
 
   /** Whether something upright of `geometry` that stands at `position` is in anything solid with any part of it. */

@@ -29,6 +29,23 @@ async function among(...blocks) {
   return world;
 }
 
+test('what is under somebody is the floor, step or ground they stand on or would come down on', async () => {
+  const { physics, box } = await physicsWorld();
+  box([0, 14.5, 0], [10, 1, 10]);
+  box([3, 15.1, 0], [1, 0.2, 10]);
+  const under = (x, y) => physics.under(new THREE.Vector3(x, y, 0)), near = (found, expected, by = 0.01) => assert.ok(Math.abs(found - expected) < by, `${found}, not ${expected}`);
+  assert.equal(under(0, 0), 0);
+  near(under(0, 15), 15);
+  near(under(0, 16.2), 15);
+  near(under(3, 15.2), 15.2);
+  // Over the edge they stand still with part of a foot, which is round, and past it there is nothing but the ground, which is too far down to tell.
+  near(under(5.1, 15), 15, 0.03);
+  assert.equal(under(6, 15), 0);
+  near(under(6, 3), 0);
+  // Under the floor.
+  near(under(0, 5), 0);
+});
+
 test('a ray meets the ground, and nothing above it', async () => {
   const { physics } = await among();
   close(physics.raycast(at(3, 2, 4), way(0, -1, 0), 10), 2);

@@ -35,8 +35,10 @@ export interface Tracked {
 
 /** What is known of the person this frame. */
 export interface Drive {
-  /** Where their feet are: on the ground, which is at 0, or above it. */
+  /** Where their feet are: on what they stand on, or above it. */
   position: THREE.Vector3;
+  /** How high that is, or what is under them in the air: the ground, which is at 0, unless they are on a floor of a block. */
+  floor?: number;
   head: Tracked;
   /** Each hand, if it is tracked. */
   left: Tracked | null;
@@ -482,7 +484,7 @@ export class Avatar {
     this.skipped = 0;
     const gliding = !mount && (glides || this.floats || this.legless);
     const headYaw = euler.setFromQuaternion(input.head.rotation, 'YXZ').y;
-    const aloft = Math.max(0, input.position.y);
+    const floor = input.floor ?? 0, aloft = Math.max(0, input.position.y - floor);
     // On a mount they are on their feet or in the saddle, however high it goes.
     const above = mount ? 0 : aloft;
     const body = this.drawing?.body ?? 'humanoid';
@@ -658,8 +660,8 @@ export class Avatar {
       bones.spine.worldToLocal(bones.head.localToWorld(step));
       this.aura.scale.y = step.length() / AURA_HEAD;
       this.aura.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, step.normalize());
-      // The shadow stays on the ground, however they sit.
-      this.contact.position.copy(bones.hips.position).applyQuaternion(this.object.quaternion).add(this.object.position).setY(0.009).sub(this.object.position)
+      // The shadow stays on what is under them, however they sit.
+      this.contact.position.copy(bones.hips.position).applyQuaternion(this.object.quaternion).add(this.object.position).setY(floor + 0.009).sub(this.object.position)
         .applyQuaternion(this.contact.quaternion.copy(this.object.quaternion).invert());
       this.contact.userData.strength = (1 - Math.min(1, aloft / SHADOW_HEIGHT)) ** 2;
     }

@@ -325,6 +325,7 @@ export class PlayerLocal extends Entity {
   postLateUpdate(delta: number): void {
     this.root.position.copy(this.drive.position);
     if (!this.avatar) return;
+    this.drive.floor = this.world.physics?.under(this.drive.position);
     this.avatar.drive(this.drive, delta, false);
     this.avatar.object.visible = this.#third && this.#control.active;
     // In the first person one still sees what one rides.

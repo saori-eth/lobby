@@ -118,6 +118,7 @@ export class PlayerRemote extends Entity {
     if (this.avatar.design && !this.world.crowd.needsPose(this.avatar, this.#drive)) {
       this.avatar.carry(this.#position, delta);
     } else {
+      this.#drive.floor = this.world.physics?.under(this.#position);
       this.avatar.drive(this.#drive, delta, glides(nearer[3], nearer[5]));
     }
     this.avatar.object.visible = !this.held && !this.world.entities.doubled(this);

@@ -50,6 +50,24 @@ function sole(at, name) {
   return [0.065, -0.18].map(z => foot.localToWorld(new THREE.Vector3(0, -0.08, z)));
 }
 
+test('on a floor high up in a block one walks as on the ground, and jumps and falls from there', () => {
+  const pose = (high, tell) => {
+    const at = person({ street: false, y: high });
+    if (tell) at.drive.floor = high;
+    at.velocity.z = -1.6;
+    at.run(1.3);
+    return at;
+  };
+  const ground = pose(0, false), floor = pose(150, true), air = pose(150, false);
+  const apart = (one, other) => { const others = other.joints(); return Math.max(...one.joints().map((joint, i) => joint.distanceTo(others[i]))); };
+  near(apart(floor, ground), 0, 1e-3, 'on a floor and on the ground');
+  assert.ok(apart(air, ground) > 0.1, 'with nothing under them they glide');
+  // The floor ends: what is under them now is the ground, a long way down.
+  floor.drive.floor = 0;
+  floor.run(1);
+  assert.ok(apart(floor, ground) > 0.1, 'past its edge they are in the air');
+});
+
 test('walking plants alternating soles and running adds a flight between contacts', () => {
   for (const rate of [30, 120]) for (const speed of [-1.6, 1.6, 3, 6]) {
     const at = person({ street: false, rate });
