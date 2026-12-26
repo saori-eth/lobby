@@ -98,7 +98,8 @@ const motions = texture(paces(8));
 
 /** The motions that something is drawn with, each once however many parts and buildings have it. */
 export class Motions {
-  readonly #known = new Map<string, { at: number; uses: number }>();
+  /** By their keys. Two may have one key and not be the same, and anybody could write such poses: then each has a row of its own. */
+  readonly #known = new Map<string, { poses: Float32Array; at: number; uses: number }[]>();
   readonly #free: number[] = [];
   #used = 0;
 
@@ -107,8 +108,9 @@ export class Motions {
   readonly long = PACE * 4;
 
   /** The number of a motion, for as long as nobody has let go of it as often as it was taken. */
-  take({ key, poses }: Motion): number {
-    let one = this.#known.get(key);
+  take(motion: Motion): number {
+    const { key, poses } = motion;
+    let one = this.#find(motion);
     if (!one) {
       const at = this.#free.pop() ?? this.#used++, table = motions.value as THREE.DataTexture;
       if (at >= table.image.height) {
@@ -117,18 +119,21 @@ export class Motions {
       }
       this.rows.set(poses, at * this.long);
       motions.value.needsUpdate = true;
-      this.#known.set(key, (one = { at, uses: 0 }));
+      this.#known.set(key, [...this.#known.get(key) ?? [], (one = { poses, at, uses: 0 })]);
     }
     one.uses++;
     return one.at;
   }
 
-  leave({ key }: Motion): void {
-    const one = this.#known.get(key);
+  leave(motion: Motion): void {
+    const one = this.#find(motion);
     if (!one || --one.uses) return;
-    this.#known.delete(key);
+    const rest = this.#known.get(motion.key)!.filter((other) => other !== one);
+    if (rest.length) this.#known.set(motion.key, rest); else this.#known.delete(motion.key);
     this.#free.push(one.at);
   }
+
+  #find({ key, poses }: Motion) { return this.#known.get(key)?.find((one) => one.poses.length === poses.length && one.poses.every((n, i) => n === poses[i])); }
 }
 
 /** Where a part is that moves, as `poseAt` in ./buildingParts has it. */

@@ -27,7 +27,7 @@ export interface Motion {
   parts: number; steps: boolean;
   /** How many times it goes round in an hour. */
   loops: number;
-  /** The same for motions with the same poses, whoever has them. */
+  /** The same for motions with the same poses, whoever has them, and only hardly ever for others: whoever goes by it compares the poses too (`Motions` in ./BuildingMaterial). */
   key: string;
   /** `POSE` numbers each: how far it is moved, how bright it is, how it is turned as a quaternion, how large it is, and 0. */
   poses: Float32Array<ArrayBuffer>;

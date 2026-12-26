@@ -11,6 +11,7 @@ const { POSE, cutPaint, motionsOf, readShapes } = await import('../extras/block/
 const { BAR, MOVES, bulkOf, hit, packed, partsOf, poseAt, stilled, turned } = await import('../extras/block/buildingParts.ts');
 const { compressExterior, expandExterior } = await import('../extras/block/ExteriorDetail.ts');
 const { pack, unpack } = await import('../extras/block/FacadePreview.ts');
+const { Motions } = await import('../extras/block/BuildingMaterial.ts');
 const mesh = await import('../wasm/mv_mesh_web.js');
 mesh.initSync({ module: readFileSync(new URL('../wasm/mv_mesh_web_bg.wasm', import.meta.url)) });
 
@@ -135,6 +136,20 @@ test('what goes from place to place gives no light and is in no preview, and wha
   assert.equal(unpack(pack(shapes, SIZE), SIZE).length, 2);
   // An outside of which all moves still has one.
   assert.ok(pack(shapes.slice(1, 2), SIZE).length > 0);
+});
+
+test('motions share a row of the table if their poses are the same, and never by a key that somebody made to be', () => {
+  const table = new Motions(), motion = (key, move) => ({ parts: 1, steps: false, loops: 60, key, poses: new Float32Array(2 * POSE).fill(move) });
+  const rows = (at) => [...table.rows.subarray(at * table.long, at * table.long + 2 * POSE)], [slow, again, forged] = [motion('a', 1), motion('a', 1), motion('a', 2)];
+  const [one, same, other] = [slow, again, forged].map((each) => table.take(each));
+  assert.equal(same, one);
+  assert.notEqual(other, one);
+  assert.deepEqual([rows(one), rows(other)], [[...slow.poses], [...forged.poses]]);
+  // Whoever lets go of one lets go of none of the others.
+  table.leave(forged);
+  table.leave(slow);
+  assert.equal(table.take(motion('b', 3)), other);
+  assert.deepEqual([table.take(slow), rows(one)], [one, [...slow.poses]]);
 });
 
 test('an author is told that something flashes too often or that too much moves, before the rule refuses it', () => {
