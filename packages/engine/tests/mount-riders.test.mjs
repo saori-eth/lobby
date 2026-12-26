@@ -46,7 +46,7 @@ function street(t) {
     },
   };
   const world = {
-    time: 1, network, programs: { knows: () => false }, interiors: {}, crowd: { needsPose: () => true }, avatars: { on() {} }, account: { setMount() {} }, paint: { near() {}, failed: () => false },
+    time: 1, network, programs: { knows: () => false }, interiors: {}, crowd: { needsPose: () => true }, avatars: { on() {} }, account: { setMount() {} }, userFolder: { on() {} }, paint: { near() {}, failed: () => false },
     graphics: { view: new THREE.PerspectiveCamera(), rig: new THREE.Object3D(), renderer: {}, on() {} },
   };
   world.stage = new ClientStage(world);
