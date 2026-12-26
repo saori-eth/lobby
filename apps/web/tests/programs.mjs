@@ -853,7 +853,8 @@ async function instances() {
             outsides.preview(host,{min:{x,z:-12},size:{x:3,y:3,z:6}},[shape],[shape]);
           }
         }
-        for (let frame=0; frame<5; frame++) await new Promise(requestAnimationFrame);
+        // The street lays its paths of light anew a moment after blocks have come or gone. A picture is to have all of them.
+        for (let still=0; still<90; still=window.stage.landed() ? still+1 : 0) await new Promise(requestAnimationFrame);
         const pick = x => stage.raycast({
           origin:graphics.view.position.clone().set(x,1.5,0),
           direction:graphics.view.position.clone().set(0,0,-1),
