@@ -147,7 +147,8 @@ export class ClientStage extends System<StageEvents> {
   postLateUpdate(delta: number): void {
     if (!this.geometry) return;
     // Whoever was inside of a block still is, unless ./ClientInteriors says otherwise in `gather`.
-    if ((this.#resting = !!this.world.interiors?.drawn)) return;
+    // For somebody who looks out of a window there it goes on (./ClientWindows).
+    if ((this.#resting = !!this.world.interiors?.drawn && !this.world.windows?.awake)) return;
     this.prepare(this.world.graphics.view, window.innerHeight, delta);
   }
 

@@ -67,6 +67,8 @@ export interface Alive {
   passTexture(depth: boolean, settings: readonly number[]): THREE.Texture;
   /** The colour of the block's one flat mirror at height y (block frame, facing up), read at its own place on the screen moved by distort (a vec2 node) if given. resolution is 0..1 of the canvas. */
   mirror(y: number, resolution: number, distort: THREE.Node | null): THREE.Node;
+  /** The light that comes through a point of a surface from the street outside, that point moved by `moved` (a vec3 node) if given. */
+  street(moved: THREE.Node | null): THREE.Node;
   /** In a 'post' table only: the scene's colour before tone mapping, and the glow of a node. */
   sceneColor(): THREE.Node;
   /** How far off along the view, in metres, and where in the block's frame what the scene shows at a pixel is: read at `at` (a vec2 node of the screen), or at the pixel itself. For a surface it is what lies behind it. */
@@ -180,6 +182,7 @@ function makers(): Record<string, Make> {
   m.mx_fractal_noise_float = (a, e) => T.mx_fractal_noise_float(a[0], clampTo(Math.floor(e.v![0]), 1, 8), a[1], a[2]);
   m.passColor = m.passDepth = (_a, e, alive) => T.texture(alive.passTexture(e.o === 'passDepth', e.v!));
   m.mirror = (a, e, alive) => alive.mirror(e.v![0], clampTo(e.v![1], 0, 1), a[0] ?? null);
+  m.street = (a, _e, alive) => alive.street(a[0] ?? null);
   m.sceneColor = (_a, _e, alive) => alive.sceneColor();
   m.sceneDepth = (a, _e, alive) => alive.sceneDepth(a[0] ?? null);
   m.scenePosition = (a, _e, alive) => alive.scenePosition(a[0] ?? null);
@@ -221,7 +224,7 @@ const MAKERS = makers();
 export const BUILDABLE: readonly string[] = Object.keys(MAKERS);
 
 /** Entries whose value is not an expression three would nest: they are never given a variable and start a chain anew. */
-const PLAIN = new Set(['varying', 'discard', 'sceneColor', 'bloom', 'mirror', 'select', 'wgsl']);
+const PLAIN = new Set(['varying', 'discard', 'sceneColor', 'bloom', 'mirror', 'street', 'select', 'wgsl']);
 
 /** The nodes already made for one material, by what they say, so that its tables share them; and its WGSL texts, each with the function three calls. */
 export interface Shared { byKey: Map<string, THREE.Node>; id: Map<THREE.Node, number>; depth: Map<THREE.Node, number>; wgsl: Map<string, (...a: THREE.Node[]) => THREE.Node> }

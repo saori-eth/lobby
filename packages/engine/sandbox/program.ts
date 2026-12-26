@@ -637,7 +637,7 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
       /** The first failure that came up while the outside phase was awaited. It is not the outside's own, which comes in the answer: it stops the inside once the outside is heard. */
       let early: Failure | null = null;
 
-      const scene = createInteriorScene(renderer, report, page.spare, page.onPipelines);
+      const scene = createInteriorScene(renderer, report, page.spare, page.onPipelines, page.street);
       // What the program shows on its panels is kept apart from the scene, for the page to draw while the visitor is inside.
       const panels = new PanelBook();
       const other = (item: Item): void => {
@@ -834,6 +834,8 @@ export function sandboxedProgram(start: ProgramStart, options: ProgramOptions): 
         render() {
           return scene.render(page.camera);
         },
+
+        windows: () => scene.windows(),
 
         overlay(map) {
           scene.overlay(map);

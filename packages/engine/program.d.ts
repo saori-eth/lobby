@@ -1050,7 +1050,7 @@
  *     mod pow distance dot cross reflect refract lessThan greaterThan lessThanEqual greaterThanEqual
  *     equal clamp mix remap select step smoothstep
  *     mx_noise_float mx_worley_noise_float mx_fractal_noise_float
- *     passDepth passColor discard mirror sceneColor sceneDepth scenePosition bloom Fn wgslFn wgsl If Loop Break Continue
+ *     passDepth passColor discard mirror street sceneColor sceneDepth scenePosition bloom Fn wgslFn wgsl If Loop Break Continue
  *
  * - They are used as in three: `mix(a, b, texture(map, positionWorld.xz).r)`. The arithmetic and
  *   the functions of one value are also methods of every node (`a.mul(b).add(1)`), and so are
@@ -1072,6 +1072,7 @@
  *   `material.opacityNode = discard(test, 1)`.
  * - `mirror({ y, resolution, distort })` is what the block's one flat mirror at height `y` shows:
  *   a wet road, a pond. There is one mirror in a block.
+ * - `street({ distort })` is what of the street outside is seen through a surface (WINDOWS, below).
  * - `sceneColor` is the picture of the scene, and `bloom(node, strength, radius, threshold)` its
  *   glow: both are for `world.set({ post: { output } })`, the last colour of the picture.
  * - `sceneDepth` is how far off, in metres along the view, what the picture shows at this pixel is,
@@ -1139,6 +1140,29 @@
  * - One material's nodes may cost at most 2,048 together and one table hold 1,024 entries; a
  *   sampled WGSL call draws on a separate allowance of 8,192 units per material. Color and depth can read different components of one shared WGSL result for a single charge. A material over the limit is refused (`material-refused`) and the
  *   thing is drawn plain.
+ *
+ * api/windows
+ * WINDOWS. A surface inside that reads `street()` is a window: through it the visitor sees the
+ * street around the block from where they stand, with the neighbours, the ground, the hills and the sky.
+ *
+ *       const glass = new THREE.MeshBasicMaterial({ fog: false });
+ *       glass.colorNode = street();
+ *       scene.add(new THREE.Mesh(new THREE.PlaneGeometry(3, 2), glass));      // at a wall, facing the room
+ *
+ * - It is a colour like any other, for the `colorNode` of a `MeshBasicMaterial` or the `emissiveNode`
+ *   of a lit one: `mix(street(), vec3(0.05), 0.1)` is a dusty pane. `street({ distort })` moves the
+ *   point that is looked through by a vec3 in metres: thick or wavy glass.
+ * - Whoever is there sees out. Nobody on the street sees in, and what they see of the block is still
+ *   its `outside`. The block's own outside is left out of the view.
+ * - The view is drawn while the visitor or a window moves. While they stand still it stays as it is,
+ *   and what moves out there stands still with it: it is a view, and no clock or stage. The program is
+ *   never told what is seen, and has no way to read it: neither the colours nor who is out there.
+ * - Of the people outside, only the hosts of other blocks are seen.
+ * - Put windows where one stands to look out and keep them flat. All that a window's own box covers of
+ *   the screen is drawn a second time, so one mesh for each wall of windows is better than one mesh
+ *   around the whole room. A block without windows costs nothing of this.
+ * - Where there is no street to show, as in the pictures of `look`, it is a plain night sky over dark
+ *   ground.
  *
  * api/compute
  * COMPUTE STEPS. A block may keep values on the GPU and change them there before every picture, so

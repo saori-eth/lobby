@@ -118,6 +118,8 @@ export interface InteriorHost {
   onPipelines?(): void;
   /** Progress of the warm pass after the program has finished building. */
   onWarm?(fraction: number): void;
+  /** Makes the node that a surface shows the street with (../sandbox/scene, `street`): ./ClientWindows has what is seen in it. */
+  street?(moved: THREE.Node | null): THREE.Node<'vec3'>;
   /** One short line for the panel about how far `create` has come. */
   report(text: string): void;
 }
@@ -168,6 +170,8 @@ export interface Interior {
   leaving(): number | null;
   /** Once a frame while the visitor is inside, before `render`. Both in seconds. */
   update(time: number, delta: number): void;
+  /** The box around each visible thing that shows the street, in the interior's frame. */
+  windows?(): readonly THREE.Box3[];
   /** Draws one picture to the canvas with the host's camera. */
   render(): void | Promise<void>;
   /** A picture to lay over the finished one, as `InteriorScene.overlay` (../sandbox/scene) takes it: the panels on the screen. */
@@ -881,6 +885,7 @@ export class ClientInteriors extends System<InteriorsEvents> {
         return one.wanted && block?.visit === 'visiting' && distanceToBlock(block, this.world.graphics.rig.position) <= DOORSTEP_M;
       },
       onWarm: fraction => { one.warmProgress = fraction; },
+      street: this.world.windows?.node,
       onPipelines: () => {
         if (one.wanted && one.state === 'starting') this.emit('pipelines', program.host);
       },
@@ -1069,6 +1074,7 @@ export class ClientInteriors extends System<InteriorsEvents> {
     if (one.state === 'ready' && inside && cooked && !this.world.mounts?.riding) this.#stepIn(one);
     else if (one.state === 'entered' && !inside) this.#stepOut(one);
     if (one.state !== 'entered') {
+      if (one.state !== 'failed') this.world.windows?.prepare(block);
       one.unvisited = block.visit === 'visiting' ? 0 : one.unvisited + delta;
       if (one.unvisited >= LINGER_SECONDS) this.#drop(one, true);
       return false;
@@ -1099,6 +1105,7 @@ export class ClientInteriors extends System<InteriorsEvents> {
       if (graphics.hidden) return true;
       // The program's panels on the screen go over the picture, as its last step (../systems/ClientPanels).
       interior.overlay?.(this.world.panels?.drawScreen(this.world.graphics.renderer) ?? null);
+      this.world.windows?.draw(block, { camera: one.camera, boxes: interior.windows?.() ?? [] });
       const drawn = interior.render();
       if (drawn) {
         one.drawing = true;

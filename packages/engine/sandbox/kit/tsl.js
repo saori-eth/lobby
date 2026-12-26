@@ -12,7 +12,7 @@
 //
 // What is here is an expression and nothing else. `select(test, a, b)` chooses, and a JavaScript loop
 // of the program's own runs here, once, and leaves the unrolled expression. `Fn(f)` is kept for code
-// written for three and calls `f` at once. Six names are ours and not three's: `discard`, `mirror`,
+// written for three and calls `f` at once. Seven names are ours and not three's: `discard`, `mirror`, `street`,
 // `sceneColor` (three's `pass` output, made by the page), `sceneDepth`, `scenePosition` and `Fn`.
 // `triplanarTexture` is three's formula written out here in plainer operations, so that its three
 // texture reads are counted as three.
@@ -344,6 +344,11 @@
     const { y = 0, resolution = 1, distort = null } = options || {};
     if (typeof y !== 'number' || !Number.isFinite(y) || typeof resolution !== 'number' || !Number.isFinite(resolution)) fail('mirror() takes y and resolution as plain numbers');
     return new N('mirror', distort === null || distort === undefined ? NONE : [toNode(distort, "mirror()'s distort")], [y, resolution]);
+  };
+  /** Ours. What of the street outside is seen through this point of a surface, as light: a window. `distort` (a vec3, in metres) moves the point. */
+  exports.street = (options = {}) => {
+    const { distort = null } = options || {};
+    return new N('street', distort === null || distort === undefined ? NONE : [toNode(distort, "street()'s distort")]);
   };
   /** Ours. How far off what the scene shows at this pixel is, and where; `.sample(uv)` reads another place on the screen. For a surface it is what lies behind it. */
   class Scene extends N {

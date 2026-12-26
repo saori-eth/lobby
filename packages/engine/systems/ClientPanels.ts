@@ -161,6 +161,9 @@ export class ClientPanels extends System {
     this.#onScreen = onScreen;
   }
 
+  /** What draws the street's panels. */
+  get street(): THREE.Object3D { return this.#street.object; }
+
   /** The panels on the screen as of the last `draw`, the first of them lowest. */
   get onScreen(): readonly UI[] {
     return this.#onScreen;

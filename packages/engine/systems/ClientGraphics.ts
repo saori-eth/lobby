@@ -312,18 +312,27 @@ export class ClientGraphics extends System<GraphicsEvents> {
    * compileAsync can rebind an offscreen target after we restore the player's view. */
   photographStreet(camera: THREE.PerspectiveCamera, target: THREE.RenderTarget, preload = false) {
     const { renderer, world: { stage } } = this;
+    try {
+      this.drawStreet(camera, target);
+    } finally {
+      stage.turnTo();
+    }
+    if (!preload) return renderer.readRenderTargetPixelsAsync(target, 0, 0, target.width, target.height);
+  }
+
+  /** Draws the street as `camera` sees it into a target, or into the first `height` pixels of its height. It is there for that camera afterwards, until the stage prepares it for the page's own again. */
+  drawStreet(camera: THREE.PerspectiveCamera, target: THREE.RenderTarget, height = target.height): void {
+    const { renderer, world: { stage } } = this;
     suit(camera, renderer);
     camera.updateMatrixWorld();
     const previous = renderer.getRenderTarget();
     try {
-      stage.turnTo(camera, target.height);
+      stage.turnTo(camera, height);
       renderer.setRenderTarget(target);
       renderer.render(stage.scene, camera);
     } finally {
       renderer.setRenderTarget(previous);
-      stage.turnTo();
     }
-    if (!preload) return renderer.readRenderTargetPixelsAsync(target, 0, 0, target.width, target.height);
   }
 
   /** Draws the outside world with `view`, unless the canvas is `covered` or the page `hidden`. */

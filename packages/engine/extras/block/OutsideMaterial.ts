@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, abs, attribute, cameraPosition, clamp, dFdx, dFdy, dot, float, floor, fract, fwidth, int, max, mix,
-  normalGeometry, positionGeometry, positionWorld, reflect, screenCoordinate, select, sin, smoothstep, texture, varying, vec2, vec3, vec4,
+  normalGeometry, positionGeometry, positionWorld, reflect, renderGroup, screenCoordinate, select, sin, smoothstep, texture, uniform, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import { endingHere } from '../world/distance';
 import { land, raised } from '../world/relief';
@@ -16,6 +16,9 @@ import { SEEN, WHOLE, clock, seen, sheets } from './WallPictures';
 
 /** How far over the box of its block something is drawn still, in metres. */
 const EDGE = 0.002;
+
+/** What stands in this rectangle of the ground (its low x and z and its high x and z) is left out, for whoever looks out of a window of it (../../systems/ClientWindows). Without any extent nothing is. */
+export const hole = uniform(new THREE.Vector4()).setGroup(renderGroup);
 
 /** Both sides of an LOD transition must sample the same screen-space mask. */
 export function coverageGrain() {
@@ -32,6 +35,8 @@ export interface Corners {
   /** How far what it belongs to is from the eye along the ground, and how much higher it stands than on the plain. */
   away: THREE.Node<'float'>;
   up: THREE.Node<'float'>;
+  /** A place in the box of its block, the same for all of it that is drawn at once. */
+  within: THREE.Node<'vec2'>;
   /** From how far off the ground mirrors it, if it is seen from kilometres away. Then its windows stay windows however far they are, and the glass around them grows darker with the distance. */
   far?: number;
   /** What the wall is painted with (./WallPictures): what the table says of its sheet and of its block, where on its side a corner is, and how many metres around it that is if the wall goes around something. */
@@ -56,6 +61,7 @@ function instanced(): Corners {
     away: vec2(max(low.sub(cameraPosition.xz), cameraPosition.xz.sub(high), 0)).length() as THREE.Node<'float'>,
     // All of a building stands as high as the land is at its middle.
     up: land.below(low.add(high).div(2) as THREE.Node<'vec2'>),
+    within: low.add(high).div(2) as THREE.Node<'vec2'>,
   };
 }
 
@@ -79,7 +85,8 @@ export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: Street
   const facing = varying(corners.facing) as THREE.Node<'vec3'>;
   // What hangs under a block out of reach shrinks to a point, so that nothing of it is drawn.
   const out = side.lessThan(0).and(vec2(corners.away, cameraPosition.y).length().greaterThan(mirrors));
-  material.positionNode = select(out, vec3(0), placed.mul(over));
+  const { within } = corners, left = within.x.greaterThan(hole.x).and(within.y.greaterThan(hole.y)).and(within.x.lessThan(hole.z)).and(within.y.lessThan(hole.w));
+  material.positionNode = select(out.or(left), vec3(0), placed.mul(over));
   const { up } = corners;
   raised(material, up);
   const stands = varying(up).setInterpolation(THREE.InterpolationSamplingType.FLAT) as unknown as THREE.Node<'float'>;

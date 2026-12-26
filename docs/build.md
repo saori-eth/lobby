@@ -22,6 +22,7 @@ This is the one guide to building a block, wherever it is hosted. `mv-host`, whi
 | Proximity actions (prompts currently hidden) | `action` | `api/actions` |
 | Procedural sound and playback | `audio` | `api/audio` |
 | Shaders with three/tsl | — | `api/shaders` |
+| Windows inside that show the street outside | — | `api/windows` |
 | GPU compute steps and buffers | — | `api/compute` |
 | GPU particles | `emitter` | `api/particles` |
 | Multiplayer events, host logic and shared state | `app` | `api/multiplayer` |

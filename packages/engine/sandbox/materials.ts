@@ -96,6 +96,8 @@ export function buildMaterial(item: Extract<Item, { k: 'mat' }>, alive: Alive): 
   // A prepass may read only earlier slots, even after a material is replaced. A depth pass takes a
   // material's positionNode alone, so what that one reads is kept apart (./passes).
   for (const [key, table] of Object.entries(item.nodes)) for (const e of table) {
+    // Then what it is on is a window (./scene `windows`).
+    if (e.o === 'street') material.userData.street = true;
     if (e.o !== 'passColor' && e.o !== 'passDepth') continue;
     material.userData.lastRead = Math.max(material.userData.lastRead ?? 0, e.v![0]);
     if (key === 'positionNode') material.userData.lastReadByPosition = Math.max(material.userData.lastReadByPosition ?? 0, e.v![0]);

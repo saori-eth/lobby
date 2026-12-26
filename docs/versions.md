@@ -68,6 +68,10 @@ Existing blocks need no changes. An inside used to stop at 2,000,000 triangles, 
 
 Existing blocks need no changes. The compressed exterior may take 16,384 bytes where it was 2,048, so an outside that was cut down to fit can have its detail back. It may have 4,096 shapes, 65,536 triangles and 131,072 vertices, where it was 512, 32,768 and 65,535. A block may be up to 500 m high where it was 64: above 64 m, at most 10 times the longer of its width and depth. Walls can be painted: `mesh.sheet` makes a sheet of bricks, window frames or letters that goes over the upright sides of a shape, given in place of its finish (PAINTED WALLS in the contract). An `mv-host` of an older release refuses all of this: update it first. A node of an older release refuses a block higher than 64 m, and people whose page was loaded before the release do not see such a block at all until they reload it. A longer drawing they see as its preview until they come near enough to visit.
 
+### Windows that show the street (API 2)
+
+Existing blocks need no changes, no version goes up, and no node needs an update. A surface inside whose shader reads `street()` from `three/tsl` is a window: the visitor sees the street around the block through it, as it is from where they stand (WINDOWS in the contract). A block that drew a skyline of its own behind the glass can have the real one. A block without such a surface costs nothing more than it did. An `mv-host` of an older release does not start a program that imports `street`: update it first. Neither does a page opened before the release, until it is reloaded. For a block that is to open there too, write `import * as TSL from 'three/tsl'` and ask for `TSL.street` before using it.
+
 ### Visitors in a hidden tab (API 2)
 
 Existing blocks need no changes. A visitor whose tab is hidden used to stand still in the block, and lost the things they held after a few seconds. Now their copy's `frame` goes on 20 times a second without drawing, so they fall, are carried and pushed, and keep what they hold. If one visitor can hold up others (a seat, a turn), `give()` it back in their copy once they have pressed nothing for a while.

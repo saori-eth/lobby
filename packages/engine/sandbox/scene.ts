@@ -33,7 +33,7 @@
 // for each interior that is never above 1, and only between `enter` and `leave`.
 
 import * as THREE from 'three/webgpu';
-import { float, hash, length, mix, pass, reflector, screenCoordinate, screenSize, screenUV, smoothstep, texture, toneMapping, uniform, vec3, vec4, workingToColorSpace } from 'three/tsl';
+import { cameraPosition, float, hash, length, max, mix, pass, positionWorld, reflector, sRGBTransferEOTF, screenCoordinate, screenSize, screenUV, smoothstep, texture, toneMapping, uniform, vec3, vec4, workingToColorSpace } from 'three/tsl';
 import { bloom as bloomOf } from 'three/addons/tsl/display/BloomNode.js';
 import { FOG, WORLD_NUMBERS } from './wire';
 import type { Item, ReportKind, Tone } from './wire';
@@ -45,6 +45,7 @@ import { behind, createLens, picture, shadowTurn } from './lens';
 import type { Lens } from './lens';
 import { createPasses } from './passes';
 import type { Mirror } from './mirror';
+import { nothing } from '../extras/block/StreetPicture';
 
 export interface InteriorScene {
   /** The parts of Alive the scene provides, for createMirror. */
@@ -66,6 +67,8 @@ export interface InteriorScene {
   readonly walls: boolean;
   /** The doors of the box, which only a box whose walls are solid has a use for. */
   readonly doors: readonly Door[];
+  /** The box around each visible thing whose surface shows the street (`street()`), in the block's frame. */
+  windows(): readonly THREE.Box3[];
   /** Takes the mirror's groups. Call once, after createMirror. */
   attach(mirror: Mirror): void;
   /** The mirror hands these on: 'world', 'sound', 'voice' and their drops. */
@@ -244,6 +247,18 @@ const TONES: Readonly<Record<Tone, THREE.ToneMapping>> = {
   reinhard: THREE.ReinhardToneMapping,
 };
 
+/**
+ * What light each tone mapping shows as a colour `y` of the screen: near enough y^p * g / (1 - s * y), as p, g and s. The street has its
+ * colours ready as the screen shows them, and through a window it is to look as it does outside.
+ */
+const BEHIND: Readonly<Record<Tone, readonly [p: number, g: number, s: number]>> = {
+  none: [1, 1, 0],
+  aces: [0.58, 0.339, 0.96],
+  agx: [0.76, 0.538, 0.98],
+  neutral: [0.5, 0.421, 0.76],
+  reinhard: [1, 1, 1],
+};
+
 /** A node as this file handles one: three's typings for chained nodes are looser than what it builds. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyNode = any;
@@ -331,13 +346,15 @@ export function deepen(renderer: THREE.WebGPURenderer, reflector: AnyNode): void
  * Makes the scene of one interior. `renderer` is the page's, initialised. `report` takes what the scene
  * refused or could not do, for the program's author (it goes down the wire as a `report`). `spare` is a
  * person who is nobody, drawn as those in `people` will be: the warm pass builds what they are drawn
- * with, and no picture inside shows it. Whoever made it frees it after `dispose`.
+ * with, and no picture inside shows it. Whoever made it frees it after `dispose`. `street` makes the node that shows
+ * the street through a point of a surface, as the screen is to show it; without it a window shows a night with nothing in it.
  */
 export function createInteriorScene(
   renderer: THREE.WebGPURenderer,
   report: (kind: ReportKind, about: number, message: string) => void,
   spare?: THREE.Object3D,
   onPipelines?: () => void,
+  street?: (moved: THREE.Node | null) => THREE.Node<'vec3'>,
 ): InteriorScene {
   const scene = new THREE.Scene();
   scene.name = 'interior';
@@ -370,6 +387,11 @@ export function createInteriorScene(
   let lens: Lens | null = null;
   const ofPicture = picture(depths, eye);
   const exposure = uniform(1);
+  /** What light the last steps show as a given colour: `BEHIND` for the tone mapping there is. */
+  const behindTone = uniform(new THREE.Vector3(...BEHIND.none));
+  /** Whether any surface shows the street. */
+  let windowed = false;
+  const boxes: THREE.Box3[] = [];
   // What the page lays over the finished picture (`overlay`): nothing, until it has something.
   const noOverlay = new THREE.DataTexture(new Uint8Array(4), 1, 1);
   noOverlay.needsUpdate = true;
@@ -552,6 +574,13 @@ export function createInteriorScene(
       // node of its own over the one picture.
       return distort ? reflection.sample(reflection.uvNode.add(distort)) : reflection;
     },
+    street(moved) {
+      if (building !== null) throw new Error('street() is for a surface, not for the background or the final colour');
+      windowed = true;
+      const shown: AnyNode = street ? street(moved) : nothing(positionWorld.sub(cameraPosition).normalize() as AnyNode);
+      const light: AnyNode = vec3((sRGBTransferEOTF as AnyNode)(shown)).clamp(1e-6, 0.97);
+      return light.pow(behindTone.x).mul(behindTone.y).div(light.mul(behindTone.z).oneMinus()).div(max(exposure, 0.001));
+    },
     sceneColor() {
       if (building !== 'post') throw new Error('sceneColor is for the final colour only');
       return sceneColor;
@@ -595,6 +624,7 @@ export function createInteriorScene(
     world.ao = [num('ao'), num('aoRadius')];
     world.antialias = num('antialias') >= 0.5;
     world.tone = Object.hasOwn(TONES, item.tone) ? item.tone : 'none';
+    behindTone.value.set(...BEHIND[world.tone]);
     world.environmentIntensity = num('environmentIntensity');
     scene.environmentIntensity = world.environmentIntensity;
     world.envBlur = num('envBlur');
@@ -1332,6 +1362,20 @@ export function createInteriorScene(
     },
     get doors() {
       return doors;
+    },
+
+    windows() {
+      boxes.length = 0;
+      if (windowed && mirror) mirror.root.traverseVisible((object: THREE.Object3D) => {
+        if (!materialsOf(object).some((material) => material.userData.street)) return;
+        const thing = object as THREE.InstancedMesh, { geometry } = thing;
+        if (!geometry) return;
+        object.updateWorldMatrix(true, false);
+        if (thing.isInstancedMesh) thing.computeBoundingBox();
+        else if (!geometry.boundingBox) geometry.computeBoundingBox();
+        boxes.push(new THREE.Box3().copy(thing.isInstancedMesh ? thing.boundingBox! : geometry.boundingBox!).applyMatrix4(object.matrixWorld));
+      });
+      return boxes;
     },
 
     attach(to) {

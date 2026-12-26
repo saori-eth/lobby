@@ -339,8 +339,8 @@ export class ClientLight extends System {
     const { graphics, interiors } = this.world;
     const light = this.#light;
     for (let i = 0; i < UPLOADS && this.#came.length; i++) this.#take(this.#came.shift()!);
-    // Within a block nobody sees the street.
-    if (interiors.drawn) return;
+    // Within a block nobody sees the street, but through a window.
+    if (interiors.drawn && !this.world.windows?.awake) return;
     const { x, z } = graphics.view.position;
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     light.centre.value.set(x, z);

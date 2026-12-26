@@ -43,8 +43,8 @@ export class ClientPaint extends System {
     if (!this.#ready) return;
     // The painter ends what it has begun before it goes on to another.
     if (!this.walls.busy) this.#pictures.update(renderer);
-    // Nobody sees a wall from the inside of a block.
-    if (this.walls.busy || (this.#pictures.idle && !this.world.interiors?.drawn)) this.walls.update(renderer, this.#pictures.painter(renderer));
+    // Nobody sees a wall from the inside of a block, but through a window.
+    if (this.walls.busy || (this.#pictures.idle && (!this.world.interiors?.drawn || this.world.windows?.awake))) this.walls.update(renderer, this.#pictures.painter(renderer));
   }
 
   destroy(): void {

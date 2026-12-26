@@ -100,6 +100,7 @@ export function parted(goesAround: boolean): Corners {
     // What is high up on a tower is not mirrored: its body is, down at the street.
     away: away as Float,
     up,
+    within: from.xz.add(to.xz).div(2) as Vec2,
     far: MIRRORS,
     // Where its painted sheet is, if it has one, and where on the side that is seen a corner is, from 0 to 1.
     wall: { at: table(0), from: table(1), spot: varying(spot) as unknown as Vec2, run: run && (varying(run) as unknown as Float) },

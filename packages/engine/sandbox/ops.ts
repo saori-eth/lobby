@@ -141,6 +141,8 @@ function list(): Record<string, OpInfo> {
   ops.passColor = ops.passDepth = { a: [0, 0], v: [10, -10000, 10000], cost: 16, only: 'surface' };
   /** `v`: the mirror's height in the block's frame, and its resolution (cut to 0..1 by the page). `a`: a vec2 that moves where it is read. */
   ops.mirror = { a: [0, 1], v: [2, -10000, 10000], cost: 16, only: 'surface' };
+  /** The street outside of the block, as it is seen from the eye through this point of the surface. `a`: a vec3 that moves that point. */
+  ops.street = { a: [0, 1], cost: 20, only: 'surface' };
   ops.sceneColor = { a: [0, 0], cost: 16, only: 'post' };
   /** How far off, and where, what the scene shows at this pixel is. `a`: another place on the screen to read it at. */
   set('sceneDepth scenePosition', { a: [0, 1], cost: 20, only: ['surface', 'post'] });
@@ -158,7 +160,7 @@ function list(): Record<string, OpInfo> {
 export const OPS: Readonly<Record<string, OpInfo>> = list();
 
 /** The operations whose value is read from a texture, the page's own pictures among them. A height that reads one of them, itself or through what it reads, is bumped as three does it (./nodes.ts). */
-export const TEXTURE_READS: ReadonlySet<string> = new Set(['texture', 'passColor', 'passDepth', 'mirror', 'sceneColor', 'sceneDepth', 'scenePosition']);
+export const TEXTURE_READS: ReadonlySet<string> = new Set(['texture', 'passColor', 'passDepth', 'mirror', 'street', 'sceneColor', 'sceneDepth', 'scenePosition']);
 
 /**
  * What three's way of bumping adds for the height at `at` of a checked part of a table: all the height

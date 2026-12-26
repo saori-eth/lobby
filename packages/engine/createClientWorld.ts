@@ -42,6 +42,7 @@ import { ClientSculpts } from './systems/ClientSculpts';
 import { ClientStage } from './systems/ClientStage';
 import { ClientUserFolder } from './systems/ClientUserFolder';
 import { ClientVoice } from './systems/ClientVoice';
+import { ClientWindows } from './systems/ClientWindows';
 
 /**
  * Makes a page's world with every system registered, and neither initialised nor started: `world.init`
@@ -102,6 +103,7 @@ import { ClientVoice } from './systems/ClientVoice';
  *     `interiors` has it do in its `postLateUpdate`, so its place among the others is of no matter but for its spares;
  *     `crowdBench`, which only a page opened with `?crowd=` has do anything, makes up people for it to draw and
  *     measures how long that takes;
+ *   * `windows` draws the street for the windows of an inside, when `interiors` has it do so right before its picture;
  *   * `interiors` is last to draw in postLateUpdate. In commit, `entry` follows `graphics` so the
  *     transition can cover the street and fade out over the first frames inside.
  */
@@ -141,6 +143,7 @@ export function createClientWorld(): World {
   world.register('avatars', ClientAvatars);
   world.register('mounts', ClientMounts);
   world.register('paint', ClientPaint);
+  world.register('windows', ClientWindows);
   world.register('emotes', ClientEmotes);
   world.register('follows', ClientFollows);
   world.register('chat', ClientChat);
