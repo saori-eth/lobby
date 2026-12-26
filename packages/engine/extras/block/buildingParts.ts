@@ -24,6 +24,16 @@ const [BAR, POST, DRUM, BALL, GLOBE] = FORMS.map((_, form) => form);
  * The rest of a building comes and goes, in storeys of so many metres. */
 export const NEAR = 230, MIDDLE = 900, STOREY = 80, SMALL = 256, LARGE = 512;
 
+/**
+ * How far off a part is drawn that is seen from `far` metres, where blocks have all of their detail `detail` times as far off as usual (../world/streetDistance). Nearer than usual, only what is detail
+ * comes nearer: all that `NEAR` is about by as much, and less and less of the rest, up to what is drawn from `MIDDLE`, which stays. So no choice takes a building out of the skyline.
+ */
+export const drawnFrom = (far: number, detail: number): number => Math.max(far * detail, Math.min(far, MIDDLE - (MIDDLE - far) * steep(detail)));
+/** The other way round: how far off a part is seen from that is drawn from `away` metres. */
+export const seenFrom = (away: number, detail: number): number => (detail >= 1 || away < NEAR * detail ? away / detail : away < MIDDLE ? MIDDLE - (MIDDLE - away) / steep(detail) : away);
+/** How fast that goes between `NEAR` and `MIDDLE`. */
+export const steep = (detail: number): number => Math.max(1, (MIDDLE - NEAR * detail) / (MIDDLE - NEAR));
+
 /** What shines is seen from this many times as far. */
 const LIGHT = 3, SHINES = 3600, SEEN = 900, CLOSE = 165, LEAST = 46;
 /** What is round and no thicker than this many metres has half as many corners. */

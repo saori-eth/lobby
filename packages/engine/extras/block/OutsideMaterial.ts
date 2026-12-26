@@ -12,7 +12,7 @@ import type { Haze } from '../light/Haze';
 import { MOON } from '../light/lightGrid';
 import { moonlight } from '../light/StreetLight';
 import type { StreetLight } from '../light/StreetLight';
-import { SEEN, WHOLE, clock, seen, sheets } from './WallPictures';
+import { WHOLE, clock, seen, sees, sheets } from './WallPictures';
 
 /** How far over the box of its block something is drawn still, in metres. */
 const EDGE = 0.002;
@@ -134,7 +134,7 @@ export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: Street
       const place = vec2(run ?? dot(p.sub(vec3(from.x, 0, from.y)), right), p.y);
       const [px, py, sx, sy] = [vec2(run ? dFdx(run) : dot(dFdx(p), right), dFdx(p.y)), vec2(run ? dFdy(run) : dot(dFdy(p), right), dFdy(p.y)), dFdx(spot), dFdy(spot)];
       const on = select(once, spot, place.div(size)).toVar(), along = select(once, sx, px.div(size)).toVar(), below = select(once, sy, py.div(size)).toVar();
-      const much = select(at.x.greaterThanEqual(0).and(abs(n.y).lessThan(.45)), smoothstep(SEEN, SEEN * WHOLE, view.length()).mul(smoothstep(0, .6, clock.sub(at.w))).mul(seen), 0).toVar() as unknown as THREE.Node<'float'>;
+      const much = select(at.x.greaterThanEqual(0).and(abs(n.y).lessThan(.45)), smoothstep(sees, sees.mul(WHOLE), view.length()).mul(smoothstep(0, .6, clock.sub(at.w))).mul(seen), 0).toVar() as unknown as THREE.Node<'float'>;
       const look = (which: 0 | 1, blur = 1) => {
         const all = vec4(0).toVar(), one = (k: 0 | 1) => sheets[k].sample(on as THREE.Node<'vec2'>).depth(int(at.x.sub(k * 1000).add(.5)).add(which)).grad(along.mul(blur) as THREE.Node<'vec2'>, below.mul(blur) as THREE.Node<'vec2'>);
         If(at.x.greaterThan(999), () => { all.assign(one(1)); }).Else(() => { all.assign(one(0)); });

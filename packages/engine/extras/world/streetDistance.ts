@@ -1,6 +1,8 @@
 // How far off there is what on the street. The ground goes on to the mountains, buildings are seen as far as there are any (../../systems/ClientBuildings), and people as far as is chosen in the tablet.
-// There is no fog. Only what is small ends sooner: the streaks of the lights, the blocks' boxes, and what stands in for a building that has not come yet. The insides of blocks keep their own.
+// How far off blocks have all of their detail is chosen there too; what makes up the skyline stays. There is no fog. Only what is small ends sooner: the streaks of the lights, the blocks' boxes, and what stands in for a building that has not come yet. The insides of blocks keep their own.
 // How that looks is in ./distance.
+
+import { NEAR } from '../block/buildingParts';
 
 /** Where what is small ends, in metres, which each graphics quality has its own of. `WatchSkyline` asks for a cell of 64 m at least and 32 at most, which this stays within. */
 export const STREET_DISTANCE = { low: 200, normal: 350 } as const;
@@ -17,6 +19,17 @@ export const PEOPLE_FADE = 0.9;
 /** `metres` within what a person may choose, or what it is before they do if that is no distance. */
 export function peopleDistance(metres: number | null): number {
   return metres && Number.isFinite(metres) ? Math.max(PEOPLE_DISTANCE.min, Math.min(PEOPLE_DISTANCE.max, Math.round(metres))) : PEOPLE_DISTANCE.normal;
+}
+
+/**
+ * How far off blocks have all of their detail, in metres: the least and the most that a person may choose, and what it is before they do. Most of it is too small to be seen long before that
+ * (`farOf` in ../block/buildingParts).
+ */
+export const BLOCK_DISTANCE = { min: 50, max: 1000, normal: NEAR } as const;
+
+/** `metres` within what a person may choose, or what it is before they do if that is no distance. */
+export function blockDistance(metres: number | null): number {
+  return metres && Number.isFinite(metres) ? Math.max(BLOCK_DISTANCE.min, Math.min(BLOCK_DISTANCE.max, Math.round(metres))) : BLOCK_DISTANCE.normal;
 }
 
 /** How much of a person is gone `distance` metres off across the ground, 0 to 1, where people are seen as far as `end` (`leaving` in ./distance). */

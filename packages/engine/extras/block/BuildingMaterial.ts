@@ -2,12 +2,12 @@
 // thinnest side grows from nothing, so that no part is there at once. What shines is never thinner than a pixel, and as much dimmer for it, so that a line of light far off neither breaks
 // up nor flickers.
 
-import { abs, attribute, cameraPosition, clamp, cross, dot, floor, int, ivec2, max, mix, normalGeometry, normalize, positionGeometry, renderGroup, select, smoothstep, texture, uniform, userData, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { abs, attribute, cameraPosition, clamp, cross, dot, floor, int, ivec2, max, min, mix, normalGeometry, normalize, positionGeometry, renderGroup, select, smoothstep, texture, uniform, userData, varying, vec2, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { TOLD, told } from './WallPictures';
 import { land } from '../world/relief';
 import { reflected } from './ClientShapeGeometry';
-import { CIRCLES, FORMS, POINTS, ROW, type Footprint } from './buildingParts';
+import { CIRCLES, FORMS, MIDDLE, POINTS, ROW, type Footprint } from './buildingParts';
 import type { Corners } from './OutsideMaterial';
 
 type Float = THREE.Node<'float'>;
@@ -23,8 +23,10 @@ export const MIRRORS = 1500;
 /** It mirrors a part from this share of the way that the part is seen from. */
 export const MIRRORED = 0.5;
 
-/** How far the parts are drawn, 1 being as `farOf` says, and how large a pixel is a metre away. */
+/** How far the parts are drawn as the budget has it, 1 being as `drawnFrom` says, and how large a pixel is a metre away. */
 export const reach = uniform(1).setGroup(renderGroup), pixel = uniform(0.0013).setGroup(renderGroup);
+/** How far off blocks have all of their detail, 1 being as usual, and what `steep` in ./buildingParts makes of it. */
+export const detail = uniform(1).setGroup(renderGroup), steepness = uniform(1).setGroup(renderGroup);
 
 /** So many footprints are in a row of their table, and so many there may be. */
 const SIDE = 16, MOST = SIDE * 4096;
@@ -84,7 +86,7 @@ export function parted(goesAround: boolean): Corners {
   const x = select(abs(along.x).add(abs(along.z)).lessThan(0.0001), vec3(1, 0, 0), normalize(vec3(along.z, 0, along.x.negate()))) as Vec3, z = cross(x, along) as Vec3;
   const up = land.over(is.w as Float), eye = vec3(cameraPosition.x, cameraPosition.y.abs().sub(up), cameraPosition.z).sub(from.xyz) as Vec3;
   const beside = max(vec3(abs(dot(eye, x)).sub(from.w.div(2)), abs(dot(eye, along).sub(long.div(2))).sub(long.div(2)), abs(dot(eye, z)).sub(to.w.div(2))), 0) as Vec3, away = beside.length();
-  const far = is.z.mul(reach).mul(select(attribute('side', 'float').lessThan(0), MIRRORED, 1)), grown = smoothstep(far, far.mul(WHOLE), away).mul(userData('grown', 'float') as unknown as Float) as Float;
+  const seen = max(is.z.mul(detail), min(is.z, is.z.sub(MIDDLE).mul(steepness).add(MIDDLE))), far = seen.mul(reach).mul(select(attribute('side', 'float').lessThan(0), MIRRORED, 1)), grown = smoothstep(far, far.mul(WHOLE), away).mul(userData('grown', 'float') as unknown as Float) as Float;
   const sheet = floor(is.y.div(32)), rest = is.y.sub(sheet.mul(32)), thinnest = floor(rest.div(8)), finish = rest.sub(thinnest.mul(8)), light = finish.equal(3), least = away.mul(pixel);
   const size = (side: Float, n: number) => { const now = side.mul(select(thinnest.equal(n), grown, 1)); return select(light, max(now, least.mul(grown)), now) as Float; };
   // What a light is made larger by it is dimmed by, though never to nothing. How thick it is seen is in how far off it is drawn (`farOf`), which for a short one is less.

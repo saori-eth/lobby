@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import * as THREE from 'three/webgpu';
 import './resolve-ts.mjs';
 
-const { CIRCLES, FORMS, NEAR, ROW, hit, many, packed, partsOf } = await import('../extras/block/buildingParts.ts');
+const { CIRCLES, FORMS, MIDDLE, NEAR, ROW, drawnFrom, hit, many, packed, partsOf, seenFrom, steep } = await import('../extras/block/buildingParts.ts');
 const { buildings } = await import('../extras/block/buildingWorker.ts');
 const { ClientBuildings } = await import('../systems/ClientBuildings.ts');
 const { Drawings } = await import('../extras/block/Drawings.ts');
@@ -210,6 +210,39 @@ test('a ray meets a building as it is drawn, and no more parts are drawn than th
   all.budget = 50;
   await turn(2);
   assert.ok(all.stats.parts <= 50 && all.stats.parts > 0);
+});
+
+test('the block distance brings detail nearer or takes it farther off, and never takes a building out of the skyline', async () => {
+  for (const detail of [50 / NEAR, 0.5, 1, 1000 / NEAR]) {
+    let before = -1;
+    for (let far = 1; far < 20_000; far *= 1.07) {
+      const drawn = drawnFrom(far, detail);
+      assert.ok(drawn > before, `${far} at ${detail}`);
+      close(seenFrom(drawn, detail) / far, 1);
+      // As the shader has it.
+      close(drawn / Math.max(far * detail, Math.min(far, (far - MIDDLE) * steep(detail) + MIDDLE)), 1);
+      before = drawn;
+      if (far >= MIDDLE) assert.ok(drawn >= far * 0.999);
+    }
+    close(drawnFrom(NEAR, detail), NEAR * detail);
+  }
+  const { all, network, view, turn } = page();
+  network.emit('farBlock', BOUNDS, hash(1), 1, new Uint8Array());
+  network.emit('exterior', BOUNDS, hash(1), (await compressExterior(rawOf([BODY, SILL]))).exterior);
+  view.position.z = 100;
+  await turn();
+  assert.equal(all.stats.near, 1);
+  all.see(50);
+  await turn();
+  const body = all.stats.parts;
+  assert.deepEqual([all.distance, all.stats.near, body > 0], [50, 1, true]);
+  view.position.z = NEAR;
+  await turn();
+  assert.deepEqual([all.stats.near, all.stats.parts], [0, body]);
+  all.see(400);
+  await turn();
+  assert.equal(all.stats.near, 1);
+  assert.deepEqual([null, 10, 5000, NaN].map((metres) => { all.see(metres); return all.distance; }), [NEAR, 50, 1000, NEAR]);
 });
 
 test('drawings come nearest first, late ones count, and a node that sends one at a time is asked for fewer', async (t) => {

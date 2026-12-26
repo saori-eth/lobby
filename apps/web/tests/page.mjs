@@ -3612,8 +3612,11 @@ async function tablet(browser, node) {
   check(await page.evaluate(() => Math.abs(window.mv.engine.audio.voice.gain.value - .99) < .001), 'the slider does not set how loud voices are');
   await page.focus('#distance');
   await page.keyboard.press('ArrowLeft');
-  check(await page.textContent('#distance-value') === '990 m', 'the view distance does not follow its slider');
+  check(await page.textContent('#distance-value') === '990 m', 'the player distance does not follow its slider');
   check(await page.evaluate(() => window.mv.engine.crowd.end === 990 && localStorage.getItem('lobby.distance') === '990'), 'the slider does not set how far off people are seen');
+  await page.focus('#block-distance');
+  await page.keyboard.press('ArrowLeft');
+  check(await page.evaluate(() => window.mv.engine.buildings.distance === 220 && localStorage.getItem('lobby.block-distance') === '220' && document.getElementById('block-distance-value').textContent === '220 m'), 'the slider does not set how far off blocks have their detail');
   await page.click('[data-quality=low]');
   await page.waitForFunction(() => window.mv.world.renderer.getPixelRatio() === .75);
   check(await page.evaluate(() => window.mv.engine.crowd.end) === 990, 'the graphics changed how far off people are seen');

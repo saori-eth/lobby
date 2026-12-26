@@ -11,16 +11,16 @@ import * as THREE from 'three/webgpu';
 import { System } from './System';
 import type { WorldOptions } from '../World';
 import type { Site } from '../entities/Exterior';
-import { Footprints, MIRRORED, MIRRORS, parted, partsMesh, pixel, reach, type Drawn } from '../extras/block/BuildingMaterial';
-import { CIRCLES, FORMS, MIDDLE, NEAR, ROW, hit, many, type Batch, type Footprint, type Parts } from '../extras/block/buildingParts';
+import { Footprints, MIRRORED, MIRRORS, detail, parted, partsMesh, pixel, reach, steepness, type Drawn } from '../extras/block/BuildingMaterial';
+import { CIRCLES, FORMS, MIDDLE, NEAR, ROW, drawnFrom, hit, many, seenFrom, steep, type Batch, type Footprint, type Parts } from '../extras/block/buildingParts';
 import type { Drawing, FromBuildings, ToBuildings } from '../extras/block/buildingWorker';
 import type { StageHit } from '../extras/block/ClientStageGeometry';
 import { Drawings } from '../extras/block/Drawings';
 import type { Shape } from '../extras/block/ExteriorShapes';
 import { facadeMaterial } from '../extras/block/OutsideMaterial';
-import { SEEN, type Walled } from '../extras/block/WallPictures';
+import { SEEN, sees, type Walled } from '../extras/block/WallPictures';
 import type { WallSheet } from '../extras/block/WallSheets';
-import { STREET_DISTANCE } from '../extras/world/streetDistance';
+import { STREET_DISTANCE, blockDistance } from '../extras/world/streetDistance';
 import { land } from '../extras/world/relief';
 
 /** The parts of one form that are together, on the graphics card. */
@@ -74,9 +74,10 @@ export class ClientBuildings extends System {
   #land = -1;
   #versions = 0;
 
-  /** How many parts are drawn at most, and how much farther than usual they are seen if the budget lets them. */
+  /** How many parts are drawn at most. */
   budget = BUDGET;
-  wish = 1;
+  /** How far off blocks have all of their detail, in metres, if the budget lets them (`see`). */
+  distance = blockDistance(null);
   /** What the last picture had: buffers, parts, and triangles with those that the ground mirrors; how many it would be without the budget. */
   readonly stats = { pieces: 0, parts: 0, triangles: 0, asked: 0, near: 0, reach: 1 };
 
@@ -347,10 +348,23 @@ export class ClientBuildings extends System {
     }
   }
 
+  /** Has blocks have all of their detail as far off as `metres`, and with null as far as before anybody chose. */
+  see(metres: number | null): void {
+    this.distance = blockDistance(metres);
+    this.#looked = Infinity;
+  }
+  /** The same, 1 being as usual. */
+  get #detail(): number { return this.distance / NEAR; }
+
   /** Has as many of the parts be drawn as this camera is to see. */
   draw(view: THREE.PerspectiveCamera, height: number, delta: number): void {
     const eye = view.getWorldPosition(this.#eye), { graphics } = this.world;
     pixel.value = 2 / (height * view.projectionMatrix.elements[5]);
+    const fine = (detail.value = this.#detail);
+    steepness.value = steep(fine);
+    sees.value = Math.min(SEEN, this.distance);
+    /** How many of these parts are drawn from so far off, where the budget has all of them come into view `by` times as far off. */
+    const shown = (fars: Float32Array, away: number, by: number) => many(fars, seenFrom(away / by, fine));
     // As the land has it: the eye as high over the middle of the world as it is drawn.
     const under = land.under.value, at = eye.clone().setY(eye.y + under), now = performance.now(), world = view.matrixWorld.clone();
     world.elements[13] += under;
@@ -373,16 +387,16 @@ export class ClientBuildings extends System {
         mesh.userData.grown = mirror.userData.grown = Math.min(1, (now - chunk.since) / 500);
       }
     }
-    // As far as is asked for, or as the budget goes. A part counts as many times as a bar as it has triangles.
+    // As far as is chosen, or as the budget goes. A part counts as many times as a bar as it has triangles.
     const budget = this.budget * (graphics.streetDistance ?? STREET_DISTANCE.normal) / STREET_DISTANCE.normal;
     const all = (by: number) => {
       let sum = 0;
-      for (const { piece: { fars, form, mesh, under: mirror }, away } of seen) sum += ((mesh.visible ? many(fars, away / by) : 0) + (mirror.visible ? many(fars, away / by / MIRRORED) : 0)) * FORMS[form].triangles / 12;
+      for (const { piece: { fars, form, mesh, under: mirror }, away } of seen) sum += ((mesh.visible ? shown(fars, away, by) : 0) + (mirror.visible ? shown(fars, away, by * MIRRORED) : 0)) * FORMS[form].triangles / 12;
       return sum;
-    }, asked = all(this.wish);
-    let goal = this.wish;
+    }, asked = all(1);
+    let goal = 1;
     if (asked > budget) {
-      let [low, high] = [0.02, this.wish];
+      let [low, high] = [0.02, 1];
       for (let n = 0; n < 9; n++) { const middle = Math.sqrt(low * high); if (all(middle) > budget) high = middle; else low = middle; }
       goal = low;
     }
@@ -390,7 +404,7 @@ export class ClientBuildings extends System {
     const stats = Object.assign(this.stats, { pieces: 0, parts: 0, triangles: 0, asked, near: this.#near.size, reach: reach.value });
     for (const { piece: { fars, form, mesh, under: mirror }, away } of seen) for (const [half, by] of [[mesh, reach.value], [mirror, reach.value * MIRRORED]] as const) {
       if (!half.visible) continue;
-      const count = half.geometry.instanceCount = many(fars, away / by);
+      const count = half.geometry.instanceCount = shown(fars, away, by);
       if (!(half.visible = count > 0)) continue;
       stats.pieces++;
       stats.parts += count;
@@ -399,7 +413,7 @@ export class ClientBuildings extends System {
   }
 
   #look(eye: THREE.Vector3): void {
-    const far = NEAR * this.wish, reaches = MIDDLE * this.wish;
+    const far = this.distance, reaches = MIDDLE * Math.max(1, this.#detail);
     // The small squares are there for as long as something of them may be seen.
     for (const [key, square] of this.#squares) {
       if (square.large) continue;
@@ -411,7 +425,7 @@ export class ClientBuildings extends System {
     for (const building of this.#buildings.values()) {
       const { id, site: { min, size }, x, z, first, sheets } = building, away = Math.hypot(Math.max(min.x - eye.x, eye.x - min.x - size.x, 0), Math.max(min.z - eye.z, eye.z - min.z - size.z, 0));
       if (this.#near.has(building)) {
-        if (first && sheets.length && away < SEEN) walled.push({ id, first, sheets, x, z, away });
+        if (first && sheets.length && away < sees.value) walled.push({ id, first, sheets, x, z, away });
         if (away < far + GOES) continue;
         this.#near.delete(building);
         this.#leave(building);
@@ -434,7 +448,7 @@ export class ClientBuildings extends System {
         for (let i = 0, at = 0; i < count; i++, at += wide) {
           const distance = hit(form, numbers, at, rows ? rows.subarray(numbers[at + 12] * ROW, (numbers[at + 12] + 1) * ROW) : undefined, start, along);
           // What is not drawn from so far off is not in the way either.
-          if (distance === undefined || distance < near || distance > (best?.distance ?? far) || distance > fars[i] * reach.value) continue;
+          if (distance === undefined || distance < near || distance > (best?.distance ?? far) || distance > drawnFrom(fars[i], this.#detail) * reach.value) continue;
           best = { distance, stands: numbers[at + 11] };
         }
       }

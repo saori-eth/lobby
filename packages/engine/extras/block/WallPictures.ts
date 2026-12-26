@@ -14,6 +14,8 @@ import type { FromWalls, ToWalls } from './wallWorker';
 
 /** From how far painted walls begin to be there, and up to where they are whole, in metres. */
 export const SEEN = 170, WHOLE = 0.72;
+/** That distance as it is now: nearer where a person has the detail of blocks end nearer (../../systems/ClientBuildings), and never farther off, since there is only so much room for sheets. */
+export const sees = uniform(SEEN).setGroup(renderGroup);
 /**
  * How wide the sheets are in pixels, and how many there are. Each takes two layers, of which WebGPU has 256 at the most. A phone has 29 MB of them, and a computer 40. Where the graphics card
  * cannot press them (../paint/Press) there are fewer, which take up 59 and 123 MB.
