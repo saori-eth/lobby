@@ -102,8 +102,8 @@ async function startWeb(relay) {
 
 const errors = [];
 
-/** Opens a page as somebody who starts at `at`, in a browser of their own. `before` runs in it before anything of the page's. */
-async function open(browser, url, node, at, name, videoDir, before) {
+/** Opens a page as somebody who starts at `at`, in a browser of their own. `before` runs in it before anything of the page's, and what `refused` matches does not load. */
+async function open(browser, url, node, at, name, videoDir, before, refused) {
   const context = await browser.newContext({
     viewport: SIZE, deviceScaleFactor: 1,
     ...(videoDir ? { recordVideo: { dir: videoDir, size: SIZE } } : {}),
@@ -112,6 +112,7 @@ async function open(browser, url, node, at, name, videoDir, before) {
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(`${name}: ${error.message}`));
   if (before) await page.addInitScript(...before);
+  if (refused) await page.route(refused, (route) => route.abort());
   await page.goto(`${url}?node=${encodeURIComponent(node)}&at=${at}`);
   const person = { context, page, name };
   await arrived(person);
@@ -440,9 +441,16 @@ async function main() {
       sign(secret, { ...ended, tags: [...ended.tags, ['expiration', String(Math.floor(Date.now() / 1000) - 10 * 86400)]] }),
       sign(secret, followDraft(samKey, true)),
     ];
-    olga = await open(browser, web.url, node, '300,300,0', 'Olga', undefined, [oldBrowser, [[...secret], oldKey, records]]);
-    // The page may have looked before the test had written: it looks again when it loads.
-    if (!await olga.page.evaluate(() => !!mv.account.me)) await becomes(olga, () => olga.page.reload());
+    // The first pages cannot load what makes the new key. The one that can has all of the old account still.
+    const refused = /\/nostr\/phrase\.ts/;
+    olga = await open(browser, web.url, node, '300,300,0', 'Olga', undefined, [oldBrowser, [[...secret], oldKey, records]], refused);
+    // The first may have looked before the test had written, so it is the second that surely tried.
+    const tried = olga.page.waitForEvent('requestfailed', { predicate: (request) => refused.test(request.url()), timeout: WAIT_MS });
+    await becomes(olga, () => olga.page.reload());
+    await tried;
+    check(await olga.page.evaluate(() => !mv.account.me && localStorage.getItem('lobby.account') === null), 'an account that could not be taken over does not count as made');
+    await olga.page.unroute(refused);
+    await becomes(olga, () => olga.page.reload());
     await olga.page.waitForFunction(() => mv.account.me?.name === 'Olga', null, { timeout: WAIT_MS });
     check(await olga.page.evaluate((key) => mv.follows.isFollowing(key), samKey), 'the follows of the old account come along');
     const newKey = await olga.page.evaluate(() => mv.account.me.pubkey);

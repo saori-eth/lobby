@@ -65,6 +65,8 @@ export class ClientAccount extends System<AccountEvents> {
   /** Who the people nearby are, by peer. */
   readonly #known = new Map<string, Known>();
   #off?: () => void;
+  /** What is being done to have the account here. One thing waits for the other, so that no two of them make it. */
+  #begun: Promise<void> = Promise.resolve();
 
   /** Whoever hears the account's records from the relays: ./ClientFollows. */
   heard: (event: NostrEvent) => void = () => {};
@@ -83,7 +85,7 @@ export class ClientAccount extends System<AccountEvents> {
     });
     // Another page of this browser signed in or out: this one is that person too, or no longer.
     this.#off = onAnother(() => location.reload());
-    void this.#resume();
+    void this.#next(() => this.#resume()).catch((error) => console.warn('The account is not here until the page loads again.', error));
   }
 
   get state(): AccountState {
@@ -156,9 +158,9 @@ export class ClientAccount extends System<AccountEvents> {
   /** Makes an account of the guest at this page, under this name. */
   async create(name: string): Promise<void> {
     const cleaned = cleanName(name);
-    if (signedIn() || !cleaned) return;
-    keepSignedIn();
-    await this.#enter(cleaned);
+    if (!cleaned) return;
+    // The account of an older release is still there if the page could not take it over.
+    await this.#next(async () => { if (!signedIn()) await this.#make(cleaned, await oldAccount()); });
   }
 
   /** Has this browser be the person with this seed phrase, and loads the page again. It fails if it is none, and says why. */
@@ -247,11 +249,19 @@ export class ClientAccount extends System<AccountEvents> {
     return seed;
   }
 
+  /** Does this once what is under way is done, also if that failed. */
+  #next(work: () => Promise<void>): Promise<void> {
+    const done = this.#begun.then(work);
+    this.#begun = done.catch(() => {});
+    return done;
+  }
+
   async #resume(): Promise<void> {
     if (!this.#seed) return;
-    if (signedIn()) return this.#enter();
-    const old = await oldAccount();
-    if (old && !signedIn()) await this.#takeOver(old);
+    const old = signedIn() ? undefined : await oldAccount();
+    // Another page of this browser may have been quicker.
+    if (signedIn()) await this.#enter();
+    else if (old) await this.#make('', old);
   }
 
   /** Takes up the account of this browser's seed, under a new name or the one it has. */
@@ -269,20 +279,25 @@ export class ClientAccount extends System<AccountEvents> {
     this.#introduce();
   }
 
-  /** Makes an account of this browser's seed with the name and follows of the one an older release kept here. */
-  async #takeOver(old: OldAccount): Promise<void> {
-    const kept = this.kept(old.secret ? publicKey(old.secret) : old.pubkey);
+  /**
+   * Makes an account of this browser's seed, under this name or the one it had, with the follows of the one an older release
+   * kept here. The browser has it only when all of it is done. If something fails or the page is closed before, the person is
+   * still a guest, and the next page does all of it again, which comes to the same.
+   */
+  async #make(name: string, old: OldAccount | undefined): Promise<void> {
+    const kept = old ? this.kept(old.secret ? publicKey(old.secret) : old.pubkey) : [];
     const named = kept.filter((event) => readDevice(event, 0)).sort((a, b) => b.created_at - a.created_at)[0];
-    keepSignedIn();
-    await this.#enter(named && readDevice(named, 0)?.name);
+    await this.#enter(name || (named && readDevice(named, 0)?.name));
     for (const event of kept) {
       const follow = readFollow(event);
       if (follow?.on) this.world.follows?.follow(follow.pubkey);
     }
-    if (!old.secret) return;
-    const moved = sign(old.secret, movedDraft(this.me!.pubkey));
-    this.#keep(moved, this.me!.pubkey);
-    this.#relays?.publish(moved);
+    if (old?.secret) {
+      const moved = sign(old.secret, movedDraft(this.me!.pubkey));
+      this.#keep(moved, this.me!.pubkey);
+      this.#relays?.publish(moved);
+    }
+    keepSignedIn();
   }
 
   /** What the person's record says they are called. */
