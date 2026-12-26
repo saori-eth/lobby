@@ -8,9 +8,8 @@
 //
 // Everything here is worked out from numbers alone.
 
-import { MAX_SIDE_M, START_CLEAR_M, bestCorner, clearIn, districtSpan, fromStart, inDistrict, laneBetween, mostSideAt, rulesAt } from './BlockPlace';
+import { MAX_SIDE_M, START_CLEAR_M, bestCorner, clearIn, districtSpan, fromStart, inDistrict, laneBetween, mostHeight, mostSideAt, rulesAt } from './BlockPlace';
 import type { AreaGround, Ground, Side } from './BlockPlace';
-import { mostHeight } from '../host/HostFolder';
 
 /** The shortest side and the least height of a box somebody draws, in metres. Less is no room to be in, and the starter needs as much. */
 export const LEAST_SIDE_M = 6;

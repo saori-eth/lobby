@@ -44,6 +44,14 @@ const refused = (said) => {
 
 const SIZE_RULE = `[x, y, z] in whole metres, each at least 1, x and z at most ${MAX_SIDE_M}, and y at most 64 or 10 times the longer of x and z, whichever is more, up to ${MAX_HEIGHT_M}`;
 
+test('the page holds a box that somebody draws to the height a host takes', async () => {
+  const place = await import('../extras/block/BlockPlace.ts');
+  for (const name of ['MAX_SIDE_M', 'MAX_HEIGHT_M', 'ANY_HEIGHT_M', 'MAX_SLENDER']) assert.equal(place[name], block[name], name);
+  for (const [width, depth] of [[1, 1], [6, 6], [7, 3], [3, 7], [20, 12], [50, 50], [51, 8], [MAX_SIDE_M, MAX_SIDE_M]]) {
+    assert.equal(place.mostHeight(width, depth), mostHeight(width, depth), `${width} by ${depth}`);
+  }
+});
+
 test('the limits are the ones the manifest and the node hold a block to', () => {
   assert.deepEqual(
     [BLOCK_FILE, DEFAULT_MAIN, BLOCK_FILE_LIMIT, MAX_FILES, MAX_PATH_BYTES, MAX_FILE_BYTES, MAX_PROGRAM_BYTES, MAX_SIDE_M, MAX_HEIGHT_M],

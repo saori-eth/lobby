@@ -23,6 +23,13 @@ export const BLOCK_MARGIN_M = 12;
 export const BLOCK_GAP_M = 10;
 /** The longest side of a block along x and z, in metres (`mv_proto::BLOCK_MAX_SIDE_M`). */
 export const MAX_SIDE_M = DISTRICT_SIZE_M - 2 * BLOCK_MARGIN_M;
+/**
+ * How tall a block may be, in whole metres (`BLOCK_MAX_HEIGHT_M`, `BLOCK_ANY_HEIGHT_M`, `BLOCK_MAX_SLENDER`): any may be
+ * `ANY_HEIGHT_M`, and one that is wide enough `MAX_SLENDER` times the longer of its sides, up to `MAX_HEIGHT_M`.
+ */
+export const MAX_HEIGHT_M = 500, ANY_HEIGHT_M = 64, MAX_SLENDER = 10;
+/** The most metres that a block of these sides may be tall (`mv_proto::most_height`). A host reads its folder by the same rule in ../host/HostFolder, which can take nothing from here. */
+export const mostHeight = (width: number, depth: number): number => Math.min(MAX_HEIGHT_M, Math.max(ANY_HEIGHT_M, MAX_SLENDER * Math.max(width, depth)));
 /** The longest side of a block in the four districts around the start of the world, in metres (`mv_proto::BLOCK_MAX_SIDE_CENTRAL_M`). */
 export const MAX_SIDE_CENTRAL_M = 60;
 /** The side of a cell, by which a node chooses what a peer is told of, in metres (`mv_proto::CELL_SIZE_M`). It says nothing about the ground. */
