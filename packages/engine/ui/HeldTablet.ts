@@ -76,7 +76,7 @@ export class HeldTablet {
     camera.far = graphics.view.far;
     const x = Math.round(rig.position.x / DISTRICT_SIZE) * DISTRICT_SIZE;
     const z = Math.round(rig.position.z / DISTRICT_SIZE) * DISTRICT_SIZE;
-    const distance = Math.min(108, graphics.viewDistance * .55);
+    const distance = 108;
     let over = -Infinity;
     for (let way = 0; way <= 1; way += 1 / 8) over = Math.max(over, land.rise(x - distance * way, z + distance * .14 * way));
     camera.position.set(x - distance, over + distance * .31, z + distance * .14);

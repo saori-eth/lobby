@@ -3,7 +3,7 @@ import {
   Fn, If, abs, attribute, cameraPosition, clamp, dFdx, dFdy, dot, float, floor, fract, fwidth, int, max, mix,
   normalGeometry, positionGeometry, positionWorld, reflect, screenCoordinate, select, sin, smoothstep, texture, varying, vec2, vec3, vec4,
 } from 'three/tsl';
-import { dissolving, endingHere, fogged } from '../world/fog';
+import { endingHere } from '../world/fog';
 import { land, raised } from '../world/relief';
 import { skyUV } from '../world/skyTexture';
 import type { Ranges } from '../world/skyTexture';
@@ -61,7 +61,7 @@ function instanced(): Corners {
 
 /** Two opaque shaders. Instance attributes carry the block's clipping box,
  * its finish, colour, and the coverage interval used during detail changes.
- * Only the one that is `cut` heeds that box and that interval, and is taken apart by the fog. A shader
+ * Only the one that is `cut` heeds that box and that interval. A shader
  * that may leave a pixel out keeps the graphics card from sorting out early what is hidden, so what stands whole,
  * which is nearly everything nearby, is drawn by the other (./ClientStageGeometry says which is which).
  *
@@ -118,7 +118,6 @@ export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: Street
     const grid = vec2(along.div(1.55), p.y.div(3.15));
     // Everything that asks the neighbouring pixels stands before the first branch.
     const pixel = clamp(fwidth(grid).mul(.5), .004, .3).toVar();
-    const melt = cut && dissolving(n, p);
     /** How much light is in the windows of a wall. From afar two of them become one, and again two of those, so that each is some pixels large. */
     const foot = fwidth(grid).max(.0005).toVar();
     // WHAT IS PAINTED ON IT: how much of that is seen here, which is nothing far off and until it is painted, and where on its sheet this is.
@@ -166,7 +165,7 @@ export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: Street
         paint.assign(mix(paint, mix(ground.rgb.mul(.3), select(wide.windows, ground.rgb.mul(tint.rgb).mul(wide.lamp).mul(1.3), ground.rgb.mul(.92)), glow).add(vec3(.01, .02, .026)), wide.much));
       });
       const far = smoothstep(mirrors * .5, mirrors, vec3(view.x, cameraPosition.y, view.z).length());
-      const lost = (seenFrom ? smoothstep(420, 0, p.y).mul(.72).add(.12).oneMinus() : smoothstep(0, 26, p.y).mul(.8)).max(far, cut ? fogged() : 0).oneMinus().mul(land.shows(p.xz, p.y, stands)).oneMinus();
+      const lost = (seenFrom ? smoothstep(420, 0, p.y).mul(.72).add(.12).oneMinus() : smoothstep(0, 26, p.y).mul(.8)).max(far).oneMinus().mul(land.shows(p.xz, p.y, stands)).oneMinus();
       if (cut) lost.greaterThanEqual(1).discard();
       color.assign(paint);
       gone.assign(lost);
@@ -211,8 +210,6 @@ export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: Street
         color.assign(mix(color, mix(body, select(wide.windows, pane, ground.rgb.mul(.96)), glow), wide.much));
       });
       color.assign(mix(clamp(color, 0, .94), horizon, air));
-      // The street's fog takes the building apart as it is let go of (./fog).
-      if (melt) melt(color, horizon);
     });
     return vec4(color, gone);
   })();

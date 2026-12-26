@@ -153,7 +153,7 @@ export class MountBatches {
 
   /**
    * Draws those of `mounts` that are farther than `near` from the eye, and says which of all of them their own meshes are not to
-   * draw: these, and those that are out of the picture. Beyond `end` metres across the ground the fog has them.
+   * draw: these, and those that are out of the picture. Beyond `end` metres across the ground nobody is seen.
    */
   draw(mounts: Iterable<Mount>, eye: THREE.Vector3, frustum: THREE.Frustum, near: number, hide: (mount: Mount) => void, end = Infinity): void {
     const batched = new Set<Mount>(), simpler = new Set<Mount>(), drawn = this.#drawn;

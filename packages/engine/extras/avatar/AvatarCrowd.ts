@@ -8,7 +8,7 @@
 // from its `userData`, packed into eleven vectors (`CROWD_STRIDE`).
 //
 // Each frame `draw` takes the ghosts that stand on the street, leaves out those the camera does not see or that
-// the fog has taken, gives each a level by its distance (with some room before it changes back, so that nobody
+// are too far off, gives each a level by its distance (with some room before it changes back, so that nobody
 // flickers between two), and writes them densely, the farthest first, since what is in front is drawn over
 // what is behind.
 
@@ -207,7 +207,7 @@ export class AvatarCrowd {
 
   /**
    * Draws `people`, the ghosts that stand on the street and are to be seen, from `camera`.
-   * Those farther than `far` across the ground are left out: the fog has them.
+   * Those farther than `far` across the ground are left out.
    */
   draw(people: Iterable<Avatar>, camera: THREE.Camera, far: number): void {
     camera.updateWorldMatrix(true, false);

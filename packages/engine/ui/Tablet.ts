@@ -7,7 +7,6 @@ import { VoicePanel } from './VoicePanel';
 import { PeoplePanel } from './PeoplePanel';
 import { ChatBox } from './ChatBox';
 import { HeldTablet } from './HeldTablet';
-import { VIEW_DISTANCE } from '../extras/world/viewDistance';
 import { release } from '../wasm/mv_client_web';
 
 const get = (id: string) => document.getElementById(id)!;
@@ -116,21 +115,6 @@ export class Tablet {
       this.#audio?.(volume.valueAsNumber / 100);
       save('volume', volume.value);
     };
-    // How far one sees follows the graphics quality until it is chosen here; choosing a quality again gives it back.
-    const distance = input('distance');
-    distance.min = String(VIEW_DISTANCE.min);
-    distance.max = String(VIEW_DISTANCE.max);
-    const showDistance = () => {
-      distance.value = String(world.graphics.viewDistance);
-      get('distance-value').textContent = `${world.graphics.viewDistance} m`;
-    };
-    const chosen = Number(read('distance'));
-    if (chosen) world.graphics.setViewDistance(chosen);
-    distance.oninput = () => {
-      world.graphics.setViewDistance(distance.valueAsNumber);
-      get('distance-value').textContent = `${world.graphics.viewDistance} m`;
-      save('distance', String(world.graphics.viewDistance));
-    };
     // Only draw the boxes of blocks when the person has turned them on.
     const outlines = this.dialog.querySelectorAll('button[data-outlines]');
     const outline = (on: boolean) => {
@@ -148,13 +132,10 @@ export class Tablet {
       const quality = value === 'low' || value === 'high' ? value : 'auto';
       world.graphics.setQuality(quality);
       for (const option of choices) option.setAttribute('aria-pressed', String(option.getAttribute('data-quality') === quality));
-      showDistance();
     };
     choose(read('quality'));
     for (const option of choices) option.addEventListener('click', () => {
       const quality = option.getAttribute('data-quality')!;
-      world.graphics.setViewDistance(null);
-      save('distance', '');
       choose(quality);
       save('quality', quality);
     });

@@ -164,7 +164,7 @@ export class ClientAuras extends System {
       for (const block of entities.blocks.values()) {
         const { min, size, host } = block;
         const full = outsides.level(host) === 2;
-        const range = Math.min(graphics.viewDistance, full ? KEEP_DETAIL_M : CLOSE_DETAIL_M);
+        const range = full ? KEEP_DETAIL_M : CLOSE_DETAIL_M;
         this.#box.min.set(min.x, 0, min.z);
         this.#box.max.set(min.x + size.x, size.y, min.z + size.z);
         if (this.#box.distanceToPoint(eye) > range) continue;

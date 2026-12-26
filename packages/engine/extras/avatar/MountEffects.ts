@@ -10,7 +10,7 @@ import {
   positionGeometry, positionWorld, pow, select, sin, smoothstep, uniform, varying, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
-import { fogged } from '../world/fog';
+import { leaving } from '../world/fog';
 import { land, raised, seenAt } from '../world/relief';
 import type { Mount } from './Mount';
 
@@ -165,7 +165,7 @@ function stripMaterial(now: THREE.Node<'float'>): THREE.NodeMaterial {
   material.vertexNode = on.add(vec4(0, 0, cameraProjectionMatrix.mul(vec4(0, 0, 0, 1)).z.mul(nearer.div(max(on.w, HIGHER * 2))), 0));
   const across = varying(positionGeometry.x) as THREE.Node<'float'>, far = varying(t) as THREE.Node<'float'>;
   const left = varying(clamp(oneMinus(age.div(max(how.z, 0.001))), 0, 1)) as THREE.Node<'float'>;
-  const clear = varying(oneMinus(fogged(mix(from.xyz, to.xyz, t).xz.sub(cameraPosition.xz).length()))) as THREE.Node<'float'>;
+  const clear = varying(oneMinus(leaving(mix(from.xyz, to.xyz, t).xz.sub(cameraPosition.xz).length()))) as THREE.Node<'float'>;
   material.fragmentNode = Fn(() => {
     const kind = how.x, strength = how.y.mul(clear).toVar();
     const x2 = across.mul(across).toVar();
@@ -228,7 +228,7 @@ function spriteMaterial(now: THREE.Node<'float'>): THREE.NodeMaterial {
   })();
   raised(material, land.up(start.xz as THREE.Node<'vec2'>));
   const p = corners.xy.div(corners.z);
-  const clear = varying(oneMinus(fogged(start.xz.sub(cameraPosition.xz).length()))) as THREE.Node<'float'>;
+  const clear = varying(oneMinus(leaving(start.xz.sub(cameraPosition.xz).length()))) as THREE.Node<'float'>;
   material.fragmentNode = Fn(() => {
     const kind = how.x, strength = how.y.mul(clear).toVar();
     const d2 = dot(p, p).toVar();

@@ -6,7 +6,7 @@ import {
   oneMinus, positionGeometry, select, sin, smoothstep, userData, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import { identityHue } from '../world/tint';
-import { fogged } from '../world/fog';
+import { leaving } from '../world/fog';
 import { land, lift, stands } from '../world/relief';
 import { blendsLight, ground, light, over, shown } from './AvatarInside';
 import { AURA_HEAD, haze, nearness, veil } from './AvatarMaterial';
@@ -290,9 +290,9 @@ function moveParticle(io: CloudInputs, withThick: boolean) {
   });
   const view = io.headView.add(io.toView(offset));
   const flicker = sin(t.mul(3.4).add(phase)).mul(0.29).add(0.87);
-  // Fade the emission itself before blending. Fog on a premultiplied
+  // Fade the emission itself before blending. A fade on a premultiplied
   // point would otherwise light up even its fully transparent corners.
-  const fade = oneMinus(fogged(view.z.negate())).mul(nearness(view.z.negate() as Scalar));
+  const fade = oneMinus(leaving(view.z.negate() as Scalar)).mul(nearness(view.z.negate() as Scalar));
   const color = mix(select(side.lessThan(0), io.tint, io.accent).mul(BRIGHT), select(kind.equal(EYES), EYE_LIGHT, FLECK), white);
   glow.assign(vec4(color, style.y.mul(alpha).mul(flicker).mul(fade)));
   const corner = cameraProjectionMatrix.mul(vec4(view, 1).add(vec4(positionGeometry.xy.mul(style.x), 0, 0)));

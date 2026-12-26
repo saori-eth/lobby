@@ -156,7 +156,7 @@ export interface BlobDownloads {
  */
 export type GivenIdentity = { rootSeed: Uint8Array; deviceSeed: Uint8Array } | { certificate: Uint8Array; deviceSeed: Uint8Array };
 
-/** One of the people out to the view distance, as a node tells of them (`Crowd` in shared/proto), in the world. */
+/** One of the people farther off than peers are, as a node tells of them (`Crowd` in shared/proto), in the world. */
 export interface FarPerson {
   /** The node's number for them. */
   id: number;
@@ -279,7 +279,7 @@ export interface NetworkEvents {
    */
   skylineProgress: [node: string, percent: number];
   /**
-   * The node asked with `watchCrowd` told of the people on the street out to the view distance who are no peers
+   * The node asked with `watchCrowd` told of the people on the street out to as many metres who are no peers
    * here (`Crowd` in shared/proto). If `whole` they are everybody, and whoever was told of before and is not
    * among them is gone; else they are those near, and the others stay as they were. When that node is lost or
    * another is asked, an empty whole crowd comes first.

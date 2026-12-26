@@ -20,7 +20,7 @@ import type { Shape } from '../extras/block/ExteriorShapes';
 import { facadeMaterial } from '../extras/block/OutsideMaterial';
 import { SEEN, type Walled } from '../extras/block/WallPictures';
 import type { WallSheet } from '../extras/block/WallSheets';
-import { VIEW_DISTANCE } from '../extras/world/viewDistance';
+import { STREET_DISTANCE } from '../extras/world/streetDistance';
 import { land } from '../extras/world/relief';
 
 /** The parts of one form that are together, on the graphics card. */
@@ -50,7 +50,7 @@ const COMES = 25, GOES = 70;
 const LOOKS = 0.25, UPLOADS = 2;
 /** How many parts of the smallest there are room for, twice as many in each after that, and how many buffers are kept for whoever comes next. */
 const ROOM = 128, KEPT = 60;
-/** How many parts are drawn at most at the usual view distance, and how many MB of drawings a phone and a computer fetch at most, but for those near by. */
+/** How many parts are drawn at most at the usual graphics quality, and how many MB of drawings a phone and a computer fetch at most, but for those near by. */
 const BUDGET = 60_000, FETCHED = { light: 16, full: 64 };
 
 const cornerOf = ({ min }: Pick<Site, 'min'>) => `${min.x},${min.z}`;
@@ -374,7 +374,7 @@ export class ClientBuildings extends System {
       }
     }
     // As far as is asked for, or as the budget goes. A part counts as many times as a bar as it has triangles.
-    const budget = this.budget * THREE.MathUtils.clamp((graphics.viewDistance ?? VIEW_DISTANCE.normal) / VIEW_DISTANCE.normal, 0.3, 1.5);
+    const budget = this.budget * (graphics.streetDistance ?? STREET_DISTANCE.normal) / STREET_DISTANCE.normal;
     const all = (by: number) => {
       let sum = 0;
       for (const { piece: { fars, form, mesh, under: mirror }, away } of seen) sum += ((mesh.visible ? many(fars, away / by) : 0) + (mirror.visible ? many(fars, away / by / MIRRORED) : 0)) * FORMS[form].triangles / 12;

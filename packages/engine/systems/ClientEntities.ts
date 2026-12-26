@@ -28,7 +28,7 @@ export interface EntitiesEvents {
   placed: [host: string];
 }
 
-/** How near a linked person has to be to one of the people out to the view distance to be taken for them, in metres. */
+/** How near a linked person has to be to one of the people a node tells of to be taken for them, in metres. */
 const SAME_M = 2;
 
 /**
@@ -44,7 +44,7 @@ export class ClientEntities extends System<EntitiesEvents> {
   /** Everybody else who has joined and not left, by peer. */
   readonly people = new Map<string, PlayerRemote>();
 
-  /** The people out to the view distance whom a node tells of and who are no peers here, by the node's number. */
+  /** The people farther off whom a node tells of and who are no peers here, by the node's number. */
   readonly far = new Map<number, PlayerFar>();
 
   /** Every block a node lists, by its host, each as it stands now. */
@@ -99,7 +99,7 @@ export class ClientEntities extends System<EntitiesEvents> {
   }
 
   /**
-   * A node told of the people out to the view distance. If `whole`, these are all of them and whoever else was
+   * A node told of the people farther off. If `whole`, these are all of them and whoever else was
    * told of is gone; else the others stay as they were.
    */
   crowd(whole: boolean, people: readonly FarPerson[]): void {

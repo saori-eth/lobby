@@ -114,7 +114,7 @@ function page() {
   const network = { identity: 'viewer', watched: 0, on(name, hears) { events.on(name, hears); return () => events.off(name, hears); }, emit: events.emit.bind(events), watchBlocks(metres) { this.watched = metres; }, requestExterior: (...what) => asked.push(what) };
   const stage = { heaven: { sky: unpainted(), ranges: new Ranges() }, light: new StreetLight(), haze: new Haze(), keep() {}, add: (one) => hanging.add(one), remove: (one) => hanging.delete(one) };
   const walls = { blocks: [], near(blocks) { this.blocks = blocks; } };
-  const world = { stage, network, paint: { light: false, walls }, graphics: { view, viewDistance: 350 } };
+  const world = { stage, network, paint: { light: false, walls }, graphics: { view, streetDistance: 350 } };
   let work, doing = [];
   globalThis.Worker = class {
     constructor() { work = buildings((data) => this.onmessage({ data }), Promise.resolve()); }

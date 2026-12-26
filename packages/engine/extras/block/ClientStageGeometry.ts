@@ -4,7 +4,6 @@ import * as T from 'three/webgpu';
 import { LooseOctree, type SpatialHandle } from '../world/LooseOctree';
 import { MIRRORED, ShapeGeometry, reflected } from './ClientShapeGeometry';
 import type { Shape } from './ExteriorShapes';
-import { fogNear } from '../world/fog';
 import { land } from '../world/relief';
 
 export interface StageHit {
@@ -134,7 +133,6 @@ export class StageGeometry {
   /** For how many updates the camera has been moving. */
   #moving = 0;
   readonly #shrunk = new T.Box3();
-  #fog = NaN;
   #update = 0;
   readonly #drawn = new Set<string>();
   #dirty = true;
@@ -285,8 +283,7 @@ export class StageGeometry {
     // Once the camera stands still, what is just out of view is left out again.
     const holds = (this.#wide ? this.#moving > 0 && (looksDown <= 0.02 || this.#down) && this.#covers(camera, eye) : !this.#moving);
     const others = this.#dirty || this.#gone || this.#came.length > 0;
-    if (holds && !others && !changed && this.#fog === fogNear.value) return;
-    this.#fog = fogNear.value;
+    if (holds && !others && !changed) return;
     // A part that shows the same instances as before is left as it is, unless one of them stands elsewhere or passes from one drawing to another.
     const moved = this.#dirty;
     // Buildings that pass from one drawing to another are among what was found already.
@@ -413,12 +410,12 @@ export class StageGeometry {
     return true;
   }
 
-  /** Whether the fog or the end of what the ground mirrors runs through a block's box, so that single pixels of it are left out, or would before what is in view is looked for again. */
+  /** Whether the end of what the ground mirrors runs through a block's box, so that single pixels of it are left out, or would before what is in view is looked for again. */
   #dissolves({ min, max }: T.Box3): boolean {
     const eye = this.#from, around = this.#around;
     const near = Math.hypot(Math.max(min.x - eye.x, 0, eye.x - max.x), Math.max(min.z - eye.z, 0, eye.z - max.z));
     const far = Math.hypot(Math.max(max.x - eye.x, eye.x - min.x), Math.max(max.z - eye.z, eye.z - min.z));
-    return far + around > fogNear.value || (this.#mirrored && Math.hypot(near, this.#over) - around <= MIRRORED && Math.hypot(far, this.#over) + around >= MIRRORED);
+    return this.#mirrored && Math.hypot(near, this.#over) - around <= MIRRORED && Math.hypot(far, this.#over) + around >= MIRRORED;
   }
 
   #discard(part: Part): void {

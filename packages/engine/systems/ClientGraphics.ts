@@ -23,9 +23,9 @@
 import * as THREE from 'three/webgpu';
 import { System } from './System';
 import { tabTicks } from '../extras/tab/TabTicks';
-import { clampViewDistance } from '../extras/world/viewDistance';
+import { streetDistance } from '../extras/world/streetDistance';
 
-/** How far the camera draws at all, in metres. The insides of blocks see as far, whatever the street's view distance (../extras/world/viewDistance). */
+/** How far the camera draws at all, in metres. The insides of blocks see as far, whatever there is how far off on the street (../extras/world/streetDistance). */
 const FAR_PLANE = 10_000;
 
 /** How long a tick of a hidden page is, in milliseconds: as a block's host ticks, and well within `World.maxDelta`, or its time would run slow. */
@@ -71,7 +71,7 @@ export interface GraphicsEvents {
    * new size already when this is heard.
    */
   resize: [width: number, height: number];
-  /** The view distance changed, to `metres` (`viewDistance`). */
+  /** What lies on the street's ground ends elsewhere now, at `metres` (`streetDistance`). */
   horizon: [metres: number];
   /**
    * The graphics device was lost: a driver reset, a GPU process that the browser ended, or the GPU itself
@@ -135,20 +135,18 @@ export class ClientGraphics extends System<GraphicsEvents> {
   #rescale = false;
   #touch?: MediaQueryList;
 
-  #chosen: number | null = null;
-
   /** Whether `start` has been called: a loss before is kept in `#early` and said from `start`. */
   #started = false;
   /** The browser's message for a device lost before `start`. */
   #early: string | undefined;
 
   /**
-   * How far the visitor sees on the street, in metres (../extras/world/viewDistance): the one chosen with
-   * `setViewDistance`, or what the graphics quality starts with. The fog, the building previews drawn and
-   * those the node sends all follow it. An inside keeps its own projection.
+   * How far off what lies on the street's ground ends, in metres (../extras/world/streetDistance), by the graphics quality.
+   * The fog over the ground, the boxes of blocks, and the building previews drawn and those the node sends follow it.
+   * Buildings and people are seen farther, and an inside keeps its own projection.
    */
-  get viewDistance(): number {
-    return clampViewDistance(this.#chosen ?? NaN, this.#quality);
+  get streetDistance(): number {
+    return streetDistance(this.#quality);
   }
 
   /**
@@ -161,18 +159,12 @@ export class ClientGraphics extends System<GraphicsEvents> {
     return this.backend === 'webgpu' && !(this.#touch ??= matchMedia('(pointer: coarse)')).matches;
   }
 
-  /** Chooses the view distance, or with null leaves it to the graphics quality. Emits `horizon` if it changed. */
-  setViewDistance(metres: number | null): void {
-    const old = this.viewDistance;
-    this.#chosen = metres === null ? null : clampViewDistance(metres);
-    if (old !== this.viewDistance) this.emit('horizon', this.viewDistance);
-  }
-
+  /** Emits `horizon` if the street's distance changed with it. */
   setQuality(quality: 'low' | 'auto' | 'high'): void {
     if (this.#quality === quality) return;
-    const old = this.viewDistance;
+    const old = this.streetDistance;
     this.#quality = quality;
-    if (old !== this.viewDistance) this.emit('horizon', this.viewDistance);
+    if (old !== this.streetDistance) this.emit('horizon', this.streetDistance);
     this.#rescale = true;
   }
 
@@ -288,7 +280,7 @@ export class ClientGraphics extends System<GraphicsEvents> {
     }
     document.addEventListener('visibilitychange', this.#look);
     const { scene, spares } = this.world.stage;
-    // Built for the scene they would be drawn in: its fog is part of a material's shader.
+    // Built for the scene they would be drawn in: its lights and its fog, if it has any, are part of a material's shader.
     void this.renderer.compileAsync(spares, this.camera, scene).then(() => {
       this.#begun = true;
       this.#look();

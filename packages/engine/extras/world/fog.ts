@@ -1,29 +1,31 @@
-// The street's fog as the materials read it: one band for everything outside the blocks' insides, the scene's
-// fog included. The street is clear up to `FOG_BEGINS` of the view distance (./viewDistance) and the fog is whole
-// at `FOG_WHOLE` of it, a little before previews stop being drawn and the node stops sending them, so what comes
-// and goes at the edge is never seen to. It is measured across the ground, so from high up it is where it is on the
-// street, but there it is no veil: things go into the black of the ground instead (`onto`). Buildings do not merely grey out in it: `dissolving` takes them apart, cell by cell, with a lit seam, so
-// it is plain what is being let go of.
+// The fog over the street's ground as the materials read it. The ground is clear up to `FOG_BEGINS` of the street's distance (./streetDistance) and the fog is whole at `FOG_WHOLE` of it. It is
+// measured across the ground, so from high up it is where it is on the street, but there it is no veil: things go into the black of the ground instead (`onto`). It takes what lies on the ground
+// and the boxes of blocks. Buildings, people and what they ride stand clear of it: the buildings end nowhere, and people where nobody tells of them any more (`leaving`).
 
-import { If, abs, cameraPosition, float, floor, fract, fwidth, max, min, mix, positionWorld, renderGroup, select, sin, smoothstep, time, uniform, vec3 } from 'three/tsl';
+import { cameraPosition, float, fract, fwidth, max, min, positionWorld, renderGroup, sin, smoothstep, time, uniform, vec3 } from 'three/tsl';
 import type * as THREE from 'three/webgpu';
 
-import { FOG_BEGINS, FOG_WHOLE } from './viewDistance';
+import { FOG_BEGINS, FOG_WHOLE, PEOPLE_END, PEOPLE_FADE, STREET_DISTANCE } from './streetDistance';
 
 export { FOG_BEGINS, FOG_WHOLE };
 
 /** Where the fog begins and where it is whole, in metres. ../../systems/ClientStage sets both before each picture. */
-export const fogNear = uniform(FOG_BEGINS * 1024).setGroup(renderGroup);
-export const fogFar = uniform(FOG_WHOLE * 1024).setGroup(renderGroup);
+export const fogNear = uniform(FOG_BEGINS * STREET_DISTANCE.normal).setGroup(renderGroup);
+export const fogFar = uniform(FOG_WHOLE * STREET_DISTANCE.normal).setGroup(renderGroup);
 
 /** How far across the ground the eye is from the surface being drawn, in metres. */
 export function groundDistance(): THREE.Node<'float'> {
   return positionWorld.xz.sub(cameraPosition.xz).length();
 }
 
-/** How much of the fog lies over a surface `distance` metres off, 0 to 1: the curve of three's own range fog. */
+/** How much of the fog lies over what is on the ground `distance` metres off, 0 to 1. */
 export function fogged(distance: THREE.Node<'float'> = groundDistance()): THREE.Node<'float'> {
   return smoothstep(fogNear, fogFar, distance);
+}
+
+/** How much of a person, or of what they leave behind them, is gone `distance` metres off, 0 to 1. */
+export function leaving(distance: THREE.Node<'float'>): THREE.Node<'float'> {
+  return smoothstep(PEOPLE_FADE, PEOPLE_END, distance);
 }
 
 /** Between which ways of looking at the ground one comes to look onto it, 1 being straight down and 0 along it, and how much of the haze is left then. */
@@ -37,7 +39,7 @@ export function onto(steep: THREE.Node<'float'>): THREE.Node<'float'> {
   return smoothstep(ONTO[0], ONTO[1], steep);
 }
 
-/** The colour that the street's fog passes into, out of that of the haze at the horizon there. */
+/** The colour that the fog passes into, out of that of the haze at the horizon there. */
 export function ending(horizon: THREE.Node<'vec3'>, onto: THREE.Node<'float'>): THREE.Node<'vec3'> {
   return horizon.mul(onto.mul(LEFT - 1).add(1));
 }
@@ -57,7 +59,7 @@ export function endingHere(horizon: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
   return ending(horizon, down).add(horizon.mul(mirroring(steep).mul(steep.mul(-5).exp()).mul(down)));
 }
 
-/** A stable order for dissolving cells on a building or across the screen. */
+/** A stable order for cells that dissolve across the screen (../../systems/ClientEntry). */
 export function cellSeed(cell: THREE.Node<'vec3'>): THREE.Node<'float'> {
   const hash = fract(cell.mul(0.1031)).toVar();
   hash.addAssign(hash.dot(hash.yzx.add(33.33)));
@@ -73,38 +75,4 @@ export function cellLight(face: THREE.Node<'vec2'>, seed: THREE.Node<'float'>, c
   const width = max(0.012, pixel.mul(0.5));
   const seam = smoothstep(width.sub(pixel.mul(0.5)), width.add(pixel.mul(0.5)), edge).oneMinus().mul(min(1, float(0.012).div(width)));
   return vec3(0.015, 0.75, 1).mul(pulse).mul(seam).mul(2.5);
-}
-
-/** How big a cell of a building is that the fog takes away at a time, in metres. */
-const CELL = 2;
-
-/**
- * How the fog takes a building's surface at this pixel: whole before the band, taken apart in it a cell of `CELL`
- * metres at a time, each in its own moment, with a lit seam around a cell that is going, and the horizon's colour at
- * its end. A pixel whose cell is gone is discarded. `normal` is the surface's, in the world, and `place` where it
- * is. Call it outside any branch: it asks the neighbouring pixels. What it gives back changes a variable `color`
- * and costs next to nothing before the band.
- */
-export function dissolving(normal: THREE.Node<'vec3'>, place: THREE.Node<'vec3'> = positionWorld) {
-  const progress = groundDistance().sub(fogNear).div(max(fogFar.sub(fogNear), 0.001)).clamp(0, 1).toVar();
-  // Where in its cell's face the pixel is, to draw the seam along the face's edges.
-  const n = abs(normal);
-  const face = select(n.y.greaterThan(0.5), place.xz, select(n.x.greaterThan(0.5), place.zy, place.xy)).div(CELL).toVar();
-  const step = fwidth(fract(face)).toVar();
-  return (color: THREE.Node<'vec3'>, horizon: THREE.Node<'vec3'>): void => {
-    If(progress.greaterThan(0), () => {
-      // The cell this pixel is in, a little behind the surface so a face on a cell's boundary belongs to one.
-      const cell = floor(place.sub(normal.mul(0.01)).div(CELL));
-      const seed = cellSeed(cell);
-      const threshold = mix(0.46, 0.54, seed);
-      const jitter = sin(time.mul(1.7).add(seed.mul(25))).mul(0.018).mul(sin(progress.mul(Math.PI)));
-      const consume = smoothstep(max(0, threshold.sub(0.75)), min(1, threshold.add(0.75)), progress.add(jitter));
-      const surface = smoothstep(0, 0.35, consume).oneMinus();
-      const absorbed = smoothstep(0.22, 0.85, consume);
-      const light = cellLight(face, seed, consume, step);
-      absorbed.greaterThanEqual(1).discard();
-      const lit = color.mul(surface).add(light);
-      color.assign(mix(lit, horizon, absorbed));
-    });
-  };
 }

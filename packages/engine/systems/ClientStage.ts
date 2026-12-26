@@ -1,5 +1,5 @@
-// The outside world's picture: the scene everything outside a block's inside is drawn in, with its sky, its
-// fog and the ground of dark glass. Whatever is to be seen out there is put in with `add`, and
+// The outside world's picture: the scene everything outside a block's inside is drawn in, with its sky
+// and the ground of dark glass, which has a fog of its own (../extras/world/fog). Whatever is to be seen out there is put in with `add`, and
 // ./ClientGraphics draws it.
 //
 // People hang in this scene, but for those the visitor is in a block with: a block's inside is a
@@ -22,9 +22,9 @@ import { createGround } from '../extras/world/ground';
 import type { Ground } from '../extras/world/ground';
 import { createLamps } from '../extras/world/lamps';
 import type { Lamps } from '../extras/world/lamps';
-import { HORIZON, bakeSky, type SkyPixels } from '../extras/world/sky';
+import { bakeSky, type SkyPixels } from '../extras/world/sky';
 import { GROUND_SIZE } from '../extras/world/grid';
-import { VIEW_DISTANCE } from '../extras/world/viewDistance';
+import { STREET_DISTANCE } from '../extras/world/streetDistance';
 import { FOG_BEGINS, FOG_WHOLE, fogFar, fogNear } from '../extras/world/fog';
 import { land } from '../extras/world/relief';
 import { Glows } from '../extras/light/Glows';
@@ -106,7 +106,7 @@ export class ClientStage extends System<StageEvents> {
   painted = false;
 
   /**
-   * Gives the scene its sky and its fog, and puts the rig and the ground in it. If that fails it emits `failed` and fails with the same error.
+   * Gives the scene its sky, and puts the rig and the ground in it. If that fails it emits `failed` and fails with the same error.
    * It does not wait for the picture of the sky if that is still being baked: the rest of the world gets on meanwhile.
    */
   init(options: WorldOptions = {}): void {
@@ -120,10 +120,6 @@ export class ClientStage extends System<StageEvents> {
 
   /** The work of `init`. */
   #make(baked: SkyPixels | Promise<SkyPixels>): void {
-    const { scene } = this;
-    // Only a material that asks for the scene's fog gets it (the avatars' does). The ground, the sky
-    // and the blocks fade by themselves.
-    scene.fog = new THREE.Fog(new THREE.Color(...HORIZON), fogNear.value, fogFar.value);
     const sky = (this.#heaven = unpainted());
     this.geometry = new StageGeometry(this, facadeMaterial(sky, this.#ranges, this.light, this.haze, false), facadeMaterial(sky, this.#ranges, this.light, this.haze, true));
     this.keep(...this.geometry.spares());
@@ -157,12 +153,9 @@ export class ClientStage extends System<StageEvents> {
 
   /** The study freezes the camera here to compare identical views. */
   prepare(view: THREE.PerspectiveCamera, height: number, delta: number, auto = true): boolean {
-    const distance = this.world.graphics.viewDistance ?? VIEW_DISTANCE.normal;
+    const distance = this.world.graphics.streetDistance ?? STREET_DISTANCE.normal;
     fogNear.value = distance * FOG_BEGINS;
     fogFar.value = distance * FOG_WHOLE;
-    const fog = this.scene.fog as THREE.Fog;
-    fog.near = fogNear.value;
-    fog.far = fogFar.value;
     view.updateMatrixWorld();
     land.follow(view.position, () => this.world.outsides.places(), this.world.network?.areas() ?? [], delta, this.world.graphics.rig?.position);
     this.#ground.under(view, this.#height = height);

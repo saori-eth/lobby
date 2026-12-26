@@ -23,7 +23,6 @@ const { Mount, rearedEye } = await import('../extras/avatar/Mount.ts');
 const { MountBatches, SIMPLE } = await import('../extras/avatar/MountBatches.ts');
 const { compileMount } = await import('../extras/avatar/MountDesign.ts');
 const { MountEffects } = await import('../extras/avatar/MountEffects.ts');
-const { fogFar } = await import('../extras/world/fog.ts');
 const { mountSample } = await import('../extras/avatar/MountSamples.ts');
 
 const UP = new THREE.Vector3(0, 1, 0), half = THREE.DataUtils.fromHalfFloat;
@@ -468,13 +467,12 @@ test('out of the picture a mount goes on, five times a second and without its ri
   hung = 0;
   world.go(() => 50, { frames: 120 });
   assert.ok(hung > 25 && hung < 45, `${hung} times in two seconds, 50 m off`);
-  // Nor is anybody posed or drawn whom the fog has.
-  const whole = fogFar.value, last = avatar.riding.version;
-  t.after(() => { fogFar.value = whole; });
-  fogFar.value = 40;
+  // Nor is anybody posed or drawn who is farther off than people are seen.
+  const last = avatar.riding.version;
+  world.crowd.end = 40;
   hung = 0;
   world.go(() => 50, { frames: 120, hand: true });
-  assert.ok(hung >= 9 && hung <= 11 && !avatar.inView, `${hung} times in two seconds, in the fog`);
+  assert.ok(hung >= 9 && hung <= 11 && !avatar.inView, `${hung} times in two seconds, too far off`);
   assert.deepEqual([avatar.riding.version, world.crowd.mounts.counts.mounts, world.crowd.counts.baked], [last, 0, 0]);
 });
 

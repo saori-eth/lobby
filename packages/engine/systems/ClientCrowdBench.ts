@@ -19,7 +19,7 @@
 //   &crowdsimpler=5        has mounts go over to their simpler mesh so many metres off, and not at 22 (needs the riders above)
 //   &crowdcast=ghosts      riders without a drawing of their own
 //   &crowddraw=each        draws each ghost by its own meshes, as before ./ClientCrowd, to compare
-//   &crowdfar=1            has them come as a node tells of the people out to the view distance, twice a second
+//   &crowdfar=1            has them come as a node tells of the people farther off, twice a second
 //                          (../entities/PlayerFar), and not as peers
 //
 // The people are made up in the page: nothing of them goes over the network, and they never leave.
@@ -38,7 +38,7 @@ const SWEEP = !ARRIVAL && params.has('crowdtris');
 /** How many made-up people, or 0. */
 export const BENCH_PEOPLE = ARRIVAL ? 1 : SWEEP ? 32 : Math.max(0, Math.min(5000, Math.floor(Number(params.get('crowd')) || 0)));
 const SPREAD = Math.max(5, Number(params.get('crowdspread')) || 150);
-/** Whether they come as people out to the view distance, and not as peers. */
+/** Whether they come as people farther off, and not as peers. */
 const FAR = !ARRIVAL && !SWEEP && params.has('crowdfar');
 /** Whether they ride: all on the same mount, or no two on the same. */
 const MOUNTS = ARRIVAL || SWEEP || FAR ? undefined : (['same', 'each'] as const).find((which) => which === params.get('crowdmounts'));

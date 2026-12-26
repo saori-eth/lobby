@@ -179,7 +179,7 @@ test('what is written for a person is where their head is in the world, and thei
   assert.equal(record[39], Math.fround(clock));
 });
 
-test('somebody out to the view distance has the colours of their two bytes, as they will have when linked', async () => {
+test('somebody far off has the colours of their two bytes, as they will have when linked', async () => {
   const { hueIdentity } = await import('../entities/PlayerFar.ts');
   const { identityHue } = await import('../extras/world/tint.ts');
   const identity = '9a3b7c11'.padEnd(64, 'e');
@@ -190,7 +190,7 @@ test('somebody out to the view distance has the colours of their two bytes, as t
   assert.ok(Math.abs(identityHue(far, 4) - identityHue(identity, 4)) < 1 / 256);
 });
 
-test('somebody out to the view distance goes on as they were told they move, and eases to where they are said to be', async () => {
+test('somebody far off goes on as they were told they move, and eases to where they are said to be', async () => {
   const { PlayerFar } = await import('../entities/PlayerFar.ts');
   const world = { time: 0, stage: { add() {}, remove() {} } };
   const far = new PlayerFar(world, 7, [10, 20]);

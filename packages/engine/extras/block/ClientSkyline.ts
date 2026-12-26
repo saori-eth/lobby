@@ -1,4 +1,4 @@
-// The previews of the blocks out to the view distance. They stand in the place of a block until ../../systems/ClientBuildings has its drawing.
+// The previews of the blocks out to the street's distance (../world/streetDistance). They stand in the place of a block until ../../systems/ClientBuildings has its drawing.
 //
 // A distant site has no peer identity. Join it to a local listing only at
 // the same corner and with exactly the same dimensions. Visits, programs
@@ -13,7 +13,7 @@ interface Preview {
   drawn?: string;
 }
 
-/** How long the view distance has to stay put before the node is asked for another radius, in milliseconds. */
+/** How long the street's distance has to stay put before the node is asked for another radius, in milliseconds. */
 const SUBSCRIBE_AFTER_MS = 400;
 
 const key = ({ min }: Pick<Site, 'min'>) => `site:${min.x},${min.z}`;
@@ -33,13 +33,13 @@ export class ClientSkyline {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const subscribe = () => {
         timer = undefined;
-        const next = Math.ceil(graphics.viewDistance / 64);
+        const next = Math.ceil(graphics.streetDistance / 64);
         if (next === cells) return;
         cells = next;
         network.watchSkyline(cells);
       };
       subscribe();
-      // A slider being dragged changes the distance on every step: the node hears of where it comes to rest.
+      // Somebody who tries one graphics quality after the other changes it several times: the node hears of where it comes to rest.
       graphics.on('horizon', () => {
         clearTimeout(timer);
         timer = setTimeout(subscribe, SUBSCRIBE_AFTER_MS);

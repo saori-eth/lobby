@@ -83,7 +83,7 @@ function surface(isFloor: boolean): THREE.NodeMaterial {
   material.fog = false;
   raised(material, land.below(footing));
   material.fragmentNode = Fn(() => {
-    // Gone where the street's fog is whole, at the view distance like everything else outside (../world/fog).
+    // Gone where the fog over the ground is whole, like the lines on it (../world/fog).
     const far = oneMinus(fogged());
     const near = oneMinus(smoothstep(10, 70, distance));
     const open = oneMinus(closed);
@@ -142,8 +142,8 @@ export const WALLS_MATERIAL = surface(false);
 export const FLOOR_MATERIAL = surface(true);
 
 // The twelve edges of the box, a pixel wide: whole in the owner's colour, brighter for a
-// visitor, grey and broken when the block is closed. They fade with distance as the scene's fog
-// fades everything else, and are not drawn past it.
+// visitor, grey and broken when the block is closed. They fade into the fog over
+// the ground, and are not drawn past it.
 export const EDGES_MATERIAL = new THREE.NodeMaterial();
 EDGES_MATERIAL.fog = false;
 raised(EDGES_MATERIAL, land.below(footing));

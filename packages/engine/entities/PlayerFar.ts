@@ -1,4 +1,4 @@
-// Somebody on the street who is no peer of this page: one of the people out to the view distance whom a node
+// Somebody on the street who is no peer of this page: one of the people farther off whom a node
 // tells of, as a dot (`Crowd` in shared/proto), and not one of the nearest that the page is linked with
 // (./PlayerRemote). Twice a second at most it is told where they are and how they move, and the avatar goes on
 // at that pace in between, easing towards where they are said to be. They have a ghost like everybody, in the

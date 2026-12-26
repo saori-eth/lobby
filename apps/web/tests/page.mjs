@@ -1205,7 +1205,7 @@ async function skyline(browser, node) {
   const far = await parts(), fetched = await page.evaluate(() => window.mv.engine.buildings.known);
   check(await quiet(), 'a distant view opened a link, visit or sandbox');
   check(fetched.blocks === 1 && fetched.bytes > 0 && fetched.bytes <= 16384, `the drawing came as ${JSON.stringify(fetched)}`);
-  // A shorter view distance is for the people and the details. The skyline stays.
+  // The low quality is for the ground and the details. The skyline stays.
   await page.evaluate(() => window.mv.world.setQuality('low'));
   await page.waitForTimeout(1000);
   check(await page.evaluate(distant), 'the skyline is gone with the low quality');

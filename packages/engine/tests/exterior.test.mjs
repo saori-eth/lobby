@@ -8,7 +8,7 @@ const { ClientOutsides } = await import('../systems/ClientOutsides.ts');
 const { StageGeometry } = await import('../extras/block/ClientStageGeometry.ts');
 const { ShapeGeometry } = await import('../extras/block/ClientShapeGeometry.ts');
 const { MIRRORED } = await import('../extras/block/ClientShapeGeometry.ts');
-const { fogNear } = await import('../extras/world/fog.ts');
+const { STREET_DISTANCE } = await import('../extras/world/streetDistance.ts');
 const { Exterior } = await import('../entities/Exterior.ts');
 const point = (x,y,z) => new T.Vector3(x,y,z);
 const box = (x = 0, y = 1, z = 0, side = 2) => ({kind:0,finish:0,colour:0x123456,values:[x,y,z,side,side,side]});
@@ -156,25 +156,20 @@ test('what is neither faded, nor out of its box, nor in the fog or at the end of
   fading.end = 1;
   geometry.update(view,true);
   assert.deepEqual(drawn(),[['cut',1],['whole',2]]);
-  handles.push(put(-fogNear.value));
-  assert.deepEqual(seen(),[['cut',2],['whole',2]],'the fog begins within it');
+  handles.push(put(-STREET_DISTANCE.normal));
+  assert.deepEqual(seen(),[['cut',1],['whole',3]],'far off it stands whole');
   handles.push(put(-MIRRORED));
-  assert.deepEqual(seen(),[['cut',3],['whole',2]],'the mirror ends within it');
+  assert.deepEqual(seen(),[['cut',2],['whole',3]],'the mirror ends within it');
   geometry.mirrors = false;
-  assert.deepEqual(seen(),[['cut',2],['whole',3]]);
+  assert.deepEqual(seen(),[['cut',1],['whole',4]]);
   // Of anything but boxes all is drawn as if it were cut as soon as one of it is.
   const ball = (z,high) => geometry.instance(`ball ${z}`,0,{...box(),kind:3,values:[0,1,0,1,1,1]},point(3,0,z),new T.Box3(point(1,0,z-2),point(5,high,z+2)),true,coverage);
   const balls = [ball(-12,4)];
-  assert.deepEqual(seen(),[['cut',2],['whole',1],['whole',3]]);
+  assert.deepEqual(seen(),[['cut',1],['whole',1],['whole',4]]);
   balls.push(ball(-16,1.5));
-  assert.deepEqual(seen(),[['cut',2],['cut',2],['whole',3]]);
+  assert.deepEqual(seen(),[['cut',1],['cut',2],['whole',4]]);
   for (const handle of balls) handle.remove();
-  assert.deepEqual(seen(),[['cut',2],['whole',3]]);
-  // The fog comes nearer without the camera going anywhere.
-  const before = fogNear.value;
-  fogNear.value = 9;
-  assert.deepEqual(seen(),[['cut',5]]);
-  fogNear.value = before;
+  assert.deepEqual(seen(),[['cut',1],['whole',4]]);
   for (const handle of [near,...handles]) handle.remove();
   geometry.update(view,false);
   assert.equal(scene.children.length,0);
@@ -399,7 +394,7 @@ test('the skyline follows local claims, clips range, and takes away only what is
   const network = world.network = new EventEmitter();
   const subscriptions = [];
   network.watchSkyline = cells => subscriptions.push(cells);
-  world.graphics = Object.assign(new EventEmitter(), world.graphics, { viewDistance: 2000 });
+  world.graphics = Object.assign(new EventEmitter(), world.graphics, { streetDistance: 2000 });
   world.entities = Object.assign(new EventEmitter(), world.entities);
   outsides.init({});
   outsides.start();
@@ -411,12 +406,12 @@ test('the skyline follows local claims, clips range, and takes away only what is
   network.emit('facade', other, bytes);
   outsides.prepare(view, 600, .25);
   assert.equal(geometry.size, 2);
-  world.graphics.viewDistance = 768;
+  world.graphics.streetDistance = 768;
   world.graphics.emit('horizon');
   // A distance on its way somewhere is never asked for: the node hears of where it comes to rest.
-  world.graphics.viewDistance = 1024;
+  world.graphics.streetDistance = 1024;
   world.graphics.emit('horizon');
-  world.graphics.viewDistance = 768;
+  world.graphics.streetDistance = 768;
   world.graphics.emit('horizon');
   outsides.prepare(view, 600, .25);
   assert.deepEqual(subscriptions, [32]);
@@ -443,7 +438,7 @@ test('a block that takes the place of another before the other is said to be gon
   const { EventEmitter } = await import('node:events');
   const { world, outsides } = page();
   const network = world.network = Object.assign(new EventEmitter(), { watchSkyline() {} });
-  world.graphics = Object.assign(new EventEmitter(), world.graphics, { viewDistance: 2000 });
+  world.graphics = Object.assign(new EventEmitter(), world.graphics, { streetDistance: 2000 });
   world.entities = Object.assign(new EventEmitter(), world.entities);
   outsides.init({});
   outsides.start();
@@ -469,7 +464,7 @@ test('a block that moves while one of another size takes its place keeps its bui
   const { EventEmitter } = await import('node:events');
   const { world, outsides } = page();
   const network = world.network = Object.assign(new EventEmitter(), { watchSkyline() {} });
-  world.graphics = Object.assign(new EventEmitter(), world.graphics, { viewDistance: 2000 });
+  world.graphics = Object.assign(new EventEmitter(), world.graphics, { streetDistance: 2000 });
   world.entities = Object.assign(new EventEmitter(), world.entities);
   outsides.init({});
   outsides.start();

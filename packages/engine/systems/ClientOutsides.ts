@@ -210,7 +210,7 @@ export class ClientOutsides extends System {
       const size = exterior.site!.size;
       const span = Math.max(size.x, size.y, size.z);
       const distance = exterior.bounds.distanceToPoint(eye);
-      if (distance > this.world.graphics.viewDistance) {
+      if (distance > this.world.graphics.streetDistance) {
         if (exterior.hide()) changed = true;
         continue;
       }

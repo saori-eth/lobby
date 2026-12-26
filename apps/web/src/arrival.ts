@@ -8,13 +8,10 @@ import { HAZE_BEGINS, HAZE_HIDES, HAZE_THICK, LAMP, LAMP_HAZE, LAMP_HAZE_THIN, L
 import { BLUR, BLURS, MIST_FLAT, MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from 'mv-engine/extras/world/wet';
 import { came, countFiles, onProgress, progress, silence, waitsFor } from './progress';
 import { heaven, land, lens as lensOf, start, stretch } from './sky';
-import { FOG_BEGINS, FOG_WHOLE, savedViewDistance } from 'mv-engine/extras/world/viewDistance';
+import { FOG_BEGINS, FOG_WHOLE, streetDistance } from 'mv-engine/extras/world/streetDistance';
 
-/** The view distance the world will start with, so the ground fades into the fog where it will (mv-engine/extras/world/fog). */
-const DISTANCE = (() => {
-  const read = (key: string) => { try { return localStorage.getItem('lobby.' + key); } catch { return null; } };
-  return savedViewDistance(read('distance'), read('quality'));
-})();
+/** The street's distance the world will start with, so the ground fades into the fog where it will (mv-engine/extras/world/fog). */
+const DISTANCE = (() => { try { return streetDistance(localStorage.getItem('lobby.quality')); } catch { return streetDistance(null); } })();
 
 const vec3 = (of: readonly number[]) => `vec3(${of.join(', ')})`;
 
@@ -187,7 +184,7 @@ vec3 pavement(vec3 ray) {
 
   float settled = smoothstep(0., 18., front - min(145., length(point - ground)));
   float power = light > 0. ? light : mix(.24, 1., settled);
-  // The street's fog, and the haze before it.
+  // The fog over the ground, and the haze before it.
   float away = length(direction.xz);
   float fog = max(smoothstep(${(FOG_BEGINS * DISTANCE).toFixed(1)}, ${(FOG_WHOLE * DISTANCE).toFixed(1)}, away),
     clamp((away - ${HAZE_BEGINS}.) / ${HAZE_THICK}., 0., ${HAZE_HIDES}));

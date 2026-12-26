@@ -153,7 +153,7 @@ export class Block extends Entity implements BlockInfo {
 
   /**
    * The box changes its look over a moment, not at once: every tick takes it a little further. It is drawn only while
-   * boxes are on and some of it is within the view distance, as the building previews are.
+   * boxes are on and some of it is within the street's distance, as the building previews are.
    */
   lateUpdate(delta: number): void {
     const graphics = this.world.graphics;
@@ -161,7 +161,7 @@ export class Block extends Entity implements BlockInfo {
       const { x, z } = graphics.view.position;
       const dx = Math.max(this.min.x - x, 0, x - this.min.x - this.size.x);
       const dz = Math.max(this.min.z - z, 0, z - this.min.z - this.size.z);
-      this.object.visible = graphics.blockOutlines && Math.hypot(dx, dz) <= graphics.viewDistance;
+      this.object.visible = graphics.blockOutlines && Math.hypot(dx, dz) <= graphics.streetDistance;
     }
     const eased = 1 - Math.exp(-delta * EASE_PER_SECOND);
     this.#look.visiting += (Number(this.visit === 'visiting') - this.#look.visiting) * eased;

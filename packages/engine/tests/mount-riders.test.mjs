@@ -113,7 +113,7 @@ test('whoever comes riding is not in the picture until their mount can be drawn,
   assert.equal(seen('ann'), 'nobody');
   assert.ok(entities.people.get('ann').drawn(), 'whoever asks where they are is told');
   // Who stood there as one of a crowd far away stays until they come.
-  world.graphics.viewDistance = 350;
+  world.graphics.streetDistance = 350;
   const told = () => entities.crowd(true, [{ id: 7, position: entities.people.get('ann').drawn().position.toArray(), velocity: [0, 0, -15], hue: [1, 2] }]);
   told();
   const crowd = entities.far.get(7).avatar.object;

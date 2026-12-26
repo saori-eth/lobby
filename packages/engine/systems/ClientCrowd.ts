@@ -11,8 +11,8 @@
 // the front is two different things; beyond that distance both have a simpler mesh. A mount and its rider's body are worked out less often by
 // the same tiers as a ghost, and five times a second out of the picture, for the sound of it and so that nothing jumps as it comes back.
 //
-// It also has one node tell of the people on the street out to the view distance who are no peers here
-// (../entities/PlayerFar), from when the network is ready and again whenever the view distance comes to rest.
+// It also has one node tell of the people on the street out to a kilometre who are no peers here
+// (../entities/PlayerFar), from when the network is ready.
 //
 // Its work is done when ./ClientStage has gathered everybody where the picture has them, which is the last thing
 // before a picture: the camera and everybody have moved by then. Those it draws are hidden from the renderer for
@@ -27,7 +27,7 @@ import { AvatarBatches } from '../extras/avatar/AvatarBatches';
 import { AvatarCrowd } from '../extras/avatar/AvatarCrowd';
 import type { Mount } from '../extras/avatar/Mount';
 import { MountBatches } from '../extras/avatar/MountBatches';
-import { fogFar } from '../extras/world/fog';
+import { PEOPLE_END } from '../extras/world/streetDistance';
 import { land } from '../extras/world/relief';
 import * as THREE from 'three/webgpu';
 
@@ -39,8 +39,6 @@ const RETURN = 0.85;
 /** Within this many metres riders and mounts have meshes of their own, and only so many of them, the nearest. */
 const NEAR = 5;
 const NEAREST = 8;
-/** How long the view distance has to stay put before the node is asked for another radius, in milliseconds. */
-const WATCH_AFTER_MS = 400;
 
 /** The rate `distance` metres off takes, for somebody whose tier was `was`. */
 function tier(distance: number, was: number): number {
@@ -62,6 +60,8 @@ export class ClientCrowd extends System {
   readonly detail = new AvatarDetail();
   high = false;
   showcase = false;
+  /** How far off anybody is drawn, in metres across the ground. */
+  end: number = PEOPLE_END;
   readonly counts = { live: 0, baked: 0, sprites: 0 };
   /** What draws the mounts that are not among the nearest. */
   readonly mounts = new MountBatches();
@@ -98,25 +98,9 @@ export class ClientCrowd extends System {
   }
 
   start(): void {
-    const { stage, network, graphics } = this.world;
+    const { stage, network } = this.world;
     stage.on('gathered', (inside) => this.#gathered(inside));
-    network.on('ready', () => {
-      let asked = -1;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const watch = () => {
-        timer = undefined;
-        const metres = Math.round(graphics.viewDistance);
-        if (metres === asked) return;
-        asked = metres;
-        network.watchCrowd(metres);
-      };
-      watch();
-      // A slider being dragged changes the distance on every step: the node hears of where it comes to rest.
-      graphics.on('horizon', () => {
-        clearTimeout(timer);
-        timer = setTimeout(watch, WATCH_AFTER_MS);
-      });
-    });
+    network.on('ready', () => network.watchCrowd(PEOPLE_END));
   }
 
   /** What of the world is in this tick's picture. */
@@ -170,8 +154,7 @@ export class ClientCrowd extends System {
     // Whoever wears a sculpted avatar keeps their mesh and their bones, however far off they ride.
     avatar.batch(distance, this.liveOnly || (this.showcase && this.high), this.#near);
     const { x, z } = this.world.graphics.view.position, bounds = this.#boundsOf(avatar, position);
-    // The fog is whole before the view distance ends, and nobody is seen in it.
-    avatar.inView = Math.hypot(position.x - x, position.z - z) < fogFar.value + bounds.radius && this.#seen().intersectsSphere(bounds);
+    avatar.inView = Math.hypot(position.x - x, position.z - z) < this.end + bounds.radius && this.#seen().intersectsSphere(bounds);
     avatar.aside = avatar.baked || !avatar.inView;
     if (!avatar.aside) this.#posed.push(avatar);
     avatar.rate = this.liveOnly ? 0 : avatar.inView ? this.#rate(avatar, distance) : RATES[RATES.length - 1];
@@ -231,7 +214,7 @@ export class ClientCrowd extends System {
     for (const avatar of this.#tiers.keys()) if (!Avatar.all.has(avatar)) this.#tiers.delete(avatar);
     // Inside a block the street is not drawn at all.
     if (this.crowd && !inside) {
-      this.crowd.draw(this.#street, camera, fogFar.value);
+      this.crowd.draw(this.#street, camera, this.end);
       for (const avatar of this.#street) {
         avatar.object.visible = false;
         this.#hidden.push(avatar);
@@ -251,7 +234,7 @@ export class ClientCrowd extends System {
     this.mounts.draw(this.#ridden, eye, this.#seen(), this.liveOnly ? Infinity : this.#near, (mount) => {
       mount.object.visible = false;
       this.#hidden.push(mount);
-    }, fogFar.value);
+    }, this.end);
   }
 
   /** Shows the avatars and the mounts hidden for the picture again, which has been drawn. */
