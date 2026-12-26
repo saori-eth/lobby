@@ -72,6 +72,30 @@ test('a folder from before is sorted: nothing is lost or written over, and what 
   assert.ok(now['AGENTS.md'].includes(rootGuide) && now['CLAUDE.md'].includes('@AGENTS.md'));
 });
 
+test('what somebody has written into a guide from before is kept, for those did not say that they are replaced', async () => {
+  const notes = (guide) => `${guide}\n\n## MY OWN NOTES\n\nNever touch the hat.\n`;
+  const old = { 'AGENTS.md': notes(avatarGuide), 'CLAUDE.md': `${notes(avatarGuide)}For Claude.`, 'MOUNT.md': notes(mountGuide), 'EMOTES.md': notes(emoteGuide) };
+  const files = new Map(Object.entries({ ...old, 'avatar.json': 'drawing', 'MOUNT.before.md': 'one that is there' }));
+  // And one that somebody has moved by hand.
+  files.set('mount', new Map([['AGENTS.md', old['MOUNT.md']]]));
+  await opens(files);
+  const now = all(files);
+  assert.deepEqual(['AGENTS.before.md', 'CLAUDE.before.md', 'MOUNT.before-2.md', 'EMOTES.before.md', 'mount/AGENTS.before.md'].map((path) => now[path]),
+    [...Object.values(old), old['MOUNT.md']]);
+  assert.equal(now['MOUNT.before.md'], 'one that is there');
+  assert.ok(now['AGENTS.md'].includes(rootGuide) && now['mount/AGENTS.md'].includes(mountGuide) && !now['mount/AGENTS.md'].includes('MY OWN NOTES'));
+  for (const said of ['AGENTS.before.md', 'NOTES.md']) assert.ok(rootGuide.includes(said), `the agent is not told of ${said}`);
+  await opens(files);
+  assert.deepEqual(all(files), now);
+});
+
+test('a guide from before stays where it is if it cannot be kept under another name', async () => {
+  const files = new Map([['avatar.json', 'drawing'], ['AGENTS.md', `${avatarGuide}\nMY OWN NOTES`]]), top = handle(files), file = top.getFileHandle;
+  top.getFileHandle = (path, options) => { if (path.includes('.before')) throw new DOMException('no', options?.create ? 'NoModificationAllowedError' : 'NotFoundError'); return file(path, options); };
+  await assert.rejects(userFolder(new OpenedFolder(top)));
+  assert.equal(files.get('AGENTS.md'), `${avatarGuide}\nMY OWN NOTES`);
+});
+
 test('what is saved at the top once the folder is sorted is noticed, until it is where it belongs', async () => {
   const files = new Map([['avatar.sculpt', 'figure']]), opened = await opens(files);
   assert.deepEqual(await misplaced(opened), {});

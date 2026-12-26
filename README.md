@@ -26,7 +26,8 @@ page of **Tab → User**. Lobby puts a folder in it for each thing:
 Open the whole folder in your coding agent and say what you want. The `AGENTS.md` at the top
 only tells it which folder that is in, and the `AGENTS.md` in there how it is made. Lobby keeps
 these guides up to date, so put notes of your own in a `NOTES.md`. A folder from release 1.63 or
-before, with everything at the top, is sorted into these when you pick it.
+before, with everything at the top, is sorted into these when you pick it. The guides it had stay
+beside the new ones as `AGENTS.before.md` and the like, in case you wrote something into them.
 
 ## Make an avatar
 

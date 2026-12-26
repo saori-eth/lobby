@@ -7,11 +7,13 @@
 //     emotes/            emotes.js
 //     apartment/         nothing yet
 //
-// The guides are Lobby's, and brought up to date whenever the folder is opened. One that somebody wrote in place of
-// Lobby's stays. The rest is written by whoever reads it (../../systems/ClientAvatars, ClientMounts, ClientEmotes).
+// The guides are Lobby's, which they say at their top, and are brought up to date whenever the folder is opened. One that
+// somebody wrote in place of Lobby's stays. The rest is written by whoever reads it (../../systems/ClientAvatars, ClientMounts, ClientEmotes).
 //
 // Up to release 1.63 all of it was at the top. Such a folder is sorted when it is opened: what Lobby reads goes where it
-// belongs, and the guide has the agent bring the rest after it, for a sculpt.mjs may be of an avatar or of a mount.
+// belongs, and the guide has the agent bring the rest after it, for a sculpt.mjs may be of an avatar or of a mount. The
+// guides from then did not say that they are replaced, so somebody may have written into them: they are kept under another
+// name (`setAside`), for the agent to look through.
 import { avatarGuide } from '../avatar/AvatarKit';
 import { emoteGuide } from '../avatar/EmoteKit';
 import { mountGuide } from '../avatar/MountGuide';
@@ -33,9 +35,8 @@ const taken: Partial<Record<Part, string[]>> = { avatar: ['avatar.json', 'avatar
 const WRITTEN = '<!-- Written by lobby.ws';
 const NOTE = `${WRITTEN} and replaced when there is a newer one, so keep your own notes in NOTES.md. -->`;
 const TITLE = '# A Lobby folder';
-/** How the guides began that Lobby wrote before they had the note. */
-const BEFORE = ['# Make a Lobby avatar', '# Make a Lobby mount', '# Make Lobby emotes'];
-const isLobbys = (text: string) => [WRITTEN, ...BEFORE].some((start) => text.startsWith(start));
+/** Whether it is a guide that Lobby wrote before they had the note, and that may have something of the person's in it since. */
+const isBefore = (text: string) => ['# Make a Lobby avatar', '# Make a Lobby mount', '# Make Lobby emotes'].some((start) => text.startsWith(start));
 
 export const rootGuide = `${TITLE}
 
@@ -49,12 +50,15 @@ What a person is, rides and does in Lobby (https://lobby.ws), as files that thei
 | emotes: gestures and dances for their wheel | [emotes/AGENTS.md](emotes/AGENTS.md) |
 | an apartment: where they live | [apartment/AGENTS.md](apartment/AGENTS.md) |
 
-If they have not said which, ask them. One guide is enough: no folder needs anything of another.
+If they have not said which, ask them. One guide is enough: no folder needs anything of another. Read NOTES.md too, here and in that folder, if there is one: it has what the
+person wants kept in mind.
 
 Have them keep Lobby open with this folder chosen, in the tablet under User. It looks at each save, and answers in a file that the guide names.
 
 Up to release 1.63 all of it was in here. If a sculpt.mjs, paint.json, character.md, pictures or the like still lie beside this file, find out whether they are of the avatar or of
-the mount, and move them into that folder before you go on. Replace nothing that is there already.`;
+the mount, and move them into that folder before you go on. Replace nothing that is there already.
+A file such as AGENTS.before.md or MOUNT.before.md is a guide from then, kept in case somebody has written into it. Look for what is the person's own, carry that over into the
+NOTES.md of the folder it is about, and go by the new guides for all else. Leave the file itself for the person to delete.`;
 
 export const apartmentGuide = `# An apartment in Lobby
 
@@ -78,11 +82,22 @@ const textOf = async (folder: OpenedFolder, path: string): Promise<string | unde
   return 'bytes' in read ? new TextDecoder().decode(read.bytes) : undefined;
 };
 
+/** Has a guide from before go on under another name, such as AGENTS.before.md, and never over one that is there. */
+async function setAside(folder: OpenedFolder, path: string): Promise<void> {
+  const found = await folder.read(path, Infinity), name = path.replace(/\.md$/, '.before');
+  if (!('bytes' in found)) throw new Error(`Cannot read ${path}.`);
+  let to = `${name}.md`;
+  for (let i = 2; await folder.look(to); i += 1) to = `${name}-${i}.md`;
+  await folder.write(to, found.bytes);
+  await folder.remove(path);
+}
+
 /** Writes a guide where there is none, or an older one of Lobby's, and has CLAUDE.md point to it. */
 async function guide(folder: OpenedFolder, text: string): Promise<void> {
   for (const [path, wanted] of [['AGENTS.md', `${NOTE}\n\n${text}\n`], ['CLAUDE.md', `${NOTE}\n@AGENTS.md\n`]]) {
-    const there = await textOf(folder, path);
-    if (there === undefined ? !(await folder.look(path)) : there !== wanted && isLobbys(there)) await folder.write(path, wanted);
+    const there = await textOf(folder, path), before = there !== undefined && isBefore(there);
+    if (before) await setAside(folder, path);
+    if (before || (there === undefined ? !(await folder.look(path)) : there !== wanted && there.startsWith(WRITTEN))) await folder.write(path, wanted);
   }
 }
 
@@ -97,7 +112,7 @@ async function sort(top: OpenedFolder, parts: UserFolder['parts']): Promise<void
     }
   }
   // What these said is in the guides of the folders.
-  for (const path of ['MOUNT.md', 'EMOTES.md']) if (isLobbys(await textOf(top, path) ?? '')) await top.remove(path);
+  for (const path of ['MOUNT.md', 'EMOTES.md']) if (isBefore(await textOf(top, path) ?? '')) await setAside(top, path);
 }
 
 /** Has a folder that somebody chose be as it should, or says why it cannot be the one. Nothing is touched in a folder that is of something else. */

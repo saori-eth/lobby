@@ -313,7 +313,7 @@ async function avatarBefore() {
   const ann = await open(await person(), '32,43'), { read, edit } = garden(ann), gone = (path) => read(path).then(() => false, () => true);
   const drawing = JSON.stringify([['head', '#ff9922', 'gem', 0, 100, 0, 250, 250, 250]]);
   for (const [path, text] of Object.entries({
-    'avatar.json': drawing, 'avatar-status.txt': 'OK', 'AGENTS.md': '# Make a Lobby avatar\n', 'MOUNT.md': '# Make a Lobby mount\n', 'sculpt.mjs': '// whose?',
+    'avatar.json': drawing, 'avatar-status.txt': 'OK', 'AGENTS.md': '# Make a Lobby avatar\n', 'MOUNT.md': '# Make a Lobby mount\n\nMy own notes.', 'sculpt.mjs': '// whose?',
     'mount.json': JSON.stringify(BOARD), 'ride.js': HOVER,
   })) await edit(path, text);
   await ann.click('#tablet');
@@ -324,6 +324,7 @@ async function avatarBefore() {
   check(await read('avatar/avatar.json') === drawing && await read('mount/ride.js') === HOVER && await read('sculpt.mjs') === '// whose?', 'a file was changed');
   for (const path of ['avatar.json', 'mount.json', 'ride.js', 'MOUNT.md']) check(await gone(path), `${path} is still at the top`);
   check((await read('AGENTS.md')).includes('(mount/AGENTS.md)'), 'the old guide is still at the top');
+  check((await read('MOUNT.before.md')).includes('My own notes.') && !(await gone('AGENTS.before.md')), 'what was written into the old guides is lost');
   await shot(ann, 'avatar-before');
   // An agent that goes on as the old guide said saves at the top, and the tablet tells of it for as long as it lies there.
   check(await ann.isHidden('#avatar-error'), 'something is wrong before anything is');
