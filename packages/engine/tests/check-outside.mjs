@@ -50,8 +50,8 @@ import { compileFunction } from 'node:vm';
 
 /** The limits of one outside, as the contract's table has them. */
 export const LIMITS = Object.freeze({
-  vertices: 65_535,
-  triangles: 32_768,
+  vertices: 131_072,
+  triangles: 65_536,
   /** Metres a position may lie outside the box, at the host. */
   slack: 0,
   /** Milliseconds the host and a visitor allow, from the start of loading to the finished mesh. Printed, not enforced: this machine is neither. */
@@ -59,7 +59,10 @@ export const LIMITS = Object.freeze({
   visitorMs: 4000,
   /** The longest sides of a box, in whole metres. */
   maxSide: 60,
-  maxHeight: 64,
+  /** The height that every block may have, how many times its longer side a higher one may be high, and the most there is. */
+  anyHeight: 64,
+  slender: 10,
+  maxHeight: 500,
   files: 1024,
   pathBytes: 128,
   programBytes: 64 * 1024 * 1024,
@@ -109,9 +112,9 @@ export function readBlock(folder) {
   if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new CheckError('folder', 'block.json: it must hold one object', 'block.json');
   for (const key of Object.keys(json)) if (!KNOWN.includes(key)) wrong.push(`block.json: "${key}" is not a member a block.json has, which are ${KNOWN.join(', ')}`);
   const size = json.size;
-  const most = [LIMITS.maxSide, LIMITS.maxHeight, LIMITS.maxSide];
+  const most = [LIMITS.maxSide, Math.min(LIMITS.maxHeight, Math.max(LIMITS.anyHeight, LIMITS.slender * Math.max(size?.[0], size?.[2]) || 0)), LIMITS.maxSide];
   if (!(Array.isArray(size) && size.length === 3 && size.every((side, axis) => Number.isInteger(side) && side >= 1 && side <= most[axis]))) {
-    wrong.push(`block.json: "size" must be [x, y, z] in whole metres, each at least 1, x and z at most ${LIMITS.maxSide} and y at most ${LIMITS.maxHeight}`);
+    wrong.push(`block.json: "size" must be [x, y, z] in whole metres, each at least 1, x and z at most ${LIMITS.maxSide}, and y at most ${LIMITS.anyHeight} or ${LIMITS.slender} times the longer of x and z, whichever is more, up to ${LIMITS.maxHeight}`);
   }
   const main = json.main ?? 'main.js';
   const files = json.files ?? [main];

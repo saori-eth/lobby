@@ -104,7 +104,7 @@ test('the check: an outside that fails or is refused is said so, by its kind', a
   assert.equal(kind(await run('export function outside(mesh) { mesh.extrusion([],0,1); }')), 'argument');
   assert.equal(kind(await run('export async function outside(mesh) { mesh.box(0, 1, 0, 2, 2, 2); }')), 'async');
   assert.equal(kind(await run('export function outside() { throw new Error("no"); }')), 'threw');
-  assert.equal(kind(await run('export function outside(mesh) { for (let i = 0; i < 3000; i++) mesh.box(0, 1, 0, 1, 1, 1); }')), 'shapes');
+  assert.equal(kind(await run('export function outside(mesh) { for (let i = 0; i < 5000; i++) mesh.box(0, 1, 0, 1, 1, 1); }')), 'shapes');
   assert.equal(kind(await run('export const nothing = 1;')), 'no-program');
   assert.equal(kind(await run('export function outside(mesh) { mesh.box(0, 1, 0, 1 + (globalThis.__draw = (globalThis.__draw ?? 0) + 1) / 10, 1, 1); }')), 'threw');
   assert.equal(kind(await run('import "node:fs"; export function outside() {}')), 'import-unknown');
