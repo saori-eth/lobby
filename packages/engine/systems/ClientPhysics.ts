@@ -94,8 +94,11 @@ const SUPPRESS = 1 << 1;
 const UPRIGHT = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
 const DOWN = new THREE.Vector3(0, -1, 0);
 
-/** What `under` lets down to find a floor: a foot as wide as somebody stands, from so far over their feet and to so far under them, in metres. */
-const UNDER = { foot: { radius: 0.27, height: 0.6 }, up: 0.3, far: 8 };
+/**
+ * What `under` lets down to find a floor: a ball as wide as somebody stands, from so far over their feet and to so far under them, in metres. It is no capsule: one that comes down exactly
+ * along the side of a box, as where two of a floor meet, is in its way at once for PhysX, however high it is over it.
+ */
+const UNDER = { foot: { radius: 0.27, height: 0.54 }, up: 0.3, far: 8 };
 
 /** Where a solid thing of an inside is in the world, and what it is in PhysX. */
 interface PlacedSolid {

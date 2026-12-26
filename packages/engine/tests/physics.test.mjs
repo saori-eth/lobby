@@ -46,6 +46,15 @@ test('what is under somebody is the floor, step or ground they stand on or would
   near(under(0, 5), 0);
 });
 
+test('a floor of many boxes is one floor, also exactly where they meet', async () => {
+  const { physics, box } = await physicsWorld();
+  for (let x = -3; x < 3; x += 1) for (let z = -3; z < 3; z += 1) box([2 * x + 1, 15.5, 2 * z + 1], [2, 1, 2]);
+  for (const x of [-2, 0, 0.7, 1]) for (const z of [-4, 0, 0.3, 1]) for (const high of [0, 0.05, 0.4, 2, 6]) {
+    const found = physics.under(at(x, 16 + high, z));
+    assert.ok(Math.abs(found - 16) < 0.01, `${found}, not 16, under ${x}, ${16 + high}, ${z}`);
+  }
+});
+
 test('a ray meets the ground, and nothing above it', async () => {
   const { physics } = await among();
   close(physics.raycast(at(3, 2, 4), way(0, -1, 0), 10), 2);
