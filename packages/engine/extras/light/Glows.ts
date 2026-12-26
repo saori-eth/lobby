@@ -8,7 +8,7 @@
 
 import { Fn, attribute, cameraPosition, cross, float, max, min, mix, normalize, positionGeometry, renderGroup, select, smoothstep, uniform, varying, vec2, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
-import { fogged } from '../world/fog';
+import { ended } from '../world/distance';
 import { land, raised } from '../world/relief';
 import { GLOW } from './glowsOf';
 import { LAMP_HEIGHT } from './lightGrid';
@@ -200,7 +200,7 @@ function glowing(hanging: boolean, come: THREE.Node<'float'>): THREE.NodeMateria
   const shown = select(facing.dot(facing).lessThan(0.25), 1, hanging ? 0 : smoothstep(-0.1, 0.7, facing.dot(seen)));
   const size = reach.div(distance);
   // Right before the eye it would fill the picture, and there is little air in between.
-  const whole = shown.mul(smoothstep(SMALLEST, SMALLEST * 2, size)).mul(smoothstep(0.75, 0.3, size)).mul(fogged(at.xz.sub(cameraPosition.xz).length()).oneMinus()).mul(tint.w)
+  const whole = shown.mul(smoothstep(SMALLEST, SMALLEST * 2, size)).mul(smoothstep(0.75, 0.3, size)).mul(ended(at.xz.sub(cameraPosition.xz).length()).oneMinus()).mul(tint.w)
     // The higher it is, the less the ground has of it, as of the buildings (../block/OutsideMaterial).
     .mul(hanging ? smoothstep(0, 26, place.y).mul(0.85).oneMinus() : 1)
     // Who looks down on wet ground sees little in it but the ground.

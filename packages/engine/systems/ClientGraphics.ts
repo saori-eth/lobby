@@ -71,7 +71,7 @@ export interface GraphicsEvents {
    * new size already when this is heard.
    */
   resize: [width: number, height: number];
-  /** What lies on the street's ground ends elsewhere now, at `metres` (`streetDistance`). */
+  /** What is small on the street ends elsewhere now, at `metres` (`streetDistance`). */
   horizon: [metres: number];
   /**
    * The graphics device was lost: a driver reset, a GPU process that the browser ended, or the GPU itself
@@ -141,9 +141,9 @@ export class ClientGraphics extends System<GraphicsEvents> {
   #early: string | undefined;
 
   /**
-   * How far off what lies on the street's ground ends, in metres (../extras/world/streetDistance), by the graphics quality.
-   * The fog over the ground, the boxes of blocks, and the building previews drawn and those the node sends follow it.
-   * Buildings and people are seen farther, and an inside keeps its own projection.
+   * How far off what is small on the street ends, in metres (../extras/world/streetDistance), by the graphics quality.
+   * The streaks of the lights, the boxes of blocks, and the building previews drawn and those the node sends follow it.
+   * The ground, buildings and people are seen farther, and an inside keeps its own projection.
    */
   get streetDistance(): number {
     return streetDistance(this.#quality);

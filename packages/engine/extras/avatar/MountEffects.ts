@@ -10,7 +10,7 @@ import {
   positionGeometry, positionWorld, pow, select, sin, smoothstep, uniform, varying, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
-import { leaving } from '../world/fog';
+import { leaving } from '../world/distance';
 import { land, raised, seenAt } from '../world/relief';
 import type { Mount } from './Mount';
 

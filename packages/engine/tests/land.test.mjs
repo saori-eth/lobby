@@ -7,7 +7,7 @@ const { BROAD, BROAD_CELL, CELL, CELLS, CITY, half, LOOK, Painter, raiseCountry,
 const { bakeStretch, HORIZON, HORIZON_TOP } = await import('../extras/world/sky.ts');
 
 const country = raiseCountry(), painter = new Painter(country);
-const EYE = 1.44, PER = 300, TOP = 0.35, land = painter.paint([0, EYE, 0], PER, TOP, HORIZON);
+const EYE = 1.44, PER = 300, TOP = 0.35, land = painter.paint([0, EYE, 0], PER, TOP);
 const at = (x, y) => land.pixels.subarray((x * land.height + y) * 4, (x * land.height + y) * 4 + 4);
 /** How many rows of a column the land covers. */
 const covered = (x) => { let y = 0; while (y < land.height && at(x, y)[3] > 127) y++; return y; };
@@ -71,7 +71,7 @@ test('half floats are those that a graphics card reads', () => {
 
 test('what the loading screen has of the horizon is a stretch of all of it, and of the hills that are near', () => {
   const eye = [120, 3, -40], some = bakeStretch(painter, eye, 1, 0.1), per = some.height / some.wide, first = Math.round(some.begins * per);
-  const all = painter.paint(eye, per, HORIZON_TOP, HORIZON, 1, 0, undefined, 20);
+  const all = painter.paint(eye, per, HORIZON_TOP, 1, 0, undefined, 20);
   assert.ok(some.begins <= 0.95 && some.begins + some.wide >= 1.05 && some.wide < 0.11, `${some.begins} and ${some.wide} more`);
   assert.equal(some.width, all.height);
   let land = 0;
@@ -84,7 +84,7 @@ test('what the loading screen has of the horizon is a stretch of all of it, and 
   }
   assert.ok(land > 300, `${land}`);
   // From the edge of the city a hill is seen that is nearer than what the mirror has of the land.
-  const hides = (nearest) => painter.paint([0, EYE, 6 - CITY], 100, TOP, HORIZON, 1, 0, undefined, nearest).pixels.reduce((sum, n, at) => sum + (at % 4 === 3 ? n : 0), 0);
+  const hides = (nearest) => painter.paint([0, EYE, 6 - CITY], 100, TOP, 1, 0, undefined, nearest).pixels.reduce((sum, n, at) => sum + (at % 4 === 3 ? n : 0), 0);
   assert.ok(hides(20) > hides(300) * 1.01, `${hides(20)} and ${hides(300)}`);
 });
 
@@ -99,7 +99,7 @@ test('the painted land is what the ground is: as high as it stands before the sk
 
 test('from a mountain one looks down on it', () => {
   const top = country.high.reduce((best, high, at) => (high > country.high[best] ? at : best), 0), [x, z] = [top % CELLS, Math.floor(top / CELLS)].map((n) => (n + 0.5 - CELLS / 2) * CELL);
-  const from = painter.paint([x, country.high[top] + EYE, z], PER, TOP, HORIZON);
+  const from = painter.paint([x, country.high[top] + EYE, z], PER, TOP);
   const rows = (picture) => { let sum = 0; for (let i = 3; i < picture.pixels.length; i += 4) sum += picture.pixels[i] / 255; return sum / picture.width; };
   assert.ok(rows(from) < rows(land) / 4 && rows(land) > 5, `${rows(from)} and ${rows(land)}`);
 });
@@ -114,7 +114,7 @@ test('mountains stand on the horizon all around, some high and some low, and non
   for (let x = 0; x < land.width; x++) for (let y = rows[x] + 1; y < land.height; y++) assert.ok(at(x, y)[3] < 128, `${x}, ${y}`);
 });
 
-test('they are dark, and their feet are the haze that the street ends in', () => {
+test('they are dark, and so is the land at their feet: no mist lies there', () => {
   let brightest = 0, sum = 0, count = 0;
   for (let x = 0; x < land.width; x++) for (let y = 0; y < covered(x); y++) {
     const [r, g, b] = at(x, y);
@@ -124,5 +124,6 @@ test('they are dark, and their feet are the haze that the street ends in', () =>
   }
   assert.ok(brightest < 150, `${brightest}`);
   assert.ok(sum / count < 50, `${sum / count}`);
-  for (let x = 0; x < land.width; x += 7) at(x, 0).subarray(0, 3).forEach((n, c) => assert.ok(Math.abs(n - HORIZON[c] * 255) < 9, `${at(x, 0)}`));
+  const feet = [0, 1, 2].map((c) => { let all = 0; for (let x = 0; x < land.width; x++) all += at(x, 0)[c] / land.width; return all; });
+  assert.ok(feet.every((n, c) => n < HORIZON[c] * 255 * 0.75), `${feet}`);
 });

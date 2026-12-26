@@ -97,12 +97,12 @@ export function bakeCountry(): { country: Country; painter: Painter } {
 export function eyeAt({ high }: Country, x: number, z: number): From { return [x, spread(high, CELLS, CELL, x, z) + 1.44, z]; }
 
 /** The land all around, as it is mirrored. */
-export function bakeHorizon(painter: Painter, from: From): Horizon { return before(painter.paint(from, DIRECTIONS / (2 * Math.PI), HORIZON_TOP, HORIZON, 2)); }
+export function bakeHorizon(painter: Painter, from: From): Horizon { return before(painter.paint(from, DIRECTIONS / (2 * Math.PI), HORIZON_TOP, 2)); }
 
 /** A stretch of it that is `wide` around, with the direction `middle` in the middle. */
 export function bakeStretch(painter: Painter, from: From, middle: number, wide: number): Stretch {
   const first = Math.floor((middle - wide / 2) * SHARP), columns = Math.ceil(wide * SHARP);
-  return { ...before(painter.paint(from, SHARP, HORIZON_TOP, HORIZON, 1, first, columns, CLOSE)), begins: first / SHARP, wide: columns / SHARP };
+  return { ...before(painter.paint(from, SHARP, HORIZON_TOP, 1, first, columns, CLOSE)), begins: first / SHARP, wide: columns / SHARP };
 }
 
 function before({ width, height, pixels }: Land): Horizon {

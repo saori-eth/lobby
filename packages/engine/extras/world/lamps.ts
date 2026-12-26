@@ -6,10 +6,8 @@ import * as THREE from 'three/webgpu';
 import { rulesOf } from '../block/BlockPlace';
 import type { AreaGround } from '../block/BlockPlace';
 import { DISTRICT_SIZE } from './grid';
-import { endingHere, fogged } from './fog';
 import { PAVEMENT } from './ground';
 import { land, raised } from './relief';
-import { HORIZON } from './sky';
 
 /** The lamps stand this far apart along an avenue, in metres. */
 export const LAMP_SPACING = 32;
@@ -113,7 +111,7 @@ export function createLamps(): Lamps {
     const light = step(float(0.7), height);
     // Under the ground it is a reflection, and the ground is not a perfect mirror.
     const color = mix(vec3(0.05, 0.06, 0.085), vec3(1, 0.8, 0.55), light.mul(select(positionWorld.y.lessThan(0), 0.7, 1)));
-    return vec4(mix(color, endingHere(vec3(...HORIZON)), fogged(positionWorld.xz.sub(cameraPosition.xz).length())), select(positionWorld.y.lessThan(0), oneMinus(shown), 1));
+    return vec4(color, select(positionWorld.y.lessThan(0), oneMinus(shown), 1));
   })();
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'Street lamps';

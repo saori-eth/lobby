@@ -3,7 +3,7 @@ import {
   Fn, If, abs, attribute, cameraPosition, clamp, dFdx, dFdy, dot, float, floor, fract, fwidth, int, max, mix,
   normalGeometry, positionGeometry, positionWorld, reflect, screenCoordinate, select, sin, smoothstep, texture, varying, vec2, vec3, vec4,
 } from 'three/tsl';
-import { endingHere } from '../world/fog';
+import { endingHere } from '../world/distance';
 import { land, raised } from '../world/relief';
 import { skyUV } from '../world/skyTexture';
 import type { Ranges } from '../world/skyTexture';

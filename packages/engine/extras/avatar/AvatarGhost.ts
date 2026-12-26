@@ -6,7 +6,7 @@ import {
   oneMinus, positionGeometry, select, sin, smoothstep, userData, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import { identityHue } from '../world/tint';
-import { leaving } from '../world/fog';
+import { leaving } from '../world/distance';
 import { land, lift, stands } from '../world/relief';
 import { blendsLight, ground, light, over, shown } from './AvatarInside';
 import { AURA_HEAD, haze, nearness, veil } from './AvatarMaterial';

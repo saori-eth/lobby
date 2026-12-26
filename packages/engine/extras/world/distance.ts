@@ -1,26 +1,22 @@
-// The fog over the street's ground as the materials read it. The ground is clear up to `FOG_BEGINS` of the street's distance (./streetDistance) and the fog is whole at `FOG_WHOLE` of it. It is
-// measured across the ground, so from high up it is where it is on the street, but there it is no veil: things go into the black of the ground instead (`onto`). It takes what lies on the ground
-// and the boxes of blocks. Buildings, people and what they ride stand clear of it: the buildings end nowhere, and people where nobody tells of them any more (`leaving`).
+// What the distance does to the street as the materials read it. There is no fog over it: the ground, the buildings and the mountains are seen as far as there are any, with nothing before them but the
+// thin haze of ../light/Haze (`ending`). What is small fades out before that (`ended`), and people do where nobody tells of them any more (`leaving`).
 
 import { cameraPosition, float, fract, fwidth, max, min, positionWorld, renderGroup, sin, smoothstep, time, uniform, vec3 } from 'three/tsl';
 import type * as THREE from 'three/webgpu';
 
-import { FOG_BEGINS, FOG_WHOLE, PEOPLE_END, PEOPLE_FADE, STREET_DISTANCE } from './streetDistance';
+import { PEOPLE_END, PEOPLE_FADE, SMALL_ENDS, SMALL_FADES, STREET_DISTANCE } from './streetDistance';
 
-export { FOG_BEGINS, FOG_WHOLE };
-
-/** Where the fog begins and where it is whole, in metres. ../../systems/ClientStage sets both before each picture. */
-export const fogNear = uniform(FOG_BEGINS * STREET_DISTANCE.normal).setGroup(renderGroup);
-export const fogFar = uniform(FOG_WHOLE * STREET_DISTANCE.normal).setGroup(renderGroup);
+/** Where what is small ends, in metres (`STREET_DISTANCE`). ../../systems/ClientStage sets it before each picture. */
+export const streetEnd = uniform(STREET_DISTANCE.normal).setGroup(renderGroup);
 
 /** How far across the ground the eye is from the surface being drawn, in metres. */
 export function groundDistance(): THREE.Node<'float'> {
   return positionWorld.xz.sub(cameraPosition.xz).length();
 }
 
-/** How much of the fog lies over what is on the ground `distance` metres off, 0 to 1. */
-export function fogged(distance: THREE.Node<'float'> = groundDistance()): THREE.Node<'float'> {
-  return smoothstep(fogNear, fogFar, distance);
+/** How much of what is small is gone `distance` metres off across the ground, 0 to 1. */
+export function ended(distance: THREE.Node<'float'> = groundDistance()): THREE.Node<'float'> {
+  return smoothstep(streetEnd.mul(SMALL_FADES), streetEnd.mul(SMALL_ENDS), distance);
 }
 
 /** How much of a person, or of what they leave behind them, is gone `distance` metres off, 0 to 1. */
@@ -31,15 +27,12 @@ export function leaving(distance: THREE.Node<'float'>): THREE.Node<'float'> {
 /** Between which ways of looking at the ground one comes to look onto it, 1 being straight down and 0 along it, and how much of the haze is left then. */
 const ONTO = [0.006, 0.045] as const, LEFT = 0.1;
 
-/**
- * Whether one looks along the ground, which is 0, or onto it, which is 1. Along it the street ends in the haze. From above it goes on as far as there is
- * ground, black and a mirror. `steep` is 1 straight down, and 0 or less at the horizon and over it.
- */
+/** Whether one looks along the ground, through the haze that lies on it, which is 0, or onto it, which is 1: from above it is black, and a mirror. `steep` is 1 straight down, and 0 or less at the horizon and over it. */
 export function onto(steep: THREE.Node<'float'>): THREE.Node<'float'> {
   return smoothstep(ONTO[0], ONTO[1], steep);
 }
 
-/** The colour that the fog passes into, out of that of the haze at the horizon there. */
+/** The colour of the haze before a place on the ground, out of that at the horizon there. */
 export function ending(horizon: THREE.Node<'vec3'>, onto: THREE.Node<'float'>): THREE.Node<'vec3'> {
   return horizon.mul(onto.mul(LEFT - 1).add(1));
 }

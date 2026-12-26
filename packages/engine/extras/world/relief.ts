@@ -847,7 +847,7 @@ export class Relief {
 /** What `#work` goes by, for each row of cells and for each place along the two avenues, those along z first. */
 const ROW = new Float64Array((TILE_M / WIDE + 2) * TILE), STEEP = new Float64Array(ROW.length), ROADS = new Float64Array(2 * TILE), LIES = new Float64Array(2 * TILE);
 
-/** The land of the page. It is one, as the fog is (./fog): whatever is drawn on the street stands on it. */
+/** The land of the page. There is one: whatever is drawn on the street stands on it. */
 export const land = new Relief();
 
 /** What there is to be added to a place on the screen for it to be raised by `up` metres. */

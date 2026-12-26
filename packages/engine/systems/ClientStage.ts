@@ -1,5 +1,5 @@
 // The outside world's picture: the scene everything outside a block's inside is drawn in, with its sky
-// and the ground of dark glass, which has a fog of its own (../extras/world/fog). Whatever is to be seen out there is put in with `add`, and
+// and the ground of dark glass, with no fog over any of it (../extras/world/distance). Whatever is to be seen out there is put in with `add`, and
 // ./ClientGraphics draws it.
 //
 // People hang in this scene, but for those the visitor is in a block with: a block's inside is a
@@ -25,7 +25,7 @@ import type { Lamps } from '../extras/world/lamps';
 import { bakeSky, type SkyPixels } from '../extras/world/sky';
 import { GROUND_SIZE } from '../extras/world/grid';
 import { STREET_DISTANCE } from '../extras/world/streetDistance';
-import { FOG_BEGINS, FOG_WHOLE, fogFar, fogNear } from '../extras/world/fog';
+import { streetEnd } from '../extras/world/distance';
 import { land } from '../extras/world/relief';
 import { Glows } from '../extras/light/Glows';
 import { Haze } from '../extras/light/Haze';
@@ -153,9 +153,7 @@ export class ClientStage extends System<StageEvents> {
 
   /** The study freezes the camera here to compare identical views. */
   prepare(view: THREE.PerspectiveCamera, height: number, delta: number, auto = true): boolean {
-    const distance = this.world.graphics.streetDistance ?? STREET_DISTANCE.normal;
-    fogNear.value = distance * FOG_BEGINS;
-    fogFar.value = distance * FOG_WHOLE;
+    streetEnd.value = this.world.graphics.streetDistance ?? STREET_DISTANCE.normal;
     view.updateMatrixWorld();
     land.follow(view.position, () => this.world.outsides.places(), this.world.network?.areas() ?? [], delta, this.world.graphics.rig?.position);
     this.#ground.under(view, this.#height = height);

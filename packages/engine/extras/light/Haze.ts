@@ -2,7 +2,8 @@
 // which makes far buildings stand out against the sky and shows from a long way off where something is going on.
 //
 // It is a small map of the sky (`LightBaker.haze`), laid out as the sky's own (../world/sky) and made anew as the camera goes on. The
-// sky adds it, the ground ends in it, and buildings are seen through more of it the farther off they are.
+// sky adds it, and the ground and the buildings are seen through more of it the farther off they are: a little at most, for there is no fog
+// on the street.
 
 import { float, max, texture, vec3 } from 'three/tsl';
 import * as THREE from 'three/webgpu';

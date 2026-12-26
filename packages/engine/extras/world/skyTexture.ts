@@ -4,7 +4,7 @@ import type { Node } from 'three/webgpu';
 import { HORIZON_TOP, SKY_DISC } from './sky';
 import type { Horizon } from './sky';
 import { land } from './relief';
-import { ending, mirroring, onto } from './fog';
+import { ending, mirroring, onto } from './distance';
 import { BLUR, BLURS } from './wet';
 import type { Haze } from '../light/Haze';
 
@@ -72,7 +72,7 @@ export function paint(map: THREE.DataTexture, data: Uint8Array<ArrayBuffer>, wid
  * whole picture.) `reversed` says that depth runs from far to near, and `still` keeps the stars from flickering.
  *
  * Below the horizon it is the sky turned over and out of focus, as the ground mirrors it (./ground), which is seen where that ends: `far` metres away,
- * so from high up that is short of the horizon, and from there on it is the haze that the ground ends in. No more of it is
+ * so from high up that is short of the horizon, and from there on it is haze (`createRim`). No more of it is
  * drawn than the ground leaves (`trimSky`).
  */
 export function createSky(map: THREE.Texture, haze: Haze, { still = false, reversed = false, far = 2000 } = {}): THREE.Mesh {

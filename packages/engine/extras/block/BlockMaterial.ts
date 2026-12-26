@@ -3,8 +3,8 @@
 
 import { Fn, abs, cameraPosition, exp, fract, fwidth, max, min, mix, oneMinus, positionLocal, positionWorld, pow, saturate, smoothstep, step, userData, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
-import { HORIZON } from '../world/sky';
-import { endingHere, fogged } from '../world/fog';
+import { ended } from '../world/distance';
+import { coverageGrain } from './OutsideMaterial';
 import { display } from '../world/display';
 import { footing, land, raised } from '../world/relief';
 
@@ -83,8 +83,8 @@ function surface(isFloor: boolean): THREE.NodeMaterial {
   material.fog = false;
   raised(material, land.below(footing));
   material.fragmentNode = Fn(() => {
-    // Gone where the fog over the ground is whole, like the lines on it (../world/fog).
-    const far = oneMinus(fogged());
+    // Gone where what is small on the street ends (../world/distance).
+    const far = oneMinus(ended());
     const near = oneMinus(smoothstep(10, 70, distance));
     const open = oneMinus(closed);
     // A box one visits steps back: what its host put in it is the thing to see, and light added over
@@ -142,17 +142,16 @@ export const WALLS_MATERIAL = surface(false);
 export const FLOOR_MATERIAL = surface(true);
 
 // The twelve edges of the box, a pixel wide: whole in the owner's colour, brighter for a
-// visitor, grey and broken when the block is closed. They fade into the fog over
-// the ground, and are not drawn past it.
+// visitor, grey and broken when the block is closed. They dissolve where what is
+// small on the street ends, and are not drawn past that.
 export const EDGES_MATERIAL = new THREE.NodeMaterial();
 EDGES_MATERIAL.fog = false;
 raised(EDGES_MATERIAL, land.below(footing));
 EDGES_MATERIAL.fragmentNode = Fn(() => {
-  const fog = fogged();
-  fog.greaterThanEqual(1).discard();
+  coverageGrain().lessThan(ended()).discard();
   const whole = mix(stateColor.mul(0.46), mix(tint, vec3(1), 0.44), visiting);
   // Every edge runs along one axis, so the sum of the coordinates counts metres along it.
   const along = positionWorld.x.add(positionWorld.y).add(positionWorld.z);
   const color = whole.mul(oneMinus(closed.mul(breaks(along))));
-  return vec4(mix(display(color), endingHere(vec3(...HORIZON)), fog), 1);
+  return vec4(display(color), 1);
 })();

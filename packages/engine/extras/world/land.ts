@@ -8,8 +8,7 @@
 //
 // What is seen of it from far off is also painted, by `bakeLand`: it walks outwards from the eye in every direction, step by step, and paints whatever rises over
 // what it has already seen. The loading screen shows that, and the black ground and the glass of the street mirror it. What makes mountains large is what makes far mountains large:
-// slopes with smaller slopes in them down to a pixel, one range behind the other and each paler than the one before it, some of them in the shadow of clouds, and
-// feet that are gone in the haze that the street ends in. They are kept nearly as dark as the ground, so that the lights of the street stay the brightest there is.
+// slopes with smaller slopes in them down to a pixel, one range behind the other and each paler than the one before it, and some of them in the shadow of clouds. They are kept nearly as dark as the ground, so that the lights of the street stay the brightest there is.
 import { MOON } from '../light/lightGrid';
 
 /** How many cells the country has along each side, how wide one is, in metres, and how long a side is. It goes on over its edge from the other side. The middle of the world is in the middle. */
@@ -43,10 +42,6 @@ export const LOOK = {
   steep: [0.3, 0.5], high: [70, 170],
   /** The air before the mountains: after how many metres it hides most of them, from where on, and its colour. */
   airy: 12500, clear: 1700, air: [17, 30, 47],
-  /** How high the mist is, how much of what is behind it a metre of it hides on the ground, and how high over the horizon the haze of the street reaches up, in radians. */
-  mist: 38.5, thick: 0.00091, feet: 0.02,
-  /** That haze lies low: after how many metres that the eye is higher there is about a third of it left. */
-  low: 110,
   /** The slopes count for more than they are: from so far off one would see little of the relief. */
   steeper: 1.5,
   /** How many times as small the smallest shapes are as those of the relief, how steep they are against them, and after how many metres they begin to run together. */
@@ -354,15 +349,15 @@ export class Painter {
   }
 
   /**
-   * What is seen of the land from a place, with `per` pixels to a radian, as high as `top`, in radians, before a haze of this colour. With `coarse` the steps are so many times as long.
+   * What is seen of the land from a place, with `per` pixels to a radian, as high as `top`, in radians. With `coarse` the steps are so many times as long.
    * It is all of the horizon, or `width` columns of it from the one numbered `first` on, and what of the land is `nearest` metres away or more.
    */
-  paint([eyeX, eye, eyeZ]: From, per: number, top: number, horizon: readonly [number, number, number], coarse = 1, first = 0, width = Math.round(2 * Math.PI * per), nearest = NEAREST): Land {
+  paint([eyeX, eye, eyeZ]: From, per: number, top: number, coarse = 1, first = 0, width = Math.round(2 * Math.PI * per), nearest = NEAREST): Land {
     const field = this.#high, steepX = this.#steepX, steepZ = this.#steepZ, lit = this.#lit, mask = CELLS - 1;
     const height = Math.ceil(top * per);
-    const pixels = new Uint8ClampedArray(width * height * 4), haze = horizon.map((n) => n * 255);
-    const { rock, snow, glass, snowy, shadow, fill, airy, clear, air, mist, thick, feet, low, steeper, finer: small, rough, softer } = LOOK;
-    const middleX = eyeX / CELL + CELLS / 2 - 0.5 + CELLS * 64, middleZ = eyeZ / CELL + CELLS / 2 - 0.5 + CELLS * 64, below = Math.exp(-Math.max(eye, 0) / mist), hazy = Math.exp(-Math.max(eye, 0) / low);
+    const pixels = new Uint8ClampedArray(width * height * 4);
+    const { rock, snow, glass, snowy, shadow, fill, airy, clear, air, steeper, finer: small, rough, softer } = LOOK;
+    const middleX = eyeX / CELL + CELLS / 2 - 0.5 + CELLS * 64, middleZ = eyeZ / CELL + CELLS / 2 - 0.5 + CELLS * 64;
     const further = FURTHER ** coarse, step = STEP * coarse;
     for (let i = 0; i < width; i++) {
       const cos = Math.cos((first + i + 0.5) / per) / CELL, sin = Math.sin((first + i + 0.5) / per) / CELL, column = i * height * 4;
@@ -389,10 +384,7 @@ export class Painter {
           const up = 1 / Math.sqrt(nx * nx + 1 + nz * nz), facing = Math.max(0, (nx * LOW[0] + LOW[1] + nz * LOW[2]) * up);
           const white = smooth(tall + (up - 0.6) * 386, snowy - 96, snowy + 120), moon = lit[k] * p + lit[k1] * q + lit[k2] * m + lit[k3] * n;
           const light = shadow * (0.4 + 0.6 * up) + fill * Math.max(0, (nx * FILL[0] + FILL[1] + nz * FILL[2]) * up) + (1 - shadow) * facing * Math.sqrt(facing) * moon, through = Math.min(1, Math.exp((clear - at) / airy));
-          // What the mist leaves of it: it lies low, so a ray to a summit is soon out of it.
-          const rises = Math.max(tall, 0) - Math.max(eye, 0), deep = Math.abs(rises) < 0.5 ? below : mist * (below - Math.exp(-Math.max(tall, 0) / mist)) / rises;
-          const left = (1 - Math.exp(-((row / per / feet) ** 1.5)) * hazy) * Math.exp(-thick * at * deep);
-          const shown = (c: number) => ((glass[c] + ((rock[c] + (snow[c] - rock[c]) * white) * light - glass[c]) * stone) * through + air[c] * (1 - through)) * left + haze[c] * (1 - left);
+          const shown = (c: number) => (glass[c] + ((rock[c] + (snow[c] - rock[c]) * white) * light - glass[c]) * stone) * through + air[c] * (1 - through);
           const r = shown(0), h = shown(1), c = shown(2);
           if (fresh) {
             red = r;

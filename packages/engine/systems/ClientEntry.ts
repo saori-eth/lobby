@@ -2,7 +2,7 @@
 // when ready, or the street again if entry fails.
 import { NodeMaterial, QuadMesh } from 'three/webgpu';
 import { Fn, abs, atan, float, floor, fract, max, min, screenSize, screenUV, sin, smoothstep, time, uint, uniform, uniformArray, vec2, vec3, vec4 } from 'three/tsl';
-import { cellLight, cellSeed } from '../extras/world/fog';
+import { cellLight, cellSeed } from '../extras/world/distance';
 import { HORIZON } from '../extras/world/sky';
 import { System } from './System';
 

@@ -8,10 +8,6 @@ import { HAZE_BEGINS, HAZE_HIDES, HAZE_THICK, LAMP, LAMP_HAZE, LAMP_HAZE_THIN, L
 import { BLUR, BLURS, MIST_FLAT, MIST_HIGH, MIST_LIGHT, MIST_LINES, MIST_SKY, MIST_THICK, MIST_WIDE, MOONLIT, POOL, SHEEN, STONE, WET, WET_SIDE, WIND } from 'mv-engine/extras/world/wet';
 import { came, countFiles, onProgress, progress, silence, waitsFor } from './progress';
 import { heaven, land, lens as lensOf, start, stretch } from './sky';
-import { FOG_BEGINS, FOG_WHOLE, streetDistance } from 'mv-engine/extras/world/streetDistance';
-
-/** The street's distance the world will start with, so the ground fades into the fog where it will (mv-engine/extras/world/fog). */
-const DISTANCE = (() => { try { return streetDistance(localStorage.getItem('lobby.quality')); } catch { return streetDistance(null); } })();
 
 const vec3 = (of: readonly number[]) => `vec3(${of.join(', ')})`;
 
@@ -158,9 +154,9 @@ vec3 pavement(vec3 ray) {
   float beside = repeatAt(along, 32.), next = beside - sign(beside) * 32., far = step(16., along);
   float shine = (lamp(beside, street - 9.) + lamp(beside, street + 9.)) * far
     + (lamp(next, street - 9.) + lamp(next, street + 9.)) * (1. - far * step(along, 32.));
-  // Seen from the city they go up and down behind its edge with the hills, or not at all.
+  // Seen from the city they go up and down behind its edge with the hills, or not at all. From elsewhere hills hide them sooner or later, and here, where all is flat, they end.
   vec2 whole = abs(point), here = abs(ground);
-  float level = max(1. - smoothstep(${CITY + 12}., ${CITY + 60}., max(whole.x, whole.y)), step(${CITY}., max(here.x, here.y)));
+  float level = max(1. - smoothstep(${CITY + 12}., ${CITY + 60}., max(whole.x, whole.y)), step(${CITY}., max(here.x, here.y)) * (1. - smoothstep(270., 320., length(direction.xz))));
   shine *= level;
   vec3 spill = max(sqrt(${vec3(OPEN)} + ${vec3(LAMP)} * shine) - .2, 0.);
   float most = max(max(spill.r, spill.g), spill.b);
@@ -172,7 +168,9 @@ vec3 pavement(vec3 ray) {
 
   float curb = min(street - 9., (road.x + road.y - 20.7) * .70710678);
   float width = max(fwidth(curb), .0001);
-  float neon = .41 * exp(-abs(curb) / .14) + .13 * exp(-abs(curb) / .58);
+  // Spread over a pixel where that is wider than the light.
+  vec2 wide = max(vec2(.14, .58), .5 * width);
+  float neon = dot(vec2(.41, .13) * sqrt(vec2(.14, .58) / wide), exp(-abs(curb) / wide));
   float strip = stroke(curb, width, .019, 12.);
   float second = stroke(curb - .12, width, .006, 12.);
   float inlay = stroke(curb + .16, width, .036, 12.)
@@ -184,15 +182,13 @@ vec3 pavement(vec3 ray) {
 
   float settled = smoothstep(0., 18., front - min(145., length(point - ground)));
   float power = light > 0. ? light : mix(.24, 1., settled);
-  // The fog over the ground, and the haze before it.
-  float away = length(direction.xz);
-  float fog = max(smoothstep(${(FOG_BEGINS * DISTANCE).toFixed(1)}, ${(FOG_WHOLE * DISTANCE).toFixed(1)}, away),
-    clamp((away - ${HAZE_BEGINS}.) / ${HAZE_THICK}., 0., ${HAZE_HIDES}));
+  // The haze before it.
+  float air = clamp((length(direction.xz) - ${HAZE_BEGINS}.) / ${HAZE_THICK}., 0., ${HAZE_HIDES});
   // The mist on the ground, evenly thick until there is the map that has its drifts.
   float drift = mix(.5, texture(wet, point / ${MIST_WIDE.toFixed(1)} + vec2(${WIND.join(', ')}) * max(t, 0.)).r, detail);
   float mist = 1. - exp(-${MIST_THICK} * min(${MIST_HIGH} / max(steep, .004), 60.) * smoothstep(${MIST_FLAT.join(', ')}, steep) * (drift * drift * .6 + .24));
   vec3 seen = mix(mix(glass, slab, power), pool * ${MIST_LIGHT} + (horizon + glow(0.)) * ${MIST_SKY}, mist) + lines * power * (1. - ${MIST_LINES} * mist);
-  return mix(seen, horizon + glow(0.), fog);
+  return mix(seen, horizon + glow(0.), air);
 }
 
 void main() {
