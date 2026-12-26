@@ -1,5 +1,5 @@
-// People between real pages: an account and its seed phrase, the same person on another device, an account of an older
-// release, names over heads, writing to each other, following, going to a friend, muting and signing out
+// People between real pages: an account and its seed phrase, the same person on another device, names over heads,
+// writing to each other, following, going to a friend, muting and signing out
 // (packages/engine/systems/ClientAccount.ts, ClientFollows.ts, ClientChat.ts).
 //
 // It launches headless Chromium with a browser context for each device, and a node, a Nostr relay (apps/relay) and a dev
@@ -102,8 +102,8 @@ async function startWeb(relay) {
 
 const errors = [];
 
-/** Opens a page as somebody who starts at `at`, in a browser of their own. `before` runs in it before anything of the page's, and what `refused` matches does not load. */
-async function open(browser, url, node, at, name, videoDir, before, refused) {
+/** Opens a page as somebody who starts at `at`, in a browser of their own. */
+async function open(browser, url, node, at, name, videoDir) {
   const context = await browser.newContext({
     viewport: SIZE, deviceScaleFactor: 1,
     ...(videoDir ? { recordVideo: { dir: videoDir, size: SIZE } } : {}),
@@ -111,8 +111,6 @@ async function open(browser, url, node, at, name, videoDir, before, refused) {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin });
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(`${name}: ${error.message}`));
-  if (before) await page.addInitScript(...before);
-  if (refused) await page.route(refused, (route) => route.abort());
   await page.goto(`${url}?node=${encodeURIComponent(node)}&at=${at}`);
   const person = { context, page, name };
   await arrived(person);
@@ -139,23 +137,6 @@ async function arrived({ page, name }) {
 async function becomes(person, press) {
   await Promise.all([person.page.waitForEvent('load', { timeout: 120_000 }), press()]);
   await arrived(person);
-}
-
-/** Runs in the page before anything of its own: puts there what release 1.63 kept of an account with this key and records. */
-function oldBrowser([secret, pubkey, records]) {
-  // The frames of the page have no storage, and a page that loads again has what it kept.
-  if (self !== top || localStorage.getItem('mv.root-seed')) return;
-  localStorage.setItem(`lobby.records.${pubkey}`, JSON.stringify(records));
-  const request = indexedDB.open('lobby-account', 1);
-  request.onupgradeneeded = () => request.result.createObjectStore('account');
-  request.onsuccess = async () => {
-    const seal = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, seal, new Uint8Array(secret));
-    const transaction = request.result.transaction('account', 'readwrite');
-    transaction.objectStore('account').put({ way: 'key', passkey: false, seal, iv, sealed }, 'current');
-    transaction.oncomplete = () => request.result.close();
-  };
 }
 
 /** With MV_SHOTS=<folder> it keeps a picture of the page there. */
@@ -220,7 +201,6 @@ async function pressRow(person, list, name, action) {
 
 async function main() {
   const { Relay } = await import('../../relay/src/relay.ts');
-  const { deviceDraft, followDraft, newSecret, publicKey, sign } = await import('../../../packages/engine/extras/nostr/nostr.ts');
   const relay = new Relay({ port: await freePort() });
   const relayUrl = `ws://127.0.0.1:${await relay.ready}`;
   const node = await startNode();
@@ -228,7 +208,7 @@ async function main() {
   const browser = await chromium.launch({ args: (process.env.CHROMIUM_ARGS ?? '').split(' ').filter(Boolean) });
   const videoDir = VIDEO ? mkdtempSync(join(tmpdir(), 'mv-people-video-')) : undefined;
   const said = [];
-  let pat, sam, phone, olga;
+  let pat, sam, phone;
   try {
     // Pat looks along -Z at Sam, five and a half metres away, and Sam the other way at Pat.
     pat = await open(browser, web.url, node, '0,5.5,0', 'Pat', videoDir && join(videoDir, 'pat'));
@@ -433,32 +413,6 @@ async function main() {
     await pat.page.waitForFunction(() => mv.entities.people.size === 1, null, { timeout: WAIT_MS });
     await linger(1.5);
 
-    // Somebody with an account of release 1.63, whom Pat follows by the old key.
-    const secret = newSecret(), oldKey = publicKey(secret), samKey = await sam.page.evaluate(() => mv.account.me.pubkey);
-    await pat.page.evaluate((key) => mv.follows.follow(key), oldKey);
-    const ended = deviceDraft('ab'.repeat(32), 'Olga', Math.floor(Date.now() / 1000) - 40 * 86400);
-    const records = [
-      sign(secret, { ...ended, tags: [...ended.tags, ['expiration', String(Math.floor(Date.now() / 1000) - 10 * 86400)]] }),
-      sign(secret, followDraft(samKey, true)),
-    ];
-    // The first pages cannot load what makes the new key. The one that can has all of the old account still.
-    const refused = /\/nostr\/phrase\.ts/;
-    olga = await open(browser, web.url, node, '300,300,0', 'Olga', undefined, [oldBrowser, [[...secret], oldKey, records]], refused);
-    // The first may have looked before the test had written, so it is the second that surely tried.
-    const tried = olga.page.waitForEvent('requestfailed', { predicate: (request) => refused.test(request.url()), timeout: WAIT_MS });
-    await becomes(olga, () => olga.page.reload());
-    await tried;
-    check(await olga.page.evaluate(() => !mv.account.me && localStorage.getItem('lobby.account') === null), 'an account that could not be taken over does not count as made');
-    await olga.page.unroute(refused);
-    await becomes(olga, () => olga.page.reload());
-    await olga.page.waitForFunction(() => mv.account.me?.name === 'Olga', null, { timeout: WAIT_MS });
-    check(await olga.page.evaluate((key) => mv.follows.isFollowing(key), samKey), 'the follows of the old account come along');
-    const newKey = await olga.page.evaluate(() => mv.account.me.pubkey);
-    check(newKey !== oldKey, 'the account has the key of its phrase');
-    await pat.page.waitForFunction(([was, is]) => mv.follows.isFollowing(is) && !mv.follows.isFollowing(was), [oldKey, newKey], { timeout: WAIT_MS });
-    said.push('an account of release 1.63 goes on under its phrase, with its name, follows and followers');
-    await olga.context.close();
-
     // The same name twice.
     await caption(sam, 'renames himself "Pat"');
     await openApp(sam, 'account');
@@ -493,7 +447,7 @@ async function main() {
     check(relay.count > 0, 'the relay kept the records');
     console.log(`ok    people: ${said.join('; ')}; the relay keeps ${relay.count} records`);
   } finally {
-    for (const one of [pat, sam, phone, olga]) await one?.context.close();
+    for (const one of [pat, sam, phone]) await one?.context.close();
     await browser.close();
     await web.close();
     await relay.close();

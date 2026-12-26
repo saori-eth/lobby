@@ -12,7 +12,7 @@ const { ClientAccount } = await import('../systems/ClientAccount.ts');
 const { ClientFollows } = await import('../systems/ClientFollows.ts');
 const { browserSeed } = await import('../extras/nostr/AccountStore.ts');
 const { nostrKey, phraseOf, readPhrase } = await import('../extras/nostr/phrase.ts');
-const { deviceDraft, followDraft, movedDraft, newSecret, publicKey, sign, toHex } = await import('../extras/nostr/nostr.ts');
+const { followDraft, newSecret, publicKey, sign, toHex } = await import('../extras/nostr/nostr.ts');
 
 const relay = new Relay({ port: 0 });
 const url = `ws://127.0.0.1:${await relay.ready}`;
@@ -29,18 +29,6 @@ globalThis.localStorage = {
   setItem: (key, value) => void turn.set(key, String(value)),
   removeItem: (key) => void turn.delete(key),
 };
-/** What release 1.63 kept of an account in the browser whose turn it is: one row of one table. */
-const OLD = 'old account';
-globalThis.indexedDB = {
-  databases: async () => (turn.has(OLD) ? [{ name: 'lobby-account' }] : []),
-  open: () => answer({ close() {}, transaction: () => ({ objectStore: () => ({ get: () => answer(turn.get(OLD)) }) }) }),
-  deleteDatabase: () => (turn.delete(OLD), answer()),
-};
-function answer(result) {
-  const request = { result };
-  queueMicrotask(() => request.onsuccess?.());
-  return request;
-}
 let loads = 0;
 globalThis.location = { reload: () => void loads++ };
 
@@ -142,56 +130,18 @@ test('signing out leaves another guest, and the phrase brings the person back', 
   assert.deepEqual(back.account.me, { pubkey, name: 'Sam' });
 });
 
-test('whoever follows a key of an older release follows the account it moved to', async () => {
-  const old = newSecret();
-  const page = await open();
-  await page.account.create('Kim');
-  page.follows.follow(publicKey(old));
-  await until(() => page.follows.isFollowing(publicKey(old)), 'the old key is followed');
-  const to = publicKey(newSecret());
-  const writer = new WebSocket(url);
-  await new Promise((resolve) => (writer.onopen = resolve));
-  // Somebody else's word that it moved is nothing to go by.
-  writer.send(JSON.stringify(['EVENT', sign(newSecret(), movedDraft(publicKey(newSecret())))]));
-  writer.send(JSON.stringify(['EVENT', sign(old, movedDraft(to))]));
-  await until(() => page.follows.isFollowing(to), 'the new key is followed');
-  assert.equal(page.follows.isFollowing(publicKey(old)), false);
-  assert.equal(page.follows.people().filter((one) => one.following).length, 1);
-  writer.close();
-});
-
-test('an account of an older release is taken over by the next page if the first one could not', async () => {
-  const secret = newSecret(), key = publicKey(secret), friend = publicKey(newSecret());
-  const seal = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']), iv = crypto.getRandomValues(new Uint8Array(12));
-  /** A browser with an account of 1.63. */
-  const older = async () => new Map([
-    [OLD, { way: 'key', seal, iv, sealed: await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, seal, secret) }],
-    [`lobby.records.${key}`, JSON.stringify([sign(secret, deviceDraft('ab'.repeat(32), 'Olga')), sign(secret, followDraft(friend, true))])],
-  ]);
-  const breaks = () => { throw new Error('the page broke'); };
-  const fan = await open();
-  await fan.account.create('Fan');
-  fan.follows.follow(key);
-
-  const storage = await older();
-  const broken = await open(storage, [url], breaks);
-  assert.equal(broken.account.me, undefined);
-  assert.equal(storage.has('lobby.account'), false, 'the browser has no account before all of it is there');
-  const page = await open(storage);
-  assert.equal(page.account.me.name, 'Olga');
-  assert.ok(page.follows.isFollowing(friend));
-  assert.ok(storage.has('lobby.account'));
-  await until(() => fan.follows.isFollowing(page.account.me.pubkey), 'the follower goes along');
-  const again = await open(storage);
-  assert.deepEqual(again.account.me, page.account.me);
-
-  // Somebody whom the broken page took for a guest makes an account there: it has the follows too, under the name they chose.
+test('an account is there only when all of it is, and two presses make one', async () => {
   let whole = false;
-  const guest = await open(await older(), [], () => (whole ? browserSeed() : breaks()));
-  await assert.rejects(guest.account.create('Olive'), /the page broke/);
-  assert.equal(guest.storage.has('lobby.account'), false);
+  const page = await open(new Map(), [], () => {
+    if (!whole) throw new Error('the page broke');
+    return browserSeed();
+  });
+  await assert.rejects(page.account.create('Olive'), /the page broke/);
+  assert.equal(page.account.me, undefined);
+  assert.equal(page.storage.has('lobby.account'), false, 'the person is still a guest, who can try again');
   whole = true;
-  await Promise.all([guest.account.create('Olive'), guest.account.create('Oliver')]);
-  assert.equal(guest.account.me.name, 'Olive', 'one of two presses makes the account');
-  assert.ok(guest.follows.isFollowing(friend));
+  await Promise.all([page.account.create('Olive'), page.account.create('Oliver')]);
+  assert.equal(page.account.me.name, 'Olive');
+  assert.ok(page.storage.has('lobby.account'));
+  assert.deepEqual((await open(page.storage, [])).account.me, page.account.me);
 });

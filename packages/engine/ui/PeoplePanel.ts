@@ -27,7 +27,7 @@ export class PeoplePanel {
   readonly #friends = get('friends');
   readonly #off: (() => void)[] = [];
   /** What `leave-confirm` does: signing out, or in as another. */
-  #leave?: () => Promise<void>;
+  #leave?: () => void;
 
   /** `close` puts the tablet away, and `join` opens Account for a guest who wants an account. */
   constructor(readonly world: World, readonly close: () => void, join: () => void) {
@@ -126,7 +126,7 @@ export class PeoplePanel {
   }
 
   /** Asks before the person this browser is goes from it. */
-  #ask(question: string, does: string, leave: () => Promise<void>): void {
+  #ask(question: string, does: string, leave: () => void): void {
     this.reset();
     get('leaving-note').textContent = question;
     button('leave-confirm').textContent = does;

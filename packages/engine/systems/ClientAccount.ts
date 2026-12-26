@@ -20,10 +20,9 @@ import type { WorldOptions } from '../World';
 import type { KindName } from '../extras/avatar/MountKit';
 import { becomeAnother, keepSignedIn, onAnother, signedIn } from '../extras/nostr/AccountStore';
 import { NostrRelays, MINE } from '../extras/nostr/NostrRelays';
-import { type OldAccount, forgetOldAccount, oldAccount } from '../extras/nostr/oldAccount';
 import {
-  type Draft, type NostrEvent, APP_KIND, DEVICE, FOLLOW, cleanName, deviceDraft, label, movedDraft, newer,
-  publicKey, readDevice, readFollow, readMoved, readStatement, sign, tag, verified,
+  type Draft, type NostrEvent, APP_KIND, DEVICE, FOLLOW, cleanName, deviceDraft, label, newer, publicKey, readDevice,
+  readStatement, sign, tag, verified,
 } from '../extras/nostr/nostr';
 
 export interface Me {
@@ -65,8 +64,8 @@ export class ClientAccount extends System<AccountEvents> {
   /** Who the people nearby are, by peer. */
   readonly #known = new Map<string, Known>();
   #off?: () => void;
-  /** What is being done to have the account here. One thing waits for the other, so that no two of them make it. */
-  #begun: Promise<void> = Promise.resolve();
+  /** The account that is being made, so that two presses make one. */
+  #making?: Promise<void>;
 
   /** Whoever hears the account's records from the relays: ./ClientFollows. */
   heard: (event: NostrEvent) => void = () => {};
@@ -85,7 +84,7 @@ export class ClientAccount extends System<AccountEvents> {
     });
     // Another page of this browser signed in or out: this one is that person too, or no longer.
     this.#off = onAnother(() => location.reload());
-    void this.#next(() => this.#resume()).catch((error) => console.warn('The account is not here until the page loads again.', error));
+    if (this.#seed && signedIn()) void this.#enter().catch((error) => console.warn('The account is not here until the page loads again.', error));
   }
 
   get state(): AccountState {
@@ -158,9 +157,10 @@ export class ClientAccount extends System<AccountEvents> {
   /** Makes an account of the guest at this page, under this name. */
   async create(name: string): Promise<void> {
     const cleaned = cleanName(name);
-    if (!cleaned) return;
-    // The account of an older release is still there if the page could not take it over.
-    await this.#next(async () => { if (!signedIn()) await this.#make(cleaned, await oldAccount()); });
+    if (!cleaned || signedIn()) return;
+    // The browser has it only when all of it is there: until then the person is a guest, who can try again.
+    this.#making ??= this.#enter(cleaned).then(keepSignedIn).finally(() => { this.#making = undefined; });
+    await this.#making;
   }
 
   /** Has this browser be the person with this seed phrase, and loads the page again. It fails if it is none, and says why. */
@@ -170,8 +170,7 @@ export class ClientAccount extends System<AccountEvents> {
   }
 
   /** Has this browser forget the person, and loads the page again for a new guest. Only the seed phrase brings them back. */
-  async signOut(): Promise<void> {
-    await forgetOldAccount();
+  signOut(): void {
     this.#leave();
   }
 
@@ -230,12 +229,12 @@ export class ClientAccount extends System<AccountEvents> {
     this.#relays?.publish(event);
   }
 
-  /** The records of the account this browser keeps, and the one by which an old key says that it moved here. */
+  /** The records of the account this browser keeps. */
   kept(pubkey = this.me?.pubkey): NostrEvent[] {
     if (!pubkey) return [];
     try {
       const events = JSON.parse(localStorage.getItem(RECORDS + pubkey) ?? '[]') as unknown[];
-      return events.filter((event): event is NostrEvent => verified(event) && (event.pubkey === pubkey || readMoved(event) === pubkey));
+      return events.filter((event): event is NostrEvent => verified(event) && event.pubkey === pubkey);
     } catch {
       return [];
     }
@@ -247,21 +246,6 @@ export class ClientAccount extends System<AccountEvents> {
     const seed = typeof this.#seed === 'function' ? this.#seed() : this.#seed;
     if (!seed) throw new Error('This page does not know who you are');
     return seed;
-  }
-
-  /** Does this once what is under way is done, also if that failed. */
-  #next(work: () => Promise<void>): Promise<void> {
-    const done = this.#begun.then(work);
-    this.#begun = done.catch(() => {});
-    return done;
-  }
-
-  async #resume(): Promise<void> {
-    if (!this.#seed) return;
-    const old = signedIn() ? undefined : await oldAccount();
-    // Another page of this browser may have been quicker.
-    if (signedIn()) await this.#enter();
-    else if (old) await this.#make('', old);
   }
 
   /** Takes up the account of this browser's seed, under a new name or the one it has. */
@@ -277,27 +261,6 @@ export class ClientAccount extends System<AccountEvents> {
     this.#set({ state: 'in', me: { pubkey, name: name || this.#recorded() } });
     this.#show();
     this.#introduce();
-  }
-
-  /**
-   * Makes an account of this browser's seed, under this name or the one it had, with the follows of the one an older release
-   * kept here. The browser has it only when all of it is done. If something fails or the page is closed before, the person is
-   * still a guest, and the next page does all of it again, which comes to the same.
-   */
-  async #make(name: string, old: OldAccount | undefined): Promise<void> {
-    const kept = old ? this.kept(old.secret ? publicKey(old.secret) : old.pubkey) : [];
-    const named = kept.filter((event) => readDevice(event, 0)).sort((a, b) => b.created_at - a.created_at)[0];
-    await this.#enter(name || (named && readDevice(named, 0)?.name));
-    for (const event of kept) {
-      const follow = readFollow(event);
-      if (follow?.on) this.world.follows?.follow(follow.pubkey);
-    }
-    if (old?.secret) {
-      const moved = sign(old.secret, movedDraft(this.me!.pubkey));
-      this.#keep(moved, this.me!.pubkey);
-      this.#relays?.publish(moved);
-    }
-    keepSignedIn();
   }
 
   /** What the person's record says they are called. */
@@ -332,15 +295,15 @@ export class ClientAccount extends System<AccountEvents> {
     this.heard(event);
   }
 
-  /** Keeps a record of an account in this browser, in place of an older one at its address. */
-  #keep(event: NostrEvent, account = event.pubkey): void {
-    const kept = this.kept(account);
+  /** Keeps a record of the account in this browser, in place of an older one at its address. */
+  #keep(event: NostrEvent): void {
+    const kept = this.kept(event.pubkey);
     const at = (one: NostrEvent) => `${one.kind}:${tag(one, 'd')}`;
     const older = kept.find((one) => at(one) === at(event));
     if (older && (older.created_at > event.created_at || older.id === event.id)) return;
     const events = [...kept.filter((one) => one !== older), event];
     try {
-      localStorage.setItem(RECORDS + account, JSON.stringify(events));
+      localStorage.setItem(RECORDS + event.pubkey, JSON.stringify(events));
     } catch {
       // A full storage keeps what it had: the relays have the rest.
     }

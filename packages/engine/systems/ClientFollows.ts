@@ -12,9 +12,7 @@
 import { System } from './System';
 import type { Known } from './ClientAccount';
 import { CELL_SIZE } from '../extras/world/grid';
-import {
-  type NostrEvent, APP_KIND, DEVICE, FOLLOW, MOVED, PROFILE_KIND, followDraft, readDevice, readFollow, readMoved, readProfileName,
-} from '../extras/nostr/nostr';
+import { type NostrEvent, APP_KIND, DEVICE, FOLLOW, followDraft, readDevice, readFollow } from '../extras/nostr/nostr';
 
 /** The most people one follows, as the protocol takes them (`MAX_FOLLOWING`), and the most followers that are kept. */
 export const MOST_FOLLOWED = 1000;
@@ -45,8 +43,6 @@ export class ClientFollows extends System<FollowsEvents> {
   readonly #followers = new Map<string, { at: number; on: boolean }>();
   /** The newest record of each device, by its identity. */
   readonly #devices = new Map<string, NostrEvent>();
-  /** Names from profiles, for people with no record of a device. */
-  readonly #profiles = new Map<string, string>();
   /** Friends a node told of, by peer: their identity and cell. */
   readonly #friends = new Map<string, { identity: string; cell: { x: number; z: number } }>();
   #findable = true;
@@ -139,7 +135,7 @@ export class ClientFollows extends System<FollowsEvents> {
     for (const event of this.#devices.values()) {
       if (event.pubkey === pubkey && (!newest || event.created_at > newest.created_at)) newest = event;
     }
-    return (newest && readDevice(newest)?.name) || this.#profiles.get(pubkey) || '';
+    return (newest && readDevice(newest)?.name) || '';
   }
 
   /**
@@ -202,18 +198,7 @@ export class ClientFollows extends System<FollowsEvents> {
   #heard(event: NostrEvent): void {
     const me = this.world.account.me;
     if (!me) return;
-    if (event.kind === PROFILE_KIND) {
-      const name = readProfileName(event);
-      if (name) this.#profiles.set(event.pubkey, name);
-      return this.emit('changed');
-    }
     if (event.kind !== APP_KIND) return;
-    const moved = readMoved(event);
-    if (moved) {
-      // An account of an older release goes on under another key: whoever followed it follows that one.
-      if (this.follow(event.pubkey, false)) this.follow(moved);
-      return;
-    }
     const follow = readFollow(event);
     const device = readDevice(event);
     if (follow && event.pubkey === me.pubkey) {
@@ -244,10 +229,7 @@ export class ClientFollows extends System<FollowsEvents> {
       if (watched !== this.#watched) {
         this.#watched = watched;
         relays.watch('followers', [{ kinds: [APP_KIND], '#p': [me.pubkey], '#t': [FOLLOW] }]);
-        relays.watch('people', authors.length ? [
-          { authors, kinds: [APP_KIND], '#t': [DEVICE, MOVED] },
-          { authors, kinds: [PROFILE_KIND] },
-        ] : null);
+        relays.watch('people', authors.length ? [{ authors, kinds: [APP_KIND], '#t': [DEVICE] }] : null);
       }
     }
     this.#tell();

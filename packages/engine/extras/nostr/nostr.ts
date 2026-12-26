@@ -7,12 +7,9 @@
 //   * `ws.lobby.device:<identity>` says that the world identity in hex is this account's: it is what a person shows the
 //     people they meet (`PeerReliable::About` in shared/proto), and it lets those who follow them find that identity at
 //     a node. Its content is `{"name": ...}`. The identity and the key both come from the person's seed phrase
-//     (./phrase), so an account has one identity and one such record, whichever of their devices signed it last. Those
-//     of releases up to 1.63 end with an `expiration` (NIP-40).
+//     (./phrase), so an account has one identity and one such record, whichever of their devices signed it last.
 //   * `ws.lobby.follow:<pubkey>` says whether the account follows that one: a `state` of `on` or `off`. One record for
 //     each person, so that two devices that follow two people at once do not undo each other.
-//   * `ws.lobby.moved` says that the account goes on under the key in its `p`. Only a key of a release up to 1.63 signs
-//     one, when its person's browser takes it over (./oldAccount), and whoever follows the old key then follows the new.
 //
 // A name is what a person calls themselves, cleaned of what could pass for another's: it is always shown with the first
 // four hex digits of the key after it, and the star of somebody followed is checked by the whole key, never the name.
@@ -23,13 +20,10 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 
 /** The kind of every record this world writes. */
 export const APP_KIND = 30078;
-/** A person's profile, which is read for the name of somebody followed who has written no record here, and never written. */
-export const PROFILE_KIND = 0;
 /** What every record's `d` begins with, and what each kind is called in its `t`. */
 export const PREFIX = 'ws.lobby.';
 export const DEVICE = 'ws.lobby.device';
 export const FOLLOW = 'ws.lobby.follow';
-export const MOVED = 'ws.lobby.moved';
 /** The longest name, in characters. */
 export const NAME_LENGTH = 24;
 /** The largest event that is looked at, in bytes of its JSON. A record of this world is far smaller. */
@@ -156,16 +150,11 @@ export function followDraft(pubkey: string, on: boolean, now = Math.floor(Date.n
   };
 }
 
-/** The draft of the record by which an old key says that its account goes on under `pubkey`. */
-export function movedDraft(pubkey: string, now = Math.floor(Date.now() / 1000)): Draft {
-  return { kind: APP_KIND, created_at: now, tags: [['d', MOVED], ['t', MOVED], ['p', pubkey]], content: '' };
-}
-
-/** What a record of a device says, if it is one that is good now: whose identity it names and what they are called. */
-export function readDevice(event: NostrEvent, now = Date.now() / 1000): { identity: string; name: string } | undefined {
+/** What a record of a device says, if it is one: whose identity it names and what they are called. */
+export function readDevice(event: NostrEvent): { identity: string; name: string } | undefined {
   const d = tag(event, 'd') ?? '';
   const identity = d.slice(DEVICE.length + 1);
-  if (event.kind !== APP_KIND || !d.startsWith(`${DEVICE}:`) || !HEX64.test(identity) || expired(event, now)) return undefined;
+  if (event.kind !== APP_KIND || !d.startsWith(`${DEVICE}:`) || !HEX64.test(identity)) return undefined;
   try {
     return { identity, name: cleanName((JSON.parse(event.content) as { name?: unknown } | null)?.name) };
   } catch {
@@ -181,26 +170,9 @@ export function readFollow(event: NostrEvent): { pubkey: string; on: boolean } |
   return { pubkey, on: tag(event, 'state') === 'on' };
 }
 
-/** Under which key the account of a record goes on, if the record says that it moved. */
-export function readMoved(event: NostrEvent): string | undefined {
-  const to = tag(event, 'p') ?? '';
-  return event.kind === APP_KIND && tag(event, 'd') === MOVED && HEX64.test(to) && to !== event.pubkey ? to : undefined;
-}
-
-/** The name in a profile (kind 0), for somebody who has none here. */
-export function readProfileName(event: NostrEvent): string {
-  if (event.kind !== PROFILE_KIND) return '';
-  try {
-    const profile = JSON.parse(event.content) as { name?: unknown; display_name?: unknown } | null;
-    return cleanName(profile?.display_name) || cleanName(profile?.name);
-  } catch {
-    return '';
-  }
-}
-
 /**
- * What a person shows those they meet, checked: a record of a device, signed, not ended, and naming the identity the
- * link proved, which is `identity`. Somebody who passes on another's record names another identity than theirs.
+ * What a person shows those they meet, checked: a record of a device, signed, and naming the identity the link
+ * proved, which is `identity`. Somebody who passes on another's record names another identity than theirs.
  */
 export function readStatement(bytes: Uint8Array, identity: string): { event: NostrEvent; name: string } | undefined {
   if (bytes.length === 0 || bytes.length > EVENT_BYTES) return undefined;

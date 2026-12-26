@@ -3,8 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  cleanName, deviceDraft, expired, followDraft, label, movedDraft, newer, newSecret, publicKey, readDevice, readFollow,
-  readMoved, readStatement, sign, verified,
+  cleanName, deviceDraft, followDraft, label, newer, newSecret, publicKey, readDevice, readFollow, readStatement, sign, verified,
 } from '../extras/nostr/nostr.ts';
 
 const IDENTITY = 'ab'.repeat(32);
@@ -31,11 +30,6 @@ test('somebody met is believed to be who their record says only if it names the 
   assert.equal(readStatement(bytes(event), OTHER), undefined, "somebody who passes on another's record");
   const long = sign(secret, deviceDraft(IDENTITY, 'Pat', NOW - 400 * 24 * 3600));
   assert.equal(readStatement(bytes(long), IDENTITY)?.name, 'Pat', 'a name does not run out');
-  // Releases up to 1.63 gave a record an end.
-  const draft = deviceDraft(IDENTITY, 'Pat', NOW - 31 * 24 * 3600);
-  const ended = sign(secret, { ...draft, tags: [...draft.tags, ['expiration', String(NOW - 24 * 3600)]] });
-  assert.ok(expired(ended));
-  assert.equal(readStatement(bytes(ended), IDENTITY), undefined);
   assert.equal(readStatement(bytes(sign(secret, followDraft(publicKey(newSecret()), true, NOW))), IDENTITY), undefined);
   for (const junk of [new Uint8Array(), new Uint8Array([0xff, 0xfe]), new TextEncoder().encode('{}'), new Uint8Array(20_000)]) {
     assert.equal(readStatement(junk, IDENTITY), undefined);
@@ -61,12 +55,4 @@ test('a name is short, of letters people read, and always comes with the start o
   const key = 'ab12'.padEnd(64, '0');
   assert.equal(label(key, 'Pat'), 'Pat #ab12');
   assert.equal(label(key, ''), 'Someone #ab12');
-});
-
-test('an old key says under which key its account goes on, and no key says it of itself', () => {
-  const [old, to] = [newSecret(), publicKey(newSecret())];
-  assert.equal(readMoved(sign(old, movedDraft(to, NOW))), to);
-  assert.equal(readMoved(sign(old, movedDraft(publicKey(old), NOW))), undefined);
-  assert.equal(readMoved(sign(old, followDraft(to, true, NOW))), undefined);
-  assert.equal(readFollow(sign(old, movedDraft(to, NOW))), undefined);
 });
