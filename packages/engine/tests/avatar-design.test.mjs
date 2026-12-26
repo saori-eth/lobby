@@ -248,12 +248,13 @@ test('sprites share a two-triangle plane, reuse tiles and follow interior visibi
   const sprites = new AvatarSprites();
   const street = new THREE.Group(), inside = new THREE.Group(), eye = new THREE.Vector3();
   const people = Array.from({ length: 65 }, (_, i) => ({
-    where: 'street', object: new THREE.Group(), design: compileAvatar([['head', '#' + i.toString(16).padStart(6, '0'), ...box.slice(2)]]),
+    where: 'street', object: new THREE.Group(), gone: 0, design: compileAvatar([['head', '#' + i.toString(16).padStart(6, '0'), ...box.slice(2)]]),
   }));
   sprites.draw(people, eye, street);
   assert.deepEqual(street.children.map(m => m.count), [64, 1]);
   assert.equal(street.children[0].geometry.index.count, 6);
-  const texture = street.children[0].material.colorNode.value;
+  let texture;
+  street.children[0].material.colorNode.traverse((node) => { if (node.isTextureNode) texture = node.value; });
   assert.ok(texture.image.data.some(v => v !== 0));
   assert.equal(texture.version, 64);
   sprites.draw(people.slice(1, 64), eye, street);
@@ -356,7 +357,7 @@ test('batches pack unique and repeated drawings, preserving the interior parent 
   const people = Array.from({ length: 65 }, (_, i) => {
     const object = new THREE.Group();
     object.position.set(i, 1, 0);
-    return { where: 'street', object, rows: new THREE.Vector3(1, 2, 0.25), lift: 0.1, design: compileAvatar(variant(i)) };
+    return { where: 'street', object, rows: new THREE.Vector3(1, 2, 0.25), lift: 0.1, gone: 0, design: compileAvatar(variant(i)) };
   });
   batches.draw(people, eye, street);
   assert.deepEqual(street.children.map(m => m.geometry.instanceCount), [64, 1]);

@@ -446,7 +446,10 @@ async function openPage(browser, node, { query = '', scale = 1, reducedMotion = 
   const errors = [];
   const complaints = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  page.on('console', (message) => message.type() === 'error' && complaints.push(message.text()));
+  // A node names a block in its list for some seconds after it has gone, and a browser keeps that for half a minute
+  // (shared/proto/src/lists.rs): the drawing of one that an earlier case hosted is not there any more.
+  const sinceGone = (message) => message.text().includes('status of 404') && /\/blobs\/[0-9a-f]{64}\.bin/.test(message.location().url);
+  page.on('console', (message) => message.type() === 'error' && !sinceGone(message) && complaints.push(message.text()));
   await page.addInitScript(reachIn);
   await page.addInitScript(ownRide);
   if (!direct) await page.addInitScript(noDirect);

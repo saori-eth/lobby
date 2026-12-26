@@ -1547,7 +1547,8 @@ const REFUSED = [
   ['a forged vertex count', `out({...one(),vertices:1}, true); done()`, refusedAs('mesh-vertices')],
   ['a forged triangle count', `out({...one(),triangles:1}, true); done()`, refusedAs('mesh-triangles')],
   ['an invalid kind', `const m = one(); new Uint8Array(m.buffer)[0] = 9; out(m, true); done()`, refusedAs('mesh-kind')],
-  ['an invalid finish', `const m = one(); new Uint8Array(m.buffer)[1] = 9; out(m, true); done()`, refusedAs('mesh-kind')],
+  ['an invalid finish', `const m = one(); new Uint8Array(m.buffer)[1] = 6; out(m, true); done()`, refusedAs('mesh-kind')],
+  ['a sheet beyond the last there may be', `const m = one(); new Uint8Array(m.buffer)[1] = 6 << 3; out(m, true); done()`, refusedAs('mesh-kind')],
   ['a mesh for a box whose side is no whole number of metres', `out(one(), true); done()`, refusedAs('no-box'), { size: [10.5, 4, 10] }],
   ['a mesh for a box of no height', `out(one(), true); done()`, refusedAs('no-box'), { size: [10, 0, 10] }],
 ];
@@ -1579,8 +1580,8 @@ const OUTSIDE = [
   ['a failure whose kind is a number', `outFailed({ kind: 7, message: 'boom' })`, breach()],
   ['a failure whose line is text', `outFailed({ kind: 'threw', message: 'boom', line: '3' })`, breach()],
   // The counts.
-  ['a mesh of 65,536 vertices', `out({ vertices: 65536, triangles: 0, buffer: new ArrayBuffer(65536 * 20) })`, breach()],
-  ['a mesh of 32,769 triangles', `out({ vertices: 3, triangles: 32769, buffer: new ArrayBuffer(60 + 32769 * 6) })`, breach()],
+  ['a mesh of 131,073 vertices', `out({ ...one(), vertices: 131073 })`, breach()],
+  ['a mesh of 65,537 triangles', `out({ ...one(), triangles: 65537 })`, breach()],
   ['a mesh of -1 vertices', `out({ ...one(), vertices: -1 })`, breach()],
   ['a mesh of 2.5 vertices', `out({ ...one(), vertices: 2.5 })`, breach()],
   ['a mesh whose vertices are text', `out({ ...one(), vertices: '3' })`, breach()],

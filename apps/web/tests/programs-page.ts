@@ -31,13 +31,16 @@
 import markup from '../index.html?raw';
 import { World } from 'mv-engine/World';
 import { createOutsideCache } from 'mv-engine/extras/block/OutsideCache';
+import { ClientBuildings } from 'mv-engine/systems/ClientBuildings';
 import { ClientContent } from 'mv-engine/systems/ClientContent';
 import { ClientControls } from 'mv-engine/systems/ClientControls';
+import { ClientCrowd } from 'mv-engine/systems/ClientCrowd';
 import { ClientEntities } from 'mv-engine/systems/ClientEntities';
 import { ClientGraphics } from 'mv-engine/systems/ClientGraphics';
 import { ClientHud } from 'mv-engine/systems/ClientHud';
 import { ClientInteriors } from 'mv-engine/systems/ClientInteriors';
 import { ClientOutsides } from 'mv-engine/systems/ClientOutsides';
+import { ClientPaint } from 'mv-engine/systems/ClientPaint';
 import { ClientPhysics } from 'mv-engine/systems/ClientPhysics';
 import { ClientPrograms } from 'mv-engine/systems/ClientPrograms';
 import { ClientStage } from 'mv-engine/systems/ClientStage';
@@ -125,8 +128,11 @@ world.register('controls', ClientControls);
 world.register('entities', ClientEntities);
 world.register('content', ClientContent);
 world.register('outsides', ClientOutsides);
+world.register('buildings', ClientBuildings);
 world.register('wallet', ClientWallet);
 world.register('programs', ClientPrograms);
+world.register('crowd', ClientCrowd);
+world.register('paint', ClientPaint);
 world.register('interiors', ClientInteriors);
 
 /** A number the address names, or undefined. */

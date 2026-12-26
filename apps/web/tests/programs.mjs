@@ -256,7 +256,7 @@ async function first() {
   check(!partly.content.complete && partly.content.files === 5, `with one file to come the content holds ${partly.content.files} of ${partly.content.filesTotal}`);
   check(partly.frames.made === 0 && !partly.program && !partly.outside, `before the program is whole a frame was made or something was started: ${JSON.stringify(partly.program)}`);
   // The spare sandbox (packages/engine/sandbox/sandboxes.ts) may be there already, with its worker and the page's gate: no other worker is.
-  const workers = stage.page.workers().map((worker) => worker.url()).filter((url) => !/\/sandbox\/gate\.ts/.test(url));
+  const workers = stage.page.workers().map((worker) => worker.url()).filter((url) => !/\/sandbox\/gate\.ts|\/buildingWorker\.ts/.test(url));
   const spares = await stage.page.evaluate(() => document.querySelectorAll('iframe[data-spare]').length);
   check(spares <= 1 && workers.length === spares, `before the program is whole the page has ${workers.length} workers (${workers.join(', ')}) and ${spares} spare sandboxes`);
 
@@ -492,7 +492,7 @@ async function hidden() {
   const waiting = await seen(stage);
   check(waiting.content.complete, 'the files did not arrive while the page was hidden');
   // The page's clock keeps time in a worker of its own while the page is hidden (packages/engine/extras/tab/TabTicks.ts).
-  const started = stage.page.workers().map((worker) => worker.url()).filter((url) => !url.includes('TabTicksWorker'));
+  const started = stage.page.workers().map((worker) => worker.url()).filter((url) => !/TabTicksWorker|\/buildingWorker\.ts/.test(url));
   check(waiting.frames.made === 0 && started.length === 0 && !waiting.drawn, `while the page was hidden: ${JSON.stringify({ frames: waiting.frames, drawn: waiting.drawn, workers: started })}`);
   check(waiting.program.outside === 'waiting' && waiting.program.waits === 'shown', `while the page was hidden the program stood as ${JSON.stringify(waiting.program)}`);
   await show(true);

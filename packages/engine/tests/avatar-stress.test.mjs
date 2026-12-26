@@ -43,7 +43,7 @@ test('the triangle sweep subdivides real faces without changing their area or ri
 
 test('32 different 5k meshes fill one animated batch and compact drawings keep their own page', () => {
   const people = samples.map((_, i) => ({
-    where: 'street', object: new THREE.Group(), rows: new THREE.Vector3(), lift: 0, design: stressDesign(i, 5000),
+    where: 'street', object: new THREE.Group(), rows: new THREE.Vector3(), lift: 0, gone: 0, design: stressDesign(i, 5000),
   }));
   const positions = people.map(p => Buffer.from(p.design.geometry.attributes.position.array.buffer).toString('base64'));
   assert.equal(new Set(positions).size, 32);

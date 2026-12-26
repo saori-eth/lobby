@@ -16,7 +16,7 @@ import { TREE, treesNamed } from './web-url.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Every suite that drives a browser against a dev server it does not start itself. */
-const SUITES = ['channel.mjs', 'programs.mjs', 'things.mjs', 'voice.mjs', 'runtime/compute.mjs', 'runtime/control-lag.mjs', 'runtime/gate.mjs', 'runtime/gpu-lost.mjs', 'runtime/inside.mjs', 'runtime/measure.mjs', 'runtime/nodes.mjs', 'runtime/outside.mjs', 'runtime/physics.mjs', 'runtime/scene.mjs', 'runtime/street-views.mjs', 'runtime/wall.mjs'];
+const SUITES = ['channel.mjs', 'press.mjs', 'programs.mjs', 'things.mjs', 'voice.mjs', 'runtime/compute.mjs', 'runtime/control-lag.mjs', 'runtime/gate.mjs', 'runtime/gpu-lost.mjs', 'runtime/inside.mjs', 'runtime/measure.mjs', 'runtime/nodes.mjs', 'runtime/outside.mjs', 'runtime/physics.mjs', 'runtime/scene.mjs', 'runtime/street-views.mjs', 'runtime/wall.mjs'];
 /** Those that start a server of their own. */
 const SERVE_THEMSELVES = ['built.mjs', 'own-block.mjs', 'page.mjs', 'people.mjs', 'sculpts.mjs', 'voice-network.mjs'];
 

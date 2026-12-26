@@ -292,7 +292,7 @@ async function open(query, { context, before, url = web.url } = {}) {
   const page = await context.newPage();
   const said = [];
   page.on('pageerror', (error) => said.push(`thrown: ${error.message}`));
-  page.on('console', (message) => message.type() === 'error' && said.push(message.text()));
+  page.on('console', (message) => message.type() === 'error' && said.push(/^Failed to load resource/.test(message.text()) ? `${message.text()} ${message.location().url}` : message.text()));
   page.on('requestfailed', (request) => said.push(`${request.url()} ${request.failure()?.errorText}`));
   if (before) await page.addInitScript(before);
   await page.goto(`${url}?${query}`);
@@ -359,6 +359,15 @@ async function compare(first, second) {
   await page.close();
   return found;
 }
+
+/**
+ * What was said, or asked of the server, but for the drawings of blocks that cases before this one hosted: a node names a
+ * block in its list for some seconds after it has gone, and a browser keeps that for half a minute (shared/proto/src/lists.rs).
+ * For a case that hosts no block itself.
+ */
+const sinceGone = (lines) => lines.filter((line) => !(/\/blobs\/[0-9a-f]{64}\.bin/.test(line) && /404|ERR_ABORTED/.test(line)));
+/** An index of blocks, which a page asks every node for whenever it is opened. */
+const INDEX = /\/blocks\/-?\d+\/-?\d+\.bin/;
 
 /** No page of the case has said anything, and the server had every file it was asked for. */
 function quiet(...pages) {
@@ -719,8 +728,9 @@ async function headers() {
   // like the page, is asked for again on every load: it had not changed either. So are the two pictures of the tablet's
   // Home, which is laid out behind the arrival screen (`.loading #holder` in index.html).
   const unchanged = ['304 /sandbox.html', '304 /orbit.svg', '304 /icon-512.png'];
-  const again = web.asked.filter((line) => !unchanged.includes(line));
-  check(again.join() === '304 /' && web.asked.length - again.length <= unchanged.length, `the second load asked for ${web.asked.join(', ')}`);
+  const files = web.asked.filter((line) => !(line.startsWith('200') && INDEX.test(line)));
+  const again = files.filter((line) => !unchanged.includes(line));
+  check(again.join() === '304 /' && files.length - again.length <= unchanged.length, `the second load asked for ${web.asked.join(', ')}`);
   quiet(first, second);
 
   // A script on the page reaches no address that the world file beside it does not name: neither a WebSocket nor
@@ -839,7 +849,7 @@ async function list() {
     check(asked.join() === '200 /world.json', `the page asked for the list so: ${asked.join(', ')}`);
     // The nodes it was made with are not in the list beside it, so its policy refuses them, and a browser says so of
     // every connection.
-    const wrong = said.filter((text) => !gone.some((node) => text.startsWith(`Connecting to '${node.url}/' violates`)));
+    const wrong = sinceGone(said).filter((text) => !gone.some((node) => text.startsWith(`Connecting to '${node.url}/' violates`)));
     check(wrong.length === 0, `the console says:\n${wrong.join('\n')}`);
     return `a page made with ${nodes.length} nodes that are gone signed in to the one that the list beside it names`;
   } finally {
@@ -878,6 +888,7 @@ async function worker() {
     }
     await reads(now.page, 'the new page', /^node +signed in$/m);
     check(await left.page.evaluate(() => window.untouched === true && document.title === 'old'), 'the open page of the old app was loaded again');
+    for (const lines of [now.said, web.asked]) lines.splice(0, Infinity, ...sinceGone(lines));
     quiet(left, now);
     for (const { page } of [left, now]) await page.close();
     const next = await open(`node=${web.node}`, left);
@@ -935,7 +946,7 @@ async function nobody() {
       await page.waitForFunction(() => location.search.includes('safemode') && !document.body.classList.contains('loading'),
         undefined, { timeout: 15_000 });
     }
-    const wrong = said.filter((text) => !text.startsWith('WebSocket connection to') && !text.startsWith(`Connecting to '${refused.split('@')[1]}/' violates`));
+    const wrong = said.filter((text) => !text.startsWith('WebSocket connection to') && !text.startsWith(`Connecting to '${refused.split('@')[1]}/' violates`) && !INDEX.test(text));
     check(wrong.length === 0, `${what}: the console says:\n${wrong.join('\n')}`);
     return `${what} (${seconds} s)`;
   })).finally(() => {
