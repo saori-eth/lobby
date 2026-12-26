@@ -12,6 +12,7 @@ export const __wbg_limits_free: (a: number, b: number) => void;
 export const __wbg_verdict_free: (a: number, b: number) => void;
 export const checkShapes: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
 export const limits: () => number;
+export const motions: (a: number, b: number, c: number) => [number, number, number, number];
 export const place: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
 export const verdict_code: (a: number) => [number, number];
 export const verdict_message: (a: number) => [number, number];

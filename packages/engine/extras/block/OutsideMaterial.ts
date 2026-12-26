@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import {
-  Fn, If, abs, attribute, cameraPosition, clamp, dFdx, dFdy, dot, float, floor, fract, fwidth, int, max, mix,
+  Fn, If, abs, attribute, cameraPosition, clamp, cross, dFdx, dFdy, dot, float, floor, fract, fwidth, int, max, mix,
   normalGeometry, positionGeometry, positionWorld, reflect, renderGroup, screenCoordinate, select, sin, smoothstep, texture, uniform, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import { endingHere } from '../world/distance';
@@ -39,6 +39,8 @@ export interface Corners {
   within: THREE.Node<'vec2'>;
   /** From how far off the ground mirrors it, if it is seen from kilometres away. Then its windows stay windows however far they are, and the glass around them grows darker with the distance. */
   far?: number;
+  /** For what moves: where a corner is and faces as it was drawn, how a way on it is turned now, and how bright it is. What is on its walls goes by the first. */
+  rest?: { placed: THREE.Node<'vec3'>; facing: THREE.Node<'vec3'>; turn(way: THREE.Node<'vec3'>): THREE.Node<'vec3'>; glow: THREE.Node<'float'> };
   /** What the wall is painted with (./WallPictures): what the table says of its sheet and of its block, where on its side a corner is, and how many metres around it that is if the wall goes around something. */
   wall?: { at: THREE.Node<'vec4'>; from: THREE.Node<'vec4'>; spot: THREE.Node<'vec2'>; run?: THREE.Node<'float'> };
 }
@@ -75,13 +77,15 @@ function instanced(): Corners {
  * under it through (../world/ground), which makes it the mirror of the street. Such a pixel is worked out
  * for the place that is mirrored in it and for an eye as deep under the ground as the real one is above. */
 export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: StreetLight, haze: Haze, cut: boolean, corners: Corners = instanced()) {
-  const { far: seenFrom, wall } = corners, mirrors = seenFrom ?? MIRRORED;
+  const { far: seenFrom, wall, rest } = corners, mirrors = seenFrom ?? MIRRORED;
   const material = new THREE.NodeMaterial();
   material.fog = false;
   // What is the same all over a triangle is handed on as it is.
   const flat = <N extends 'float' | 'vec4'>(name: string, type: N) => varying(attribute(name, type)).setInterpolation(THREE.InterpolationSamplingType.FLAT) as unknown as THREE.Node<N>;
   const side = attribute('side', 'float');
-  const over = vec3(1, side, 1), { placed, tint } = corners;
+  const over = vec3(1, side, 1), { placed } = corners;
+  const tint = rest ? vec4(corners.tint.rgb.mul(varying(rest.glow).setInterpolation(THREE.InterpolationSamplingType.FLAT) as unknown as THREE.Node<'float'>), corners.tint.w) as unknown as THREE.Node<'vec4'> : corners.tint;
+  const still = rest && { p: varying(rest.placed) as unknown as THREE.Node<'vec3'>, n: varying(rest.facing) as unknown as THREE.Node<'vec3'>, up: varying(rest.turn(vec3(0, 1, 0))) as unknown as THREE.Node<'vec3'> };
   const facing = varying(corners.facing) as THREE.Node<'vec3'>;
   // What hangs under a block out of reach shrinks to a point, so that nothing of it is drawn.
   const out = side.lessThan(0).and(vec2(corners.away, cameraPosition.y).length().greaterThan(mirrors));
@@ -107,12 +111,14 @@ export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: Street
     }
 
     const n = facing.normalize().toVar();
+    // Where this is on what is drawn, which for what moves is not where it is in the world.
+    const q = still ? still.p : p, m = still ? still.n.normalize().toVar() as unknown as THREE.Node<'vec3'> : n;
     const view = cameraPosition.mul(vec3(1, side, 1)).sub(p);
     // All the light there is on this surface (../light/StreetLight), as what its colour is multiplied by on the screen: display
     // colours are near enough the square roots of linear ones, so the square root of the light goes with them.
     // Glass, what shines and the front of a wall of windows show none of it, and do not look it up.
     const shade = vec3(0).toVar();
-    If(tint.w.lessThan(1.5).or(tint.w.greaterThan(3.5).and(abs(n.y).greaterThan(.45))), () => {
+    If(tint.w.lessThan(1.5).or(tint.w.greaterThan(3.5).and(abs(m.y).greaterThan(.45))), () => {
       const lit = light.at(p, n, grain);
       shade.assign(lit.rgb.mul(lit.rgb).add(moonlight(max(dot(n, vec3(...MOON)), 0)).mul(lit.a)).sqrt());
     });
@@ -121,8 +127,8 @@ export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: Street
     // towards the mean light of a floor to prevent sparkling at a distance.
     // A 45-degree bevel needs one stable projection. Tiny differences
     // between interpolated normals would swap the window grid per pixel.
-    const along = select(abs(n.x).greaterThan(abs(n.z).add(.001)), p.z, p.x);
-    const grid = vec2(along.div(1.55), p.y.div(3.15));
+    const along = select(abs(m.x).greaterThan(abs(m.z).add(.001)), q.z, q.x);
+    const grid = vec2(along.div(1.55), q.y.div(3.15));
     // Everything that asks the neighbouring pixels stands before the first branch.
     const pixel = clamp(fwidth(grid).mul(.5), .004, .3).toVar();
     /** How much light is in the windows of a wall. From afar two of them become one, and again two of those, so that each is some pixels large. */
@@ -130,11 +136,11 @@ export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: Street
     // WHAT IS PAINTED ON IT: how much of that is seen here, which is nothing far off and until it is painted, and where on its sheet this is.
     const wide = wall && (() => {
       // It lies to the right of whoever stands before it, from the middle of its block and from the floor.
-      const { at, from, spot, run } = wall, right = vec3(n.z, 0, n.x.negate()).div(vec2(n.x, n.z).length().max(.001)).toVar() as unknown as THREE.Node<'vec3'>, size = abs(at.yz).max(.01), once = at.y.lessThan(0);
-      const place = vec2(run ?? dot(p.sub(vec3(from.x, 0, from.y)), right), p.y);
-      const [px, py, sx, sy] = [vec2(run ? dFdx(run) : dot(dFdx(p), right), dFdx(p.y)), vec2(run ? dFdy(run) : dot(dFdy(p), right), dFdy(p.y)), dFdx(spot), dFdy(spot)];
+      const { at, from, spot, run } = wall, right = vec3(m.z, 0, m.x.negate()).div(vec2(m.x, m.z).length().max(.001)).toVar() as unknown as THREE.Node<'vec3'>, size = abs(at.yz).max(.01), once = at.y.lessThan(0);
+      const place = vec2(run ?? dot(q.sub(vec3(from.x, 0, from.y)), right), q.y);
+      const [px, py, sx, sy] = [vec2(run ? dFdx(run) : dot(dFdx(q), right), dFdx(q.y)), vec2(run ? dFdy(run) : dot(dFdy(q), right), dFdy(q.y)), dFdx(spot), dFdy(spot)];
       const on = select(once, spot, place.div(size)).toVar(), along = select(once, sx, px.div(size)).toVar(), below = select(once, sy, py.div(size)).toVar();
-      const much = select(at.x.greaterThanEqual(0).and(abs(n.y).lessThan(.45)), smoothstep(sees, sees.mul(WHOLE), view.length()).mul(smoothstep(0, .6, clock.sub(at.w))).mul(seen), 0).toVar() as unknown as THREE.Node<'float'>;
+      const much = select(at.x.greaterThanEqual(0).and(abs(m.y).lessThan(.45)), smoothstep(sees, sees.mul(WHOLE), view.length()).mul(smoothstep(0, .6, clock.sub(at.w))).mul(seen), 0).toVar() as unknown as THREE.Node<'float'>;
       const look = (which: 0 | 1, blur = 1) => {
         const all = vec4(0).toVar(), one = (k: 0 | 1) => sheets[k].sample(on as THREE.Node<'vec2'>).depth(int(at.x.sub(k * 1000).add(.5)).add(which)).grad(along.mul(blur) as THREE.Node<'vec2'>, below.mul(blur) as THREE.Node<'vec2'>);
         If(at.x.greaterThan(999), () => { all.assign(one(1)); }).Else(() => { all.assign(one(0)); });
@@ -142,7 +148,9 @@ export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: Street
       };
       /** How bright the light behind a window is: it is the same ones that are lit on a wall that is not painted. */
       const lamp = select(at.z.lessThan(0), (() => { const seed = fract(sin(dot(floor(grid), vec2(12.83, 37.57))).mul(2381.9)); return smoothstep(.63, .74, seed).mul(seed.mul(.75).add(.2)); })(), 1);
-      return { right, much, look, lamp, windows: at.z.lessThan(0) };
+      // Which ways the right and the upper side of the sheet are in the world.
+      const upper = still ? still.up.normalize() : vec3(0, 1, 0);
+      return { right: still ? cross(upper, n).normalize() : right, upper, much, look, lamp, windows: at.z.lessThan(0) };
     })();
     const windows = Fn(() => {
       const often = vec2(foot.x.mul(2.2).log2(), foot.y.mul(2.6).log2()).max(0).toVar(), least = floor(often).toVar(), passed = smoothstep(.55, 1, fract(often)).toVar();
@@ -201,13 +209,13 @@ export function facadeMaterial(sky: THREE.Texture, ranges: Ranges, light: Street
         const lit = smoothstep(.63,.74,seed).mul(seed.mul(.65).add(.13));
         const light = mix(lit.mul(opening.x).mul(opening.y), .15, smoothstep(.15,.68,pixel.x.mul(2)));
         const near = glass.mul(.63), front = seenFrom ? mix(near, tint.rgb.mul(.05).add(mirrored.mul(.4)).add(rim.mul(.32)), smoothstep(60, 300, view.length())).add(glow.mul(windows())) : near.add(glow.mul(light));
-        color.assign(mix(front, metal.mul(.35), smoothstep(.45,.86,abs(n.y))));
+        color.assign(mix(front, metal.mul(.35), smoothstep(.45,.86,abs(m.y))));
       });
       if (wide) If(wide.much.greaterThan(0), () => {
         const ground = wide.look(0), lies = wide.look(1), lean = lies.xy.mul(2).sub(1).toVar(), rough = lies.z, metal = lies.w;
         // Lacquer and glass are told by their metal, as on what people wear and ride (../world/finish).
         const coat = smoothstep(.02, .16, abs(metal.sub(.3))).oneMinus().toVar(), hard = select(coat.greaterThan(.5), 0, metal).toVar(), open = ground.a.div(.8).min(1).toVar(), glow = smoothstep(.88, .98, ground.a).toVar();
-        const lie = wide.right.mul(lean.x).add(vec3(0, 1, 0).mul(lean.y)).add(n.mul(dot(lean, lean).oneMinus().max(.01).sqrt())).normalize().toVar() as unknown as THREE.Node<'vec3'>;
+        const lie = wide.right.mul(lean.x).add(wide.upper.mul(lean.y)).add(n.mul(dot(lean, lean).oneMinus().max(.01).sqrt())).normalize().toVar() as unknown as THREE.Node<'vec3'>;
         const lit = light.at(p, lie, grain), falls = lit.rgb.mul(lit.rgb).add(moonlight(max(dot(lie, vec3(...MOON)), 0)).mul(lit.a)).sqrt();
         const dull = smoothstep(.12, .5, rough), way = reflect(eye.negate(), lie), up = vec3(way.x, way.y.abs().add(dull.mul(.22)), way.z).normalize(), sees = texture(sky, skyUV(up as unknown as THREE.Node<'vec3'>)).level(dull.mul(3.8).add(1.2)).rgb;
         const shine = sees.mul(mix(vec3(coat.mul(.5).add(.03)), ground.rgb.mul(.8).add(.1), hard)).mul(open);

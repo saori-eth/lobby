@@ -213,6 +213,41 @@
  * such a tall block) and half that for its centre. A failed drawing call spoils the drawing even if caught.
  * The writer belongs to one call of `outside`. Do not keep it.
  *
+ * WHAT MOVES
+ *
+ * Wheels, cranes, lifts, signs that turn and lights that run move by themselves on the street, all the time and for
+ * all who look at the same moment, whether anybody is at home or not. Say once how something moves, with `mesh.motion(...)`,
+ * and draw what moves so in `mesh.moving(...)`:
+ *
+ *     const turns = mesh.motion({ seconds: 60, around: [0, 30, 0], at: (t) => ({ turn: [0, 0, 360 * t] }) });
+ *     mesh.moving(turns, (mesh) => mesh.cylinder([0, 30, -1], [0, 30, 1], 24, 24, 0xc9d0d4, 'metal'));
+ *     // Cabins that stay upright: one motion, and each so much later than the one before.
+ *     const goes = mesh.motion({ seconds: 60, at: (t) => ({ move: [24 * Math.sin(2 * Math.PI * t), 24 * Math.cos(2 * Math.PI * t), 0] }) });
+ *     for (let n = 0; n < 12; n++) mesh.moving(goes, (mesh) => mesh.box(0, 28, 0, 3, 3, 3, 0xffb45a, 'windows'), { delay: 5 * n });
+ *     // Lights that run.
+ *     const runs = mesh.motion({ seconds: 1.2, at: (t) => ({ glow: Math.max(0.05, 1 - 3 * t) }) });
+ *     for (let n = 0; n < 6; n++) mesh.moving(runs, (mesh) => { for (let i = n; i < 36; i += 6) mesh.box(i - 18, 5, 9, 0.3, 0.3, 0.3, 0xfff0c8, 'emissive'); }, { delay: 0.2 * n });
+ *
+ * - `at` is asked for `keys` poses while the outside is drawn, at `t` from 0 to 1, and never again. A smooth curve goes through them,
+ *   and two that are the same are a rest, in which it stands still. With `blend: 'straight'` it goes straight from key to key,
+ *   and with `'step'` it stays in each until the next.
+ * - A pose has any of `move` in metres, `turn` in degrees around x, then y, then z, `scale`, and `glow`, how bright it is from 0 to 1 of
+ *   what was drawn. It is what happens to the shapes from where they are drawn. They turn and grow around `around`, which a
+ *   group can have of its own.
+ * - It goes over and over. If `at(1)` is not as `at(0)` it is back at once at its beginning. A wheel counts on to 360 degrees.
+ *   From one key to the next it turns by at most 100 degrees, so three times round take 12 keys or more.
+ * - Every shape must stay inside the box ON ALL OF ITS WAY, not only where it is drawn, or the outside is refused.
+ * - Nothing may flash more than 3 times a second, since that can give people a seizure who only came by: a motion in which `glow`, or a
+ *   `scale` that goes to nothing, comes back more often is refused. Do not get around it with many that take turns in one place.
+ * - At most 512 shapes of an outside move, all groups together. Let what stands still be outside of `moving`.
+ * - What moves with something else that moves is worked out in one motion: there is no `moving` inside `moving`.
+ * - It is mirrored in the street, but it throws no shadow and no light on what is around it, since the light of the street
+ *   stands still. A lamp that stays in its place and blinks lights the street as it does on the whole. Its thin parts are
+ *   seen from as far as thin parts that stand still, so make the mast of a crane as solid as its load. The preview of
+ *   a block that is not loaded yet does not have it.
+ * - A motion of 16 keys takes some 60 to 200 of the 16,384 bytes, and each group 10 to 14 more. Give many groups
+ *   the same motion, with a `delay` each.
+ *
  * PAINTED WALLS
  *
  * Bricks, joints, frames of windows, a sign with letters: paint what is flat and leave the shapes for
@@ -1297,10 +1332,16 @@
  *
  *     vertices                                        131,072
  *     triangles                                        65,536
- *     bytes of the finished mesh                      368,646
+ *     bytes of the finished mesh                      418,126
  *     shapes                                            4,096
  *     sheets                                                5
  *     strokes on them all together                        160
+ *     motions                                              32
+ *     shapes that move                                     512
+ *     flashes of a motion in a second                      3
+ *     moving groups                                       256
+ *     keys of one motion                                   64   (at least 2)
+ *     seconds of one motion                               600   (at least 0.5)
  *     distinct extrusion profiles                         256
  *     milliseconds at a visitor (outsideMs)             4,000
  *     milliseconds at the host                            500
@@ -1583,6 +1624,34 @@ declare module 'mv' {
   /** A sheet of one mesh, to be given to its shapes in place of a finish. */
   export interface Sheet { readonly sheet: number }
 
+  /** Where something that moves is at some time, and how (WHAT MOVES). What is left out is as it was drawn. */
+  export interface Pose {
+    /** In metres, each up to 500 either way. */
+    move?: Vec3;
+    /** In degrees: around x first, then around y and then around z. */
+    turn?: Vec3;
+    /** How many times as large, from 0 to 7.9: all of it, or along x, y and z. */
+    scale?: number | Vec3;
+    /** How bright, from 0 to 1. */
+    glow?: number;
+  }
+
+  export interface MotionLook {
+    /** How long it takes once, from 0.5 to 600. */
+    seconds: number;
+    /** The pose at a time from 0 to 1. */
+    at: (t: number) => Pose;
+    /** How many poses are asked for, from 2 to 64. 16 if left out. */
+    keys?: number;
+    /** What it turns and grows around. The middle of the floor if left out. */
+    around?: Vec3;
+    /** How it gets from one pose to the next. `'smooth'` if left out. */
+    blend?: 'smooth' | 'straight' | 'step';
+  }
+
+  /** A motion of one mesh, to be given to `moving`. */
+  export interface Motion { readonly motion: number }
+
   /** Colours are integers from 0 to 0xffffff in RGB order. Defaults to white matte. */
   export interface MeshWriter {
     readonly shapes: number;
@@ -1590,6 +1659,10 @@ declare module 'mv' {
     readonly triangles: number;
     /** A sheet for the shapes of this mesh (PAINTED WALLS). At most 5. */
     sheet(look: SheetLook): Sheet;
+    /** A way of moving for shapes of this mesh (WHAT MOVES). At most 32. */
+    motion(look: MotionLook): Motion;
+    /** All that `draw` draws moves as one, `delay` seconds later than the motion and around a place of its own if it says one. At most 256 groups and 512 shapes in them. */
+    moving(motion: Motion, draw: (mesh: this) => unknown, look?: { delay?: number; around?: Vec3 }): this;
     /** Axis-aligned, specified by centre and full dimensions. */
     box(x: number, y: number, z: number, width: number, height: number, depth: number, colour?: number, finish?: Finish | Sheet): this;
     /** Rectangular beam between two end centres. */
@@ -2620,9 +2693,9 @@ declare module 'mv' {
    * - mesh-vertices, mesh-triangles: invalid cost.
    * - mesh-length: incomplete or malformed records.
    * - mesh-budget: too many shapes or distinct profiles.
-   * - mesh-kind: unknown shape, finish or sheet.
+   * - mesh-kind: unknown shape, finish or sheet, or a motion that nobody can read.
    * - mesh-shape: degenerate solid or invalid footprint.
-   * - mesh-outside: dimensions or placement outside the allowed box.
+   * - mesh-outside: dimensions or placement outside the allowed box, for what moves at any time.
    */
   export type RefusalCode = 'mesh-vertices' | 'mesh-triangles' | 'mesh-length' | 'mesh-budget' | 'mesh-kind' | 'mesh-shape' | 'mesh-outside';
 

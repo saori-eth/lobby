@@ -1,13 +1,17 @@
 // Where the corners of the parts of many buildings are (./buildingParts). Each part goes from one place to another, and is drawn as long as the eye is near enough: over the last of that way its
 // thinnest side grows from nothing, so that no part is there at once. What shines is never thinner than a pixel, and as much dimmer for it, so that a line of light far off neither breaks
 // up nor flickers.
+//
+// WHAT MOVES has its poses in a table (`Motions`), and each of its corners finds by the clock of the world between which two of them it is. How far off it is and what is on its walls
+// go by where it was drawn (`Corners.rest`).
 
-import { abs, attribute, cameraPosition, clamp, cross, dot, floor, int, ivec2, max, min, mix, normalGeometry, normalize, positionGeometry, renderGroup, select, smoothstep, texture, uniform, userData, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { abs, attribute, cameraPosition, clamp, cross, dot, floor, fract, int, ivec2, max, min, mix, normalGeometry, normalize, positionGeometry, renderGroup, select, smoothstep, texture, uniform, userData, varying, vec2, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { TOLD, told } from './WallPictures';
 import { land } from '../world/relief';
 import { reflected } from './ClientShapeGeometry';
-import { CIRCLES, FORMS, MIDDLE, POINTS, ROW, type Footprint } from './buildingParts';
+import { CIRCLES, FORMS, MIDDLE, MOVES, POINTS, ROW, type Footprint } from './buildingParts';
+import { POSE, type Motion } from './ExteriorShapes';
 import type { Corners } from './OutsideMaterial';
 
 type Float = THREE.Node<'float'>;
@@ -15,7 +19,9 @@ type Vec2 = THREE.Node<'vec2'>;
 type Vec3 = THREE.Node<'vec3'>;
 type Vec4 = THREE.Node<'vec4'>;
 
-const NAMES = ['partFrom', 'partTo', 'partIs', 'partGoes'] as const;
+const NAMES = ['partFrom', 'partTo', 'partIs'] as const;
+/** What the numbers of a form are called, four at a time. */
+const namesOf = ({ corners, moves }: (typeof FORMS)[number]) => [...NAMES, ...(corners ? ['partGoes'] : []), ...(moves ? ['partMoves', 'partAround'] : [])];
 /** At what share of the way a part has all of its size. */
 const WHOLE = 0.72;
 /** From how far off the ground mirrors them. */
@@ -78,13 +84,80 @@ export class Footprints {
   }
 }
 
+/** So many texels a row of the table of motions has, three for a pose, and so much of the hour of the world is over, by which all of them go. */
+const PACE = 129 * POSE / 4;
+export const hour = uniform(0).setGroup(renderGroup);
+const paces = (rows: number, was?: Float32Array) => {
+  const numbers = new Float32Array(rows * PACE * 4);
+  if (was) numbers.set(was);
+  const table = new THREE.DataTexture(numbers, PACE, rows, THREE.RGBAFormat, THREE.FloatType);
+  table.needsUpdate = true;
+  return table;
+};
+const motions = texture(paces(8));
+
+/** The motions that something is drawn with, each once however many parts and buildings have it. */
+export class Motions {
+  readonly #known = new Map<string, { at: number; uses: number }>();
+  readonly #free: number[] = [];
+  #used = 0;
+
+  /** All of them, `long` numbers each. */
+  get rows(): Float32Array { return (motions.value as THREE.DataTexture).image.data as Float32Array; }
+  readonly long = PACE * 4;
+
+  /** The number of a motion, for as long as nobody has let go of it as often as it was taken. */
+  take({ key, poses }: Motion): number {
+    let one = this.#known.get(key);
+    if (!one) {
+      const at = this.#free.pop() ?? this.#used++, table = motions.value as THREE.DataTexture;
+      if (at >= table.image.height) {
+        motions.value = paces(table.image.height * 2, this.rows);
+        setTimeout(() => table.dispose(), 1000);
+      }
+      this.rows.set(poses, at * this.long);
+      motions.value.needsUpdate = true;
+      this.#known.set(key, (one = { at, uses: 0 }));
+    }
+    one.uses++;
+    return one.at;
+  }
+
+  leave({ key }: Motion): void {
+    const one = this.#known.get(key);
+    if (!one || --one.uses) return;
+    this.#known.delete(key);
+    this.#free.push(one.at);
+  }
+}
+
+/** Where a part is that moves, as `poseAt` in ./buildingParts has it. */
+function posed(up: Float) {
+  const moves = attribute('partMoves', 'vec4') as Vec4, around = attribute('partAround', 'vec4').xyz as Vec3;
+  const count = abs(moves.w), way = fract(hour.mul(moves.z).sub(moves.y)).mul(count).toVar(), n = floor(way).min(count.sub(1)).toVar(), u = select(moves.w.lessThan(0), 0, way.sub(n)).toVar();
+  const texel = (which: number) => motions.load(ivec2(int(n.mul(3).add(which + .5)), int(moves.x.add(.5)))) as unknown as Vec4, between = (which: number) => mix(texel(which), texel(which + 3), u).toVar() as unknown as Vec4;
+  const place = between(0), first = texel(1).toVar() as unknown as Vec4, next = texel(4).toVar() as unknown as Vec4;
+  const turn = normalize(mix(first, next.mul(select(dot(first, next).lessThan(0), -1, 1)), u)).toVar() as unknown as Vec4, scale = max(between(2).xyz, .001).toVar() as unknown as Vec3;
+  const turned = (v: Vec3, q: Vec3) => v.add(cross(q, cross(q, v).add(v.mul(turn.w))).mul(2)) as Vec3;
+  return {
+    glow: place.w as Float,
+    /** Where a place on it is, and the way it faces there. */
+    world: (at: Vec3) => around.add(place.xyz).add(turned(at.sub(around).mul(scale) as Vec3, turn.xyz as Vec3)) as Vec3,
+    faces: (way: Vec3) => normalize(turned(way.div(scale) as Vec3, turn.xyz as Vec3)) as Vec3,
+    /** Where something in the world would be if the part were where it was drawn. In the ground all of this is upside down. */
+    rest: (at: Vec3) => around.add(turned(at.sub(around).sub(place.xyz) as Vec3, turn.xyz.negate() as Vec3).div(scale)) as Vec3,
+    up,
+  };
+}
+
 /** The corners of what is drawn from a form: a bar and a ball are a box between two places, and what goes around a footprint has its corners from the table. */
-export function parted(goesAround: boolean): Corners {
+export function parted(goesAround: boolean, goes = false): Corners {
   const [from, to, is] = NAMES.map((name) => attribute(name, 'vec4') as Vec4);
   const span = to.xyz.sub(from.xyz), long = span.length().max(0.0001) as Float, along = span.div(long) as Vec3;
   // As `ShapeGeometry.place` turns a beam.
   const x = select(abs(along.x).add(abs(along.z)).lessThan(0.0001), vec3(1, 0, 0), normalize(vec3(along.z, 0, along.x.negate()))) as Vec3, z = cross(x, along) as Vec3;
-  const up = land.over(is.w as Float), eye = vec3(cameraPosition.x, cameraPosition.y.abs().sub(up), cameraPosition.z).sub(from.xyz) as Vec3;
+  const up = land.over(is.w as Float), moved = goes ? posed(up as Float) : undefined, seenFrom = vec3(cameraPosition.x, cameraPosition.y.abs().sub(up), cameraPosition.z) as Vec3;
+  const eye = (moved ? moved.rest(seenFrom) : seenFrom).sub(from.xyz) as Vec3;
   const beside = max(vec3(abs(dot(eye, x)).sub(from.w.div(2)), abs(dot(eye, along).sub(long.div(2))).sub(long.div(2)), abs(dot(eye, z)).sub(to.w.div(2))), 0) as Vec3, away = beside.length();
   const seen = max(is.z.mul(detail), min(is.z, is.z.sub(MIDDLE).mul(steepness).add(MIDDLE))), far = seen.mul(reach).mul(select(attribute('side', 'float').lessThan(0), MIRRORED, 1)), grown = smoothstep(far, far.mul(WHOLE), away).mul(userData('grown', 'float') as unknown as Float) as Float;
   const sheet = floor(is.y.div(32)), rest = is.y.sub(sheet.mul(32)), thinnest = floor(rest.div(8)), finish = rest.sub(thinnest.mul(8)), light = finish.equal(3), least = away.mul(pixel);
@@ -95,10 +168,13 @@ export function parted(goesAround: boolean): Corners {
   const colour = vec3(floor(is.x.div(65536)), floor(is.x.div(256)).mod(256), is.x.mod(256)).div(255).mul(dim);
   const { at, faces, spot, run } = goesAround ? footprinted(from.w as Float, to.w as Float, long) : boxed(from.w as Float, to.w as Float, long);
   const table = (n: number) => varying(select(sheet.greaterThan(0), told.load(ivec2(int(sheet.mod(TOLD).mul(2).add(n + .5)), int(floor(sheet.div(TOLD)).add(.5)))), vec4(-1))).setInterpolation(THREE.InterpolationSamplingType.FLAT) as unknown as Vec4;
+  // What is not drawn is a point.
+  const placed = select(grown.lessThanEqual(0), from.xyz, from.xyz.add(along.mul(long.div(2).add(at.y.mul(size(long, 1))))).add(x.mul(at.x.mul(size(from.w as Float, 0)))).add(z.mul(at.z.mul(size(to.w as Float, 2))))) as Vec3;
+  const facing = x.mul(faces.x).add(along.mul(faces.y)).add(z.mul(faces.z)) as Vec3;
   return {
-    // What is not drawn is a point.
-    placed: select(grown.lessThanEqual(0), from.xyz, from.xyz.add(along.mul(long.div(2).add(at.y.mul(size(long, 1))))).add(x.mul(at.x.mul(size(from.w as Float, 0)))).add(z.mul(at.z.mul(size(to.w as Float, 2))))) as Vec3,
-    facing: x.mul(faces.x).add(along.mul(faces.y)).add(z.mul(faces.z)) as Vec3,
+    placed: moved ? moved.world(placed) : placed,
+    facing: moved ? moved.faces(facing) : facing,
+    ...(moved && { rest: { placed, facing, turn: moved.faces, glow: moved.glow } }),
     tint: varying(vec4(colour, finish)).setInterpolation(THREE.InterpolationSamplingType.FLAT) as unknown as Vec4,
     // What is high up on a tower is not mirrored: its body is, down at the street.
     away: away as Float,
@@ -168,11 +244,11 @@ export interface Drawn { form: number; mesh: PartsMesh; under: PartsMesh; buffer
 
 /** Room for so many parts of a form as something in the scene: what stands, and what the ground mirrors of it, which is less. */
 export function partsMesh(form: number, room: number, material: THREE.Material): Drawn {
-  const { numbers } = FORMS[form], buffer = new THREE.InstancedInterleavedBuffer(new Float32Array(room * numbers), numbers);
+  const { numbers } = FORMS[form], names = namesOf(FORMS[form]), buffer = new THREE.InstancedInterleavedBuffer(new Float32Array(room * numbers), numbers);
   const half = (mirrored: boolean): PartsMesh => {
-    const geometry = reflected(SOLIDS[form]), count = geometry.index!.count / 2;
+    const geometry = reflected(SOLIDS[form % MOVES]), count = geometry.index!.count / 2;
     geometry.setDrawRange(mirrored ? count : 0, count);
-    for (let i = 0; i < numbers / 4; i++) geometry.setAttribute(NAMES[i], new THREE.InterleavedBufferAttribute(buffer, 4, i * 4));
+    for (let i = 0; i < numbers / 4; i++) geometry.setAttribute(names[i], new THREE.InterleavedBufferAttribute(buffer, 4, i * 4));
     geometry.instanceCount = room;
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = mirrored ? 'Building parts in the ground' : 'Building parts';

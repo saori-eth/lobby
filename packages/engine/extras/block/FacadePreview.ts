@@ -141,7 +141,9 @@ function separate(parts: Part[], size: number[]) {
   }
 }
 
-export function pack(shapes: Shape[], size: number[]) {
+export function pack(given: Shape[], size: number[]) {
+  // A preview stands still, so what goes from place to place is not in it, unless there is nothing else.
+  const still = given.filter(({ moves }) => !moves || moves.still), shapes = still.length ? still : given;
   const narrow = Math.min(1, Math.min(...size)/12);
   const parts: Part[] = shapes.map(shape => {
     const { kind, finish, colour, values } = shape;

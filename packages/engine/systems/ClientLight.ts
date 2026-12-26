@@ -206,9 +206,12 @@ export class ClientLight extends System {
       const glows = told.glows.get(shapes);
       if (glows) near.push(glows);
       if (glows !== undefined) continue;
-      told.glows.set(shapes, null);
+      // The air around a lamp that goes on and off would glow all the time.
+      const still = shapes.filter(({ moves }) => !moves);
+      told.glows.set(shapes, still.length ? null : NOTHING);
+      if (!still.length) continue;
       this.#shining.push({ of: told, shapes });
-      this.#workers[0].worker.postMessage({ say: 'shine', id, solids: packSolids(shapes), x: told.x, z: told.z } satisfies ToBaker);
+      this.#workers[0].worker.postMessage({ say: 'shine', id, solids: packSolids(still), x: told.x, z: told.z } satisfies ToBaker);
     }
     this.world.stage.glows.pick(eye, near, this.#posts);
   }

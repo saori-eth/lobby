@@ -46,7 +46,7 @@ test('the starter and the tests\' block folders are drawn, pass the rule, and ar
       const { verdict } = result;
       assert.equal(verdict.is, 'drawn', JSON.stringify(verdict).slice(0, 600));
       assert.deepEqual([verdict.vertices, verdict.triangles], [vertices, triangles]);
-      assert.ok(verdict.raw.length > 0 && verdict.raw.length <= 368646);
+      assert.ok(verdict.raw.length > 0 && verdict.raw.length <= 418126);
       assert.ok(result.ms <= HOST_OUTSIDE_MS, `it took ${result.ms} ms`);
       // How far it reaches is told from the block's corner, and lies in the box.
       assert.equal(verdict.reach.length, 6);

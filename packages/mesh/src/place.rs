@@ -9,9 +9,17 @@ impl Refusal {
             "too many vertices" | "wrong vertex count" => "mesh-vertices",
             "too many triangles" | "wrong triangle count" => "mesh-triangles",
             "too many shapes" | "too many profiles" => "mesh-budget",
-            "unknown finish" | "unknown sheet" | "invalid paint" | "unknown shape or invalid profile size" => {
-                "mesh-kind"
-            }
+            "unknown finish"
+            | "unknown sheet"
+            | "invalid paint"
+            | "unknown shape or invalid profile size"
+            | "invalid motion"
+            | "short motion"
+            | "motion is not after the last shape"
+            | "a turn of a motion is none"
+            | "a motion must not be smaller than nothing, nor brighter than what was drawn"
+            | "too many moving groups, or none"
+            | "a moving group has no such motion or shapes" => "mesh-kind",
             "profile must be strictly convex"
             | "degenerate beam or cylinder"
             | "every side or radius must be above zero"
@@ -19,6 +27,7 @@ impl Refusal {
             "box or ellipsoid outside block"
             | "beam or cylinder outside block"
             | "extrusion outside block"
+            | "moves outside block"
             | "invalid block size" => "mesh-outside",
             _ => "mesh-length",
         }

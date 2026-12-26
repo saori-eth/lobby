@@ -87,6 +87,30 @@ pub fn place(vertices: u32, triangles: u32, bytes: &[u8], size: &[u16]) -> Resul
     Ok(Verdict { result })
 }
 
+#[wasm_bindgen]
+/// What of a checked description moves, as numbers in metres: how many motions and groups there are, then for each motion how
+/// many parts it has (below 0 if it stays in each pose until the next), how often it goes round in an hour, and its
+/// poses, one more than parts; and for each group its motion, how much later it is, its first shape and how many it has, and the
+/// place it turns around.
+pub fn motions(bytes: &[u8], height: u32) -> Result<Vec<f32>, JsValue> {
+    let all = shapes::motions(bytes, height).map_err(JsValue::from_str)?;
+    let mut out = vec![all.motions.len() as f32, all.groups.len() as f32];
+    for one in &all.motions {
+        let parts = (one.poses.len() - 1) as f32;
+        out.extend([if one.steps { -parts } else { parts }, one.loops as f32]);
+        out.extend(
+            one.poses
+                .iter()
+                .flat_map(|pose| pose.iter().enumerate().map(|(i, n)| if i < 3 { n / 256. } else { *n } as f32)),
+        );
+    }
+    for one in &all.groups {
+        out.extend([one.motion as f32, one.delay as f32, one.shapes.start as f32, one.shapes.len() as f32]);
+        out.extend(one.around.map(|n| (n / 256.) as f32));
+    }
+    Ok(out)
+}
+
 #[wasm_bindgen(js_name=checkShapes)]
 /// Check a local test fixture without declared counts.
 pub fn check_shapes(bytes: &[u8], width: u32, height: u32, depth: u32) -> Result<u32, JsValue> {

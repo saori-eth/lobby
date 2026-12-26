@@ -193,6 +193,28 @@ export function limits() {
 }
 
 /**
+ * What of a checked description moves, as numbers in metres: how many motions and groups there are, then for each motion how
+ * many parts it has (below 0 if it stays in each pose until the next), how often it goes round in an hour, and its
+ * poses, one more than parts; and for each group its motion, how much later it is, its first shape and how many it has, and the
+ * place it turns around.
+ * @param {Uint8Array | number[]} bytes
+ * @param {number} height
+ * @returns {Float32Array}
+ */
+export function motions(bytes, height) {
+    const val2 = +height;
+    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.motions(ptr0, len0, val2);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v3 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v3;
+}
+
+/**
  * Identical check for the host, visitor and cache.
  * @param {number} vertices
  * @param {number} triangles

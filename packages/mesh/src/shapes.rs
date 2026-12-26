@@ -10,17 +10,21 @@
 //! The lowest three bits of the finish say what the shape is made of. The other five are the number of the
 //! sheet it is painted with, from 1 to [`MAX_SHEETS`], or 0 for none.
 //!
-//! What the sheets are may come after the last shape, as the author wrote it: a record of the kind [`PAINT`],
+//! What of the shapes moves may come after the last of them, in one record ([`crate::motion`]).
+//!
+//! What the sheets are may come after that, as the author wrote it: a record of the kind [`PAINT`],
 //! whose other five bytes are the number of sheets, the length of the text (three bytes, little-endian) and 0,
 //! and then so many bytes of text. This rule bounds the text and looks no further: whoever paints from it, or
 //! packs it for others, checks it (`extras/block/walls.ts`). A shape may name a sheet that is not there, and is then plain.
+
+use crate::motion::{self, Motions, Solid};
 
 /// Upper bound per building, including boxes and beams.
 pub const MAX_SHAPES: usize = 4096;
 /// Every instance counts even when two shapes share their geometry.
 pub const MAX_TRIANGLES: u32 = 65_536;
 /// Largest possible description, all records with sixteen-point profiles and as much paint as there may be.
-pub const MAX_BYTES: usize = MAX_SHAPES * (6 + 34 * 2) + 6 + MAX_PAINT;
+pub const MAX_BYTES: usize = MAX_SHAPES * (6 + 34 * 2) + motion::MAX_BYTES + 6 + MAX_PAINT;
 /// The most sheets a building is painted with.
 pub const MAX_SHEETS: u8 = 5;
 /// The most bytes of text that say what is on them. The length is even, as that of every record.
@@ -61,6 +65,8 @@ pub struct Refusal {
     pub shape: Option<(usize, &'static str)>,
     /// How far it reaches out of the box, if that is the reason.
     pub beyond: Option<Beyond>,
+    /// Whether that is while it moves, and not where it was drawn.
+    pub moving: bool,
 }
 
 /// How far a shape reaches out of the box.
@@ -76,7 +82,7 @@ pub struct Beyond {
 
 impl From<&'static str> for Refusal {
     fn from(why: &'static str) -> Self {
-        Self { why, shape: None, beyond: None }
+        Self { why, shape: None, beyond: None, moving: false }
     }
 }
 
@@ -86,7 +92,8 @@ impl std::fmt::Display for Refusal {
         write!(f, "shape {number} ({kind}) ")?;
         let Some(Beyond { axis, high, by }) = self.beyond else { return write!(f, "is not allowed: {}", self.why) };
         let (face, axis) = (if high { "high" } else { "low" }, ["x", "y", "z"][axis]);
-        write!(f, "is {by:.4} m beyond the {face} face of the block's box along {axis}")
+        write!(f, "is {by:.4} m beyond the {face} face of the block's box along {axis}")?;
+        if self.moving { f.write_str(" while it moves") } else { Ok(()) }
     }
 }
 
@@ -94,6 +101,31 @@ const AXES: [usize; 3] = [0, 1, 2];
 
 /// The kinds of shapes as the writer names them.
 const KINDS: [&str; 5] = ["box", "beam", "cylinder", "ellipsoid", "extrusion"];
+
+/// How long a beam is, and the two ways across it, each 1 long.
+fn frame(a: [f64; 3], b: [f64; 3]) -> (f64, [f64; 3], [f64; 3]) {
+    let [dx, dy, dz] = AXES.map(|i| b[i] - a[i]);
+    let length = (dx * dx + dy * dy + dz * dz).sqrt();
+    let horizontal = (dx * dx + dz * dz).sqrt();
+    let (u, v) = if horizontal == 0. { (1., 0.) } else { (dz / horizontal, -dx / horizontal) };
+    (length, [u, 0., v], [-v * dy / length, (v * dx - u * dz) / length, u * dy / length])
+}
+
+/// What of a description moves. It looks at the lengths of the shapes alone, so the rest of the rule has still to be held.
+pub fn motions(bytes: &[u8], height: u32) -> Result<Motions, &'static str> {
+    let (mut rest, mut count) = (bytes, 0);
+    while let Some((header, tail)) = rest.split_first_chunk::<6>() {
+        let fields = match (header[0], header[5] as usize) {
+            (motion::MOTION, _) => return motion::cut(rest, height, count).map(|(all, _)| all),
+            (0 | 3, _) => 6,
+            (1 | 2, _) => 8,
+            (4, points) => 2 + 2 * points,
+            _ => break,
+        };
+        (rest, count) = (tail.get(2 * fields..).unwrap_or_default(), count + 1);
+    }
+    Ok(Motions::default())
+}
 
 /// Check the entire description before allowing a host or visitor to use
 /// any of it. Returns full-detail costs and the reach from the lowest corner.
@@ -109,7 +141,7 @@ pub fn check(bytes: &[u8], size: [u32; 3]) -> Result<Stats, Refusal> {
     let lo = [-hi[0], 0., -hi[2]];
     let mut min = hi;
     let mut max = lo;
-    let mut fits = |axis: usize, center: f64, radius: f64| {
+    let mut within = |axis: usize, center: f64, radius: f64| {
         min[axis] = min[axis].min(center - radius);
         max[axis] = max[axis].max(center + radius);
         let (under, over) = (lo[axis] - min[axis], max[axis] - hi[axis]);
@@ -119,10 +151,21 @@ pub fn check(bytes: &[u8], size: [u32; 3]) -> Result<Stats, Refusal> {
     let mut vertices = 0;
     let mut profiles = Vec::new();
     let mut rest = bytes;
+    // What moves is held to the box on all of its way, and not where it was drawn. That is told after the shapes, which are therefore kept.
+    let moves = motions(bytes, y)?;
+    let mut groups = moves.groups.iter().peekable();
     let mut count = 0;
     let mut triangles = 0;
     let step = rise(y);
     while !rest.is_empty() {
+        if rest[0] == motion::MOTION {
+            // Only paint may come after it.
+            rest = motion::cut(rest, y, count)?.1;
+            if rest.first().is_some_and(|kind| *kind != PAINT) {
+                return Err("motion is not after the last shape".into());
+            }
+            continue;
+        }
         if rest[0] == PAINT {
             let (header, text) = rest.split_first_chunk::<6>().ok_or("short header")?;
             let length = u32::from_le_bytes([header[2], header[3], header[4], 0]) as usize;
@@ -159,8 +202,14 @@ pub fn check(bytes: &[u8], size: [u32; 3]) -> Result<Stats, Refusal> {
         let (data, tail) = tail.split_at_checked(2 * fields).ok_or("short shape")?;
         rest = tail;
         let shape = Some((count, KINDS[header[0] as usize]));
-        let refused = |why| Refusal { why, shape, beyond: None };
-        let outside = |why| move |beyond| Refusal { why, shape, beyond: Some(beyond) };
+        while groups.next_if(|group| group.shapes.end < count).is_some() {}
+        let group = groups.peek().filter(|group| group.shapes.contains(&(count - 1)));
+        let moving = group.is_some();
+        let refused = |why| Refusal { why, shape, beyond: None, moving: false };
+        let outside = |why| move |beyond| Refusal { why, shape, beyond: Some(beyond), moving };
+        // Where it was drawn it may be anywhere, if it moves.
+        let mut fits =
+            |axis: usize, center: f64, radius: f64| if moving { Ok(()) } else { within(axis, center, radius) };
         let up = |i: usize| if header[0] == 4 { i < 2 } else { i == 1 || i == 4 };
         let get = |i: usize| i16::from_le_bytes([data[i * 2], data[i * 2 + 1]]) as f64 * if up(i) { step } else { 1. };
         let (v, t) = match header[0] {
@@ -177,22 +226,18 @@ pub fn check(bytes: &[u8], size: [u32; 3]) -> Result<Stats, Refusal> {
             }
             // Endpoints and either a rectangular cross-section or two radii.
             kind @ (1 | 2) => {
-                let [dx, dy, dz] = AXES.map(|i| get(i + 3) - get(i));
-                let length = (dx * dx + dy * dy + dz * dz).sqrt();
+                let (from, to) = ([get(0), get(1), get(2)], [get(3), get(4), get(5)]);
+                let (length, across, depth) = frame(from, to);
                 let (a, b) = (get(6), get(7));
                 if length == 0. || a < 0. || b < 0. || a + b == 0. || (kind == 1 && a * b == 0.) {
                     return Err(refused("degenerate beam or cylinder"));
                 }
-                let horizontal = (dx * dx + dz * dz).sqrt();
-                let (u, v) = if horizontal == 0. { (1., 0.) } else { (dz / horizontal, -dx / horizontal) };
-                let across = [u, 0., v];
-                let depth = [-v * dy / length, (v * dx - u * dz) / length, u * dy / length];
                 for i in AXES {
                     let (r0, r1) = if kind == 1 {
                         let half = (across[i].abs() * a + depth[i].abs() * b) * 0.5;
                         (half, half)
                     } else {
-                        let scale = (1. - ([dx, dy, dz][i] / length).powi(2)).max(0.).sqrt();
+                        let scale = (1. - ((to[i] - from[i]) / length).powi(2)).max(0.).sqrt();
                         (a * scale, b * scale)
                     };
                     fits(i, get(i), r0)
@@ -239,6 +284,31 @@ pub fn check(bytes: &[u8], size: [u32; 3]) -> Result<Stats, Refusal> {
                 (3 * n, n)
             }
         };
+        if let Some(group) = group {
+            let place = |i: usize| [get(i), get(i + 1), get(i + 2)];
+            let solid = match header[0] {
+                0 => Solid::Box(place(0), AXES.map(|i| AXES.map(|j| if i == j { get(3 + i) / 2. } else { 0. }))),
+                3 => Solid::Ball(place(0), place(3)),
+                kind @ (1 | 2) => {
+                    let (a, b) = (place(0), place(3));
+                    let (long, x, z) = frame(a, b);
+                    if kind == 2 {
+                        Solid::Drum([a, b], [get(6), get(7)], [x, z])
+                    } else {
+                        let sides =
+                            [x.map(|n| n * get(6) / 2.), AXES.map(|i| (b[i] - a[i]) / 2.), z.map(|n| n * get(7) / 2.)];
+                        debug_assert!(long > 0.);
+                        Solid::Box(AXES.map(|i| (a[i] + b[i]) / 2.), sides)
+                    }
+                }
+                _ => Solid::Corners(
+                    (0..points).flat_map(|k| [0, 1].map(|end| [get(2 + 2 * k), get(end), get(3 + 2 * k)])).collect(),
+                ),
+            };
+            moves.motions[group.motion]
+                .reach(&solid, group.around, |axis, low, high| within(axis, (low + high) / 2., (high - low) / 2.))
+                .map_err(outside("moves outside block"))?;
+        }
         if profiles.len() > MAX_PROFILES {
             return Err("too many profiles".into());
         }

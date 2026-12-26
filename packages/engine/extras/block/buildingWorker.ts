@@ -5,7 +5,7 @@
 
 import initMesh from '../../wasm/mv_mesh_web.js';
 import { expandExterior } from './ExteriorDetail';
-import { cutPaint, readShapes, type Shape } from './ExteriorShapes';
+import { cutPaint, motionsOf, readShapes, type Motion, type Shape } from './ExteriorShapes';
 import { unpack } from './FacadePreview';
 import { BULK, LARGE, MIDDLE, NEAR, SMALL, STOREY, buffersOf, bulkOf, packed, partsOf, type Part, type Parts } from './buildingParts';
 import { SHEETS, sheetsOf, type WallSheet } from './WallSheets';
@@ -48,15 +48,15 @@ export function buildings(say: (message: FromBuildings, transfer?: Transferable[
 
   const squareOf = (x: number, z: number, size: number) => `${size}:${Math.floor(x / size)},${Math.floor(z / size)}`;
 
-  async function opened({ drawing, size }: Held): Promise<{ shapes: Shape[]; sheets: WallSheet[] }> {
+  async function opened({ drawing, size }: Held): Promise<{ shapes: Shape[]; sheets: WallSheet[]; motions: Motion[] }> {
     await ready;
-    if ('preview' in drawing) return { shapes: unpack(drawing.preview, size), sheets: [] };
-    if ('file' in drawing) { const { shapes, sheets } = await expandExterior(drawing.file); return { shapes: readShapes(shapes, size).shapes, sheets }; }
+    if ('preview' in drawing) return { shapes: unpack(drawing.preview, size), sheets: [], motions: [] };
+    if ('file' in drawing) { const { shapes, sheets } = await expandExterior(drawing.file); return { shapes: readShapes(shapes, size).shapes, sheets, motions: motionsOf(shapes, size[1]) }; }
     const { shapes } = readShapes(drawing.raw, size), { text } = cutPaint(drawing.raw);
     let sheets: WallSheet[] = [];
     // Its host has been told what is wrong with them.
     try { if (text !== undefined) sheets = sheetsOf(text); } catch { /* Then its walls are plain. */ }
-    return { shapes, sheets };
+    return { shapes, sheets, motions: motionsOf(drawing.raw, size[1]) };
   }
 
   function leaves(block: Held): void {
@@ -73,8 +73,8 @@ export function buildings(say: (message: FromBuildings, transfer?: Transferable[
 
   /** Sorts out what is seen of a block from far off. */
   async function look(block: Held): Promise<void> {
-    let shapes: Shape[] = [], sheets: WallSheet[] = [];
-    try { ({ shapes, sheets } = await opened(block)); } catch {
+    let shapes: Shape[] = [], sheets: WallSheet[] = [], motions: Motion[] = [];
+    try { ({ shapes, sheets, motions } = await opened(block)); } catch {
       if (known.get(block.id) !== block) return;
       passes(block);
       return say({ say: 'bad', id: block.id, version: block.version });
@@ -83,7 +83,7 @@ export function buildings(say: (message: FromBuildings, transfer?: Transferable[
     passes(block);
     leaves(block);
     if (sheets.length) block.first = free.pop() ?? 1 + SHEETS * given++;
-    for (const part of partsOf(shapes, block.x, block.z, block.stands, block.first)) {
+    for (const part of partsOf(shapes, block.x, block.z, block.stands, block.first, motions)) {
       if (part.far <= NEAR) continue;
       const key = squareOf(block.x, block.z, part.far > MIDDLE ? LARGE : SMALL);
       (block.far.get(key) ?? block.far.set(key, []).get(key)!).push(part);
@@ -97,10 +97,10 @@ export function buildings(say: (message: FromBuildings, transfer?: Transferable[
   async function near(block: Held): Promise<void> {
     block.wanted = !block.there;
     if (block.wanted) return;
-    const { version, stands } = block, { shapes, sheets } = await opened(block);
+    const { version, stands } = block, { shapes, sheets, motions } = await opened(block);
     if (known.get(block.id) !== block || block.stands !== stands) return;
     const storeys = new Map<string, Part[]>();
-    for (const part of partsOf(shapes, block.x, block.z, stands, block.first)) {
+    for (const part of partsOf(shapes, block.x, block.z, stands, block.first, motions)) {
       if (part.far > NEAR) continue;
       const { numbers: n } = part;
       // A block that is wide has several of them side by side.
@@ -108,7 +108,7 @@ export function buildings(say: (message: FromBuildings, transfer?: Transferable[
       (storeys.get(key) ?? storeys.set(key, []).get(key)!).push(part);
     }
     const all = [...storeys.values()].map(packed);
-    say({ say: 'near', id: block.id, version, storeys: all, bulk: bulkOf(shapes, BULK), sheets, first: block.first, shapes: shapes.length }, all.flatMap(buffersOf));
+    say({ say: 'near', id: block.id, version, storeys: all, bulk: bulkOf(shapes, BULK, motions), sheets, first: block.first, shapes: shapes.length }, all.flatMap(buffersOf));
   }
 
   return {

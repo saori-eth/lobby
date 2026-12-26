@@ -520,7 +520,7 @@ test('the close drawing survives mixed record lengths and stays within both size
   assert.ok(over.compressedBytes > 16384);
   assert.equal(over.exterior, undefined);
   await assert.rejects(expandExterior(new Uint8Array(16385)), /length/);
-  await assert.rejects(expandExterior(deflateSync(new Uint8Array(4096 * 74 + 4096 + 3))), /Oversized/);
+  await assert.rejects(expandExterior(deflateSync(new Uint8Array(4096 * 74 + 49_480 + 4096 + 5))), /Oversized/);
   await assert.rejects(expandExterior(deflateSync(Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0))), /length/);
   await assert.rejects(expandExterior(deflateSync(Uint8Array.of(1, 0, 4, 0, 0, 0, 0, 17))), /shape/);
 });

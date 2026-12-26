@@ -78,6 +78,14 @@ export function checkShapes(bytes: Uint8Array | number[], width: number, height:
 export function limits(): Limits;
 
 /**
+ * What of a checked description moves, as numbers in metres: how many motions and groups there are, then for each motion how
+ * many parts it has (below 0 if it stays in each pose until the next), how often it goes round in an hour, and its
+ * poses, one more than parts; and for each group its motion, how much later it is, its first shape and how many it has, and the
+ * place it turns around.
+ */
+export function motions(bytes: Uint8Array | number[], height: number): Float32Array;
+
+/**
  * Identical check for the host, visitor and cache.
  */
 export function place(vertices: number, triangles: number, bytes: Uint8Array | number[], size: Uint16Array | number[]): Verdict;
@@ -97,6 +105,7 @@ export interface InitOutput {
     readonly __wbg_verdict_free: (a: number, b: number) => void;
     readonly checkShapes: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly limits: () => number;
+    readonly motions: (a: number, b: number, c: number) => [number, number, number, number];
     readonly place: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly verdict_code: (a: number) => [number, number];
     readonly verdict_message: (a: number) => [number, number];

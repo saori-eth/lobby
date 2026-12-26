@@ -210,7 +210,7 @@ export const OUTSIDE_API = 2;
 /** Full-detail costs. The byte cap is 4,096 of the largest (16-point) records and 64 KiB of text of what they are painted with. */
 export const MAX_MESH_VERTICES = 131_072;
 export const MAX_MESH_TRIANGLES = 65_536;
-export const MAX_MESH_BYTES = 368_646;
+export const MAX_MESH_BYTES = 418_126;
 /** The longest side of a box a mesh can be held to, in whole metres: the rule takes a box as three whole numbers of 16 bits. */
 export const MAX_BOX_SIDE = 65_535;
 /**

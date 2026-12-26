@@ -292,7 +292,7 @@ test('what a check\'s child is written: the texts, the program\'s files, a start
   assert.equal(told.start.job, 'outside');
   assert.equal(told.start.seed, '', 'a check was handed a seed');
   assert.equal(told.start.name, Buffer.from(NAME).toString('base64'));
-  assert.deepEqual([told.start.line, told.start.piece, told.start.mesh], [139264, 40960, 368646]);
+  assert.deepEqual([told.start.line, told.start.piece, told.start.mesh], [139264, 40960, 418126]);
   assert.deepEqual(told.others, [{ t: 'go' }]);
   assert.deepEqual(told.wire.sort(), ['ACT_DISTANCE', 'MAX_ACTS_A_SECOND', 'MAX_LOGS_A_SECOND', 'TICK'].filter((name) => told.wire.includes(name)).concat(told.wire.filter((name) => !['ACT_DISTANCE', 'MAX_ACTS_A_SECOND', 'MAX_LOGS_A_SECOND', 'TICK'].includes(name))).sort());
   one.host.stop();
@@ -307,7 +307,7 @@ test('what a check\'s child is written: the texts, the program\'s files, a start
 const forged = (answer) => raw('forges a mesh', JSON.stringify(answer));
 const MAX_VERTICES = 131072;
 const MAX_TRIANGLES = 65536;
-const MAX_BYTES = 368646;
+const MAX_BYTES = 418126;
 
 test('the forger is heard when it tells the truth: a mesh of nothing is drawn, and the rule judges a mesh of zeros', async () => {
   const empty = await over(forged({ vertices: 0, triangles: 0, bytes: 0, inside: true }));
@@ -331,8 +331,8 @@ test('a mesh whose counts or length are wrong is never handed to the rule: the c
     ['one byte over its counts', { vertices: 3, triangles: 1, bytes: 67 }, /a mesh's buffer must contain complete shape records/],
     ['counts and no bytes at all', { vertices: 3, triangles: 1, bytes: 0 }, /a mesh's buffer must contain complete shape records/],
     ['bytes and counts of nothing', { vertices: 0, triangles: 0, bytes: 4096 }, /a mesh's buffer must contain complete shape records/],
-    ['the longest mesh and one byte', { vertices: MAX_VERTICES, triangles: MAX_TRIANGLES, bytes: MAX_BYTES + 1 }, /wrote more than 368646 bytes of a mesh, and no mesh is longer/],
-    ['100 MiB', { vertices: MAX_VERTICES, triangles: MAX_TRIANGLES, bytes: 100 * 1024 * 1024 }, /wrote more than 368646 bytes of a mesh, and no mesh is longer|wrote more than 4194304 bytes/],
+    ['the longest mesh and one byte', { vertices: MAX_VERTICES, triangles: MAX_TRIANGLES, bytes: MAX_BYTES + 1 }, /wrote more than 418126 bytes of a mesh, and no mesh is longer/],
+    ['100 MiB', { vertices: MAX_VERTICES, triangles: MAX_TRIANGLES, bytes: 100 * 1024 * 1024 }, /wrote more than 418126 bytes of a mesh, and no mesh is longer|wrote more than 4194304 bytes/],
     ['100 MiB in pieces of one byte', { vertices: MAX_VERTICES, triangles: MAX_TRIANGLES, bytes: 100 * 1024 * 1024, piece: 1 }, /./],
     ['pieces longer than a piece may be', { vertices: 3, triangles: 1, bytes: 45000, piece: 45000 }, /a piece of a mesh of 45000 bytes, and a piece has 1 to 40960/],
     ['a buffer of its own in the mesh\'s record', { vertices: 3, triangles: 1, bytes: 66, extra: { buffer: 'AAAA' } }, /an outside whose mesh is not two counts/],

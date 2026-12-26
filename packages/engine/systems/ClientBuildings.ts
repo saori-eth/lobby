@@ -11,12 +11,12 @@ import * as THREE from 'three/webgpu';
 import { System } from './System';
 import type { WorldOptions } from '../World';
 import type { Site } from '../entities/Exterior';
-import { Footprints, MIRRORED, MIRRORS, detail, parted, partsMesh, pixel, reach, steepness, type Drawn } from '../extras/block/BuildingMaterial';
-import { CIRCLES, FORMS, MIDDLE, NEAR, ROW, drawnFrom, hit, many, seenFrom, steep, type Batch, type Footprint, type Parts } from '../extras/block/buildingParts';
+import { Footprints, MIRRORED, MIRRORS, Motions, detail, hour, parted, partsMesh, pixel, reach, steepness, type Drawn } from '../extras/block/BuildingMaterial';
+import { CIRCLES, FORMS, MIDDLE, MOVES, NEAR, ROW, drawnFrom, hit, many, seenFrom, steep, stilled, type Batch, type Footprint, type Parts } from '../extras/block/buildingParts';
 import type { Drawing, FromBuildings, ToBuildings } from '../extras/block/buildingWorker';
 import type { StageHit } from '../extras/block/ClientStageGeometry';
 import { Drawings } from '../extras/block/Drawings';
-import type { Shape } from '../extras/block/ExteriorShapes';
+import type { Motion, Shape } from '../extras/block/ExteriorShapes';
 import { facadeMaterial } from '../extras/block/OutsideMaterial';
 import { SEEN, sees, type Walled } from '../extras/block/WallPictures';
 import type { WallSheet } from '../extras/block/WallSheets';
@@ -24,7 +24,7 @@ import { STREET_DISTANCE, blockDistance } from '../extras/world/streetDistance';
 import { land } from '../extras/world/relief';
 
 /** The parts of one form that are together, on the graphics card. */
-interface Piece extends Drawn { fars: Float32Array; footprints: readonly Footprint[]; count: number; fresh: boolean }
+interface Piece extends Drawn { fars: Float32Array; footprints: readonly Footprint[]; motions: readonly Motion[]; count: number; fresh: boolean }
 /** What comes and goes together: of a square, or of a storey of a building. It is seen once it is `shown`. */
 interface Chunk { pieces: Piece[]; box: THREE.Box3; low: boolean; since: number; away: number; shown: boolean }
 interface Square { parts: Parts; large: boolean; holds: Map<string, number>; chunk?: Chunk; asked?: boolean; /** What of whom is in the chunk. */ has: Map<string, number> }
@@ -63,6 +63,7 @@ export class ClientBuildings extends System {
   readonly #spare: Drawn[] = [];
   readonly #put: (() => void)[] = [];
   readonly #footprints = new Footprints();
+  readonly #motions = new Motions();
   readonly #frustum = new THREE.Frustum();
   readonly #matrix = new THREE.Matrix4();
   readonly #box = new THREE.Box3();
@@ -78,6 +79,8 @@ export class ClientBuildings extends System {
   budget = BUDGET;
   /** How far off blocks have all of their detail, in metres, if the budget lets them (`see`). */
   distance = blockDistance(null);
+  /** The time by which all that moves goes, in milliseconds, for a test: otherwise it is that of the world. */
+  tide?: number;
   /** What the last picture had: buffers, parts, and triangles with those that the ground mirrors; how many it would be without the budget. */
   readonly stats = { pieces: 0, parts: 0, triangles: 0, asked: 0, near: 0, reach: 1 };
 
@@ -87,8 +90,8 @@ export class ClientBuildings extends System {
       return;
     }
     const { stage, network } = this.world, { sky, ranges } = stage.heaven;
-    this.#materials = [false, true].map((goesAround) => facadeMaterial(sky, ranges, stage.light, stage.haze, false, parted(goesAround)));
-    for (const form of [0, 1]) { const { mesh, under } = partsMesh(form, 1, this.#materialOf(form)); stage.keep(mesh, under); }
+    this.#materials = [false, true].flatMap((moves) => [false, true].map((goesAround) => facadeMaterial(sky, ranges, stage.light, stage.haze, false, parted(goesAround, moves))));
+    for (const form of [0, 1, MOVES, MOVES + 1]) { const { mesh, under } = partsMesh(form, 1, this.#materialOf(form)); stage.keep(mesh, under); }
     network.on('farBlock', ([x, z, width, depth, height], hash, _, solids) => this.#told({ min: { x, z }, size: { x: width, y: height, z: depth } }, hash, solids));
     network.on('ready', () => network.watchBlocks(KNOWS));
     this.#drawings = new Drawings(network, (id, hash, file) => {
@@ -132,7 +135,7 @@ export class ClientBuildings extends System {
   /** Whether something is still on its way to the graphics card. */
   get busy(): boolean { return this.#put.length > 0 || [...this.#near].some(({ chunks }) => !chunks); }
 
-  #materialOf(form: number): THREE.Material { return this.#materials[FORMS[form].corners ? 1 : 0]; }
+  #materialOf(form: number): THREE.Material { return this.#materials[(FORMS[form].corners ? 1 : 0) + (form < MOVES ? 0 : 2)]; }
 
   // ---- what is known ----
 
@@ -285,12 +288,14 @@ export class ClientBuildings extends System {
     return { pieces: batches.map((batch) => this.#piece(batch)), box: new THREE.Box3(new THREE.Vector3(a, b, c), new THREE.Vector3(d, e, f)), low: b < 12 + Math.abs(land.under.value), since, away: 0, shown: false };
   }
 
-  #piece({ form, numbers, fars, footprints }: Batch): Piece {
-    const { numbers: wide } = FORMS[form], count = fars.length, room = Math.max(ROOM, THREE.MathUtils.ceilPowerOfTwo(count)), spare = this.#spare.findIndex((one) => one.form === form && one.buffer.count === room);
+  #piece({ form, numbers, fars, footprints, motions }: Batch): Piece {
+    const { numbers: wide, moves } = FORMS[form], count = fars.length, room = Math.max(ROOM, THREE.MathUtils.ceilPowerOfTwo(count)), spare = this.#spare.findIndex((one) => one.form === form && one.buffer.count === room);
     const drawn = spare < 0 ? partsMesh(form, room, this.#materialOf(form)) : this.#spare.splice(spare, 1)[0], { buffer, mesh, under } = drawn;
     // The footprints that came with it are numbered as they came.
     const places = footprints.map((row) => this.#footprints.take(row));
     if (places.length) for (let at = 12; at < numbers.length; at += wide) if (numbers[at] >= CIRCLES.length) numbers[at] = places[numbers[at] - CIRCLES.length];
+    const goes = motions.map((motion) => this.#motions.take(motion));
+    if (moves) for (let at = moves; at < numbers.length; at += wide) numbers[at] = goes[numbers[at]];
     buffer.array.set(numbers);
     buffer.clearUpdateRanges();
     buffer.addUpdateRange(0, count * wide);
@@ -298,12 +303,13 @@ export class ClientBuildings extends System {
     mesh.visible = under.visible = false;
     this.world.stage.add(mesh);
     this.world.stage.add(under);
-    return { ...drawn, fars, footprints, count, fresh: true };
+    return { ...drawn, fars, footprints, motions, count, fresh: true };
   }
 
   #take({ pieces }: Chunk): void {
-    for (const { form, mesh, under, buffer, footprints } of pieces) {
+    for (const { form, mesh, under, buffer, footprints, motions } of pieces) {
       for (const row of footprints) this.#footprints.leave(row);
+      for (const motion of motions) this.#motions.leave(motion);
       this.world.stage.remove(mesh);
       this.world.stage.remove(under);
       if (this.#spare.length < KEPT) this.#spare.push({ form, mesh, under, buffer });
@@ -360,6 +366,7 @@ export class ClientBuildings extends System {
   draw(view: THREE.PerspectiveCamera, height: number, delta: number): void {
     const eye = view.getWorldPosition(this.#eye), { graphics } = this.world;
     pixel.value = 2 / (height * view.projectionMatrix.elements[5]);
+    hour.value = this.#hour;
     const fine = (detail.value = this.#detail);
     steepness.value = steep(fine);
     sees.value = Math.min(SEEN, this.distance);
@@ -412,6 +419,9 @@ export class ClientBuildings extends System {
     }
   }
 
+  /** How much of the hour of the world is over, by which all moves (../extras/block/BuildingMaterial). */
+  get #hour(): number { return ((this.tide ?? Date.now()) / 3.6e6) % 1; }
+
   #look(eye: THREE.Vector3): void {
     const far = this.distance, reaches = MIDDLE * Math.max(1, this.#detail);
     // The small squares are there for as long as something of them may be seen.
@@ -441,12 +451,14 @@ export class ClientBuildings extends System {
   raycast(ray: THREE.Ray, near = 0, far = Infinity): StageHit | undefined {
     const from = ray.origin.clone().setY(ray.origin.y + land.under.value), way = ray.direction.clone().normalize(), start = from.toArray(), along = way.toArray(), lifted = new THREE.Ray(from, way), point = new THREE.Vector3();
     let best: { distance: number; stands: number } | undefined;
+    const hour = this.#hour;
     for (const { box, pieces, shown } of this.#chunks()) {
       if (!shown || !(box.containsPoint(from) || (lifted.intersectBox(box, point) && point.distanceTo(from) < (best?.distance ?? far)))) continue;
       for (const { form, buffer, count, fars } of pieces) {
-        const numbers = buffer.array, { numbers: wide, corners } = FORMS[form], rows = corners && this.#footprints.rows;
+        const numbers = buffer.array, { numbers: wide, corners, moves } = FORMS[form], rows = corners && this.#footprints.rows, poses = this.#motions.rows, { long } = this.#motions;
         for (let i = 0, at = 0; i < count; i++, at += wide) {
-          const distance = hit(form, numbers, at, rows ? rows.subarray(numbers[at + 12] * ROW, (numbers[at + 12] + 1) * ROW) : undefined, start, along);
+          const [o, d] = moves ? stilled(moves, numbers, at, poses, numbers[at + moves] * long, hour, start, along) : [start, along];
+          const distance = hit(form, numbers, at, rows ? rows.subarray(numbers[at + 12] * ROW, (numbers[at + 12] + 1) * ROW) : undefined, o, d);
           // What is not drawn from so far off is not in the way either.
           if (distance === undefined || distance < near || distance > (best?.distance ?? far) || distance > drawnFrom(fars[i], this.#detail) * reach.value) continue;
           best = { distance, stands: numbers[at + 11] };
