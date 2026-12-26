@@ -37,29 +37,19 @@ const fromStatus = (proc: string): Measure => (pid) => {
   }
 };
 
-/**
- * The second number of /proc/<pid>/statm, which counts the pages a process holds. A child is measured a hundred times a
- * second for as long as it runs, so the file stays open, and each reading of it from its start is a new measurement.
- * An open one is of the process it was opened for, and gives nothing once that has ended, whoever has its number then.
- */
+/** The second number of /proc/<pid>/statm, which counts the pages a process holds: less than half the work, for a child that is measured all the time. */
 function fromStatm(proc: string, page: number): Measure {
   const text = Buffer.alloc(128);
-  let file: number | undefined;
-  let of = 0;
-  const close = (): void => {
-    if (file !== undefined) closeSync(file);
-    file = undefined;
-  };
   return (pid) => {
+    let file: number | undefined;
     try {
-      if (pid !== of) close();
-      of = pid;
-      file ??= openSync(`${proc}/${pid}/statm`, 'r');
+      file = openSync(`${proc}/${pid}/statm`, 'r');
       const pages = Number(text.toString('latin1', 0, readSync(file, text, 0, text.length, 0)).split(' ', 2)[1]);
       return pages > 0 ? pages * page : null;
     } catch {
-      close();
       return null;
+    } finally {
+      if (file !== undefined) closeSync(file);
     }
   };
 }

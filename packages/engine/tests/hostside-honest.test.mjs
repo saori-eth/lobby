@@ -93,6 +93,16 @@ test('a host holds nobody: control.take() gives a handle that is not held, and t
   assert.deepEqual(one.logs().filter((line) => /control|input/.test(line)), []);
 });
 
+test('what a half says between ticks, and with no tick at all, is handed on soon and in few pieces', async () => {
+  const one = run(written(`import { app } from 'mv'; export function init() { let n = 0; const timer = setInterval(() => { app.send('n', n); n += 1; if (n === 18) clearInterval(timer); }, 5); }`));
+  await one.built();
+  await one.until(() => one.sends().length === 18, 10_000, 'all that was said');
+  assert.deepEqual(one.sends().map(({ json }) => JSON.parse(json)), Array.from({ length: 18 }, (_, n) => n));
+  const pieces = one.at.filter((_, index) => one.heard[index][0] === 'sends');
+  const seconds = (pieces.at(-1) - pieces[0]) / 1000;
+  assert.ok(pieces.length <= seconds * 40 + 3, `it was handed on in ${pieces.length} pieces within ${seconds} s`);
+});
+
 test('events that are not as the wire says never reach the program, and the log says so', async () => {
   const one = run(written(`import { app } from 'mv'; export function init() { for (const name of ['hit', 'state', 'enter']) app.on(name, (data, from) => app.send('got', [name, data, from])); }`));
   await one.built();

@@ -5,7 +5,7 @@
 // host half (./HostProgram.ts) and for each check of a program's outside (./OutsideCheck.ts). The
 // thread starts the child process (./bootstrap.mjs, ./child.mjs), owns its two pipes, and is the only
 // code of the host's process that ever reads a byte the child wrote. So a child that floods costs this
-// thread and nothing else: the engine's thread hears a batch of what passed twenty times a second at
+// thread and nothing else: the engine's thread hears a batch of what passed forty times a second at
 // the most, and one `ended`.
 //
 //     the engine's thread   ./ChildRun.ts            <- holds the key; `ToThread`, `FromThread` (./messages.ts)
@@ -102,7 +102,7 @@
 //   `host` and the rule's own time for a host (`hostOutsideMs`), and what the gate sends down as its
 //   start goes to the child as the one line `go`. From that line the gate's clock runs: no answer
 //   within the time ends the child with `clock`, by the gate, which is told of a frame every
-//   HAND_ON_MS for exactly that.
+//   CLOCK_MS for exactly that.
 // - The mesh comes up as bytes in pieces (`mesh`), which this thread puts together: more than the
 //   longest mesh there is (`maxMeshLen` of the rule), a piece after the last, or an `outside` that
 //   does not fit its pieces is `protocol`. The whole is handed to the gate as the wire's `outside`,
@@ -116,9 +116,14 @@
 // The trusted gate reads resident memory from the OS (./memory.ts). The JS heap limit alone
 // misses buffers and WebAssembly. If the monitor cannot run, neither can a program.
 //
+// WHAT A QUIET HALF COSTS. A half runs day and night, so this thread sleeps whenever it can. It has one
+// timer (`look`), and a second only while something waits to be handed on (`handing`).
+//
 // HOW TIGHT THE CAP IS. MAX_RESIDENT_BYTES is not a wall of the system's: it is a reading taken
-// every MEMORY_WATCH_MS, and a program fills memory at gigabytes a second. A child is therefore
-// over the cap by what it can fill between two readings and until the kill lands when it is ended:
+// every MEMORY_WATCH_MS near the cap, and a program fills memory at gigabytes a second. Far from the
+// cap the next reading is as far off as the way there takes at FILL_BYTES_A_MS, some three times as
+// fast as any program was seen to fill memory, so that none gets there between two readings. A child is
+// over the cap by what it can fill between the last two readings and until the kill lands when it is ended:
 // some tens of megabytes on the machine this was measured on (outside-hostile.test.mjs prints what
 // it sees, and fails over MAX_RESIDENT_BYTES and a quarter more). A reading that comes late, on a
 // machine with no core to spare, is later by as much. For the case that memory runs out before a
@@ -170,13 +175,18 @@ const QUEUED_INPUT_BYTES = 256 * 1024;
 const HEAP_MEGABYTES = 256;
 /** The most memory the child process may hold, heap, buffers and all. */
 const MAX_RESIDENT_BYTES = 512 * 1024 * 1024;
-/** How often what waits at the gate is handed on to the engine's thread whether or not the engine ticks. */
-const HAND_ON_MS = 50;
-/** How often the times are looked at, and how often this thread says that it runs. */
+/** How long after the gate was last told of a frame what waits at it is handed on to the engine's thread, whether or not the engine ticks. */
+const HAND_ON_MS = 25;
+/** How often the gate's clock is looked at in a check. */
+const CLOCK_MS = 50;
+/** How often the times are looked at, at least, and how often this thread says that it runs. */
 const WATCH_MS = 100;
 const BEAT_MS = 500;
-/** How often the child's memory is looked at: the cap is as tight as this is short (HOW TIGHT THE CAP IS, above). */
+/** How often the child's memory is looked at near the cap, which is as tight as this is short, and the longest that is waited far from it (HOW TIGHT THE CAP IS, above). */
 const MEMORY_WATCH_MS = 10;
+const MEMORY_REST_MS = 50;
+/** More than a program can fill in a millisecond: 10 GiB a second. */
+const FILL_BYTES_A_MS = 10 * 1024 * 1024;
 /** What the system is told of a child, so that it ends the child first when memory runs out: the most `oom_score_adj` takes. */
 const FIRST_TO_END = 1000;
 /** How long a child whose output closed has to end by itself before it is taken for one that closed it and went on. */
@@ -363,8 +373,10 @@ child.on('error', (error) => {
 // Process counters can disappear before Node delivers the exit status, even for a normal
 // exit or a heap abort. Only blame a lost monitor if its kill actually ended the process.
 let monitorKill = false;
+/** The process has ended, and what it wrote last may still have to be read. */
+let over = false;
 child.on('exit', (_code, signal) => {
-  clearInterval(watchingMemory);
+  over = true;
   if (monitorKill && signal === 'SIGKILL') end('memory', 'the system stopped reporting the memory of the child');
 });
 
@@ -383,9 +395,9 @@ child.on('close', (code, signal) => {
 function gone(): void {
   if (exited) return;
   exited = true;
-  clearInterval(watching);
-  clearInterval(watchingMemory);
-  clearInterval(handing);
+  clearTimeout(looking);
+  if (handing !== null) clearTimeout(handing);
+  if (clock !== null) clearInterval(clock);
   try { rmdirSync(dir); } catch { /* it is left behind, empty, for the next host to remove (./directories.ts) */ }
   post({ t: 'gone' });
 }
@@ -561,8 +573,15 @@ const toGate = (message: ToGate) => scope.onmessage!({ data: message } as Messag
 /** Whether the last `own` that went to the engine's thread was a body. */
 let speaks = false;
 
+/** Whether the child wrote something since the gate handed on last: it may wait there for the next frame. */
+let waits = false;
+/** When the gate was told of a frame last, after which it hands on once without being asked. */
+let framedAt = -Infinity;
+let handing: ReturnType<typeof setTimeout> | null = null;
+
 /** What the gate hands its page: here it goes to the engine's thread, as far as the engine has a use for it. */
 function fromGate(message: FromGate): void {
+  if (message.t === 'batch') waits = false;
   if (message.t === 'ended') return end(message.why, message.message);
   if (ending) return;
   if (message.t === 'outside') return answered(message);
@@ -750,7 +769,9 @@ function takeLine(bytes: Buffer): void {
     if (body !== null && typeof body !== 'string') return end('protocol', 'the child wrote a request whose body is neither text nor null');
     if (typeof body === 'string') value = { ...(value as object), body: bytesOf(body) };
   }
+  waits = true;
   port.onmessage?.({ data: value, ports: [] } as unknown as MessageEvent);
+  if (waits && !ending) handing ??= setTimeout(handOn, Math.max(0, framedAt + HAND_ON_MS - now()));
 }
 
 child.stdout.on('data', (chunk: Buffer) => {
@@ -811,39 +832,60 @@ parentPort!.on('message', (message: ToThread) => {
   f[TICK.OTHERS] = count;
   f.set(message.players.subarray(0, count * PLAYER.LENGTH), TICK.OTHERS + 1);
   asked = { n: message.n, time: message.time, delta: message.delta };
+  framedAt = now();
   // Nothing is smoothed at a host: whatever came is drawn on, which is what a moment without end says.
   toGate({ t: 'frame', n: message.n, entered: NAME, f, near: message.near.map(({ from, got }) => ({ from, moment: Infinity, got })) });
 });
 
 /** What waits at the gate is handed on, as a page's frame makes it: no tick goes out with it. */
 function handOn(): void {
-  if (!ending) toGate({ t: 'frame', n: 0, entered: null, f: new Float32Array(0) });
+  handing = null;
+  if (ending) return;
+  framedAt = now();
+  toGate({ t: 'frame', n: 0, entered: null, f: new Float32Array(0) });
 }
 
-const handing = setInterval(handOn, HAND_ON_MS);
+const clock = checking ? setInterval(handOn, CLOCK_MS) : null;
 
+let watchedAt = -Infinity;
 let beatAt = -Infinity;
 
-const watching = setInterval(() => {
-  const at = now();
+/** Looks at the times, and says that this thread runs. */
+function watch(at: number): void {
   if (at - beatAt >= BEAT_MS) { beatAt = at; post({ t: 'beat' }); }
   if (ending) return;
   if (checking) {
     if (!begun && at - startedAt > given.readyMs) return end('time', `the child of a check was not ready after ${Math.round(given.readyMs)} ms${lastFailure ? `: ${lastFailure}` : ''}`);
   } else if (!built && at - startedAt > given.builtMs) return end('time', `the program's init had not returned after ${Math.round(given.builtMs)} ms`);
   if (unanswered.length > 0 && at - unanswered[0].at > given.tickMs) return end('time', `tick ${unanswered[0].n} was not answered within ${Math.round(given.tickMs)} ms`);
-}, WATCH_MS);
+}
 
 // Kill on the second consecutive miss. Keep the pipe open for a process already exiting
 // so its final diagnostic reaches the gate before `close` reports the cause.
 let missed = false;
-const watchingMemory = setInterval(() => {
-  if (ending || monitorKill || child.pid === undefined) return;
+
+/** Looks at the child's memory. Returns how long that can wait now, in milliseconds. */
+function measure(): number {
+  if (ending || monitorKill || over || child.pid === undefined) return MEMORY_REST_MS;
   const resident = residentBytes(child.pid);
   if (resident === null && missed) {
     try { monitorKill = child.kill('SIGKILL'); } catch { end('memory', 'the system stopped reporting the memory of the child'); }
-    return;
+    return MEMORY_REST_MS;
   }
   missed = resident === null;
-  if (resident !== null && resident > MAX_RESIDENT_BYTES) end('memory', `the child holds ${resident} bytes of memory, over the ${MAX_RESIDENT_BYTES} it may`);
-}, MEMORY_WATCH_MS);
+  if (resident === null) return MEMORY_WATCH_MS;
+  if (resident > MAX_RESIDENT_BYTES) end('memory', `the child holds ${resident} bytes of memory, over the ${MAX_RESIDENT_BYTES} it may`);
+  return Math.min(MEMORY_REST_MS, Math.max(MEMORY_WATCH_MS, (MAX_RESIDENT_BYTES - resident) / FILL_BYTES_A_MS));
+}
+
+let looking: ReturnType<typeof setTimeout>;
+
+(function look(): void {
+  const wait = measure();
+  const at = now();
+  if (at - watchedAt >= WATCH_MS) {
+    watchedAt = at;
+    watch(at);
+  }
+  looking = setTimeout(look, wait);
+})();
