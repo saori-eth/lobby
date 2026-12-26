@@ -4,6 +4,8 @@ import { isWorn, type Design } from './AvatarDesign';
 
 // A slot holds a drawing. Any number of people can use it in one draw.
 export const SLOTS = 64;
+/** What is told of an instance in whole numbers has with it how much of the person is gone (`Avatar.gone`), as a part of one that never makes a whole one. */
+export const PART = 0.999;
 
 export interface Sheet {
   readonly capacity?: number;

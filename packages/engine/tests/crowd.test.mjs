@@ -152,12 +152,12 @@ test('a body far off is worked out at its rate, and is carried along in between'
   assert.ok(avatar.ghost.data.clock > clock);
 });
 
-test('the crowd draws each person at the level of their distance, and nobody behind the eye or in the fog', () => {
+test('the crowd draws each person at the level of their distance, and nobody behind the eye or farther off than people are seen', () => {
   const crowd = new AvatarCrowd();
   const people = [5, 25, 80, 200, 600].map((z) => ghost(z).avatar);
   const behind = ghost(-20).avatar;
   crowd.draw([...people, behind], camera(), 400);
-  // Within the fog's 400 m: one at each level; the one at 600 m and the one behind the eye are not drawn.
+  // Within 400 m: one at each level; the one at 600 m and the one behind the eye are not drawn.
   assert.deepEqual(crowd.drawn, [1, 1, 1, 1]);
   assert.equal(crowd.members, 4);
 });

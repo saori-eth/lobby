@@ -1,13 +1,16 @@
 // What the distance does to the street as the materials read it. There is no fog over it: the ground, the buildings and the mountains are seen as far as there are any, with nothing before them but the
-// thin haze of ../light/Haze (`ending`). What is small fades out before that (`ended`), and people do where nobody tells of them any more (`leaving`).
+// thin haze of ../light/Haze (`ending`). What is small fades out before that (`ended`), and people do as far off as is chosen in the tablet (`leaving`).
 
-import { cameraPosition, float, fract, fwidth, max, min, positionWorld, renderGroup, sin, smoothstep, time, uniform, vec3 } from 'three/tsl';
+import { cameraPosition, float, fract, fwidth, max, min, positionWorld, renderGroup, screenCoordinate, sin, smoothstep, time, uniform, vec2, vec3 } from 'three/tsl';
 import type * as THREE from 'three/webgpu';
 
-import { PEOPLE_END, PEOPLE_FADE, SMALL_ENDS, SMALL_FADES, STREET_DISTANCE } from './streetDistance';
+import { PEOPLE_DISTANCE, PEOPLE_FADE, SMALL_ENDS, SMALL_FADES, STREET_DISTANCE } from './streetDistance';
 
 /** Where what is small ends, in metres (`STREET_DISTANCE`). ../../systems/ClientStage sets it before each picture. */
 export const streetEnd = uniform(STREET_DISTANCE.normal).setGroup(renderGroup);
+
+/** Where people end, in metres (`PEOPLE_DISTANCE`). ../../systems/ClientCrowd sets it before each picture. */
+export const peopleEnd = uniform(PEOPLE_DISTANCE.normal as number).setGroup(renderGroup);
 
 /** How far across the ground the eye is from the surface being drawn, in metres. */
 export function groundDistance(): THREE.Node<'float'> {
@@ -19,9 +22,21 @@ export function ended(distance: THREE.Node<'float'> = groundDistance()): THREE.N
   return smoothstep(streetEnd.mul(SMALL_FADES), streetEnd.mul(SMALL_ENDS), distance);
 }
 
-/** How much of a person, or of what they leave behind them, is gone `distance` metres off, 0 to 1. */
+/** How much of a person who is made of light, or of what anybody leaves behind them, is gone `distance` metres off across the ground, 0 to 1 (`gone` in ./streetDistance). */
 export function leaving(distance: THREE.Node<'float'>): THREE.Node<'float'> {
-  return smoothstep(PEOPLE_FADE, PEOPLE_END, distance);
+  return smoothstep(peopleEnd.mul(PEOPLE_FADE), peopleEnd, distance);
+}
+
+// Whoever is not made of light goes bit by bit, or the renderer would have to blend them.
+
+/** Whether the triangle `n` of a mesh is gone, of which `much` is, 0 to 1: they go all over it, one after the other. All three corners have to be put in one place then, and it costs no pixel. */
+export function without(n: THREE.Node<'float'>, much: THREE.Node<'float'>): THREE.Node<'bool'> {
+  return fract(n.add(0.5).mul(0.618034)).lessThan(much);
+}
+
+/** The same for the pixel that is being drawn. */
+export function bare(much: THREE.Node<'float'>): THREE.Node<'bool'> {
+  return fract(fract(screenCoordinate.xy.dot(vec2(0.06711056, 0.00583715))).mul(52.9829189)).lessThan(much);
 }
 
 /** Between which ways of looking at the ground one comes to look onto it, 1 being straight down and 0 along it, and how much of the haze is left then. */

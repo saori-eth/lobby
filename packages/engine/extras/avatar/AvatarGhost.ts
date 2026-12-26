@@ -2,7 +2,7 @@
 // rig. The other particles drift down a wake with its own momentum.
 import * as THREE from 'three/webgpu';
 import {
-  Fn, If, attribute, cameraProjectionMatrix, cameraViewMatrix, cross, dot, exp, float, fract, max, min, mix, modelViewMatrix,
+  Fn, If, attribute, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, cross, dot, exp, float, fract, max, min, mix, modelViewMatrix,
   oneMinus, positionGeometry, select, sin, smoothstep, userData, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import { identityHue } from '../world/tint';
@@ -205,6 +205,8 @@ export interface CloudInputs {
   farWake: Vec3;
   /** Where the head is as the eye sees it. */
   headView: Vec3;
+  /** How far off across the ground they are, if they fade out for that. One's own does not, nor does anybody inside a block. */
+  away?: Scalar;
   /** Turns an offset in the cloud's axes into one as the eye sees it. */
   toView(offset: Vec3): Vec3;
 }
@@ -292,7 +294,7 @@ function moveParticle(io: CloudInputs, withThick: boolean) {
   const flicker = sin(t.mul(3.4).add(phase)).mul(0.29).add(0.87);
   // Fade the emission itself before blending. A fade on a premultiplied
   // point would otherwise light up even its fully transparent corners.
-  const fade = oneMinus(leaving(view.z.negate() as Scalar)).mul(nearness(view.z.negate() as Scalar));
+  const near = nearness(view.z.negate() as Scalar), fade = io.away ? oneMinus(leaving(io.away)).mul(near) : near;
   const color = mix(select(side.lessThan(0), io.tint, io.accent).mul(BRIGHT), select(kind.equal(EYES), EYE_LIGHT, FLECK), white);
   glow.assign(vec4(color, style.y.mul(alpha).mul(flicker).mul(fade)));
   const corner = cameraProjectionMatrix.mul(vec4(view, 1).add(vec4(positionGeometry.xy.mul(style.x), 0, 0)));
@@ -395,6 +397,7 @@ export function crowdParticleMaterial(): THREE.NodeMaterial {
       midWake: wakes[1].xyz,
       farWake: wakes[2].xyz,
       headView: cameraViewMatrix.mul(vec4(headWorld, 1)).xyz,
+      away: headWorld.xz.sub(cameraPosition.xz).length() as Scalar,
       toView: (offset) => cameraViewMatrix.mul(vec4(toWorld(offset), 0)).xyz,
     };
     return moveParticle(io, false).corner.add(lift(land.over(accent.w)));

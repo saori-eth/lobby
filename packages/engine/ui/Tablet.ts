@@ -7,6 +7,7 @@ import { VoicePanel } from './VoicePanel';
 import { PeoplePanel } from './PeoplePanel';
 import { ChatBox } from './ChatBox';
 import { HeldTablet } from './HeldTablet';
+import { PEOPLE_DISTANCE } from '../extras/world/streetDistance';
 import { release } from '../wasm/mv_client_web';
 
 const get = (id: string) => document.getElementById(id)!;
@@ -114,6 +115,20 @@ export class Tablet {
     volume.oninput = () => {
       this.#audio?.(volume.valueAsNumber / 100);
       save('volume', volume.value);
+    };
+    // How far off people and what they ride are seen.
+    const distance = input('distance');
+    distance.min = String(PEOPLE_DISTANCE.min);
+    distance.max = String(PEOPLE_DISTANCE.max);
+    const see = (metres: number | null) => {
+      world.crowd.see(metres);
+      distance.value = String(world.crowd.end);
+      get('distance-value').textContent = `${world.crowd.end} m`;
+    };
+    see(Number(read('distance')) || null);
+    distance.oninput = () => {
+      see(distance.valueAsNumber);
+      save('distance', String(world.crowd.end));
     };
     // Only draw the boxes of blocks when the person has turned them on.
     const outlines = this.dialog.querySelectorAll('button[data-outlines]');

@@ -1,7 +1,7 @@
 // Somebody who wears a sculpted avatar, as the renderer draws them: the mesh and the line around it, on the bones of the avatar.
 import * as THREE from 'three';
 import type { Rig } from '../avatar/AvatarSkeleton';
-import { LINED, lineAt, sculptMaterials } from './SculptMaterial';
+import { LINED, goingSkin, lineAt, sculptMaterials } from './SculptMaterial';
 import type { SculptModel } from './SculptModel';
 import { SculptSkeleton } from './SculptSkeleton';
 
@@ -36,12 +36,20 @@ export class SculptFigure {
     };
     this.#skin = hang('skin');
     this.#skin.userData.spot = model.spot;
+    this.#skin.userData.gone = 0;
     this.#line = hang('line');
     this.#line.userData.line = lineAt(3);
   }
 
   /** How high the land is that they stand on, for all of them (../world/relief). */
   set stands(high: number) { this.#skin.userData.stands = this.#line.userData.stands = high; }
+
+  /** How much of them is gone, 0 to 1, as `Avatar.gone` has it: nothing inside a block. */
+  set gone(much: number) {
+    const { userData, material } = this.#skin;
+    userData.gone = much;
+    if (much ? material === sculptMaterials.street.skin : material === goingSkin) this.#skin.material = much ? goingSkin : sculptMaterials.street.skin;
+  }
 
   /** Says how many metres off they are. */
   seen(metres: number): void {

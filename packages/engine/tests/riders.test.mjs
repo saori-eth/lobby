@@ -197,10 +197,10 @@ test('a mount goes over to the draw of all and to a simpler mesh with room at ea
   assert.deepEqual(at(40, { intersectsSphere: () => false }), [true, 0], 'out of the picture');
   assert.deepEqual(at(3, everything, 2), [true, whole], 'where many are close together');
   mount.place(new THREE.Vector3(0, 0, -50), 0, 1);
+  batches.draw([mount], eye, everything, 5, () => {}, 51);
+  assert.equal(batches.counts.mounts, 1, 'some of it is still seen');
   batches.draw([mount], eye, everything, 5, () => {}, 49);
-  assert.equal(batches.counts.mounts, 1, 'some of it still comes out of the fog');
-  batches.draw([mount], eye, everything, 5, () => {}, 45);
-  assert.equal(batches.counts.mounts, 0, 'the fog has it');
+  assert.equal(batches.counts.mounts, 0, 'it is farther off than anybody is seen');
   // One that is too large for its place goes on being drawn by itself.
   const huge = { ...design, code: 'huge', geometry: new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(9 * 4000), 3)) };
   const other = new Mount(huge);
@@ -345,13 +345,13 @@ test('a simpler mesh has at most as many triangles as asked for, its joints and 
 });
 
 /** The street with `count` riders, each `away(i)` metres ahead, as the page has it but for the network and the renderer. */
-async function street(t, count) {
+async function street(t, count, { rides = true, network = { on() {} } } = {}) {
   const { ClientCrowd } = await import('../systems/ClientCrowd.ts');
   const { ClientEntities } = await import('../systems/ClientEntities.ts');
   const { ClientStage } = await import('../systems/ClientStage.ts');
   const view = new THREE.PerspectiveCamera(70, 1, 0.05, 1000);
   view.position.y = 1.6;
-  const world = { frame: 0, graphics: { view }, network: { on() {} } };
+  const world = { frame: 0, graphics: { view }, network };
   world.entities = new ClientEntities(world);
   world.entities.player = {};
   world.stage = new ClientStage(world);
@@ -365,8 +365,10 @@ async function street(t, count) {
     t.after(() => world.entities.peerLeft(id));
     const remote = world.entities.people.get(id);
     remote.avatar.wear(compileAvatar(samples[i % samples.length]));
-    remote.avatar.ride(new Mount(compileMount(mountSample(i))));
-    world.stage.add(remote.avatar.mount.object);
+    if (rides) {
+      remote.avatar.ride(new Mount(compileMount(mountSample(i))));
+      world.stage.add(remote.avatar.mount.object);
+    }
     return remote;
   });
   let clock = 0;
@@ -377,7 +379,7 @@ async function street(t, count) {
       view.rotation.y = yaw;
       view.updateMatrixWorld();
       people.forEach((remote, i) => {
-        const pose = new Float32Array(29), [height] = rearedEye(remote.avatar.mount.design, 0);
+        const pose = new Float32Array(29), [height] = rides ? rearedEye(remote.avatar.mount.design, 0) : [1.6];
         pose[0] = pose[6] = (i % 5) * 0.4 + speed * clock;
         pose[2] = pose[8] = -away(i);
         pose[3] = speed;
@@ -474,6 +476,65 @@ test('out of the picture a mount goes on, five times a second and without its ri
   world.go(() => 50, { frames: 120, hand: true });
   assert.ok(hung >= 9 && hung <= 11 && !avatar.inView, `${hung} times in two seconds, too far off`);
   assert.deepEqual([avatar.riding.version, world.crowd.mounts.counts.mounts, world.crowd.counts.baked], [last, 0, 0]);
+});
+
+test('people and what they ride go bit by bit before the distance that is chosen, and nobody is drawn beyond it but inside a block', async (t) => {
+  const riding = await street(t, 2), { crowd } = riding.world;
+  const drawn = () => [crowd.counts.baked, crowd.counts.sprites, crowd.mounts.counts.mounts];
+  /** How much is gone of what is drawn first, by what its instance says. */
+  const less = (mesh, name, n = 0) => mesh.geometry.attributes[name].getComponent(0, n) % 1;
+  const meshOf = (world, name) => { let found; world.stage.scene.traverse((one) => { if (one.name === name && !world.stage.spares.children.includes(one)) found = one; }); return found; };
+  riding.world.go(() => 900);
+  assert.deepEqual(drawn(), [2, 0, 2], 'as far as a node tells of anybody, before one chooses');
+  riding.world.go(() => 1001);
+  assert.deepEqual(drawn(), [0, 0, 0]);
+  crowd.see(100);
+  let whole, half;
+  riding.world.during = () => { whole ??= [less(meshOf(riding.world, 'mounts'), 'chunk'), less(meshOf(riding.world, 'avatar bodies'), 'place', 3)]; };
+  riding.world.go(() => 88);
+  assert.deepEqual(drawn(), [2, 0, 2]);
+  assert.deepEqual(whole, [0, 0], 'all of them is there');
+  riding.world.during = () => { half ??= [less(meshOf(riding.world, 'mounts'), 'chunk'), less(meshOf(riding.world, 'avatar bodies'), 'place', 3)]; };
+  riding.world.go(() => 95);
+  assert.ok(half.every((much) => Math.abs(much - 0.5) < 0.01), `${half} of them is gone`);
+  riding.world.during = undefined;
+  riding.world.go(() => 101);
+  assert.deepEqual(drawn(), [0, 0, 0]);
+
+  const walking = await street(t, 2, { rides: false }), on = () => walking.world.crowd.counts.sprites;
+  walking.world.crowd.see(100);
+  let sprite;
+  walking.world.during = () => { sprite = less(meshOf(walking.world, 'avatar sprites'), 'slot'); };
+  walking.world.go(() => 95);
+  assert.equal(on(), 2);
+  assert.ok(Math.abs(sprite - 0.5) < 0.01, `${sprite} of them is gone`);
+  walking.world.during = undefined;
+  walking.world.go(() => 101);
+  assert.equal(on(), 0);
+  const [{ avatar }] = walking.people;
+  avatar.where = 'inside';
+  walking.world.go(() => 101);
+  assert.ok(avatar.inView && avatar.gone === 0, 'an inside is as large as it is');
+  avatar.where = 'street';
+});
+
+test('a node is asked for people out to the distance that is chosen, once it rests', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const heard = {}, asked = [], { world: { crowd } } = await street(t, 0, { network: { on: (name, hears) => { heard[name] = hears; }, watchCrowd: (metres) => asked.push(metres) } });
+  crowd.see(300);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(asked, [], 'there is nobody to ask yet');
+  heard.ready();
+  assert.deepEqual(asked, [300]);
+  for (const metres of [310, 400, 520.4]) { crowd.see(metres); t.mock.timers.tick(100); }
+  assert.deepEqual([crowd.end, asked], [520, [300]], 'it is drawn at once');
+  t.mock.timers.tick(400);
+  assert.deepEqual(asked, [300, 520]);
+  crowd.see(700);
+  crowd.see(520);
+  t.mock.timers.tick(400);
+  assert.deepEqual(asked, [300, 520], 'nor for the same again');
+  assert.deepEqual([5, 5000, NaN, null].map((metres) => (crowd.see(metres), crowd.end)), [50, 1000, 1000, 1000]);
 });
 
 test('the marks of 32 riders last, and those of one or two are as close together as ever', () => {

@@ -17,6 +17,7 @@ import type { Avatar } from './Avatar';
 import { crowdParticleMaterial, seedParticles, GHOST_SCALE, KIND } from './AvatarGhost';
 import { contactGeometry, crowdMaterials } from './AvatarMaterial';
 import { land } from '../world/relief';
+import { gone } from '../world/streetDistance';
 
 /** Numbers in one person's record of the particles' instances. */
 export const CROWD_STRIDE = 44;
@@ -207,7 +208,7 @@ export class AvatarCrowd {
 
   /**
    * Draws `people`, the ghosts that stand on the street and are to be seen, from `camera`.
-   * Those farther than `far` across the ground are left out.
+   * Those farther than `far` across the ground are left out, and they fade out just before.
    */
   draw(people: Iterable<Avatar>, camera: THREE.Camera, far: number): void {
     camera.updateWorldMatrix(true, false);
@@ -234,7 +235,7 @@ export class AvatarCrowd {
       seen.add(avatar);
       this.#sorted[member.level].push(avatar);
       this.#contacts.reserve(contacts + 1);
-      this.#writeContact(avatar, contacts++);
+      this.#writeContact(avatar, contacts++, 1 - gone(Math.hypot(sphere.center.x - eye.x, sphere.center.z - eye.z), far));
       if (distance < AURA_GONE) {
         this.#auras.reserve(auras + 1);
         this.#writeAura(avatar, auras++);
@@ -303,14 +304,14 @@ export class AvatarCrowd {
     out[at + 43] = avatar.stands;
   }
 
-  /** One person's shadow: where it lies and how big it is, its tint and how strong it is. */
-  #writeContact(avatar: Avatar, i: number): void {
+  /** One person's shadow, of which `left` is still there: where it lies and how big it is, its tint and how strong it is. */
+  #writeContact(avatar: Avatar, i: number, left: number): void {
     const contact = avatar.contact!;
     contact.updateWorldMatrix(false, false);
     at.setFromMatrixPosition(contact.matrixWorld);
     const out = this.#contacts.records, o = i * CONTACT_STRIDE;
     const tint = contact.userData.tint as THREE.Color;
-    out.set([at.x, at.y, at.z, contact.scale.x, tint.r, tint.g, tint.b, contact.userData.strength as number], o);
+    out.set([at.x, at.y, at.z, contact.scale.x, tint.r, tint.g, tint.b, contact.userData.strength as number * left], o);
   }
 
   /** One person's veil: its centre and scale, the way up it reaches (with its length), how high the land is that they stand on, and its tint. */

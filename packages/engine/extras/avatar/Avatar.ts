@@ -102,6 +102,13 @@ export class Avatar {
   inView = true;
   /** How far from the eye they are, in metres, as of the last `detail`. */
   distance = 0;
+  /** How much of them is gone, 0 to 1, who are about as far off as people are seen (../world/streetDistance). ../systems/ClientCrowd sets it. */
+  get gone(): number { return this.left; }
+  set gone(much: number) {
+    this.left = much;
+    if (this.sculpted) this.sculpted.gone = much;
+  }
+  private left = 0;
   get rigged(): boolean { return !!this.rig; }
   get gesturing(): boolean { return !!this.layer; }
   contact?: THREE.Mesh;

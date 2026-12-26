@@ -13,12 +13,15 @@
 // THE FARTHEST HAVE A SIMPLER MESH, which is made from the one they have (./MeshReduction) once somebody is that far off. Until it is there,
 // and from near by, they are drawn whole.
 import {
-  Fn, attribute, dot, int, ivec2, normalLocal, texture, varyingProperty, vec3, vec4, vertexIndex,
+  Fn, attribute, dot, float, fract, int, ivec2, normalLocal, select, texture, varyingProperty, vec3, vec4, vertexIndex,
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { display } from '../world/display';
+import { without } from '../world/distance';
 import { land, standing } from '../world/relief';
+import { gone } from '../world/streetDistance';
 import { surface } from '../world/surface';
+import { PART } from './AvatarSheets';
 import { reduced } from './MeshReduction';
 import type { Mount } from './Mount';
 import { MOUNT_JOINTS, MOUNT_WHEELS } from './MountDesign';
@@ -63,7 +66,9 @@ function mountsMaterial() {
     const row = (n: number) => joints.load(ivec2(int(p.w).mul(3).add(n), int(chunk.z))).toConst();
     const [x, y, z] = [row(0), row(1), row(2)], rest = vec4(p.xyz, 1);
     normalLocal.assign(vec3(dot(x.xyz, n.xyz), dot(y.xyz, n.xyz), dot(z.xyz, n.xyz)));
-    return vec3(dot(x, rest), dot(y, rest), dot(z, rest));
+    // The layer has with it how much of the mount is gone.
+    const triangle = int(vertexIndex).div(int(3)).add(int(chunk.y).mul(CHUNK));
+    return select(without(float(triangle), fract(chunk.x)), vec3(0), vec3(dot(x, rest), dot(y, rest), dot(z, rest)));
   })();
   material.fragmentNode = Fn(() => {
     // The three numbers of a dye, the kind of surface and the shade come here as the mesh has them. A kind whose dye is no colour, but a
@@ -119,7 +124,7 @@ export class MountBatches {
   /** Those that were drawn here in the last picture, and those that were by their simpler mesh. */
   #batched = new Set<Mount>();
   #simpler = new Set<Mount>();
-  readonly #drawn: { mount: Mount; look: Look; range: Range; distance: number }[] = [];
+  readonly #drawn: { mount: Mount; look: Look; range: Range; distance: number; less: number }[] = [];
   readonly #sphere = new THREE.Sphere();
   readonly #matrix = new THREE.Matrix4();
 
@@ -153,7 +158,7 @@ export class MountBatches {
 
   /**
    * Draws those of `mounts` that are farther than `near` from the eye, and says which of all of them their own meshes are not to
-   * draw: these, and those that are out of the picture. Beyond `end` metres across the ground nobody is seen.
+   * draw: these, and those that are out of the picture. Beyond `end` metres across the ground nobody is seen, and they fade out just before.
    */
   draw(mounts: Iterable<Mount>, eye: THREE.Vector3, frustum: THREE.Frustum, near: number, hide: (mount: Mount) => void, end = Infinity): void {
     const batched = new Set<Mount>(), simpler = new Set<Mount>(), drawn = this.#drawn;
@@ -167,11 +172,12 @@ export class MountBatches {
       const far = distance > (this.#simpler.has(mount) ? this.far * STAYS : this.far);
       if (far) simpler.add(mount);
       hide(mount);
-      const { radius } = this.#sphere.set(position, look.reach * mount.object.scale.x);
+      this.#sphere.set(position, look.reach * mount.object.scale.x);
       // Where it is seen, as against where it is counted to be.
       this.#sphere.center.y += mount.stands - land.under.value;
-      if (Math.hypot(position.x - eye.x, position.z - eye.z) > end + radius || !frustum.intersectsSphere(this.#sphere)) continue;
-      drawn.push({ mount, look, range: (far && this.#far(look)) || look.near, distance });
+      const less = gone(Math.hypot(position.x - eye.x, position.z - eye.z), end);
+      if (less === 1 || !frustum.intersectsSphere(this.#sphere)) continue;
+      drawn.push({ mount, look, range: (far && this.#far(look)) || look.near, distance, less });
     }
     // The nearest first, as the renderer has it with meshes of their own: what is behind them is then not even lit.
     drawn.sort((a, b) => a.distance - b.distance);
@@ -199,10 +205,10 @@ export class MountBatches {
     }
     const chunks = this.#chunks.array, joints = this.#joints.image.data as Float32Array;
     let i = 0;
-    drawn.forEach(({ mount, look, range: [first, many] }, row) => {
+    drawn.forEach(({ mount, look, range: [first, many], less }, row) => {
       if (first) this.counts.far++;
       for (let chunk = first; chunk < first + many; chunk++) {
-        chunks[i++] = look.layer;
+        chunks[i++] = look.layer + less * PART;
         chunks[i++] = chunk;
         chunks[i++] = row;
         chunks[i++] = mount.stands;

@@ -3610,8 +3610,13 @@ async function tablet(browser, node) {
   await page.keyboard.press('ArrowLeft');
   check(await page.textContent('#volume-value') === '99%', 'volume readout did not follow the slider');
   check(await page.evaluate(() => Math.abs(window.mv.engine.audio.voice.gain.value - .99) < .001), 'the slider does not set how loud voices are');
+  await page.focus('#distance');
+  await page.keyboard.press('ArrowLeft');
+  check(await page.textContent('#distance-value') === '990 m', 'the view distance does not follow its slider');
+  check(await page.evaluate(() => window.mv.engine.crowd.end === 990 && localStorage.getItem('lobby.distance') === '990'), 'the slider does not set how far off people are seen');
   await page.click('[data-quality=low]');
   await page.waitForFunction(() => window.mv.world.renderer.getPixelRatio() === .75);
+  check(await page.evaluate(() => window.mv.engine.crowd.end) === 990, 'the graphics changed how far off people are seen');
   await page.focus('#speed');
   await page.keyboard.press('ArrowRight');
   check(await page.evaluate(() => window.mv.controls.sensitivity === 1.05), 'look speed did not change');

@@ -1,10 +1,11 @@
 // Distant linked people. A single quad per instance faces the viewer.
 import * as THREE from 'three/webgpu';
-import { attribute, texture, uv } from 'three/tsl';
+import { attribute, float, floor, fract, select, texture, uv, varying, vec3, vec4 } from 'three/tsl';
 import type { Avatar } from './Avatar';
 import type { Design } from './AvatarDesign';
 import { paintPortrait, PORTRAIT_METRES } from './AvatarPortrait';
-import { AvatarSheets, SLOTS, type Sheet } from './AvatarSheets';
+import { AvatarSheets, PART, SLOTS, type Sheet } from './AvatarSheets';
+import { bare } from '../world/distance';
 import { standing } from '../world/relief';
 
 const SIDE = Math.sqrt(SLOTS);
@@ -23,7 +24,10 @@ class Sprites implements Sheet {
     this.parent = parent;
     this.map.magFilter = this.map.minFilter = THREE.LinearFilter;
     if (inside) this.map.colorSpace = THREE.SRGBColorSpace;
-    this.material.colorNode = texture(this.map, uv().add(attribute('slot', 'vec3').xy).div(SIDE));
+    // The first number of a slot has with it how much of the person is gone.
+    const slot = attribute('slot', 'vec3'), tile = varying(vec3(floor(slot.x), slot.y, fract(slot.x))) as THREE.Node<'vec3'>;
+    const seen = texture(this.map, uv().add(tile.xy).div(SIDE));
+    this.material.colorNode = vec4(seen.rgb, select(bare(tile.z), float(0), seen.a));
     this.material.alphaTest = 0.45;
     if (!inside) standing(this.material, attribute('slot', 'vec3').z);
   }
@@ -55,7 +59,7 @@ class Sprites implements Sheet {
     mesh.count = people.length;
     for (let i = 0; i < people.length; i++) {
       const p = people[i].object.position, slot = slots.get(people[i].design!.code)!;
-      tiles.setXYZ(i, slot % SIDE, Math.floor(slot / SIDE), people[i].stands);
+      tiles.setXYZ(i, slot % SIDE + people[i].gone * PART, Math.floor(slot / SIDE), people[i].stands);
       matrix.makeRotationY(Math.atan2(eye.x - p.x, eye.z - p.z)).setPosition(p.x, p.y + 1.05, p.z);
       mesh.setMatrixAt(i, matrix);
     }

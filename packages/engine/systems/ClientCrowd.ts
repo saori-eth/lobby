@@ -11,8 +11,8 @@
 // the front is two different things; beyond that distance both have a simpler mesh. A mount and its rider's body are worked out less often by
 // the same tiers as a ghost, and five times a second out of the picture, for the sound of it and so that nothing jumps as it comes back.
 //
-// It also has one node tell of the people on the street out to a kilometre who are no peers here
-// (../entities/PlayerFar), from when the network is ready.
+// Nobody is drawn farther off than the person has chosen in the tablet (`see`), nor what they ride. It also has one node tell of the people on
+// the street out to there who are no peers here (../entities/PlayerFar), from when the network is ready and again whenever that has come to rest.
 //
 // Its work is done when ./ClientStage has gathered everybody where the picture has them, which is the last thing
 // before a picture: the camera and everybody have moved by then. Those it draws are hidden from the renderer for
@@ -27,7 +27,8 @@ import { AvatarBatches } from '../extras/avatar/AvatarBatches';
 import { AvatarCrowd } from '../extras/avatar/AvatarCrowd';
 import type { Mount } from '../extras/avatar/Mount';
 import { MountBatches } from '../extras/avatar/MountBatches';
-import { PEOPLE_END } from '../extras/world/streetDistance';
+import { peopleEnd } from '../extras/world/distance';
+import { gone, peopleDistance } from '../extras/world/streetDistance';
 import { land } from '../extras/world/relief';
 import * as THREE from 'three/webgpu';
 
@@ -39,6 +40,8 @@ const RETURN = 0.85;
 /** Within this many metres riders and mounts have meshes of their own, and only so many of them, the nearest. */
 const NEAR = 5;
 const NEAREST = 8;
+/** How long the distance that people are seen at has to stay put before the node is asked for another, in milliseconds. */
+const WATCH_AFTER_MS = 400;
 
 /** The rate `distance` metres off takes, for somebody whose tier was `was`. */
 function tier(distance: number, was: number): number {
@@ -60,8 +63,11 @@ export class ClientCrowd extends System {
   readonly detail = new AvatarDetail();
   high = false;
   showcase = false;
-  /** How far off anybody is drawn, in metres across the ground. */
-  end: number = PEOPLE_END;
+  /** How far off anybody on the street is drawn, in metres across the ground (`see`). */
+  end = peopleDistance(null);
+  /** How far out the node was asked to tell of people, once there is one to ask. */
+  #asked?: number;
+  #asking?: ReturnType<typeof setTimeout>;
   readonly counts = { live: 0, baked: 0, sprites: 0 };
   /** What draws the mounts that are not among the nearest. */
   readonly mounts = new MountBatches();
@@ -100,7 +106,24 @@ export class ClientCrowd extends System {
   start(): void {
     const { stage, network } = this.world;
     stage.on('gathered', (inside) => this.#gathered(inside));
-    network.on('ready', () => network.watchCrowd(PEOPLE_END));
+    network.on('ready', () => network.watchCrowd(this.#asked = this.end));
+  }
+
+  /** Has people be seen as far as `metres`, and with null as far as before anybody chose. */
+  see(metres: number | null): void {
+    this.end = peopleDistance(metres);
+    clearTimeout(this.#asking);
+    // A slider being dragged comes by here with every step: the node hears of where it comes to rest.
+    if (this.#asked !== undefined) this.#asking = setTimeout(() => {
+      if (this.end !== this.#asked) this.world.network.watchCrowd(this.#asked = this.end);
+    }, WATCH_AFTER_MS);
+  }
+
+  /** Whether somebody at `position` is near enough to be seen, and how much of them. Inside a block everybody is. */
+  #reaches(avatar: Avatar, { x, z }: THREE.Vector3): boolean {
+    const { position: eye } = this.world.graphics.view;
+    avatar.gone = avatar.where === 'street' ? gone(Math.hypot(x - eye.x, z - eye.z), this.end) : 0;
+    return avatar.gone < 1;
   }
 
   /** What of the world is in this tick's picture. */
@@ -143,7 +166,7 @@ export class ClientCrowd extends System {
     // needs a live arm. Both should still work away from the camera.
     const crouched = head.position.y - position.y < EYE_HEIGHT - 0.1;
     avatar.batch(distance, this.liveOnly || (this.showcase && this.high) || crouched || !!left || !!right || avatar.gesturing);
-    avatar.inView = this.#seen().intersectsSphere(this.#boundsOf(avatar, position));
+    avatar.inView = this.#reaches(avatar, position) && this.#seen().intersectsSphere(this.#boundsOf(avatar, position));
     avatar.aside = avatar.sprite || avatar.baked || !avatar.inView;
     if (!avatar.aside) this.#posed.push(avatar);
     return avatar.inView && !avatar.sprite;
@@ -153,8 +176,7 @@ export class ClientCrowd extends System {
   #needsRide(avatar: Avatar, position: THREE.Vector3, distance: number): boolean {
     // Whoever wears a sculpted avatar keeps their mesh and their bones, however far off they ride.
     avatar.batch(distance, this.liveOnly || (this.showcase && this.high), this.#near);
-    const { x, z } = this.world.graphics.view.position, bounds = this.#boundsOf(avatar, position);
-    avatar.inView = Math.hypot(position.x - x, position.z - z) < this.end + bounds.radius && this.#seen().intersectsSphere(bounds);
+    avatar.inView = this.#reaches(avatar, position) && this.#seen().intersectsSphere(this.#boundsOf(avatar, position));
     avatar.aside = avatar.baked || !avatar.inView;
     if (!avatar.aside) this.#posed.push(avatar);
     avatar.rate = this.liveOnly ? 0 : avatar.inView ? this.#rate(avatar, distance) : RATES[RATES.length - 1];
@@ -166,6 +188,7 @@ export class ClientCrowd extends System {
     const camera: THREE.Camera = graphics.view;
     const eye = camera.getWorldPosition(scratch);
     const own = entities.player.avatar;
+    peopleEnd.value = this.end;
     if (own && !own.drawsItself) own.drawsItself = true;
     this.#street.length = this.#distant.length = this.#baked.length = 0;
     this.counts.live = this.#ridden.length = this.#distances.length = 0;
@@ -248,6 +271,7 @@ export class ClientCrowd extends System {
   }
 
   destroy(): void {
+    clearTimeout(this.#asking);
     if (this.crowd) Avatar.crowded = false;
     this.crowd?.dispose();
     this.detail.dispose();

@@ -7,18 +7,19 @@
 // table that everybody on foot shares. Those on foot are drawn as if there were no riders.
 import * as THREE from 'three/webgpu';
 import {
-  Fn, attribute, cos, cross, dot, int, ivec2, mat3, mat4, mix, normalLocal, sin, texture,
+  Fn, attribute, cos, cross, dot, float, fract, int, ivec2, mat3, mat4, mix, normalLocal, select, sin, texture,
   varyingProperty, vec3, vec4, vertexIndex,
 } from 'three/tsl';
 import type { Avatar } from './Avatar';
 import { bakePoses } from './AvatarBake';
 import { TRIANGLES, type Design } from './AvatarDesign';
-import { AvatarSheets, SLOTS, type Sheet } from './AvatarSheets';
+import { AvatarSheets, PART, SLOTS, type Sheet } from './AvatarSheets';
 import { JOINTS } from './AvatarSkeleton';
 import { reduceFor, reduced } from './MeshReduction';
 import { RIDING_STRIDE, type RidingPose } from './RidingPose';
 import { surface } from '../world/surface';
 import { display } from '../world/display';
+import { without } from '../world/distance';
 import { standing } from '../world/relief';
 
 const COMPACT = 500;
@@ -31,7 +32,7 @@ type Vector = THREE.Node<'vec3'>;
 /** Where a corner is in the world and which way it faces, from where it rests. */
 type Placed = (rest: Vector, faces: Vector, joint: THREE.Node<'int'>) => { at: Vector; normal: Vector };
 
-/** `slot` says which drawing an instance has, and `placed` where it stands and how. */
+/** `slot` says which drawing an instance has, with how much of it is gone (`PART`), and `placed` where it stands and how. */
 function crowdMaterial(inside: boolean, atlas: THREE.DataTexture, rows: number, slot: () => THREE.Node<'float'>, placed: Placed) {
   const material = new THREE.NodeMaterial();
   material.side = THREE.DoubleSide;
@@ -50,7 +51,7 @@ function crowdMaterial(inside: boolean, atlas: THREE.DataTexture, rows: number, 
     shade.assign(n.w);
     const { at, normal } = placed(p.xyz, n.xyz, int(p.w));
     normalLocal.assign(normal);
-    return at;
+    return select(without(float(vertex.div(int(3))), fract(slot())), vec3(0), at);
   })();
   if (!inside) standing(material, attribute('stands', 'float'));
   material.fragmentNode = Fn(() => {
@@ -128,7 +129,7 @@ class Bodies implements Sheet {
   }
 
   /** Writes one person from `i` on. */
-  protected write(data: THREE.TypedArray, i: number, { object, rows, design, lift }: Avatar, slot: number, _at: number): void {
+  protected write(data: THREE.TypedArray, i: number, { object, rows, design, lift, gone }: Avatar, slot: number, _at: number): void {
     const p = object.position;
     data[i++] = p.x;
     data[i++] = p.y + lift;
@@ -137,7 +138,7 @@ class Bodies implements Sheet {
     data[i++] = rows.x;
     data[i++] = rows.y;
     data[i++] = rows.z;
-    data[i++] = slot;
+    data[i++] = slot + gone * PART;
     design!.scale.toArray(data as Float32Array, i);
   }
 
@@ -251,9 +252,9 @@ class Riders extends Bodies {
     super.draw(people, slots);
   }
 
-  protected override write(data: THREE.TypedArray, i: number, { object, design, riding }: Avatar, slot: number, at: number): void {
+  protected override write(data: THREE.TypedArray, i: number, { object, design, riding, gone }: Avatar, slot: number, at: number): void {
     object.position.toArray(data as Float32Array, i);
-    data[i + 3] = slot;
+    data[i + 3] = slot + gone * PART;
     object.quaternion.toArray(data as Float32Array, i + 4);
     design!.scale.toArray(data as Float32Array, i + 8);
     data[i + 11] = at;

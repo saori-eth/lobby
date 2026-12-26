@@ -72,11 +72,15 @@ export class ClientSculpts extends System {
     return design;
   }
 
-  /** Has the renderer build what everybody is drawn with who wears one, as `ClientStage.keep` does for what is there from the start: one figure that is never drawn and never given up. */
+  /** Has the renderer build what everybody is drawn with who wears one, as `ClientStage.keep` does for what is there from the start: two figures that are never drawn and never given up, one of them as it is going out of sight. */
   #build(model: SculptModel): Promise<unknown> {
-    const { graphics: { renderer, camera }, stage: { scene } } = this.world, { object } = new SculptFigure(model, createRig(model.frame.measure), 'street');
-    for (const part of object.children) part.frustumCulled = false;
-    return renderer.compileAsync(object, camera, scene).catch(() => undefined);
+    const { graphics: { renderer, camera }, stage: { scene } } = this.world, both = new THREE.Group();
+    for (const gone of [0, 0.5]) {
+      const figure = new SculptFigure(model, createRig(model.frame.measure), 'street');
+      figure.gone = gone;
+      both.add(figure.object);
+    }
+    return renderer.compileAsync(both, camera, scene).catch(() => undefined);
   }
 
   /** Everybody has moved, and the picture is not begun. */

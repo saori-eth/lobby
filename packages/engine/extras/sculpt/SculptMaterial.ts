@@ -4,10 +4,11 @@
 // They are drawn like a cartoon: in two tones, what the light falls on and what it does not, with an edge of light around the upper side.
 import * as THREE from 'three/webgpu';
 import {
-  Fn, abs, attribute, cameraPosition, cross, dFdx, dFdy, dot, float, int, max, min, mix, normalLocal, normalWorld, oneMinus, positionLocal, positionWorld, pow, reflect, select, smoothstep, userData, uv, vec3, vec4,
+  Discard, Fn, abs, attribute, cameraPosition, cross, dFdx, dFdy, dot, float, int, max, min, mix, normalLocal, normalWorld, oneMinus, positionLocal, positionWorld, pow, reflect, select, smoothstep, userData, uv, vec3, vec4,
 } from 'three/tsl';
 import { pictures } from '../paint/Pool';
 import { display } from '../world/display';
+import { bare } from '../world/distance';
 import { standing } from '../world/relief';
 
 type Scalar = THREE.Node<'float'>;
@@ -22,11 +23,13 @@ const LINE = 0.0009, WIDEST = 0.0028, INK = vec3(0.045, 0.022, 0.035);
 /** The numbers of a screen as light, near enough. */
 const linear = (c: Vec3): Vec3 => c.mul(c.mul(c.mul(0.305306011).add(0.682171111)).add(0.012522878)) as Vec3;
 
-function skin(inside: boolean): THREE.NodeMaterial {
+/** `going` is for whoever is about as far off as people are seen: only then are there pixels left out, as a graphics card is slower where any may be. */
+function skin(inside: boolean, going = false): THREE.NodeMaterial {
   const material = new THREE.NodeMaterial();
   material.side = THREE.DoubleSide;
   if (!inside) standing(material);
   material.fragmentNode = Fn(() => {
+    if (going) Discard(bare(userData('gone', 'float') as unknown as Scalar));
     const spot = userData('spot', 'vec4') as unknown as Vec4, at = uv().mul(spot.z).add(spot.xy).toVar(), layer = int(max(spot.w, 0)).mul(2), painted = spot.w.greaterThanEqual(0);
     const read = (which: number) => pictures.sample(at).depth(layer.add(which)) as unknown as Vec4;
     // Whoever was not painted yet has the colour of each point, and cloth all over.
@@ -69,3 +72,5 @@ export const sculptMaterials = {
   street: { skin: skin(false), line: line(false) },
   inside: { skin: skin(true), line: line(true) },
 };
+/** The skin of somebody on the street of whom some is gone. */
+export const goingSkin = skin(false, true);
