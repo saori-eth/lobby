@@ -1,10 +1,16 @@
 // Who the person at this page is, if they are anybody, and who the people they meet say they are.
 //
-// An account is a Nostr key (../extras/nostr/nostr). It comes from a passkey (../extras/nostr/Passkey), from a key the person makes
-// here and saves themselves, from one they paste, or from a browser extension that signs for them (NIP-07). Whoever
-// signs in names the world identity of this browser in a record (`ws.lobby.device`) and shows it to everybody they are
+// An account is one thing: a seed phrase (../extras/nostr/phrase). It is the root seed of this browser in words, and the
+// world identity that walks around and owns a block and the Nostr key that signs a name and follows both come from it.
+// Every browser has a seed from the first visit on, so a guest makes an account by choosing a name, and on another device
+// they paste the phrase and are the same person there. A page is one person for as long as it is open: to become another
+// it keeps the other seed and loads again.
+//
+// Whoever has an account names their world identity in a record (`ws.lobby.device`) and shows it to everybody they are
 // joined with (`Network.setAbout`): those check its signature, and that it names the identity the link proved, and then
-// show the name over the person's head. Whoever is signed out is a guest, with no name, and can do all else but follow.
+// show the name over the person's head. All devices of an account have one identity, so there is one such record, and
+// the newest one is right wherever it was signed. Whoever has no account is a guest, with no name, and can do all else
+// but follow.
 //
 // The records go to the relays of the world (`relays` in world.json) and are kept in this browser too, so that a page
 // without relays still shows its person's name to those it meets. The relays are ./ClientFollows' too.
@@ -12,29 +18,18 @@
 import { System } from './System';
 import type { WorldOptions } from '../World';
 import type { KindName } from '../extras/avatar/MountKit';
-import { forgetAccount, loadAccount, storeAccount } from '../extras/nostr/AccountStore';
+import { becomeAnother, keepSignedIn, onAnother, signedIn } from '../extras/nostr/AccountStore';
 import { NostrRelays, MINE } from '../extras/nostr/NostrRelays';
-import { createPasskey, fromPasskey, PasskeyError } from '../extras/nostr/Passkey';
+import { type OldAccount, forgetOldAccount, oldAccount } from '../extras/nostr/oldAccount';
 import {
-  type Draft, type NostrEvent, APP_KIND, DEVICE, PROFILE_KIND, RENEW_SECONDS, cleanName, deviceDraft, label, newSecret,
-  nsec, readDevice, readProfileName, readSecret, readStatement, sign, tag, verified, publicKey,
+  type Draft, type NostrEvent, APP_KIND, DEVICE, FOLLOW, cleanName, deviceDraft, label, movedDraft, newer,
+  publicKey, readDevice, readFollow, readMoved, readStatement, sign, tag, verified,
 } from '../extras/nostr/nostr';
-
-/** What a browser extension of NIP-07 offers. */
-interface Extension {
-  getPublicKey(): Promise<string>;
-  signEvent(draft: Draft): Promise<NostrEvent>;
-}
-
-const extension = (): Extension | undefined => (globalThis as { nostr?: Extension }).nostr;
-
-/** How the person is signed in. */
-export type Way = 'passkey' | 'key' | 'extension';
 
 export interface Me {
   pubkey: string;
+  /** What they call themselves, or '' while that is not known: on a new device, until a relay says it. */
   name: string;
-  way: Way;
 }
 
 /** Somebody nearby who said who they are, checked. */
@@ -45,15 +40,10 @@ export interface Known {
   event: NostrEvent;
 }
 
-export type AccountState =
-  | { state: 'out'; error?: string }
-  | { state: 'busy'; doing: string }
-  /** A passkey was made and has to be used once more for its key. */
-  | { state: 'again'; name: string }
-  | { state: 'in'; me: Me };
+export type AccountState = { state: 'out' } | { state: 'in'; me: Me };
 
 export interface AccountEvents {
-  /** The person signed in or out, was renamed, or something is being done or went wrong. */
+  /** The person made or has an account, or was renamed. */
   changed: [state: AccountState];
   /** What is known of who the person at `peer` is changed: `known(peer)` says it now. */
   known: [peer: string];
@@ -67,32 +57,32 @@ export class ClientAccount extends System<AccountEvents> {
   #secret?: Uint8Array;
   #relays?: NostrRelays;
   #relayUrls: readonly string[] = [];
-  /** The record of this page's identity, as it was last signed. */
+  #seed: WorldOptions['seed'];
+  /** The record of the person's identity, the newest there is. */
   #device?: NostrEvent;
   #avatar: { avatar?: string; avatarFile?: string } = {};
   #mount: { mount?: string; mountFile?: string } = {};
   /** Who the people nearby are, by peer. */
   readonly #known = new Map<string, Known>();
-  /** What a profile of the person said their name was, for an account that has no record here yet. */
-  #profileName = '';
-  #renewal?: ReturnType<typeof setTimeout>;
+  #off?: () => void;
 
   /** Whoever hears the account's records from the relays: ./ClientFollows. */
   heard: (event: NostrEvent) => void = () => {};
 
   init(options: WorldOptions): void {
     this.#relayUrls = options.relays ?? [];
+    this.#seed = options.seed;
   }
 
   start(): void {
     const { network } = this.world;
-    network.on('ready', () => {
-      if (this.#state.state === 'in') void this.#introduce();
-    });
+    network.on('ready', () => this.#introduce());
     network.on('peerAbout', (peer, statement) => this.#about(peer, statement));
     network.on('peerLeft', (peer) => {
       if (this.#known.delete(peer)) this.emit('known', peer);
     });
+    // Another page of this browser signed in or out: this one is that person too, or no longer.
+    this.#off = onAnother(() => location.reload());
     void this.#resume();
   }
 
@@ -128,7 +118,7 @@ export class ClientAccount extends System<AccountEvents> {
   /**
    * How the person at `peer` (or `local`, the person at this page) is shown in the world, over their head and in the chat:
    * the name alone, or `Guest`, and the start of the key only while somebody else around goes by the same name. The full
-   * label, with the key, is in the People tab (`label`), where it matters whom one follows.
+   * label, with the key, is among the tablet's friends (`label`), where it matters whom one follows.
    */
   shownName(peer: string): string {
     const name = this.#plain(peer);
@@ -155,63 +145,38 @@ export class ClientAccount extends System<AccountEvents> {
     return me && label(me.pubkey, me.name);
   }
 
-  // ---- signing in and out ----
+  // ---- the account ----
 
-  /** Makes an account with a new passkey, under this name. */
-  async createWithPasskey(name: string): Promise<void> {
+  /** The person's seed phrase, which is all there is to keep. A guest has one too. */
+  async phrase(): Promise<string> {
+    const { phraseOf } = await import('../extras/nostr/phrase');
+    return phraseOf(this.#rootSeed());
+  }
+
+  /** Makes an account of the guest at this page, under this name. */
+  async create(name: string): Promise<void> {
     const cleaned = cleanName(name);
-    await this.#busy('Waiting for your passkey…', async () => {
-      try {
-        await this.#signIn({ secret: await createPasskey(cleaned), way: 'passkey', name: cleaned });
-      } catch (error) {
-        if (error instanceof PasskeyError && error.failure === 'again') {
-          this.#set({ state: 'again', name: cleaned });
-          return;
-        }
-        throw error;
-      }
-    });
+    if (signedIn() || !cleaned) return;
+    keepSignedIn();
+    await this.#enter(cleaned);
   }
 
-  /** Signs in with a passkey made here before: the one of `again`, or whichever the person picks. */
-  async signInWithPasskey(): Promise<void> {
-    const name = this.#state.state === 'again' ? this.#state.name : '';
-    await this.#busy('Waiting for your passkey…', async () => {
-      await this.#signIn({ secret: await fromPasskey(), way: 'passkey', name });
-    });
+  /** Has this browser be the person with this seed phrase, and loads the page again. It fails if it is none, and says why. */
+  async signIn(text: string): Promise<void> {
+    const { readPhrase } = await import('../extras/nostr/phrase');
+    this.#leave(readPhrase(text));
   }
 
-  /** Makes an account with a key that is kept in this browser, which the person saves themselves. */
-  async createWithKey(name: string): Promise<void> {
-    await this.#busy('Making a key…', () => this.#signIn({ secret: newSecret(), way: 'key', name: cleanName(name) }));
+  /** Has this browser forget the person, and loads the page again for a new guest. Only the seed phrase brings them back. */
+  async signOut(): Promise<void> {
+    await forgetOldAccount();
+    this.#leave();
   }
 
-  /** Signs in with a secret key the person pasted. Returns whether it is one. */
-  async signInWithKey(text: string): Promise<boolean> {
-    const secret = readSecret(text);
-    if (!secret) return false;
-    await this.#busy('Signing in…', () => this.#signIn({ secret, way: 'key', name: '' }));
-    return true;
-  }
-
-  get extensionPossible(): boolean {
-    return !!extension();
-  }
-
-  /** Signs in with the browser's Nostr extension, which signs every record itself. */
-  async signInWithExtension(): Promise<void> {
-    const nostr = extension();
-    if (!nostr) return this.#set({ state: 'out', error: 'No Nostr extension was found in this browser.' });
-    await this.#busy('Asking your extension…', async () => {
-      const pubkey = (await nostr.getPublicKey()).toLowerCase();
-      if (!/^[0-9a-f]{64}$/.test(pubkey)) throw new Error('the extension gave no key');
-      await this.#signIn({ pubkey, way: 'extension', name: '' });
-    });
-  }
-
-  /** The secret key, to be shown to the person who asks for it, or undefined for an extension's account. */
-  secretKey(): string | undefined {
-    return this.#secret && nsec(this.#secret);
+  #leave(seed?: Uint8Array): void {
+    becomeAnother(seed);
+    this.world.ownBlock?.forgetPlace();
+    location.reload();
   }
 
   /** A drawing belongs to this peer, even for a guest. It is never an account credential.
@@ -243,34 +208,18 @@ export class ClientAccount extends System<AccountEvents> {
   }
 
   /** Changes the person's name, for everybody from now on. */
-  async rename(name: string): Promise<void> {
+  rename(name: string): void {
     const me = this.me;
     const cleaned = cleanName(name);
     if (!me || !cleaned || cleaned === me.name) return;
     this.#set({ state: 'in', me: { ...me, name: cleaned } });
-    await this.#introduce(true);
+    this.#introduce();
   }
 
-  /** Forgets the account in this browser. Its records stay at the relays, and it can be signed in with again. */
-  async signOut(): Promise<void> {
-    clearTimeout(this.#renewal);
-    this.#relays?.close();
-    this.#relays = undefined;
-    this.#secret = undefined;
-    this.#device = undefined;
-    this.#show();
-    await forgetAccount();
-    this.#set({ state: 'out' });
-  }
-
-  /** Signs a draft as the person, by the key or the extension. */
-  async sign(draft: Draft): Promise<NostrEvent> {
-    const me = this.me;
-    if (!me) throw new Error('nobody is signed in');
-    if (this.#secret) return sign(this.#secret, draft);
-    const event = await extension()?.signEvent(draft);
-    if (!verified(event) || event.pubkey !== me.pubkey) throw new Error('the extension did not sign');
-    return event;
+  /** Signs a draft as the person. */
+  sign(draft: Draft): NostrEvent {
+    if (!this.#secret) throw new Error('nobody is signed in');
+    return sign(this.#secret, draft);
   }
 
   /** Keeps a record of the account in this browser and gives it to the relays. */
@@ -279,12 +228,12 @@ export class ClientAccount extends System<AccountEvents> {
     this.#relays?.publish(event);
   }
 
-  /** The records of the account this browser keeps. */
+  /** The records of the account this browser keeps, and the one by which an old key says that it moved here. */
   kept(pubkey = this.me?.pubkey): NostrEvent[] {
     if (!pubkey) return [];
     try {
       const events = JSON.parse(localStorage.getItem(RECORDS + pubkey) ?? '[]') as unknown[];
-      return events.filter((event): event is NostrEvent => verified(event) && event.pubkey === pubkey);
+      return events.filter((event): event is NostrEvent => verified(event) && (event.pubkey === pubkey || readMoved(event) === pubkey));
     } catch {
       return [];
     }
@@ -292,103 +241,91 @@ export class ClientAccount extends System<AccountEvents> {
 
   // ---- inside ----
 
+  #rootSeed(): Uint8Array {
+    const seed = typeof this.#seed === 'function' ? this.#seed() : this.#seed;
+    if (!seed) throw new Error('This page does not know who you are');
+    return seed;
+  }
+
   async #resume(): Promise<void> {
-    const stored = await loadAccount().catch(() => undefined);
-    if (!stored || this.#state.state !== 'out') return;
-    if (stored.way === 'extension') {
-      if (extension()) await this.#signIn({ pubkey: stored.pubkey, way: 'extension', name: '' }, false);
-    } else {
-      await this.#signIn({ secret: stored.secret, way: stored.passkey ? 'passkey' : 'key', name: '' }, false);
-    }
+    if (!this.#seed) return;
+    if (signedIn()) return this.#enter();
+    const old = await oldAccount();
+    if (old && !signedIn()) await this.#takeOver(old);
   }
 
-  async #busy(doing: string, work: () => Promise<void>): Promise<void> {
-    const before = this.#state;
-    this.#set({ state: 'busy', doing });
-    try {
-      await work();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.#set(before.state === 'in' ? before : { state: 'out', error: message });
-    }
-  }
-
-  async #signIn(how: { secret?: Uint8Array; pubkey?: string; way: Way; name: string }, store = true): Promise<void> {
-    const pubkey = how.secret ? publicKey(how.secret) : how.pubkey!;
-    this.#secret = how.secret;
-    if (store) {
-      const kept = how.secret ? { way: 'key' as const, secret: how.secret, passkey: how.way === 'passkey' } : { way: 'extension' as const, pubkey };
-      await storeAccount(kept).catch(() => {});
-    }
-    this.#relays?.close();
-    this.#relays = this.#relayUrls.length ? new NostrRelays(this.#relayUrls, (event) => this.#heard(event)) : undefined;
+  /** Takes up the account of this browser's seed, under a new name or the one it has. */
+  async #enter(name = ''): Promise<void> {
+    const { nostrKey } = await import('../extras/nostr/phrase');
+    this.#secret = await nostrKey(await this.phrase());
+    const pubkey = publicKey(this.#secret);
     const kept = this.kept(pubkey);
+    this.#device = kept.find((event) => readDevice(event));
+    this.#relays = this.#relayUrls.length ? new NostrRelays(this.#relayUrls, (event) => this.#heard(event)) : undefined;
     this.#relays?.keep(kept);
-    this.#relays?.watch(MINE, [
-      { authors: [pubkey], kinds: [APP_KIND], '#t': [DEVICE, 'ws.lobby.follow'] },
-      { authors: [pubkey], kinds: [PROFILE_KIND], limit: 1 },
-    ]);
-    // The name the person gave now, or the newest any device of theirs was given.
-    const named = kept.filter((event) => readDevice(event)).sort((a, b) => b.created_at - a.created_at);
-    const name = how.name || (named[0] && readDevice(named[0])?.name) || '';
-    this.#device = undefined;
-    this.#set({ state: 'in', me: { pubkey, name, way: how.way } });
-    await this.#introduce(!!how.name);
-  }
-
-  /** Signs the record of this page's identity, if it is not signed or is to be renewed or `again`, and shows it. */
-  async #introduce(again = false): Promise<void> {
-    const me = this.me;
-    const identity = this.world.network.identity;
-    if (!me || !identity) return;
-    const now = Math.floor(Date.now() / 1000);
-    const kept = this.kept(me.pubkey).find((event) => readDevice(event)?.identity === identity);
-    const device = this.#device ?? kept;
-    const left = Number(tag(device ?? { tags: [] }, 'expiration')) - now;
-    const fits = device && readDevice(device)?.name === me.name && left > RENEW_SECONDS;
-    let event = fits && !again ? device : undefined;
-    if (!event) {
-      try {
-        event = await this.sign(deviceDraft(identity, me.name, Math.max(now, (device?.created_at ?? 0) + 1)));
-      } catch {
-        return;
-      }
-      this.publish(event);
-    } else this.#relays?.publish(event);
-    if (this.me?.pubkey !== me.pubkey) return;
-    this.#device = event;
+    this.#relays?.watch(MINE, [{ authors: [pubkey], kinds: [APP_KIND], '#t': [DEVICE, FOLLOW] }]);
+    this.#set({ state: 'in', me: { pubkey, name: name || this.#recorded() } });
     this.#show();
-    clearTimeout(this.#renewal);
-    this.#renewal = setTimeout(() => void this.#introduce(true), Math.min(2 ** 31 - 1, Math.max(60, Number(tag(event, 'expiration')) - now - RENEW_SECONDS) * 1000));
+    this.#introduce();
   }
 
-  /** A record of the account came from a relay: a newer name from another device of theirs, or a profile. */
-  #heard(event: NostrEvent): void {
-    const me = this.me;
-    if (!me || event.pubkey !== me.pubkey) return this.heard(event);
-    if (event.kind === PROFILE_KIND) {
-      this.#profileName = readProfileName(event);
-      if (!me.name && this.#profileName) void this.rename(this.#profileName);
-      return;
+  /** Makes an account of this browser's seed with the name and follows of the one an older release kept here. */
+  async #takeOver(old: OldAccount): Promise<void> {
+    const kept = this.kept(old.secret ? publicKey(old.secret) : old.pubkey);
+    const named = kept.filter((event) => readDevice(event, 0)).sort((a, b) => b.created_at - a.created_at)[0];
+    keepSignedIn();
+    await this.#enter(named && readDevice(named, 0)?.name);
+    for (const event of kept) {
+      const follow = readFollow(event);
+      if (follow?.on) this.world.follows?.follow(follow.pubkey);
     }
-    if (event.kind !== APP_KIND) return;
-    this.#keep(event);
-    const device = readDevice(event);
-    if (device?.name && device.name !== me.name && (!this.#device || event.created_at > this.#device.created_at)) {
-      void this.rename(device.name);
+    if (!old.secret) return;
+    const moved = sign(old.secret, movedDraft(this.me!.pubkey));
+    this.#keep(moved, this.me!.pubkey);
+    this.#relays?.publish(moved);
+  }
+
+  /** What the person's record says they are called. */
+  #recorded(): string {
+    return (this.#device && readDevice(this.#device)?.name) || '';
+  }
+
+  /** Signs the record of the person's identity if there is none yet that says their name, and shows it. */
+  #introduce(): void {
+    const { me } = this;
+    const { identity } = this.world.network;
+    // Without a name there is nothing to say: a relay may still have the record that another device signed.
+    if (!me?.name || !identity || this.#recorded() === me.name) return;
+    const now = Math.floor(Date.now() / 1000);
+    this.#device = this.sign(deviceDraft(identity, me.name, Math.max(now, (this.#device?.created_at ?? 0) + 1)));
+    this.publish(this.#device);
+    this.#show();
+  }
+
+  /** A record came from a relay: one of the account, which another device of the person's may have signed, or another's. */
+  #heard(event: NostrEvent): void {
+    const { me } = this;
+    if (me && event.pubkey === me.pubkey) {
+      this.#keep(event);
+      const device = readDevice(event);
+      if (device && (!this.#device || newer(event, this.#device))) {
+        this.#device = event;
+        if (device.name !== me.name) this.#set({ state: 'in', me: { ...me, name: device.name } });
+        this.#show();
+      }
     }
     this.heard(event);
   }
 
-  /** Keeps a record in this browser, in place of an older one at its address. */
-  #keep(event: NostrEvent): void {
-    const kept = this.kept(event.pubkey);
+  /** Keeps a record of an account in this browser, in place of an older one at its address. */
+  #keep(event: NostrEvent, account = event.pubkey): void {
+    const kept = this.kept(account);
     const at = (one: NostrEvent) => `${one.kind}:${tag(one, 'd')}`;
     const older = kept.find((one) => at(one) === at(event));
     if (older && (older.created_at > event.created_at || older.id === event.id)) return;
     const events = [...kept.filter((one) => one !== older), event];
     try {
-      localStorage.setItem(RECORDS + event.pubkey, JSON.stringify(events));
+      localStorage.setItem(RECORDS + account, JSON.stringify(events));
     } catch {
       // A full storage keeps what it had: the relays have the rest.
     }
@@ -410,7 +347,7 @@ export class ClientAccount extends System<AccountEvents> {
   }
 
   destroy(): void {
-    clearTimeout(this.#renewal);
+    this.#off?.();
     this.#relays?.close();
   }
 }

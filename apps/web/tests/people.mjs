@@ -1,10 +1,10 @@
-// People between real pages: signing in with a passkey or a key, names over heads, writing to each other, following,
-// going to a friend, muting and signing out (packages/engine/systems/ClientAccount.ts, ClientFollows.ts, ClientChat.ts).
+// People between real pages: an account and its seed phrase, the same person on another device, an account of an older
+// release, names over heads, writing to each other, following, going to a friend, muting and signing out
+// (packages/engine/systems/ClientAccount.ts, ClientFollows.ts, ClientChat.ts).
 //
-// It launches headless Chromium with a virtual authenticator in each of two pages, and a node, a Nostr relay
-// (apps/relay) and a dev server of its own, each on a free port of loopback. The pages write to that relay alone: a dev
-// server writes to no relay but those MV_DEV_RELAYS names, and nothing here names a public one. The passkey's prompt is
-// answered by the virtual authenticator, so the video shows none.
+// It launches headless Chromium with a browser context for each device, and a node, a Nostr relay (apps/relay) and a dev
+// server of its own, each on a free port of loopback. The pages write to that relay alone: a dev server writes to no
+// relay but those MV_DEV_RELAYS names, and nothing here names a public one.
 //
 // With MV_VIDEO=<file.mp4> it records both pages side by side, at twice the speed, into that file (it needs ffmpeg), and
 // writes a line under each page that says what is done.
@@ -91,11 +91,10 @@ async function startWeb(relay) {
         server.middlewares.use((request, _response, next) => (request.headers['user-agent'] === 'devhub' ? request.socket.destroy() : next()));
       },
     }],
-    server: { port: await freePort(), strictPort: true },
+    server: { port: await freePort(), strictPort: true, host: '127.0.0.1' },
   });
   await vite.listen();
-  // A passkey is for a site with a name: `localhost` is one, 127.0.0.1 is not.
-  return { url: `http://localhost:${vite.config.server.port}/`, close: async () => {
+  return { url: `http://127.0.0.1:${vite.config.server.port}/`, close: async () => {
     await vite.close();
     rmSync(cacheDir, { recursive: true, force: true });
   } };
@@ -103,8 +102,8 @@ async function startWeb(relay) {
 
 const errors = [];
 
-/** Opens a page as somebody who starts at `at`, with a passkey authenticator of their own. */
-async function open(browser, url, node, at, name, videoDir) {
+/** Opens a page as somebody who starts at `at`, in a browser of their own. `before` runs in it before anything of the page's. */
+async function open(browser, url, node, at, name, videoDir, before) {
   const context = await browser.newContext({
     viewport: SIZE, deviceScaleFactor: 1,
     ...(videoDir ? { recordVideo: { dir: videoDir, size: SIZE } } : {}),
@@ -112,15 +111,15 @@ async function open(browser, url, node, at, name, videoDir) {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin });
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(`${name}: ${error.message}`));
-  const session = await context.newCDPSession(page);
-  await session.send('WebAuthn.enable');
-  await session.send('WebAuthn.addVirtualAuthenticator', {
-    options: {
-      protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
-      isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true,
-    },
-  });
+  if (before) await page.addInitScript(...before);
   await page.goto(`${url}?node=${encodeURIComponent(node)}&at=${at}`);
+  const person = { context, page, name };
+  await arrived(person);
+  return person;
+}
+
+/** Waits until the page is there, at first and after it loaded again, and puts the caption under it. */
+async function arrived({ page, name }) {
   await page.waitForFunction(() => window.mv && !document.body.classList.contains('loading'), null, { timeout: 120_000 });
   await page.evaluate((name) => {
     document.getElementById('hint')?.setAttribute('hidden', '');
@@ -133,7 +132,36 @@ async function open(browser, url, node, at, name, videoDir) {
     // In the first person, so that nobody's own figure stands in front of the other in the video.
     mv.player.distance = 0;
   }, name);
-  return { context, page, name };
+}
+
+/** Presses what makes the page load again as somebody else. */
+async function becomes(person, press) {
+  await Promise.all([person.page.waitForEvent('load', { timeout: 120_000 }), press()]);
+  await arrived(person);
+}
+
+/** Runs in the page before anything of its own: puts there what release 1.63 kept of an account with this key and records. */
+function oldBrowser([secret, pubkey, records]) {
+  // The frames of the page have no storage, and a page that loads again has what it kept.
+  if (self !== top || localStorage.getItem('mv.root-seed')) return;
+  localStorage.setItem(`lobby.records.${pubkey}`, JSON.stringify(records));
+  const request = indexedDB.open('lobby-account', 1);
+  request.onupgradeneeded = () => request.result.createObjectStore('account');
+  request.onsuccess = async () => {
+    const seal = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, seal, new Uint8Array(secret));
+    const transaction = request.result.transaction('account', 'readwrite');
+    transaction.objectStore('account').put({ way: 'key', passkey: false, seal, iv, sealed }, 'current');
+    transaction.oncomplete = () => request.result.close();
+  };
+}
+
+/** With MV_SHOTS=<folder> it keeps a picture of the page there. */
+async function shot(person, name) {
+  if (!process.env.MV_SHOTS) return;
+  await wait(700);
+  await person.page.screenshot({ path: join(process.env.MV_SHOTS, `${name}.png`) });
 }
 
 /** Says under the page what is being done. */
@@ -147,12 +175,13 @@ async function linger(times = 1) {
   if (LINGER) await wait(LINGER * times);
 }
 
-async function openPeople(person) {
+/** Opens an app of the tablet: `account` or `friends`. */
+async function openApp(person, app) {
   const { page } = person;
   if (!(await page.evaluate(() => document.getElementById('holder').open))) await page.click('#tablet');
   if (await page.isVisible('#home')) await page.click('#home');
-  await page.click('nav button[aria-controls=people]');
-  await page.waitForSelector('#people:not([hidden])');
+  await page.click(`nav button[aria-controls=${app}]`);
+  await page.waitForSelector(`#${app}:not([hidden])`);
 }
 
 async function closeTablet(person) {
@@ -190,6 +219,7 @@ async function pressRow(person, list, name, action) {
 
 async function main() {
   const { Relay } = await import('../../relay/src/relay.ts');
+  const { deviceDraft, followDraft, newSecret, publicKey, sign } = await import('../../../packages/engine/extras/nostr/nostr.ts');
   const relay = new Relay({ port: await freePort() });
   const relayUrl = `ws://127.0.0.1:${await relay.ready}`;
   const node = await startNode();
@@ -197,7 +227,7 @@ async function main() {
   const browser = await chromium.launch({ args: (process.env.CHROMIUM_ARGS ?? '').split(' ').filter(Boolean) });
   const videoDir = VIDEO ? mkdtempSync(join(tmpdir(), 'mv-people-video-')) : undefined;
   const said = [];
-  let pat, sam;
+  let pat, sam, phone, olga;
   try {
     // Pat looks along -Z at Sam, five and a half metres away, and Sam the other way at Pat.
     pat = await open(browser, web.url, node, '0,5.5,0', 'Pat', videoDir && join(videoDir, 'pat'));
@@ -219,39 +249,45 @@ async function main() {
     await sharing.click();
     check(await pat.page.evaluate(() => localStorage.getItem('lobby.share-name')) === 'no', 'choice remembered');
 
-    // Pat makes an account with a passkey.
-    await caption(pat, 'opens People in Social');
-    await openPeople(pat);
+    // Pat makes an account: a name, and the phrase to keep.
+    await caption(pat, 'opens Friends');
+    await openApp(pat, 'friends');
     check((await pat.page.textContent('#nearby-list')).includes('Guest'), 'a guest nearby is listed as a guest');
+    await shot(pat, 'friends-guest');
+    await pat.page.click('#friends-account');
+    await pat.page.waitForSelector('#account:not([hidden])');
     await linger();
-    await caption(pat, 'creates an account with a passkey (the prompt is answered by a virtual authenticator)');
-    await pat.page.fill('#new-name', '');
+    await caption(pat, 'chooses a name, and has an account');
+    await pat.page.click('#create-account');
+    check(/name first/.test(await pat.page.textContent('#account-said')), 'an account has a name');
     await pat.page.type('#new-name', 'Pat', { delay: VIDEO ? 90 : 0 });
-    await pat.page.click('#create-passkey');
+    await pat.page.click('#create-account');
     const patLabel = (await signedInAs(pat)).trim();
     check(/^Pat #[0-9a-f]{4}$/.test(patLabel), `signed in as ${patLabel}`);
-    said.push(`a passkey made an account (${patLabel})`);
-    await linger();
-
-    // Sam makes a key to keep.
-    await caption(sam, 'opens People, Other ways: makes a key to save himself');
-    await openPeople(sam);
-    await sam.page.click('#other-ways');
-    await sam.page.type('#new-name', 'Sam', { delay: VIDEO ? 90 : 0 });
-    await sam.page.click('#create-key');
-    const samLabel = (await signedInAs(sam)).trim();
-    await sam.page.waitForSelector('#key-shown:not([hidden])');
-    check((await sam.page.inputValue('#key-text')).startsWith('nsec1'), 'a new key is shown to be saved');
-    await caption(sam, 'is shown the secret key to save, with a warning');
+    await pat.page.waitForSelector('#phrase-shown:not([hidden])');
+    const patPhrase = await pat.page.inputValue('#phrase-text');
+    check(patPhrase.split(' ').length === 24, 'a new account shows its 24 words');
+    check(await pat.page.evaluate(() => navigator.clipboard.readText()) === patPhrase, 'the words are copied');
+    await caption(pat, 'has the seed phrase copied, and is told to keep it');
+    await shot(pat, 'phrase');
     await linger(1.5);
-    await sam.page.click('#key-hide');
-    check((await sam.page.inputValue('#key-text')) === '', 'the key goes from the screen');
+    await pat.page.click('#phrase-hide');
+    check((await pat.page.inputValue('#phrase-text')) === '', 'the words go from the screen');
+    said.push(`a name made an account (${patLabel}) and copied its 24 words`);
 
-    await sam.page.click('#show-key');
-    await sam.page.click('.pages [aria-controls=social-chat]');
-    check((await sam.page.inputValue('#key-text')) === '', 'switching to chat left a key in People');
-    await sam.page.click('.pages [aria-controls=people]');
-    check(!await sam.page.isVisible('#key-shown'), 'returning to People exposed a key');
+    // Sam too.
+    await caption(sam, 'opens Account and makes one');
+    await openApp(sam, 'account');
+    await shot(sam, 'guest');
+    await sam.page.type('#new-name', 'Sam', { delay: VIDEO ? 90 : 0 });
+    await sam.page.click('#create-account');
+    const samLabel = (await signedInAs(sam)).trim();
+    await sam.page.waitForSelector('#phrase-shown:not([hidden])');
+    await openApp(sam, 'friends');
+    check((await sam.page.inputValue('#phrase-text')) === '', 'opening Friends left the words in Account');
+    await openApp(sam, 'account');
+    check(!await sam.page.isVisible('#phrase-shown'), 'returning to Account showed the words');
+    await shot(sam, 'account');
 
     // Names over heads.
     await Promise.all([closeTablet(pat), closeTablet(sam)]);
@@ -291,14 +327,15 @@ async function main() {
     await linger();
     await pat.page.keyboard.press('Escape');
     await pat.page.waitForSelector('#chat-card', { state: 'hidden' });
-    await openPeople(pat);
+    await openApp(pat, 'friends');
     await pat.page.waitForFunction((label) => document.getElementById('following-list').textContent.includes(label), samLabel, { timeout: WAIT_MS });
     await pat.page.evaluate(() => document.getElementById('following-list').scrollIntoView({ block: 'center' }));
     await linger();
     await caption(sam, 'sees Pat among his followers (through the relay) and follows back');
-    await openPeople(sam);
+    await openApp(sam, 'friends');
     await sam.page.waitForFunction((label) => document.getElementById('followers-list').textContent.includes(label), patLabel, { timeout: WAIT_MS });
     await sam.page.evaluate(() => document.getElementById('followers-list').scrollIntoView({ block: 'center' }));
+    await shot(sam, 'followers');
     await linger();
     await pressRow(sam, 'followers-list', patLabel, 'Follow back');
     await pat.page.waitForFunction(() => document.getElementById('following-list').textContent.includes('Here, near you'), null, { timeout: WAIT_MS });
@@ -315,7 +352,7 @@ async function main() {
     // Looking west, where Pat will come from.
     await sam.page.evaluate(() => mv.player.goTo(270, 224, Math.PI / 2));
     await linger();
-    await openPeople(pat);
+    await openApp(pat, 'friends');
     // The node places a friend by the cell of 64 m it last heard they are in: 270, 224 is in 4, 3.
     await pat.page.waitForFunction(() => mv.follows.people().some(({ friend }) => friend?.cell.x === 4 && friend.cell.z === 3), null, { timeout: WAIT_MS });
     await pat.page.waitForFunction(() => /About \d+ m away/.test(document.getElementById('following-list').textContent), null, { timeout: WAIT_MS });
@@ -336,7 +373,7 @@ async function main() {
 
     // Muting.
     await caption(sam, 'mutes Pat');
-    await openPeople(sam);
+    await openApp(sam, 'friends');
     await sam.page.waitForFunction((label) => document.getElementById('nearby-list').textContent.includes(label), patLabel, { timeout: WAIT_MS });
     await pressRow(sam, 'nearby-list', patLabel, 'Mute');
     await linger(0.5);
@@ -349,26 +386,74 @@ async function main() {
     said.push('a muted person is neither heard nor read');
     await linger(1.5);
 
+    // The same person on a phone.
+    const patIdentity = await pat.page.evaluate(() => mv.engine.network.identity);
+    phone = await open(browser, web.url, node, '3,5.5,0', 'Pat on a phone');
+    await openApp(phone, 'account');
+    await phone.page.fill('#phrase-in', patPhrase.split(' ').slice(1).join(' '));
+    await phone.page.click('#sign-in');
+    await phone.page.waitForFunction(() => /24 words. These are 23/.test(document.getElementById('account-said').textContent));
+    await phone.page.fill('#phrase-in', patPhrase);
+    await becomes(phone, () => phone.page.click('#sign-in'));
+    await phone.page.waitForFunction((label) => document.getElementById('me-label').textContent === label, patLabel, { timeout: WAIT_MS });
+    check(await phone.page.evaluate(() => mv.engine.network.identity) === patIdentity, 'the phone has the identity of the PC');
+    await openApp(phone, 'friends');
+    await phone.page.waitForFunction((label) => document.getElementById('following-list').textContent.includes(label), samLabel, { timeout: WAIT_MS });
+    check((await pat.page.evaluate(() => mv.account.me.name)) === 'Pat', 'the PC keeps its name');
+    said.push('the phrase on a phone gives the same identity, name and follows');
+    await phone.context.close();
+
     // Signing out and in again.
     await caption(pat, 'signs out of this browser');
-    await openPeople(pat);
+    await openApp(pat, 'account');
     await pat.page.click('#sign-out');
+    await shot(pat, 'sign-out');
+    await pat.page.click('#leave-copy');
+    await pat.page.waitForSelector('#phrase-shown:not([hidden])');
+    check(await pat.page.isVisible('#leave-confirm'), 'the question stands after the words were copied');
     await linger();
-    await pat.page.click('#leave-confirm');
+    await becomes(pat, () => pat.page.click('#leave-confirm'));
+    await openApp(pat, 'account');
     await pat.page.waitForSelector('#signed-out:not([hidden])');
-    await sam.page.waitForFunction(() => [...mv.entities.people.values()].every((one) => one.name === ''), null, { timeout: WAIT_MS });
-    await caption(sam, 'Pat is a guest again: no name over his head');
-    await linger();
-    await caption(pat, 'signs in again with the same passkey: the same account');
-    await pat.page.click('#signin-passkey');
+    check(await pat.page.evaluate(() => mv.engine.network.identity) !== patIdentity, 'nothing of Pat is left in the browser');
+    // A guest with a block of their own is asked before another person takes this browser.
+    await pat.page.evaluate(() => mv.engine.ownBlock.place([20, 20, 10, 10, 6], 'south'));
+    await pat.page.fill('#phrase-in', patPhrase);
+    await pat.page.click('#sign-in');
+    await pat.page.waitForSelector('#leaving:not([hidden])');
+    await shot(pat, 'guest-block');
+    await caption(pat, 'signs in again with the phrase: the same account');
+    await becomes(pat, () => pat.page.click('#leave-confirm'));
+    await openApp(pat, 'account');
     const again = (await signedInAs(pat)).trim();
-    check(again === patLabel, `the passkey gives the same account: ${again} after ${patLabel}`);
-    said.push('the same passkey gives the same key after signing out');
+    check(again === patLabel, `the phrase gives the same account: ${again} after ${patLabel}`);
+    check(await pat.page.evaluate(() => mv.engine.ownBlock.status().state) === 'none', 'the place of the guest is not Pat\'s');
+    said.push('signing out leaves another guest, and the phrase brings the account back');
+    await pat.page.waitForFunction(() => mv.entities.people.size === 1, null, { timeout: WAIT_MS });
     await linger(1.5);
+
+    // Somebody with an account of release 1.63, whom Pat follows by the old key.
+    const secret = newSecret(), oldKey = publicKey(secret), samKey = await sam.page.evaluate(() => mv.account.me.pubkey);
+    await pat.page.evaluate((key) => mv.follows.follow(key), oldKey);
+    const ended = deviceDraft('ab'.repeat(32), 'Olga', Math.floor(Date.now() / 1000) - 40 * 86400);
+    const records = [
+      sign(secret, { ...ended, tags: [...ended.tags, ['expiration', String(Math.floor(Date.now() / 1000) - 10 * 86400)]] }),
+      sign(secret, followDraft(samKey, true)),
+    ];
+    olga = await open(browser, web.url, node, '300,300,0', 'Olga', undefined, [oldBrowser, [[...secret], oldKey, records]]);
+    // The page may have looked before the test had written: it looks again when it loads.
+    if (!await olga.page.evaluate(() => !!mv.account.me)) await becomes(olga, () => olga.page.reload());
+    await olga.page.waitForFunction(() => mv.account.me?.name === 'Olga', null, { timeout: WAIT_MS });
+    check(await olga.page.evaluate((key) => mv.follows.isFollowing(key), samKey), 'the follows of the old account come along');
+    const newKey = await olga.page.evaluate(() => mv.account.me.pubkey);
+    check(newKey !== oldKey, 'the account has the key of its phrase');
+    await pat.page.waitForFunction(([was, is]) => mv.follows.isFollowing(is) && !mv.follows.isFollowing(was), [oldKey, newKey], { timeout: WAIT_MS });
+    said.push('an account of release 1.63 goes on under its phrase, with its name, follows and followers');
+    await olga.context.close();
 
     // The same name twice.
     await caption(sam, 'renames himself "Pat"');
-    await openPeople(sam);
+    await openApp(sam, 'account');
     await sam.page.click('#rename');
     await sam.page.fill('#rename-input', 'Pat');
     await sam.page.click('#rename-save');
@@ -400,7 +485,7 @@ async function main() {
     check(relay.count > 0, 'the relay kept the records');
     console.log(`ok    people: ${said.join('; ')}; the relay keeps ${relay.count} records`);
   } finally {
-    for (const one of [pat, sam]) await one?.context.close();
+    for (const one of [pat, sam, phone, olga]) await one?.context.close();
     await browser.close();
     await web.close();
     await relay.close();

@@ -63,7 +63,8 @@ test('a record of this world is kept, the newest at its address, and anything el
     const answer = await one.until((m) => m[0] === 'OK' && m[1] === event.id && m[2] === false);
     assert.match(answer[3], /blocked|invalid/);
   }
-  const ended = sign(alice, deviceDraft(IDENTITY, 'Old', 1_000_000_000));
+  const draft = deviceDraft(IDENTITY, 'Old', NOW);
+  const ended = sign(alice, { ...draft, tags: [...draft.tags, ['expiration', String(NOW)]] });
   one.send(['EVENT', ended]);
   assert.match((await one.until((m) => m[0] === 'OK' && m[1] === ended.id))[3], /expired/);
   assert.equal(server.count, 1);

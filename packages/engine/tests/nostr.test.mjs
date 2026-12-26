@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  cleanName, deviceDraft, expired, followDraft, label, newer, newSecret, npub, nsec, publicKey, readDevice, readFollow,
-  readPublic, readSecret, readStatement, sign, verified,
+  cleanName, deviceDraft, expired, followDraft, label, movedDraft, newer, newSecret, publicKey, readDevice, readFollow,
+  readMoved, readStatement, sign, verified,
 } from '../extras/nostr/nostr.ts';
 
 const IDENTITY = 'ab'.repeat(32);
@@ -29,7 +29,11 @@ test('somebody met is believed to be who their record says only if it names the 
   const event = sign(secret, deviceDraft(IDENTITY, '  Pat‮  the\u0000 #1 ★ ', NOW));
   assert.deepEqual(readStatement(bytes(event), IDENTITY), { event, name: 'Pat the 1' });
   assert.equal(readStatement(bytes(event), OTHER), undefined, "somebody who passes on another's record");
-  const ended = sign(secret, deviceDraft(IDENTITY, 'Pat', NOW - 31 * 24 * 3600));
+  const long = sign(secret, deviceDraft(IDENTITY, 'Pat', NOW - 400 * 24 * 3600));
+  assert.equal(readStatement(bytes(long), IDENTITY)?.name, 'Pat', 'a name does not run out');
+  // Releases up to 1.63 gave a record an end.
+  const draft = deviceDraft(IDENTITY, 'Pat', NOW - 31 * 24 * 3600);
+  const ended = sign(secret, { ...draft, tags: [...draft.tags, ['expiration', String(NOW - 24 * 3600)]] });
   assert.ok(expired(ended));
   assert.equal(readStatement(bytes(ended), IDENTITY), undefined);
   assert.equal(readStatement(bytes(sign(secret, followDraft(publicKey(newSecret()), true, NOW))), IDENTITY), undefined);
@@ -59,14 +63,10 @@ test('a name is short, of letters people read, and always comes with the start o
   assert.equal(label(key, ''), 'Someone #ab12');
 });
 
-test('keys are read as people paste them', () => {
-  const secret = newSecret();
-  const pubkey = publicKey(secret);
-  assert.deepEqual(readSecret(nsec(secret)), secret);
-  assert.deepEqual(readSecret(` ${Buffer.from(secret).toString('hex')} `), secret);
-  assert.equal(readSecret(npub(pubkey)), undefined);
-  assert.equal(readSecret('nsec1nope'), undefined);
-  assert.equal(readSecret('00'.repeat(32)), undefined, 'zero is no key');
-  assert.equal(readPublic(npub(pubkey)), pubkey);
-  assert.equal(readPublic(nsec(secret)), undefined);
+test('an old key says under which key its account goes on, and no key says it of itself', () => {
+  const [old, to] = [newSecret(), publicKey(newSecret())];
+  assert.equal(readMoved(sign(old, movedDraft(to, NOW))), to);
+  assert.equal(readMoved(sign(old, movedDraft(publicKey(old), NOW))), undefined);
+  assert.equal(readMoved(sign(old, followDraft(to, true, NOW))), undefined);
+  assert.equal(readFollow(sign(old, movedDraft(to, NOW))), undefined);
 });

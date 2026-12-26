@@ -9,6 +9,8 @@
     "@noble/curves": "^2.5.0",
     "@noble/hashes": "^2.5.0",
     "@scure/base": "^2.5.1",
+    "@scure/bip32": "^2.5.0",
+    "@scure/bip39": "^2.5.0",
     "node-datachannel": "0.33.7",
     "physx-js-webidl": "2.9.1",
     "three": "^0.187.0",

@@ -1,16 +1,16 @@
-// The tablet's People tab: signing in and out (../systems/ClientAccount), the people nearby, those the person follows and
-// those who follow them (../systems/ClientFollows), and going to a friend. What each does is the systems'.
+// Two apps of the tablet. Account is the person's name and seed phrase (../systems/ClientAccount). Friends is the people nearby,
+// those the person follows and those who follow them (../systems/ClientFollows), and going to a friend. What each does is the systems'.
 
 import type { World } from '../World';
 import { identityTint } from '../extras/world/tint';
-import { label, npub } from '../extras/nostr/nostr';
+import { label } from '../extras/nostr/nostr';
 import { CELL_SIZE } from '../extras/world/grid';
 import type { AccountState } from '../systems/ClientAccount';
 import type { Person } from '../systems/ClientFollows';
 
 const get = (id: string) => document.getElementById(id)!;
 const button = (id: string) => get(id) as HTMLButtonElement;
-const field = (id: string) => get(id) as HTMLInputElement;
+const field = (id: string) => get(id) as HTMLInputElement | HTMLTextAreaElement;
 const tint = (identity: string) => '#' + identityTint(identity).toString(16).padStart(6, '0');
 
 /** One row of a list: a dot, a name over a line of words, and buttons, each with a key that keeps its focus across redraws. */
@@ -24,11 +24,13 @@ interface Row {
 }
 
 export class PeoplePanel {
-  readonly #section = get('people');
-  readonly #said = get('account-said');
+  readonly #friends = get('friends');
   readonly #off: (() => void)[] = [];
+  /** What `leave-confirm` does: signing out, or in as another. */
+  #leave?: () => Promise<void>;
 
-  constructor(readonly world: World, readonly close: () => void) {
+  /** `close` puts the tablet away, and `join` opens Account for a guest who wants an account. */
+  constructor(readonly world: World, readonly close: () => void, join: () => void) {
     const { account, follows, network } = world;
     this.#off.push(
       account.on('changed', (state) => this.#state(state)),
@@ -37,99 +39,100 @@ export class PeoplePanel {
       network.on('peerJoined', () => this.draw()),
       network.on('peerLeft', () => this.draw()),
     );
-    const named = () => {
+    button('create-account').onclick = async () => {
       const name = field('new-name').value.trim();
       if (!name) {
         this.#say('Choose a name first.', true);
-        field('new-name').focus();
+        return field('new-name').focus();
       }
-      return name;
+      await account.create(name);
+      await this.#phrase();
     };
-    button('create-passkey').onclick = () => {
-      const name = named();
-      if (name) void account.createWithPasskey(name);
+    button('sign-in').onclick = () => {
+      const phrase = field('phrase-in').value;
+      const { ownBlock } = world;
+      // A guest's block hangs on the seed this browser has now.
+      const block = ownBlock?.possible && (ownBlock.status().state !== 'none' || ownBlock.saved.length > 0);
+      if (!block) return void this.#signIn(phrase);
+      this.#ask('The block you have in this browser belongs to the guest you are now. Copy the seed phrase of this guest first, or you cannot change that block again.',
+        'Sign in', () => this.#signIn(phrase));
     };
-    button('signin-passkey').onclick = () => void account.signInWithPasskey();
-    button('other-ways').onclick = () => {
-      const open = get('ways').hidden;
-      get('ways').hidden = !open;
-      button('other-ways').setAttribute('aria-expanded', String(open));
-    };
-    button('signin-extension').onclick = () => void account.signInWithExtension();
-    button('create-key').onclick = async () => {
-      const name = named();
-      if (!name) return;
-      await account.createWithKey(name);
-      if (account.me) this.#showKey('Save this key now: it is the only way back into this account.');
-    };
-    button('signin-key').onclick = async () => {
-      const text = field('paste-key').value;
-      field('paste-key').value = '';
-      if (!(await account.signInWithKey(text))) this.#say('That is not a secret key. It begins with nsec1.', true);
-    };
+    button('copy-phrase').onclick = () => void this.#phrase();
+    button('phrase-hide').onclick = () => this.reset();
     button('rename').onclick = () => this.#renaming(true);
     button('rename-cancel').onclick = () => this.#renaming(false);
-    button('rename-save').onclick = async () => {
-      await account.rename(field('rename-input').value);
+    button('rename-save').onclick = () => {
+      account.rename(field('rename-input').value);
       this.#renaming(false);
     };
     field('rename-input').onkeydown = (event) => {
       if (event.key === 'Enter') button('rename-save').click();
     };
-    button('show-key').onclick = () => this.#showKey();
-    button('key-hide').onclick = () => {
-      this.reset();
-      this.#say('');
-    };
-    button('key-copy').onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(field('key-text').value);
-        this.#say('Copied.');
-      } catch {
-        field('key-text').select();
-      }
-    };
-    button('sign-out').onclick = () => {
-      this.reset();
-      const way = account.me?.way;
-      get('leaving-note').textContent = way === 'passkey'
-        ? 'Sign out of this browser? Your passkey signs you in again.'
-        : way === 'extension' ? 'Sign out of this browser? Your extension signs you in again.'
-        : 'Sign out? Only your secret key brings you back: save it first.';
-      get('leaving').hidden = false;
-      button('leave-cancel').focus();
-    };
+    button('sign-out').onclick = () => this.#ask('Sign out of this browser? Only your seed phrase brings you back.', 'Sign out', () => account.signOut());
     button('leave-cancel').onclick = () => this.reset();
-    button('leave-confirm').onclick = () => {
-      this.reset();
-      void account.signOut();
+    button('leave-copy').onclick = async () => {
+      const leave = this.#leave;
+      await this.#phrase();
+      // The question stands until it is answered.
+      get('leaving').hidden = false;
+      this.#leave = leave;
     };
+    button('leave-confirm').onclick = () => void this.#leave?.();
+    button('friends-account').onclick = join;
     button('findable').onclick = () => {
       follows.findable = !follows.findable;
     };
     this.#state(account.state);
   }
 
-  /** Puts away what was opened: the key above all, which is not to stay on the screen. */
+  /** Puts away what was opened: the phrase above all, which is not to stay on the screen. */
   reset(): void {
-    for (const id of ['renaming', 'key-shown', 'leaving']) get(id).hidden = true;
-    field('key-text').value = '';
+    // What was said about the words goes with them.
+    if (!get('phrase-shown').hidden) this.#say('');
+    for (const id of ['renaming', 'phrase-shown', 'leaving']) get(id).hidden = true;
+    field('phrase-text').value = '';
+    this.#say('', false, 'friends-said');
+    this.#leave = undefined;
   }
 
-  #say(text: string, wrong = false): void {
-    this.#said.textContent = text;
-    this.#said.classList.toggle('wrong', wrong);
+  #say(text: string, wrong = false, where = 'account-said'): void {
+    get(where).textContent = text;
+    get(where).classList.toggle('wrong', wrong);
   }
 
-  #showKey(note?: string): void {
-    const key = this.world.account.secretKey();
+  /** Copies the seed phrase and shows it, for whoever writes it down or whose browser does not copy. */
+  async #phrase(): Promise<void> {
     this.reset();
-    if (!key) return this.#say('Your extension keeps your key.');
-    field('key-text').value = key;
-    get('key-shown').hidden = false;
-    if (note) this.#say(note, true);
-    field('key-text').focus();
-    field('key-text').select();
+    const phrase = await this.world.account.phrase();
+    field('phrase-text').value = phrase;
+    get('phrase-shown').hidden = false;
+    try {
+      await navigator.clipboard.writeText(phrase);
+      this.#say('Copied.');
+    } catch {
+      field('phrase-text').select();
+      this.#say('Your browser did not copy it. Copy the words above yourself.', true);
+    }
+  }
+
+  async #signIn(phrase: string): Promise<void> {
+    this.reset();
+    try {
+      await this.world.account.signIn(phrase);
+      field('phrase-in').value = '';
+    } catch (error) {
+      this.#say(error instanceof Error ? error.message : String(error), true);
+    }
+  }
+
+  /** Asks before the person this browser is goes from it. */
+  #ask(question: string, does: string, leave: () => Promise<void>): void {
+    this.reset();
+    get('leaving-note').textContent = question;
+    button('leave-confirm').textContent = does;
+    this.#leave = leave;
+    get('leaving').hidden = false;
+    button('leave-cancel').focus();
   }
 
   #renaming(on: boolean): void {
@@ -145,31 +148,20 @@ export class PeoplePanel {
     get('signed-out').hidden = inside;
     get('signed-in').hidden = !inside;
     get('follow-lists').hidden = !inside;
-    for (const id of ['create-passkey', 'signin-passkey', 'signin-extension', 'create-key', 'signin-key']) {
-      button(id).disabled = state.state === 'busy';
-    }
-    if (state.state === 'busy') this.#say(state.doing);
-    else if (state.state === 'again') {
-      this.#say('Your passkey is made. Press "Sign in with passkey" to use it.');
-      button('signin-passkey').focus();
-    } else if (state.state === 'out') this.#say(state.error ?? '', !!state.error);
-    else {
+    get('friends-guest').hidden = inside;
+    if (inside) {
       const { me } = state;
-      this.#say(me.name ? '' : 'Choose a name, so people know what to call you.');
-      if (!me.name && get('renaming').hidden && this.#section.contains(document.activeElement)) this.#renaming(true);
+      this.#say(!me.name ? 'Choose a name, so people know what to call you.'
+        : this.world.account.relayCount ? '' : 'This world keeps no records on relays: your name and follows stay in this browser.');
       get('me-label').textContent = label(me.pubkey, me.name);
       (get('me-dot') as HTMLElement).style.background = tint(this.world.network.identity ?? '00');
-      get('me-how').textContent = (me.way === 'passkey' ? 'Signed in with a passkey' : me.way === 'extension' ? 'Signed in with your Nostr extension' : 'Signed in with a key')
-        + ' · ' + npub(me.pubkey).slice(0, 16) + '…';
-      button('show-key').hidden = me.way === 'extension';
-      if (!this.world.account.relayCount) this.#say('This world keeps no records on relays: follows stay in this browser.');
     }
     this.draw();
   }
 
   /** Draws the lists again, if they can be seen: the tablet calls it when it opens. */
   draw(): void {
-    if (this.#section.hidden) return;
+    if (this.#friends.hidden) return;
     const { account, follows, voice, entities } = this.world;
     const signedIn = !!account.me;
     const findable = follows.findable;
@@ -183,14 +175,14 @@ export class PeoplePanel {
       const actions: Row['actions'] = [];
       if (signedIn && known) {
         actions.push({ key: 'follow', text: following ? 'Unfollow' : 'Follow', label: (following ? 'Unfollow ' : 'Follow ') + account.label(peer),
-          does: () => void follows.follow(known.pubkey, !following) });
+          does: () => follows.follow(known.pubkey, !following) });
       }
       actions.push({ key: 'mute', text: muted ? 'Unmute' : 'Mute', label: (muted ? 'Unmute ' : 'Mute ') + account.label(peer),
         does: () => {
           voice?.setMuted(peer, !muted);
           this.draw();
         } });
-      const note = !known ? 'Follow once they sign in' : signedIn ? undefined : 'Sign in above to follow';
+      const note = known ? undefined : 'A guest, whom nobody can follow yet';
       return { key: peer, colour: tint(person.identity), name: (following ? '★ ' : '') + account.label(peer), note, actions };
     });
     this.#list('nearby-list', nearby, 'Nobody is near you.');
@@ -210,8 +202,8 @@ export class PeoplePanel {
         actions.push({ key: 'go', text: 'Go', label: 'Go to ' + name, does: () => this.#go(person.pubkey, name) });
       }
       actions.push(person.following
-        ? { key: 'follow', text: 'Unfollow', label: 'Unfollow ' + name, does: () => void follows.follow(person.pubkey, false) }
-        : { key: 'follow', text: 'Follow back', label: 'Follow ' + name, does: () => void follows.follow(person.pubkey, true) });
+        ? { key: 'follow', text: 'Unfollow', label: 'Unfollow ' + name, does: () => follows.follow(person.pubkey, false) }
+        : { key: 'follow', text: 'Follow back', label: 'Follow ' + name, does: () => follows.follow(person.pubkey, true) });
       const identity = friend ? entities.people.get(friend.peer)?.identity : undefined;
       return { key: person.pubkey, colour: identity && tint(identity), name: (person.following ? '★ ' : '') + name, note, friend: !!friend, actions };
     };
@@ -221,8 +213,8 @@ export class PeoplePanel {
 
   #go(pubkey: string, name: string): void {
     const place = this.world.follows.placeOf(pubkey);
-    if (!place) return this.#say(`${name} is not where you can go now.`, true);
-    if (!this.world.entities.player.goTo(place.x, place.z, place.yaw)) return this.#say('A block is steering you.', true);
+    if (!place) return this.#say(`${name} is not where you can go now.`, true, 'friends-said');
+    if (!this.world.entities.player.goTo(place.x, place.z, place.yaw)) return this.#say('A block is steering you.', true, 'friends-said');
     this.close();
   }
 

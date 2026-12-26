@@ -109,6 +109,14 @@ export class ClientOwnBlock extends System<OwnBlockEvents> {
     this.emit('changed');
   }
 
+  /** Forgets the place for good, as the browser is somebody else when the page has loaded again, whose block it is not. */
+  forgetPlace(): void {
+    // Without a seed this looks for no block any more, which could write the place anew.
+    this.#seed = undefined;
+    this.#place = undefined;
+    localStorage.removeItem(PLACE);
+  }
+
   /**
    * A key file for a host of the person's own (apps/host/src/key.ts): a new device seed, and a certificate for its key
    * signed with the person's root seed, good for `HOST_KEY_MS`. A host started with it is the person, and the root seed

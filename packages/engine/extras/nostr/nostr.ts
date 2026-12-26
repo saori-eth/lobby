@@ -6,9 +6,13 @@
 //
 //   * `ws.lobby.device:<identity>` says that the world identity in hex is this account's: it is what a person shows the
 //     people they meet (`PeerReliable::About` in shared/proto), and it lets those who follow them find that identity at
-//     a node. Its content is `{"name": ...}`. It ends with its `expiration` (NIP-40), and is renewed before it does.
+//     a node. Its content is `{"name": ...}`. The identity and the key both come from the person's seed phrase
+//     (./phrase), so an account has one identity and one such record, whichever of their devices signed it last. Those
+//     of releases up to 1.63 end with an `expiration` (NIP-40).
 //   * `ws.lobby.follow:<pubkey>` says whether the account follows that one: a `state` of `on` or `off`. One record for
 //     each person, so that two devices that follow two people at once do not undo each other.
+//   * `ws.lobby.moved` says that the account goes on under the key in its `p`. Only a key of a release up to 1.63 signs
+//     one, when its person's browser takes it over (./oldAccount), and whoever follows the old key then follows the new.
 //
 // A name is what a person calls themselves, cleaned of what could pass for another's: it is always shown with the first
 // four hex digits of the key after it, and the star of somebody followed is checked by the whole key, never the name.
@@ -16,19 +20,16 @@
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
-import { bech32 } from '@scure/base';
 
 /** The kind of every record this world writes. */
 export const APP_KIND = 30078;
-/** A person's profile, which is read for the name of somebody who has written no record here yet, and never written. */
+/** A person's profile, which is read for the name of somebody followed who has written no record here, and never written. */
 export const PROFILE_KIND = 0;
 /** What every record's `d` begins with, and what each kind is called in its `t`. */
 export const PREFIX = 'ws.lobby.';
 export const DEVICE = 'ws.lobby.device';
 export const FOLLOW = 'ws.lobby.follow';
-/** How long a record of a device lasts, and how little of that may be left before it is renewed, in seconds. */
-export const DEVICE_SECONDS = 30 * 24 * 3600;
-export const RENEW_SECONDS = 20 * 24 * 3600;
+export const MOVED = 'ws.lobby.moved';
 /** The longest name, in characters. */
 export const NAME_LENGTH = 24;
 /** The largest event that is looked at, in bytes of its JSON. A record of this world is far smaller. */
@@ -64,19 +65,9 @@ export function publicKey(secret: Uint8Array): string {
   return toHex(schnorr.getPublicKey(secret));
 }
 
-/** A new secret key. */
+/** A new secret key, for a test: a person's comes from their seed phrase (./phrase). */
 export function newSecret(): Uint8Array {
   return schnorr.utils.randomSecretKey();
-}
-
-/** Whether these 32 bytes are a secret key: neither 0 nor past the order of the curve. */
-export function isSecret(bytes: Uint8Array): boolean {
-  try {
-    schnorr.getPublicKey(bytes);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function sign(secret: Uint8Array, draft: Draft): NostrEvent {
@@ -123,39 +114,6 @@ export function expired(event: Pick<NostrEvent, 'tags'>, now = Date.now() / 1000
   return Number.isFinite(at) && at <= now;
 }
 
-// ---- keys as people write them ----
-
-export const npub = (pubkey: string): string => bech32.encodeFromBytes('npub', fromHex(pubkey));
-export const nsec = (secret: Uint8Array): string => bech32.encodeFromBytes('nsec', secret);
-
-/** A secret key as somebody pastes it: `nsec1...` or 64 hex digits. Undefined if it is neither. */
-export function readSecret(text: string): Uint8Array | undefined {
-  const trimmed = text.trim();
-  let bytes: Uint8Array | undefined;
-  if (HEX64.test(trimmed.toLowerCase())) bytes = fromHex(trimmed.toLowerCase());
-  else if (trimmed.startsWith('nsec1')) {
-    try {
-      const { prefix, bytes: decoded } = bech32.decodeToBytes(trimmed);
-      if (prefix === 'nsec' && decoded.length === 32) bytes = decoded;
-    } catch {
-      bytes = undefined;
-    }
-  }
-  return bytes && isSecret(bytes) ? bytes : undefined;
-}
-
-/** A public key as somebody pastes it: `npub1...` or 64 hex digits, in hex. */
-export function readPublic(text: string): string | undefined {
-  const trimmed = text.trim().toLowerCase();
-  if (HEX64.test(trimmed)) return trimmed;
-  try {
-    const { prefix, bytes } = bech32.decodeToBytes(trimmed);
-    return prefix === 'npub' && bytes.length === 32 ? toHex(bytes) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 // ---- names ----
 
 /** What may not be in a name: controls, marks that turn text round or hide it, `#`, which comes before the key, and the star. */
@@ -183,7 +141,7 @@ export function deviceDraft(identity: string, name: string, now = Math.floor(Dat
   return {
     kind: APP_KIND,
     created_at: now,
-    tags: [['d', `${DEVICE}:${identity}`], ['t', DEVICE], ['expiration', String(now + DEVICE_SECONDS)]],
+    tags: [['d', `${DEVICE}:${identity}`], ['t', DEVICE]],
     content: JSON.stringify({ name: cleanName(name) }),
   };
 }
@@ -196,6 +154,11 @@ export function followDraft(pubkey: string, on: boolean, now = Math.floor(Date.n
     tags: [['d', `${FOLLOW}:${pubkey}`], ['t', FOLLOW], ['p', pubkey], ['state', on ? 'on' : 'off']],
     content: '',
   };
+}
+
+/** The draft of the record by which an old key says that its account goes on under `pubkey`. */
+export function movedDraft(pubkey: string, now = Math.floor(Date.now() / 1000)): Draft {
+  return { kind: APP_KIND, created_at: now, tags: [['d', MOVED], ['t', MOVED], ['p', pubkey]], content: '' };
 }
 
 /** What a record of a device says, if it is one that is good now: whose identity it names and what they are called. */
@@ -216,6 +179,12 @@ export function readFollow(event: NostrEvent): { pubkey: string; on: boolean } |
   const pubkey = d.slice(FOLLOW.length + 1);
   if (event.kind !== APP_KIND || !d.startsWith(`${FOLLOW}:`) || !HEX64.test(pubkey) || tag(event, 'p') !== pubkey) return undefined;
   return { pubkey, on: tag(event, 'state') === 'on' };
+}
+
+/** Under which key the account of a record goes on, if the record says that it moved. */
+export function readMoved(event: NostrEvent): string | undefined {
+  const to = tag(event, 'p') ?? '';
+  return event.kind === APP_KIND && tag(event, 'd') === MOVED && HEX64.test(to) && to !== event.pubkey ? to : undefined;
 }
 
 /** The name in a profile (kind 0), for somebody who has none here. */

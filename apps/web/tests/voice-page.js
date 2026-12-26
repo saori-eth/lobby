@@ -13,8 +13,7 @@ const voice = world.register('voice', ClientVoice);
 // Exercise the real tablet controls over a test network whose voice channel is a data channel of its own.
 const shell = new DOMParser().parseFromString(markup, 'text/html');
 const take = selector => document.body.append(shell.querySelector(selector));
-for (const selector of ['#quick-mic', '#speaking', '#speakers', '[aria-controls=voices]', '#voices', '#volume']) take(selector);
-document.getElementById('voices').hidden = false;
+for (const selector of ['#quick-mic', '#speaking', '#speakers', '#mic-setting', '#voice-note', '#volume']) take(selector);
 world.hud = { volume(set) {
   document.getElementById('volume').disabled = false;
   document.getElementById('volume').oninput = event => set(event.target.valueAsNumber / 100);
@@ -114,6 +113,7 @@ window.test = {
     mic = stream.getAudioTracks()[0];
     return stream;
   }; },
+  mute: ([id, muted]) => voice.setMuted(id, muted),
   hide() { window.dispatchEvent(new Event('pagehide')); },
   leave() { callbacks.left(); },
   async read() {

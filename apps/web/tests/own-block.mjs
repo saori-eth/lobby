@@ -9,8 +9,8 @@
 //   avatarBefore  A folder from before there was one for each thing is sorted, and its avatar and mount are there. What is
 //             saved at the top after that is told of in the tablet.
 //   avatarImport  A browser without live folders can import an avatar once.
-//   avatarSteps   The tablet hands out five prompts, one after the other, with what the person said of themselves in the first. A
-//             sculpted avatar that is saved in the folder shows up in the tablet, is worn, and is there again when the page is.
+//   avatarSculpt  The tablet has one prompt, once a folder is chosen, with all five steps to a sculpted avatar. One that is saved in
+//             the folder shows up in the tablet, is worn, and is there again when the page is.
 //   mount     The folder beside it has the files of a mount: each save is ridden at once and seen by a second page, a bad one is
 //             explained in the folder and on the tablet, and the mount is there again when the page is.
 //   mountImport   A browser without live folders can import the two files.
@@ -348,10 +348,10 @@ async function avatarImport() {
   const page = await open(context, '32,43');
   await page.click('#tablet');
   await page.click('#avatar-tab');
-  check(await page.textContent('#avatar-folder') === 'Import avatar.sculpt', 'no one-time import option');
-  await page.click('#avatar-quick');
+  check(await page.textContent('#avatar-folder') === 'Import avatar', 'no one-time import option');
+  await page.click('#avatar-copy');
   const guide = await page.inputValue('#avatar-message');
-  check(guide.includes('triangle') && guide.includes('rightHand') && guide.includes('32 KiB') && !guide.includes('build.mjs') && !guide.includes('avatar-status.txt'), 'missing stand-alone prompt');
+  check(guide.includes('for me to import') && guide.includes('tools/avatar/avatar.mjs') && !guide.includes('AGENTS.md'), 'missing stand-alone prompt');
   const file = json => page.setInputFiles('#avatar-file', {
     name: 'avatar.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(json)),
   });
@@ -364,31 +364,26 @@ async function avatarImport() {
   await shot(page, 'avatar-import');
 }
 
-async function avatarSteps() {
-  const ann = await open(await person(), '32,43'), who = 'A heron in a rain coat, with wellingtons', steps = [];
+async function avatarSculpt() {
+  const ann = await open(await person(), '32,43');
   await ann.click('#tablet');
   await ann.click('#avatar-tab');
+  const shown = () => ann.locator('#avatar button:visible').allTextContents().then((names) => names.join());
+  check(await shown() === 'Choose folder', `before there is a folder the page has ${await shown()}`);
+  await shot(ann, 'avatar-empty');
   await ann.click('#avatar-folder');
   await until(ann, 'the folder is open', () => document.querySelector('#avatar-said').textContent.includes('ready'));
-  await ann.click('#avatar-who');
-  await ann.keyboard.type(who);
-  await shot(ann, 'avatar-steps');
-  for (let i = 0; i < 5; i += 1) {
-    if (i) await ann.click('#avatar-next');
-    await ann.click('#avatar-copy');
-    await until(ann, 'the prompt was copied', () => document.querySelector('#avatar-said').textContent.includes('copied'));
-    steps.push(await ann.evaluate(() => navigator.clipboard.readText()));
-  }
-  check(steps.every((text, i) => text.includes(`This is step ${i + 1}`) && text.includes('"garden"') && text.includes('tools/avatar/avatar.mjs')), 'a prompt lacks what every one of them says');
-  check(steps[0].includes(who) && steps.slice(1).every((text) => !text.includes(who)), 'who they are is not in the first prompt alone');
-  check(await ann.isHidden('#avatar-next'), 'there is a step after the last');
-  await ann.click('#avatar-fix');
-  check((await ann.evaluate(() => navigator.clipboard.readText())).includes('…'), 'no gap for what is wrong');
+  check(await shown() === 'Wear,Change folder,Copy prompt', `with a folder the page has ${await shown()}`);
+  await shot(ann, 'avatar-folder');
+  await ann.click('#avatar-copy');
+  await until(ann, 'the prompt was copied', () => document.querySelector('#avatar-said').textContent.includes('copied'));
+  const prompt = await ann.evaluate(() => navigator.clipboard.readText());
+  check([1, 2, 3, 4, 5].every((step) => prompt.includes(`### ${step}. `)) && prompt.includes('"garden"') && prompt.includes('tools/avatar/avatar.mjs'), 'the prompt lacks a step');
 
   const file = process.env.MV_SCULPT ? readFileSync(process.env.MV_SCULPT) : Buffer.from(await plainFile());
   await garden(ann).edit('avatar/avatar.sculpt', file.toString('base64'), true);
   await until(ann, 'the sculpted one is in the preview', () => mv.engine.avatars.draft?.sculpt && document.querySelector('#avatar-preview.sculpted canvas'));
-  check((await ann.textContent('#avatar-state')).includes('sculpted'), 'the tablet does not say what it is');
+  check((await ann.getAttribute('#avatar-preview', 'aria-label')).includes('sculpted'), 'the tablet does not say what it is');
   await ann.evaluate(() => document.querySelector('#avatar-preview').scrollIntoView());
   await shot(ann, 'avatar-sculpted');
   await ann.click('#avatar-wear');
@@ -398,7 +393,8 @@ async function avatarSteps() {
   await until(ann, 'it is worn again', () => !!mv.player.avatar?.design?.sculpt);
   await ann.click('#tablet');
   await ann.click('#avatar-tab');
-  check(await ann.inputValue('#avatar-who') === who && (await ann.textContent('#avatar-step')) === 'Let it move', 'how far they are is not kept');
+  await until(ann, 'the tablet shows what they wear', () => document.querySelector('#avatar-preview').getAttribute('aria-label').startsWith('Wearing · sculpted'));
+  await shot(ann, 'avatar-worn');
 }
 
 const BOARD = { parts: [['body', '#33ddaa', 'hull', 0, 500, -900, 100, 100, 0, 500, 900, 900, 200]], rider: { seat: [0, 700, 0] } };
@@ -518,18 +514,18 @@ async function avatar() {
   await ann.click('#avatar-tab');
   await ann.click('#avatar-folder');
   await until(ann, 'the folder is open', () => document.querySelector('#avatar-said').textContent.includes('ready'));
-  await ann.click('#avatar-quick');
+  await ann.click('#avatar-copy');
   await until(ann, 'the prompt was copied', () => document.querySelector('#avatar-said').textContent.includes('copied'));
   const prompt = await ann.evaluate(() => navigator.clipboard.readText());
-  check(prompt.includes('"garden"') && prompt.includes('avatar.json') && prompt.includes('AGENTS.md') && prompt.includes('legless') && prompt.includes('quadruped'), 'missing prompt');
-  await ann.click('#avatar-turn');
+  check(prompt.includes('"garden"') && prompt.includes('the folder "avatar"'), 'missing prompt');
+  await ann.click('#avatar-preview');
   const { read } = garden(ann), edit = (text, path = 'avatar/avatar.json') => garden(ann).edit(path, text);
   const starter = await read('avatar/avatar.json');
   const guide = await read('avatar/AGENTS.md');
   const root = await read('AGENTS.md');
   check(['avatar', 'mount', 'emotes', 'apartment'].every((part) => root.includes(`(${part}/AGENTS.md)`)) && (await read('CLAUDE.md')).includes('@AGENTS.md'), 'the guide at the top does not lead to the folders');
-  check((await read('avatar/CLAUDE.md')).includes('@AGENTS.md') && guide.includes('5000 triangles') && guide.includes('tools/avatar/avatar.mjs') && guide.includes('oval') && guide.includes('cross-sections'), 'missing modeling guide');
-  check(prompt.includes('node build.mjs --write') && (await read('avatar/build.mjs')).includes('function loft('), 'missing builder');
+  check((await read('avatar/CLAUDE.md')).includes('@AGENTS.md') && guide.includes('5000 triangles') && guide.includes('tools/avatar/avatar.mjs') && guide.includes('oval') && guide.includes('cross-sections') && guide.includes('legless') && guide.includes('quadruped'), 'missing modeling guide');
+  check(guide.includes('node build.mjs --write') && (await read('avatar/build.mjs')).includes('function loft('), 'missing builder');
   await edit('// player edits', 'avatar/build.mjs');
   await edit('# player instructions', 'avatar/AGENTS.md');
   await ann.click('#avatar-folder');
@@ -538,9 +534,7 @@ async function avatar() {
     (await read('avatar/avatar.json')) === starter, 'reopening replaced avatar files');
   for (const angle of ['front', 'side', 'back']) check((await read('avatar/preview-' + angle + '.png')).includes('PNG'), 'missing preview');
   check((await read('avatar/avatar-status.txt')).startsWith('OK'), 'missing status');
-  await ann.click('#avatar-turn');
-  await ann.click('#avatar-turn');
-  await ann.click('#avatar-turn');
+  for (let i = 0; i < 3; i += 1) await ann.click('#avatar-preview');
   await shot(ann, 'menu');
   await until(bob, 'guest has a ghost before Wear', () => [...mv.entities.people.values()].some(p => p.avatar.ghost));
   await ann.click('#avatar-wear');
@@ -560,7 +554,7 @@ async function avatar() {
   await ann.click('#tablet');
   await ann.click('#avatar-tab');
   const original = await bob.evaluate(() => [...mv.entities.people.values()][0].avatar.design.code);
-  await ann.evaluate(() => mv.account.createWithKey('Ann'));
+  await ann.evaluate(() => mv.account.create('Ann'));
   await until(bob, 'the signed name and avatar together', code => [...mv.entities.people].some(([id, p]) =>
     mv.account.known(id)?.name === 'Ann' && p.avatar.design?.code === code), original);
   const full = [
@@ -582,7 +576,7 @@ async function avatar() {
   check((await read('avatar/avatar-status.txt')).includes('5001'), 'the agent did not get the triangle error');
   await edit(JSON.stringify(full));
   await until(ann, 'the page takes a repair', () => !document.querySelector('#avatar-wear').hidden &&
-    document.querySelector('#avatar-state').textContent.includes('5000 / 5000'));
+    document.querySelector('#avatar-preview').getAttribute('aria-label').includes('5000 triangles'));
   await ann.click('#avatar-wear');
   await until(bob, 'full avatar received on a live rig', () => [...mv.entities.people.values()].some(p =>
     p.avatar.rigged && p.avatar.design?.triangles === 5000 && p.avatar.design.bytes === 79));
@@ -622,7 +616,7 @@ async function avatar() {
   await ann.click('#avatar-tab');
   await until(bob, 'the returning player is wearing the avatar', () => [...mv.entities.people].some(([id, p]) =>
     mv.account.known(id)?.name === 'Ann' && p.avatar.design));
-  await ann.click('#avatar-reset');
+  await ann.evaluate(() => mv.engine.avatars.wear());
   await until(bob, 'reset restores the ghost without losing the name', () => [...mv.entities.people].some(([id, p]) =>
     mv.account.known(id)?.name === 'Ann' && p.avatar.ghost));
 }
@@ -800,7 +794,7 @@ async function first() {
   check(await ann.evaluate(() => mv.engine.ownBlock.saved.length) === 0, 'the forgotten block came back');
 }
 
-const cases = { avatar, avatarBefore, avatarImport, avatarSteps, mount, mountImport, draw, touch, cancel, online, saved, first };
+const cases = { avatar, avatarBefore, avatarImport, avatarSculpt, mount, mountImport, draw, touch, cancel, online, saved, first };
 const asked = process.argv.slice(2);
 for (const name of asked) check(cases[name], `no case is called ${name}`);
 check(existsSync(nodeBin), `node not found at ${nodeBin}; run: cargo build -p mv-node`);

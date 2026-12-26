@@ -74,16 +74,15 @@ try {
   const listener = pages[1];
   assert.equal(await pages[0].textContent('#mic-status'), '2 can hear you');
   assert.equal(await listener.textContent('#mic'), 'Turn on mic');
-  await listener.waitForSelector('#voices li.talking', { timeout: LIMIT_MS });
   await listener.waitForSelector('#speakers .speaker:not([hidden])', { timeout: LIMIT_MS });
   await listener.focus('#volume');
   await listener.keyboard.press('Home');
   await until('no voice volume', data => data[1].peak < .001 && data[2].peak > .01);
   await listener.keyboard.press('End');
   await until('voice volume restored', data => data[1].peak > .01);
-  const row = listener.locator('#voices li').filter({ hasText: /^0/ });
-  await row.getByRole('button').click();
+  await call(1, 'mute', ['0', true]);
   await until('one person muted', data => data[1].peak < .001 && data[2].peak > .01);
+  await listener.waitForSelector('#speakers .speaker', { state: 'detached', timeout: LIMIT_MS });
   // Whom we muted does not hear us either, and what they say is not decoded.
   await pages[1].click('#mic');
   await wait(1500);
@@ -92,7 +91,7 @@ try {
   const still = await read();
   assert.equal(still[0].peers[1].received, deaf[0].peers[1].received, 'somebody muted heard us');
   assert.equal(still[1].peers[0].frames, deaf[1].peers[0].frames, 'somebody muted was played');
-  await row.getByRole('button').click();
+  await call(1, 'mute', ['0', false]);
   await until('one person audible again', data => data[1].peak > .01);
   await pages[2].click('#mic');
   const start = await flowing();

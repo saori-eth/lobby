@@ -1,73 +1,47 @@
-// Where this browser keeps the account it is signed in with: the secret key, sealed with a key the browser made and
-// will never hand out (a non-extractable AES-GCM key), both in IndexedDB. Somebody who copies the files of the browser's
-// profile gets the sealed key and the sealing key together, so this is no lock against them: it keeps the secret out of
-// reach of anything that reads storage as text, and out of the browser's own exports. Signing out deletes both.
-//
-// An account of an extension (NIP-07) keeps no secret here: only that the extension signs, and for which key.
+// Where this browser keeps who the person is: the root seed, from which everything else of them comes (./phrase), and
+// whether they made an account of it. Every browser has a seed from its first visit on, and a guest is somebody whose
+// seed has no name yet. So an account is made without a new key, and a guest's block is theirs after it.
 
-import { asked, done, openDatabase, within } from '../stores/database';
+const SEED = 'mv.root-seed';
+const SIGNED_IN = 'lobby.account';
 
-const DATABASE = 'lobby-account';
-const TABLE = 'account';
-const KEY = 'current';
-
-export type StoredAccount =
-  | { way: 'key'; secret: Uint8Array; passkey: boolean }
-  | { way: 'extension'; pubkey: string };
-
-interface Row {
-  way: 'key' | 'extension';
-  pubkey?: string;
-  passkey?: boolean;
-  seal?: CryptoKey;
-  iv?: Uint8Array;
-  sealed?: ArrayBuffer;
-}
-
-function open(): Promise<IDBDatabase> {
-  return openDatabase(DATABASE, (database) => database.createObjectStore(TABLE));
-}
-
-async function put(row: Row | undefined): Promise<void> {
-  const database = await open();
-  try {
-    const transaction = database.transaction(TABLE, 'readwrite');
-    const table = transaction.objectStore(TABLE);
-    if (row) table.put(row, KEY);
-    else table.delete(KEY);
-    await done(transaction);
-  } finally {
-    database.close();
+/** The person's root seed: made once and kept in this browser. It throws in a browser that refuses its storage. */
+export function browserSeed(): Uint8Array {
+  const stored = localStorage.getItem(SEED);
+  if (stored && /^[0-9a-f]{64}$/.test(stored)) {
+    return Uint8Array.from(stored.match(/../g)!, (byte) => parseInt(byte, 16));
   }
+  return keep(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-/** Keeps the account. It fails where the browser keeps nothing: the person is then signed in until the page goes. */
-export async function storeAccount(account: StoredAccount): Promise<void> {
-  if (account.way === 'extension') return put({ way: 'extension', pubkey: account.pubkey });
-  const seal = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, seal, account.secret as Uint8Array<ArrayBuffer>);
-  await put({ way: 'key', passkey: account.passkey, seal, iv, sealed });
+function keep(seed: Uint8Array): Uint8Array {
+  localStorage.setItem(SEED, Array.from(seed, (byte) => byte.toString(16).padStart(2, '0')).join(''));
+  return seed;
 }
 
-/** The account kept, if there is one that can be read. */
-export async function loadAccount(): Promise<StoredAccount | undefined> {
-  const read = async (): Promise<StoredAccount | undefined> => {
-    const database = await open();
-    let row: Row | undefined;
-    try {
-      row = (await asked(database.transaction(TABLE).objectStore(TABLE).get(KEY))) as Row | undefined;
-    } finally {
-      database.close();
-    }
-    if (row?.way === 'extension' && typeof row.pubkey === 'string') return { way: 'extension', pubkey: row.pubkey };
-    if (row?.way !== 'key' || !row.seal || !row.iv || !row.sealed) return undefined;
-    const secret = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.iv as Uint8Array<ArrayBuffer> }, row.seal, row.sealed);
-    return { way: 'key', secret: new Uint8Array(secret), passkey: !!row.passkey };
+/** Whether the person has an account, and is no guest. */
+export function signedIn(): boolean {
+  return localStorage.getItem(SIGNED_IN) !== null;
+}
+
+/** The guest of this browser has an account from now on. */
+export function keepSignedIn(): void {
+  localStorage.setItem(SIGNED_IN, 'yes');
+}
+
+/** This browser is the person with the account of this seed from the next time a page loads on, or a new guest without one. */
+export function becomeAnother(seed?: Uint8Array): void {
+  // The seed goes last: the other pages of this browser load again when they hear that it is another.
+  if (seed) keepSignedIn();
+  else localStorage.removeItem(SIGNED_IN);
+  keep(seed ?? crypto.getRandomValues(new Uint8Array(32)));
+}
+
+/** Calls `changed` when another page of this browser became somebody else. Returns what takes it off again. */
+export function onAnother(changed: () => void): () => void {
+  const heard = (event: StorageEvent) => {
+    if (event.key === SEED && event.oldValue !== null) changed();
   };
-  return within(read(), undefined);
-}
-
-export async function forgetAccount(): Promise<void> {
-  await within(put(undefined), undefined);
+  globalThis.addEventListener?.('storage', heard);
+  return () => globalThis.removeEventListener?.('storage', heard);
 }

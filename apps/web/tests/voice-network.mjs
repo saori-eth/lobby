@@ -285,7 +285,6 @@ async function talk() {
 
   await ann.page.waitForSelector('#arrival', { state: 'detached' });
   await ann.page.click('#quick-mic');
-  await ann.page.click('#mic');
   const [spoke, heard] = await until('bob does not hear ann', both, ([, seen]) => hears(before[1])(seen));
   check(spoke.mic === 'open' && spoke.listeners === 1 && heard.asked === 0, `ann's page says ${JSON.stringify(spoke)}`);
   check(other(spoke).packets === 0 && spoke.peak < 0.001, 'ann hears somebody who has no microphone open');
@@ -293,7 +292,7 @@ async function talk() {
   await until('ann does not hear bob while both talk', both, (all) => all.every((seen, i) => hears([spoke, heard][i])(seen)));
   const talking = await flow(both);
 
-  await ann.page.click('#mic');
+  await ann.page.click('#quick-mic');
   await wait(500);
   const muted = await flow(both, 1500);
   check(muted[1].packets === 0 && muted[0].packets > 10, `with ann muted the pages got ${JSON.stringify(muted)}`);
@@ -302,7 +301,7 @@ async function talk() {
   await until('nobody sees bob move', both, (all) => all.every(apart(6)));
   const quiet = await bob.look();
   check(quiet.peak < 0.001 && joined(quiet), `muted, ann is ${JSON.stringify(quiet)}`);
-  await ann.page.click('#mic');
+  await ann.page.click('#quick-mic');
   const end = await until('bob does not hear ann again', both, ([, seen]) => hears(quiet)(seen));
   check(end.every((seen) => seen.made === 1 && seen.sections[0] === 0 && own.includes(other(seen).local)), `their connections are not what they were: ${JSON.stringify(end)}`);
   return `frames in 1 s ${talking.map(({ packets }) => packets)} and poses ${talking.map(({ poses }) => poses)}, bob heard ${heard.peak.toFixed(3)}; muted no frame in 1.5 s and poses ${muted.map(({ poses }) => poses)}`;

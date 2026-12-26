@@ -62,8 +62,8 @@
       #quick-mic[data-mic=muted] { color: #ffce87; }
       .steered #quick-mic:not([data-mic=open], [data-mic=muted], [data-mic=asking]) { display: none; }
       .steered #quick-mic span { display: none; }
-      :is(#voices, #own) h2 { font-size: 1.28em; margin-bottom: 6px; }
-      :is(#voices, #own) p { margin: 8px 0 16px; }
+      #own h2 { font-size: 1.28em; margin-bottom: 6px; }
+      #own p { margin: 8px 0 16px; }
       #own .pair button { max-width: 100%; }
       #own { overflow-wrap: anywhere; }
       #own button { font-size: .94em; }
@@ -98,27 +98,11 @@
       #avatar-placeholder { width: 106px; height: 106px; margin: 0 auto 16px; stroke: none;
         border-radius: 50%; background: radial-gradient(ellipse at bottom, #fa773046, #251317 80%); }
       #avatar-preview:not([hidden]) + #avatar-placeholder { display: none; }
-      #avatar-state { display: block; font-size: 1.25em; text-wrap: balance; }
-      #avatar-preview:not([hidden]) ~ #avatar-state { font-size: 1em; }
       #avatar-preview.sculpted { width: min(72%, 270px); }
       #avatar p { margin: 10px 0 16px; overflow-wrap: anywhere; text-wrap: pretty; }
-      #avatar h3 { font-size: 1.08em; margin: 24px 0 0; padding-top: 18px; border-top: 1px solid var(--edge); align-self: stretch; }
-      #avatar-make { background: #ffffff08; border: 1px solid var(--edge); border-radius: 16px; padding: 16px; margin: 14px 0; }
-      #avatar-make label { display: block; margin-bottom: 8px; }
-      #avatar-who { display: block; width: 100%; resize: vertical; font: inherit; font-size: 14px; color: inherit; background: #00000040;
-        border: 1px solid var(--edge); border-radius: 12px; padding: 10px 12px; }
-      #avatar-steps { display: flex; justify-content: center; gap: 8px; margin: 18px 0 12px; }
-      #avatar-steps button { width: 36px; height: 36px; padding: 0; border-radius: 50%; }
-      #avatar-steps [aria-pressed=true] { background: #87efda; color: #04201e; }
-      #avatar-step { display: block; margin-bottom: 12px; }
-      #avatar-make p { font-size: 14px; color: var(--muted); }
-      #avatar-quick { background: none; color: var(--ice); font-size: 14px; }
       #avatar .pair { justify-content: center; margin: 10px 0; }
       #avatar-error { color: #ffae9f; }
       #avatar-said { color: var(--ice); font-size: 14px; }
-      #avatar small { display: block; margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--edge); text-wrap: balance; }
-      #face #voices { --column: 480px; }
-      #mic { min-width: 146px; }
       #face #mount label { display: flex; align-items: center; justify-content: flex-start; gap: 10px; margin: 14px 0; }
       #face #mount label input { flex: none; width: auto; margin: 0; }
       #mount h3 { font-size: 1.08em; margin: 22px 0 0; }
@@ -128,43 +112,35 @@
       #mount small { display: block; margin-top: 12px; }
       #mount [role=alert] { color: #ffae9f; white-space: pre-line; }
       #mount-said { color: var(--ice); font-size: 14px; }
-      #mic-input { display: flex; align-items: center; gap: 14px; margin: 20px 0; padding: 18px;
-        background: #ffffff08; border: 1px solid var(--edge); border-radius: 14px; }
-      #mic-input svg { color: var(--muted); flex: none; }
-      #mic-input.live svg { color: #83f4c4; }
-      #mic-level { width: 100%; height: 22px; background: #293443; overflow: hidden;
-        mask: repeating-linear-gradient(90deg, black 0 calc(2.5% - 2px), transparent calc(2.5% - 2px) 2.5%); }
+      #mic-setting .caption { flex: none; }
+      #mic-setting.live svg { color: #83f4c4; }
+      #mic-level { flex: 1; min-width: 60px; height: 14px; background: #293443; overflow: hidden;
+        mask: repeating-linear-gradient(90deg, black 0 calc(5% - 2px), transparent calc(5% - 2px) 5%); }
       #mic-level i { display: block; height: 100%; background: linear-gradient(90deg, var(--ice), #68e2b1); transform-origin: left; transform: scaleX(0); }
-      #voice-list { margin: 12px 0 0; padding: 0; }
-      #voice-list li { border-top: 1px solid var(--edge); display: flex; align-items: center; gap: 8px; padding: 8px 0; flex-wrap: wrap; }
-      #voice-list bdi { font: 14px monospace; }
-      #voice-list button { margin-left: auto; font-size: 14px; }
-      #voice-list i { width: 10px; height: 10px; border-radius: 50%; margin: 4px; }
-      #voice-list .talking i { outline: 2px solid #85efc6; outline-offset: 2px; }
-      #voice-list small { color: #85efc6; }
-      #voice-list :disabled, #mic:disabled { color: var(--muted); background: transparent; cursor: default; }
-      #people h2 { font-size: 1.28em; margin-bottom: 6px; display: flex; align-items: center; gap: 10px; }
-      #people h3 { font-size: 1.06em; margin: 18px 0 6px; font-weight: 650; }
+      #mic-setting button { font-size: 14px; }
+      #mic:disabled { color: var(--muted); background: transparent; cursor: default; }
+      #voice-note { display: block; padding-bottom: 14px; }
+      :is(#account, #friends) h2 { font-size: 1.28em; margin-bottom: 6px; display: flex; align-items: center; gap: 10px; }
+      :is(#account, #friends) h3 { font-size: 1.06em; margin: 18px 0 6px; font-weight: 650; }
       #signed-out, #signed-in { padding: 18px; background: #101113; border-radius: 18px; }
-      #people #other-ways { background: none; padding: 4px 0; color: var(--ice); }
       #other-ways::after { content: ''; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
         transform: translateY(-2px) rotate(45deg); }
       #other-ways[aria-expanded=true]::after { transform: translateY(2px) rotate(225deg); }
-      #people #signed-out:has(#ways[hidden]) { padding-bottom: 8px; }
-      #people .pair button:not(.primary), #voices .pair button:not(.primary) { background-color: #292b30; }
-      #people .pair button:not(.primary):hover { background-color: #34363b; }
-      #people #sign-out { color: #ffae9f; }
-      #people bdi { overflow-wrap: anywhere; }
-      #account-said:empty { display: none; }
-      #people p { margin: 8px 0 14px; }
-      #people .pair { margin: 8px 0 0; }
-      #ways .field { margin-top: 12px; }
-      #people .field { min-height: 0; padding: 0 0 6px; gap: 12px; }
-      #people .field input { flex: 1; min-width: 0; }
-      #people input:not([type=range]) { background: #ffffff0d; border: 1px solid var(--edge); border-radius: 10px; padding: 10px 12px; min-height: 44px; user-select: text; }
-      #people .warn { color: #ffce87; }
-      #account-said { color: var(--ice); font-size: 13px; min-height: 1.4em; }
-      #account-said.wrong { color: #ffae9f; }
+      :is(#account, #friends) .pair button:not(.primary) { background-color: #292b30; }
+      :is(#account, #friends) .pair button:not(.primary):hover { background-color: #34363b; }
+      #account #sign-out { color: #ffae9f; }
+      :is(#account, #friends) bdi { overflow-wrap: anywhere; }
+      #account-said:empty, #friends-said:empty { display: none; }
+      :is(#account, #friends) p { margin: 8px 0 14px; }
+      :is(#account, #friends) .pair { margin: 8px 0 0; }
+      #account .field { min-height: 0; padding: 0 0 6px; gap: 12px; }
+      #account .field input { flex: 1; min-width: 0; }
+      #account #phrase-text { field-sizing: content; }
+      #account textarea { display: block; width: 100%; margin: 0 0 10px; resize: none; font: inherit; line-height: 1.5; color: inherit; }
+      :is(#account, #friends) input:not([type=range]), #account textarea { background: #ffffff0d; border: 1px solid var(--edge); border-radius: 10px; padding: 10px 12px; min-height: 44px; user-select: text; }
+      #account .warn { color: #ffce87; }
+      #account-said, #friends-said { color: var(--ice); font-size: 13px; min-height: 1.4em; }
+      :is(#account-said, #friends-said).wrong { color: #ffae9f; }
       #me-dot, .people i { width: 10px; height: 10px; border-radius: 50%; flex: none; }
       #me-dot { width: 14px; height: 14px; }
       .people { margin: 0; padding: 0; list-style: none; }
@@ -467,16 +443,15 @@
       #face section :where(p, small) { line-height: 1.5; }
       #face section small { font-size: 13px; }
       #face section .pair button { font-size: 14px; }
-      #avatar .pair:not(:has(button:not([hidden]))) { display: none; }
       h1, h2, p, dl, dd { margin: 0; }
       h1 { font-size: 26px; line-height: 1.1; letter-spacing: -.04em; }
       h2 { font-size: 28px; letter-spacing: -.035em; }
       #face #close { margin: 0 var(--inset); border-radius: 50%; padding: 8px; background: transparent; }
       #close svg { width: 18px; height: 18px; stroke-width: 2; }
       #launcher { --icon: min(74px, 16cqh, 14cqw); position: relative; grid-row: 2 / 4; display: grid; place-items: center;
-        grid-template-columns: 1fr 1.25fr 1fr; grid-template-rows: repeat(2, minmax(0, 1fr));
+        grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr));
         padding: 0 4cqw 4cqh; color: white; }
-      .clock { grid-column: 2; grid-row: 1; align-self: start; text-align: center; text-shadow: 0 2px 14px #0008; }
+      .clock { grid-column: 2 / 4; grid-row: 1; align-self: start; text-align: center; text-shadow: 0 2px 14px #0008; }
       .clock span { font-size: clamp(14px, 3.6cqmin, 21px); font-weight: 550; letter-spacing: -.03em; }
       .clock time { display: block; font: 530 min(18cqh, 13cqw)/1 system-ui; letter-spacing: -.055em; padding-right: .055em; }
       #launcher button { flex-direction: column; padding: 4px 10px; gap: clamp(4px, 1.6cqmin, 9px);
@@ -487,7 +462,8 @@
       .emote-icon { flex: none; padding: calc(var(--icon) * .12); background: #000;
         box-shadow: inset 0 0 0 1px #fff3, 0 4px 12px #0005; }
       #launcher .solid { stroke: none; fill: currentColor; }
-      nav [aria-controls=people] svg { background: linear-gradient(160deg, #61e3ff, #0088ff 55%, #1640dc); }
+      nav [aria-controls=friends] svg { background: linear-gradient(160deg, #61e3ff, #0088ff 55%, #1640dc); }
+      nav [aria-controls=account] svg { background: linear-gradient(155deg, #ff9fd0, #ec3a8c 52%, #96145f); }
       #own-tab svg { background: linear-gradient(145deg, #e193ff, #9553ff 48%, #5225da); }
       #avatar-tab svg { background: linear-gradient(150deg, #ffca67, #ff7540 50%, #ed2553); }
       nav [aria-controls=place] svg { background: radial-gradient(circle, #0353ce 0 16%, white 17% 21%, #3be393 22%, #0aae67 68%, #007c62); }
@@ -503,20 +479,6 @@
       #face section { grid-row: 3; min-width: 0; overflow: auto; overscroll-behavior: contain;
         padding: var(--inset) max(var(--inset), (100% - var(--column)) / 2);
         scrollbar-width: thin; scrollbar-color: #ffffff40 transparent; }
-      #social-chat #chat { position: relative; inset: auto; transform: none; width: 100%; height: 100%; max-width: none; }
-      #social-chat #chat-list { flex: 1; max-height: none; mask-image: none; padding: 0 0 12px; }
-      #social-chat #chat-list:empty::after { content: 'Say hello to people nearby'; margin: auto; text-align: center; color: var(--muted); }
-      #social-chat #chat .glass { background: var(--tile); box-shadow: none; backdrop-filter: none; border-color: var(--edge); }
-      #social-chat #chat .chat-bubble { min-width: min(150px, 80%); max-width: min(90%, 410px); }
-      #social-chat #chat .chat-bubble:has(span.chat-name) { margin-left: auto; background: #004c88; border-color: transparent; }
-      #social-chat :is(.chat-text, .chat-card-name, span.chat-name) { color: white; }
-      #social-chat #chat button.glass { background-color: #333639; }
-      #social-chat #chat button.primary { background-color: #eff3f4; color: #0f1419; }
-      #social-chat #chat #chat-field { flex-direction: row; border-radius: 24px; }
-      #social-chat #chat #chat-field:focus-within { border-color: var(--ice); }
-      #social-chat #chat-input { font-size: 16px; outline: none; background: none; }
-      #social-chat #chat-send { width: 34px; height: 34px; border-radius: 50%; background: var(--ice); }
-      #social-chat #chat-bar { flex: none; }
       @media (hover:hover) {
         #launcher button:hover svg, #emote-slots button:hover canvas { filter: brightness(1.12); transform: translateY(-3px); }
         .pages button:hover, #face #close:hover { background-color: #ffffff18; }
@@ -552,7 +514,7 @@
       #place button { width: min(100%, 280px); min-height: 52px; border-radius: 32px; font-weight: 620; }
       #copied { margin-bottom: auto; color: var(--ice); font-size: 13px; min-height: 24px; padding-top: 6px; }
       #address { width: min(100%, 360px); border: 0; padding: 8px; user-select: all; }
-      .setting, #signed-in > label { min-height: 60px; padding-block: 6px; }
+      .setting, #follow-lists > label { min-height: 60px; padding-block: 6px; }
       .settings-group { padding-inline: 16px; background: #121315; border-radius: 18px; }
       .settings-group + .settings-group { margin-top: 16px; }
       .settings-group > .setting:not(:first-child) { border-top: 1px solid var(--edge); }
@@ -595,7 +557,6 @@
           grid-template-rows: 1.3fr repeat(3, minmax(0, 1fr)); padding: 0 6cqw 4cqh; }
         .clock { grid-column: 1 / -1; align-self: center; }
         .clock time { font-size: min(23cqw, 12cqh); }
-        #launcher [aria-controls=settings] { grid-column: 1 / -1; }
         .clock span { font-size: clamp(15px, 4.8cqw, 22px); }
         #leave-block { margin-left: 4px; padding: 6px 10px; }
         .inside #population { display: none; }
@@ -643,11 +604,12 @@
         .settings-group { padding-inline: 14px; }
         .settings-group > .setting { flex-direction: column; align-items: stretch; gap: 5px; padding-block: 10px; }
         .choices, input[type=range] { width: 100%; }
-        #people .field { flex-direction: column; align-items: stretch; gap: 6px; }
-        #people .field input { width: 100%; font-size: 16px; }
+        #account .field { flex-direction: column; align-items: stretch; gap: 6px; }
+        #account .field input { width: 100%; font-size: 16px; }
+        #account textarea { font-size: 16px; }
         #signed-out, #signed-in { padding: 14px; }
         #signed-out .pair button { width: 100%; }
-        #people #signed-in > label { flex-wrap: wrap; }
+        #follow-lists > label { flex-wrap: wrap; }
         #avatar-placeholder { width: 88px; height: 88px; }
         #face section :is(input, textarea) { max-width: 100%; }
       }
@@ -704,7 +666,7 @@
       <div id="startup" role="status">Loading the world</div>
     </div>
     <header>
-      <button id="quick-mic" aria-label="Open voice controls" aria-haspopup="dialog" title="Voice" hidden>
+      <button id="quick-mic" aria-label="Turn on mic" title="Turn on mic" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/><path class="slash" d="M3 3l18 18"/></svg>
         <span hidden></span>
       </button>
@@ -775,11 +737,11 @@
             </div>
             <nav id="launcher" aria-label="Apps">
               <div class="clock"><span></span><time></time></div>
-              <button aria-controls="people">
+              <button aria-controls="friends">
                 <svg viewBox="0 0 32 32" aria-hidden="true" class="solid">
-                  <path opacity=".55" d="M29 20c0 2-1 4-3 6l2 4-6-2c-6 1-11-1-12-6l11-12c5 1 8 5 8 10Z"/>
-                  <path d="M14 3C7 3 2 7 2 13c0 3 1 5 4 7l-2 5 7-3c8 1 15-3 15-9S21 3 14 3Z"/>
-                </svg>Social
+                  <g opacity=".55"><circle cx="22.5" cy="11" r="5"/><path d="M21 18.6c6-.4 10 2.2 10 6.9 0 2.5-3.5 3.5-7.5 3.5Z"/></g>
+                  <circle cx="11.5" cy="10" r="6"/><path d="M1 25c0-4.6 4.7-7 10.5-7S22 20.4 22 25c0 4.7-21 4.7-21 0Z"/>
+                </svg>Friends
               </button>
               <button id="own-tab" aria-controls="own" hidden>
                 <svg viewBox="0 0 32 32" aria-hidden="true" class="solid">
@@ -791,6 +753,11 @@
                   <circle cx="16" cy="10" r="7"/><path d="M3 26c0-5 6-8 13-8s13 3 13 8c0 5-26 5-26 0Z"/>
                 </svg>User
               </button>
+              <button aria-controls="account">
+                <svg viewBox="0 0 32 32" aria-hidden="true" class="solid">
+                  <path fill-rule="evenodd" d="M21 2a9 9 0 1 1-3.7 17.2L15 21.5V25h-3.5v3.5H8V31H1v-6.5L12.8 13.7A9 9 0 0 1 21 2Zm2.5 4a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4Z"/>
+                </svg>Account
+              </button>
               <button aria-controls="place">
                 <svg viewBox="0 0 32 32" aria-hidden="true">
                   <path d="M16 16V1a15 15 0 0 1 13 7.5Z" fill="white" opacity=".38" stroke="none"/>
@@ -801,11 +768,6 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true" stroke-width="2"><path d="m9.5 2-.7 2.6-1.5.9-2.7-.6-2.4 4 2 2v2.2l-2 2 2.4 4 2.7-.6 1.5.9.7 2.6h5l.7-2.6 1.5-.9 2.7.6 2.4-4-2-2v-2.2l2-2-2.4-4-2.7.6-1.5-.9L14.5 2Z"/><circle cx="12" cy="12" r="3.4"/></svg>Settings
               </button>
             </nav>
-            <div class="pages" data-app="people" role="group" aria-label="Social" hidden>
-              <button aria-controls="people">People</button>
-              <button aria-controls="social-chat" hidden>Chat</button>
-              <button aria-controls="voices" hidden>Voice</button>
-            </div>
             <div class="pages" data-app="avatar" role="group" aria-label="User" hidden>
               <button aria-controls="avatar">Avatar</button>
               <button aria-controls="mount">Mount</button>
@@ -894,36 +856,15 @@
                 </linearGradient></defs>
                 <g fill="url(#portrait)"><circle cx="50" cy="38" r="18"/><path d="M14 86c0-34 72-34 72 0a51 51 0 0 1-72 0Z"/></g>
               </svg>
-              <strong id="avatar-state"></strong>
               <p id="avatar-error" role="alert" hidden></p>
               <div class="pair">
                 <button id="avatar-wear" class="primary" hidden>Wear</button>
-                <button id="avatar-turn" hidden>Turn</button>
-                <button id="avatar-reset" hidden>Use default</button>
-              </div>
-              <h3>Make your own</h3>
-              <p id="avatar-note"></p>
-              <div class="pair">
                 <button id="avatar-folder"></button>
-                <button id="avatar-disconnect" hidden>Close folder</button>
+                <button id="avatar-copy" hidden>Copy prompt</button>
                 <input type="file" id="avatar-file" accept=".sculpt,.json" hidden />
-              </div>
-              <div id="avatar-make">
-                <label for="avatar-who">Who is it?</label>
-                <textarea id="avatar-who" rows="2" maxlength="1000" placeholder="An old lighthouse keeper with a white beard, a yellow oilskin hat and a brass lantern"></textarea>
-                <div id="avatar-steps" role="group" aria-label="Steps"></div>
-                <strong id="avatar-step"></strong>
-                <button id="avatar-copy">Copy this prompt</button>
-                <p id="avatar-see"></p>
-                <div class="pair">
-                  <button id="avatar-fix">Not right yet? Copy a fix</button>
-                  <button id="avatar-next">Next step</button>
-                </div>
               </div>
               <p id="avatar-said" role="status"></p>
               <textarea id="avatar-message" aria-label="Prompt for your coding agent" rows="4" readonly hidden></textarea>
-              <button id="avatar-quick">Rather a quick, simple drawing? Copy that prompt</button>
-              <small>Wear saves your avatar in this browser. Nearby players see it. Your folder stays private.</small>
             </section>
             <section id="emotes" aria-label="Emotes" hidden>
               <div class="emote-editor">
@@ -969,49 +910,46 @@
               <small id="mount-state" hidden></small>
               <p id="mount-said" role="status"></p>
             </section>
-            <section id="people" aria-label="People" hidden>
+            <section id="account" aria-label="Account" hidden>
               <div id="signed-out">
                 <h2>You're a guest</h2>
-                <p>Sign in to display your name and follow people. Your passkey creates your Nostr key.</p>
+                <p>Choose a name to make an account. Everybody can see it, and you can follow people and find them again.</p>
                 <label class="field">Name <input id="new-name" maxlength="24" autocomplete="nickname" placeholder="What people call you" /></label>
-                <div class="pair">
-                  <button class="primary" id="create-passkey">Create account with passkey</button>
-                  <button id="signin-passkey">Sign in with passkey</button>
-                </div>
-                <button id="other-ways" aria-expanded="false">Other ways to sign in</button>
-                <div id="ways" hidden>
-                  <div class="pair">
-                    <button id="signin-extension">Nostr extension</button>
-                    <button id="create-key">Make a key I save myself</button>
-                  </div>
-                  <label class="field">Secret key <input id="paste-key" type="password" placeholder="nsec1…" autocomplete="off" /></label>
-                  <button id="signin-key">Sign in with this key</button>
-                </div>
+                <button class="primary" id="create-account">Create account</button>
+                <h3>Have an account already?</h3>
+                <textarea id="phrase-in" aria-label="Seed phrase" rows="3" placeholder="Paste your seed phrase of 24 words" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></textarea>
+                <button id="sign-in">Sign in</button>
               </div>
               <div id="signed-in" hidden>
                 <h2><i id="me-dot"></i><bdi id="me-label"></bdi></h2>
-                <p id="me-how"></p>
+                <p>Your seed phrase is your account. Paste it on another device to be yourself there too, with your block and the people you follow.</p>
+                <button class="primary" id="copy-phrase">Copy seed phrase</button>
                 <div class="pair">
                   <button id="rename">Change name</button>
-                  <button id="show-key">Secret key</button>
                   <button id="sign-out">Sign out</button>
                 </div>
                 <div id="renaming" hidden>
                   <label class="field">Name <input id="rename-input" maxlength="24" autocomplete="nickname" /></label>
                   <div class="pair"><button class="primary" id="rename-save">Save</button><button id="rename-cancel">Cancel</button></div>
                 </div>
-                <div id="key-shown" hidden>
-                  <p class="warn">Anyone with this key can be you, forever. Keep it in a password manager and never share it.</p>
-                  <label class="field">Key <input id="key-text" readonly /></label>
-                  <div class="pair"><button id="key-copy">Copy</button><button id="key-hide">Hide</button></div>
-                </div>
-                <div id="leaving" hidden>
-                  <p id="leaving-note"></p>
-                  <div class="pair"><button id="leave-cancel">Cancel</button><button id="leave-confirm">Sign out</button></div>
-                </div>
-                <label>Friends can find me <button id="findable" aria-pressed="true">On</button></label>
+              </div>
+              <div id="phrase-shown" hidden>
+                <p class="warn">These words are your account. Whoever has them is you, and if you lose them nobody can bring you back. Keep them in a password manager.</p>
+                <textarea id="phrase-text" aria-label="Your seed phrase" rows="5" readonly spellcheck="false"></textarea>
+                <button id="phrase-hide">Hide</button>
+              </div>
+              <div id="leaving" hidden>
+                <p id="leaving-note"></p>
+                <div class="pair"><button id="leave-cancel">Cancel</button><button id="leave-copy">Copy seed phrase</button><button id="leave-confirm"></button></div>
               </div>
               <div id="account-said" role="status"></div>
+            </section>
+            <section id="friends" aria-label="Friends" hidden>
+              <div id="friends-guest" hidden>
+                <p>With an account you can follow the people you meet, and find them again.</p>
+                <button class="primary" id="friends-account">Create account</button>
+              </div>
+              <div id="friends-said" role="status"></div>
               <h3>Nearby</h3>
               <ul class="people" id="nearby-list" aria-label="People nearby"></ul>
               <div id="follow-lists" hidden>
@@ -1019,22 +957,9 @@
                 <ul class="people" id="following-list" aria-label="People you follow"></ul>
                 <h3>Followers</h3>
                 <ul class="people" id="followers-list" aria-label="People who follow you"></ul>
+                <label>Friends can find me <button id="findable" aria-pressed="true">On</button></label>
+                <p><small>Your name and whom you follow are public, on Nostr. People you follow who follow you back can see roughly where you are, and come to you.</small></p>
               </div>
-              <p><small>Your name and whom you follow are public, on Nostr. People you follow who follow you back can see roughly where you are, and come to you.</small></p>
-            </section>
-            <section id="social-chat" aria-label="Chat" hidden></section>
-            <section id="voices" aria-label="Voice" hidden>
-              <h2 id="mic-status" role="status">Microphone off</h2>
-              <p id="voice-note"></p>
-              <div id="mic-input">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg>
-                <div id="mic-level" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
-              </div>
-              <div class="pair">
-                <button class="primary" id="mic" aria-describedby="voice-note">Turn on mic</button>
-                <button id="mic-stop" hidden>Turn off</button>
-              </div>
-              <ul id="voice-list" aria-label="Nearby voices"></ul>
             </section>
             <section id="settings" aria-label="Settings" hidden>
               <div class="settings-group">
@@ -1046,6 +971,15 @@
                   <input type="range" id="volume" disabled value="100" />
                 </div>
                 <small id="sound-note">This browser plays no voices</small>
+                <div class="setting" id="mic-setting" hidden>
+                  <span class="caption">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg>
+                    <span id="mic-status" role="status">Microphone off</span>
+                  </span>
+                  <div id="mic-level" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
+                  <span class="pair"><button id="mic" aria-describedby="voice-note">Turn on mic</button><button id="mic-stop" hidden>Turn off</button></span>
+                </div>
+                <small id="voice-note" hidden></small>
                 <div class="setting">
                   <span class="caption">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18a10 10 0 1 1 18 0M12 14l5-6"/><circle cx="12" cy="14" r="1.5"/></svg>

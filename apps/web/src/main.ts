@@ -6,7 +6,8 @@ import { createFileDownloads } from 'mv-engine/extras/transport/FileDownloads';
 import { createFilesFrame, hostReach } from 'mv-engine/extras/transport/FilesFrame';
 import { createClientWorld } from 'mv-engine/createClientWorld';
 import { parseStart } from 'mv-engine/extras/world/parseStart';
-import { browserSeed, browserTransport } from 'mv-engine/extras/transport/BrowserTransport';
+import { browserSeed } from 'mv-engine/extras/nostr/AccountStore';
+import { browserTransport } from 'mv-engine/extras/transport/BrowserTransport';
 import { followWorld, listBeside, readAreas } from 'mv-engine/extras/world/WorldList';
 import worldFile, { nodes, relays } from '../../../world.json';
 import { sky } from './sky';
@@ -52,7 +53,7 @@ world.network.on('ready', () => {
 });
 await world.init({
   sky,
-  // The person this browser remembers being. Who that
+  // The person this browser remembers being, whose seed phrase this is. Who that
   // is is read as the network begins: in a browser that refuses its storage the network fails to start
   // and says so in the panel, and the world is drawn all the same.
   // `?node=<id>@<ws url>`, once or several times, names the nodes to sign in to in place of those above.

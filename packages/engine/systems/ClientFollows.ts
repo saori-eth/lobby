@@ -13,7 +13,7 @@ import { System } from './System';
 import type { Known } from './ClientAccount';
 import { CELL_SIZE } from '../extras/world/grid';
 import {
-  type NostrEvent, APP_KIND, DEVICE, FOLLOW, PROFILE_KIND, followDraft, readDevice, readFollow, readProfileName,
+  type NostrEvent, APP_KIND, DEVICE, FOLLOW, MOVED, PROFILE_KIND, followDraft, readDevice, readFollow, readMoved, readProfileName,
 } from '../extras/nostr/nostr';
 
 /** The most people one follows, as the protocol takes them (`MAX_FOLLOWING`), and the most followers that are kept. */
@@ -57,12 +57,9 @@ export class ClientFollows extends System<FollowsEvents> {
     const { account, network } = this.world;
     this.#findable = localStorage.getItem('lobby.findable') !== 'no';
     account.heard = (event) => this.#heard(event);
-    account.on('changed', (state) => {
-      if (state.state === 'busy' || state.state === 'again') return;
-      this.#mine.clear();
-      this.#followers.clear();
-      this.#friends.clear();
-      if (state.state === 'in') for (const event of account.kept()) this.#heard(event);
+    // A page has one account for as long as it is open, so what was heard before a new name still holds.
+    account.on('changed', () => {
+      for (const event of account.kept()) this.#heard(event);
       this.#refresh();
     });
     // Whom one meets says who they are with a record of a device, which is as good as one from a relay.
@@ -106,19 +103,14 @@ export class ClientFollows extends System<FollowsEvents> {
   }
 
   /** Follows or stops following somebody. Returns whether it was done: never for a guest, nor past `MOST_FOLLOWED`. */
-  async follow(pubkey: string, on = true): Promise<boolean> {
+  follow(pubkey: string, on = true): boolean {
     const { account } = this.world;
     const me = account.me;
     if (!me || pubkey === me.pubkey || this.isFollowing(pubkey) === on) return false;
     if (on && this.#following().length >= MOST_FOLLOWED) return false;
     const before = this.#mine.get(pubkey);
     const now = Math.floor(Date.now() / 1000);
-    let event: NostrEvent;
-    try {
-      event = await account.sign(followDraft(pubkey, on, Math.max(now, (before?.created_at ?? 0) + 1)));
-    } catch {
-      return false;
-    }
+    const event = account.sign(followDraft(pubkey, on, Math.max(now, (before?.created_at ?? 0) + 1)));
     account.publish(event);
     this.#heard(event);
     return true;
@@ -216,6 +208,12 @@ export class ClientFollows extends System<FollowsEvents> {
       return this.emit('changed');
     }
     if (event.kind !== APP_KIND) return;
+    const moved = readMoved(event);
+    if (moved) {
+      // An account of an older release goes on under another key: whoever followed it follows that one.
+      if (this.follow(event.pubkey, false)) this.follow(moved);
+      return;
+    }
     const follow = readFollow(event);
     const device = readDevice(event);
     if (follow && event.pubkey === me.pubkey) {
@@ -247,7 +245,7 @@ export class ClientFollows extends System<FollowsEvents> {
         this.#watched = watched;
         relays.watch('followers', [{ kinds: [APP_KIND], '#p': [me.pubkey], '#t': [FOLLOW] }]);
         relays.watch('people', authors.length ? [
-          { authors, kinds: [APP_KIND], '#t': [DEVICE] },
+          { authors, kinds: [APP_KIND], '#t': [DEVICE, MOVED] },
           { authors, kinds: [PROFILE_KIND] },
         ] : null);
       }

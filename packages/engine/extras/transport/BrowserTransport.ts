@@ -9,9 +9,9 @@
 // By default only links to standalone hosts that have no address for a WebSocket need an RTCPeerConnection. With
 // `direct` we also try other peers.
 //
-// What only a browser has is named in few places: the page's address and a request in `findNode`, the
-// browser's storage in `browserSeed`, the page going away in `onLeaving`, and the line that makes an
-// RTCPeerConnection. Everything else here works on what those give.
+// What only a browser has is named in few places: the page's address and a request in `findNode`, the page
+// going away in `onLeaving`, and the line that makes an RTCPeerConnection. Everything else here works on
+// what those give.
 
 import { stunUrl } from './TransportStun';
 import type { PeerOptions } from './TransportStun';
@@ -203,18 +203,4 @@ function onLeaving(leaving: () => void): () => void {
   const page = window;
   page.addEventListener('pagehide', leaving);
   return () => page.removeEventListener('pagehide', leaving);
-}
-
-/**
- * The person's root seed: made once and kept in this browser, so they stay the same person. It throws in
- * a browser that refuses its storage.
- */
-export function browserSeed(): Uint8Array {
-  const stored = localStorage.getItem('mv.root-seed');
-  if (stored && /^[0-9a-f]{64}$/.test(stored)) {
-    return Uint8Array.from(stored.match(/../g)!, (byte) => parseInt(byte, 16));
-  }
-  const seed = crypto.getRandomValues(new Uint8Array(32));
-  localStorage.setItem('mv.root-seed', Array.from(seed, (byte) => byte.toString(16).padStart(2, '0')).join(''));
-  return seed;
 }

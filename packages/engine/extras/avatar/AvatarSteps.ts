@@ -1,5 +1,5 @@
-// How somebody makes a sculpted avatar (../sculpt) with their coding agent: five prompts, one after the other, that the tablet has them copy, with what they
-// should have after each and what to say if they do not. The same is in the guide of the folder avatar (../tab/UserFolder). The tools it speaks of are in tools/avatar.
+// How somebody makes a sculpted avatar (../sculpt) with their coding agent: five steps, one after the other, with what they should have after each. The
+// tablet has them copy all of it as one prompt, and the same is in the guide of the folder avatar (../tab/UserFolder). The tools it speaks of are in tools/avatar.
 import { SCULPT_BYTES, TRIANGLES } from '../sculpt/SculptCode';
 import { LIMITS } from '../paint/Strokes';
 
@@ -9,8 +9,6 @@ export interface AvatarStep {
   prompt: string;
   /** What the person should have after it. */
   see: string;
-  /** What they send if they do not, with a gap for their own words. */
-  fix: string;
 }
 
 const count = (n: number) => n.toLocaleString('en');
@@ -26,7 +24,6 @@ export const avatarSteps: readonly AvatarStep[] = [
 - the face: the shape and colour of the eyes, brows and mouth, and anything special.
 Pick what I left open so that it fits, and tell me what you picked. Ask me only if I have described nobody.`,
     see: 'A short list that you can picture. Change now what you do not like: it is the cheapest moment.',
-    fix: 'Change this in character.md, and keep the rest: …',
   },
   {
     title: 'Sculpt it in full detail',
@@ -43,7 +40,6 @@ After every change run the step sculpt, with --part for only what you changed, o
 
 Leave the eyes and the mouth out, lips too: they are painted in step 4. Thick brows may be sculpted as hair, thin ones are painted. Do not cut anything down yet. When you would show it to somebody as finished, run the step sculpt once more without --part, show me pictures/sculpt.png and tell me what you are least happy with.`,
     see: 'A smooth clay figure in flat colours that you recognise from every side. It has no eyes yet. Stay on this step until you like it: nothing later makes up for a poor sculpt.',
-    fix: 'Look at pictures/sculpt.png again. This is not right yet: … Mend that, look from every side, and do three more rounds on what is worst.',
   },
   {
     title: 'Cut it down',
@@ -53,7 +49,6 @@ Compare them pair by pair. The outline should be the same, from every side. Fold
 
 Mend those in sculpt.mjs, never in the mesh: give a part a higher keep if it lost too much, such as 2 for hair, and a lower one if it has triangles to spare, for all parts share them; make thin things thicker; put more room between two layers; make few large pieces of many small ones; leave out what nobody sees, and what is easier to paint. Then run sculpt and cut again. Do this until you find nothing more, and show me pictures/cut.png.`,
     see: 'The same figure with slightly angular edges. Flat areas without detail are fine.',
-    fix: 'In pictures/cut.png this got lost: … Give it more triangles or a simpler shape in sculpt.mjs, then cut it again.',
   },
   {
     title: 'Paint it',
@@ -70,7 +65,6 @@ Run the step paint after every few strokes, and compare pictures/paint.png with 
 
 Then show me pictures/paint.png.`,
     see: 'The finished character, with a face that looks back at you. It is in the preview here too, and you can wear it.',
-    fix: 'In pictures/paint.png this is not right: … Mend it in paint.json, and look close at it before you show me.',
   },
   {
     title: 'Let it move',
@@ -80,7 +74,6 @@ Mend them in sculpt.mjs. Joints belong in the middle of the limb where it bends,
 
 Last give me pictures/paint.png, pictures/move.png, how many bytes avatar.sculpt has, and one honest sentence on what is still its weakest point.`,
     see: 'The same character in ten poses, without a tear.',
-    fix: 'When it does this, that breaks: … Mend the joints or what the part moves with, and show me pictures/move.png again.',
   },
 ];
 
@@ -91,21 +84,17 @@ const tools = `The tools are in tools/avatar of Lobby's repository. If you do no
 
 Run their steps in the avatar's folder: \`node <lobby>/tools/avatar/avatar.mjs sculpt\`, and in the same way cut, creases, paint, move and look. Without a step it says what each does and takes, \`--help sculpt\`, \`--help joints\` and \`--help paint\` say what the files are written with. All that we make is in that folder. The step paint writes avatar.sculpt, which is what Lobby takes.`;
 
-/** What somebody copies for a step. `folder` is what the Lobby folder is called that they chose, and `who` how they described themselves. */
-export function stepPrompt(step: number, folder?: string, who = ''): string {
-  const { title, prompt } = avatarSteps[step], where = `in the folder "avatar" of ${folder ? `my Lobby folder ${JSON.stringify(folder)}` : 'a new folder "user"'}`;
-  return `We are making my Lobby avatar together in ${avatarSteps.length} steps, ${where}. This is step ${step + 1}: ${title[0].toLowerCase()}${title.slice(1)}. Do this step alone, and then show me what there is.
-
-${step === 0 ? `My character: ${who.trim() || '(nothing yet: ask me who it is)'}\n\n` : ''}${tools}
-
-${prompt}`;
-}
-
 export const sculptGuide = `A sculpted avatar is made in five steps: it is sculpted in full detail, millions of triangles that are never sent, then cut down to ${count(TRIANGLES)}, and
 painted with strokes that everybody's own device paints. What others get is avatar.sculpt, some fifteen thousand bytes and at most ${count(SCULPT_BYTES)}.
 
-The person may hand you one step at a time. Then do that one alone. If they only ask for an avatar, go through all of them, and after each show them the picture and what you are least happy with.
+Go through all of them, and after each show the person the picture and what you are least happy with. If they ask for one step, do that one alone.
 
 ${tools}
 
 ${avatarSteps.map(({ title, prompt, see }, i) => `### ${i + 1}. ${title}\n\n${prompt}\n\n**You have:** ${see[0].toLowerCase()}${see.slice(1)}`).join('\n\n')}`;
+
+/** What somebody copies for their agent. `folder` is what the Lobby folder is called that they chose. Without one they import what is made. */
+export function avatarPrompt(folder?: string): string {
+  const where = `in the folder "avatar" of ${folder ? `my Lobby folder ${JSON.stringify(folder)}` : 'a new folder "user", for me to import avatar.sculpt from'}`;
+  return `Make my Lobby avatar ${where}. If I have not said below who I want to be, ask me first.\n\n${sculptGuide}\n\nWho I want to be: `;
+}

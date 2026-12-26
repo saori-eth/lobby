@@ -459,8 +459,8 @@ async function sculpt() {
   await ann.page.waitForSelector('#arrival', { state: 'detached', timeout: WAIT_MS });
   await ann.page.keyboard.press('Tab');
   await ann.page.click('#avatar-tab');
-  await ann.page.waitForFunction((triangles) => document.getElementById('avatar-state').textContent.startsWith(`Wearing · sculpted · ${triangles} `), triangles, { timeout: WAIT_MS })
-    .catch(async () => { throw new Error(`the tablet says "${await ann.page.textContent('#avatar-state')}", the console ${ann.said.join('; ')}`); });
+  await ann.page.waitForFunction((triangles) => document.getElementById('avatar-preview').getAttribute('aria-label').startsWith(`Wearing · sculpted · ${triangles} `), triangles, { timeout: WAIT_MS })
+    .catch(async () => { throw new Error(`the tablet says "${await ann.page.getAttribute('#avatar-preview', 'aria-label')}", the console ${ann.said.join('; ')}`); });
   // The preview is of the figure as it was painted: its coat, its skin and its boots are in it.
   const shown = () => {
     const canvas = document.querySelector('#avatar-preview canvas'), data = canvas?.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data, has = [0, 0, 0];

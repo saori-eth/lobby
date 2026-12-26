@@ -3540,7 +3540,7 @@ async function tablet(browser, node) {
   }
   await shot(page, 'home');
   const apps = await page.locator('#face nav button').allTextContents();
-  check(apps.map(name => name.trim()).join() === 'Social,Block,User,Find My,Settings', 'unexpected apps ' + apps);
+  check(apps.map(name => name.trim()).join() === 'Friends,Block,User,Account,Find My,Settings', 'unexpected apps ' + apps);
   await page.getByRole('button', { name: 'User', exact: true }).click();
   const user = page.getByRole('group', { name: 'User' });
   check(await page.textContent('#title') === 'User' && await page.isVisible('#avatar'), 'User did not open Avatar');
@@ -3557,21 +3557,14 @@ async function tablet(browser, node) {
     'Find My should use the entire screen width');
   await shot(page, 'place');
   await page.click('#home');
-  await choose('people');
-  check(await page.isVisible('#people') && await page.textContent('#title') === 'Social', 'Social did not open People');
-  await shot(page, 'social');
-  await page.click('.pages [aria-controls=social-chat]');
-  await page.fill('#social-chat #chat-input', 'draft');
-  await page.keyboard.press('Escape');
-  check(await page.isVisible('body > #chat') && await page.inputValue('#chat-input') === 'draft', 'chat did not return to the street');
-  await page.keyboard.press('Tab');
-  await settled(page);
-  await choose('people');
-  await page.click('.pages [aria-controls=social-chat]');
-  await page.click('#social-chat #chat-send');
-  await page.waitForSelector('#social-chat .chat-line');
-  check(await page.textContent('#chat-list .chat-text') === 'draft', 'Social did not send the draft');
-  await shot(page, 'social-chat');
+  await choose('friends');
+  check(await page.isVisible('#friends') && await page.textContent('#title') === 'Friends' && !await page.locator('.pages:visible').count(), 'Friends is not one page of its own');
+  check(await page.isVisible('#friends-guest'), 'a guest is not told how to have friends');
+  await shot(page, 'friends');
+  await page.click('#friends-account');
+  check(await page.isVisible('#account') && await page.textContent('#title') === 'Account' && await page.evaluate(() => document.activeElement.id === 'new-name'),
+    'a guest is not brought to Account');
+  await shot(page, 'account-guest');
   await page.click('#home');
   check(await page.isVisible('#launcher') && !await page.isVisible('#chat'), 'Home did not return to the apps');
   await page.keyboard.down('Tab');
@@ -3671,9 +3664,9 @@ async function tablet(browser, node) {
     'Find My should not scroll sideways');
   await shot(p, 'phone-place');
   await p.tap('#home');
-  await p.tap('nav [aria-controls=people]');
-  await p.tap('.pages [aria-controls=social-chat]');
-  check(await p.isVisible('#social-chat #chat-send'), 'no send button in the Social app');
+  await p.tap('nav [aria-controls=friends]');
+  check(await p.evaluate(() => document.getElementById('friends').scrollWidth === document.getElementById('friends').clientWidth), 'Friends should not scroll sideways');
+  await shot(p, 'phone-friends');
   await p.tap('#home');
   await p.tap('nav [aria-controls=settings]');
   check(await p.evaluate(() => {
@@ -3816,14 +3809,15 @@ async function microphone(browser, node) {
         return out.stream;
       };
     });
-    await press('#quick-mic');
-    await page.waitForSelector('#voices');
-    check(await page.evaluate(() => !window.requests), 'opening Voice asked for capture');
     const is = (mic) => page.waitForSelector(`#quick-mic[data-mic=${mic}]`, { state: 'attached' });
     await is('off');
-    check(await page.innerText('#mic') === 'Turn on mic', 'the button says something else');
-    await press('#mic');
+    check(await page.evaluate(() => !window.requests), 'the page asked for capture by itself');
+    // One press asks for it, and the next says in the settings why there is none.
+    await press('#quick-mic');
     await is('denied');
+    await press('#quick-mic');
+    await page.waitForSelector('#settings:not([hidden]) #mic-setting:not([hidden])');
+    check(await page.innerText('#mic') === 'Try again' && (await page.innerText('#voice-note')).includes('permissions'), 'the settings do not say why there is no microphone');
     await press('#mic');
     await is('asking');
     await press('#mic');
@@ -3836,8 +3830,6 @@ async function microphone(browser, node) {
     await heard();
     check(await page.innerText('#mic-status') === '0 can hear you', 'somebody is said to hear');
     await shot(page, phone ? 'mic-phone' : 'mic-desktop');
-    await press('#home');
-    await press('nav [aria-controls=settings]');
     if (!phone) {
       await page.focus('#speed');
       await page.keyboard.press('m');
@@ -3856,8 +3848,7 @@ async function microphone(browser, node) {
     await is('open');
     if (phone) await press('#tablet');
     else await page.keyboard.press('Tab');
-    await press('nav [aria-controls=people]');
-    await press('.pages [aria-controls=voices]');
+    await press('nav [aria-controls=settings]');
     await press('#mic-stop');
     await ended();
     await is('off');

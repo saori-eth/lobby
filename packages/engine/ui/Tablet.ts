@@ -168,12 +168,10 @@ export class Tablet {
       line.hidden = false;
     }, () => {});
     // A page of tests may run without an account or chat, as without placing.
-    if (this.world.account) this.#people = new PeoplePanel(this.world, () => this.close());
+    if (this.world.account) this.#people = new PeoplePanel(this.world, () => this.close(), () => this.#account());
     if (this.world.chat) this.#chat = new ChatBox(this.world, () => this.dialog.open, () => {
       this.open();
-      if (!this.dialog.open) return;
-      this.#select('people');
-      if (!this.world.account.me) get('new-name').focus({ preventScroll: true });
+      if (this.dialog.open) this.#account();
     });
     if (this.world.avatars) this.#avatar = new AvatarPanel(this.world);
     if (this.world.emotes) this.#emotes = new EmotePanel(this.world);
@@ -182,7 +180,9 @@ export class Tablet {
     if (!this.world.voice) return;
     this.#voice = new VoicePanel(this.world, () => {
       this.open();
-      if (this.dialog.open) this.#select('voices');
+      if (!this.dialog.open) return;
+      this.#select('settings');
+      get('mic-setting').scrollIntoView({ block: 'nearest' });
     });
   }
 
@@ -252,13 +252,18 @@ export class Tablet {
     if (!this.dialog.open) return;
     // The browser may otherwise keep focus on a hidden button until the next frame.
     this.dialog.querySelector<HTMLElement>(':focus')?.blur();
-    this.#chat?.embed(false);
     this.held.lower();
     get('tablet').blur();
     const canvas = this.world.graphics.renderer.domElement;
     if (resume && this.#resumeLock) {
       (canvas.requestPointerLock() as Promise<void> | undefined)?.catch(() => {});
     }
+  }
+
+  /** Opens the app where a guest makes an account. */
+  #account(): void {
+    this.#select('account');
+    if (!this.world.account.me) get('new-name').focus({ preventScroll: true });
   }
 
   #select(page: string): void {
@@ -282,7 +287,6 @@ export class Tablet {
     this.#mount?.show();
     this.#emotes?.show();
     get(page).scrollTop = 0;
-    this.#chat?.embed(page === 'social-chat');
     if (this.dialog.open && (home || fromLauncher)) {
       get(home ? 'close' : 'home').focus({ preventScroll: true });
     }

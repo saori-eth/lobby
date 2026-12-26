@@ -1,6 +1,5 @@
 import { Vector3 } from 'three';
 import type { World } from '../World';
-import { identityTint } from '../extras/world/tint';
 import { land } from '../extras/world/relief';
 import type { VoiceStatus } from '../systems/ClientVoice';
 
@@ -10,40 +9,39 @@ function text(node: Element, value: string): void {
   if (node.textContent !== value) node.textContent = value;
 }
 
-/** The controls of voice: the microphone, who hears it, and who is near. What they do is ClientVoice's. */
+/**
+ * The controls of voice: the button in the corner, which turns the microphone on and mutes it, the microphone's row in the
+ * settings, which says why there is none and lets go of it, and the mark over whoever talks. What they do is ClientVoice's.
+ * Who is near is muted among the tablet's friends (./PeoplePanel) and from their name in the chat (./ChatBox).
+ */
 export class VoicePanel {
   readonly #quick = get('quick-mic');
   readonly #button = get('mic') as HTMLButtonElement;
   readonly #stop = get('mic-stop');
   readonly #level = get('mic-level');
-  readonly #rows = new Map<string, HTMLLIElement>();
   readonly #speakers = new Map<string, HTMLElement>();
   readonly #point = new Vector3();
   readonly #unsubscribe: () => void;
   #last?: VoiceStatus;
   #state: VoiceStatus['mic'] = 'off';
 
+  /** `show` opens the settings, where it says why there is no microphone. */
   constructor(readonly world: World, show: () => void) {
     const voice = world.voice;
-    const tab = document.querySelector<HTMLButtonElement>('button[aria-controls=voices]')!;
     this.#unsubscribe = voice.on('status', status => {
       if (!this.#last) {
         const gain = world.audio.voice?.gain;
         if (gain) world.hud.volume(level => { gain.value = level; });
       }
       // Many snapshots change only the input level. Leave focus and the
-      // accessibility tree alone until the listener or speaker list changes.
+      // accessibility tree alone until the listeners or speakers change.
       const last = this.#last;
       if (last?.mic !== status.mic || last.listeners !== status.listeners) this.#render(status.mic, status.listeners);
       this.#meter(status.level);
-      if (last?.people.length !== status.people.length || status.people.some((person, index) => {
-        const old = last.people[index];
-        return old.id !== person.id || old.identity !== person.identity || old.muted !== person.muted
-          || old.talking !== person.talking || old.state !== person.state;
-      })) this.#people(status.people);
+      this.#mark(new Set(status.people.filter(({ talking, muted }) => talking && !muted).map(({ id }) => id)));
       this.#last = status;
     });
-    tab.hidden = this.#quick.hidden = false;
+    this.#quick.hidden = get('mic-setting').hidden = get('voice-note').hidden = false;
     // Without sound there is no voice, and nothing more is heard of it.
     this.#render(world.audio.context ? 'off' : 'unsupported');
     this.#button.onclick = () => {
@@ -54,8 +52,8 @@ export class VoicePanel {
     this.#stop.onclick = voice.stopMic;
     this.#quick.onclick = () => {
       this.#quick.blur();
-      if (['open', 'muted', 'asking'].includes(this.#state)) this.#button.click();
-      else show();
+      if (['denied', 'unsupported', 'left'].includes(this.#state)) show();
+      else this.#button.click();
     };
     window.addEventListener('keydown', this.#mute, true);
   }
@@ -95,58 +93,28 @@ export class VoicePanel {
     text(this.#button, label);
     this.#button.disabled = mic === 'unsupported' || mic === 'left';
     this.#stop.hidden = mic !== 'open' && mic !== 'muted';
-    get('mic-input').classList.toggle('live', mic === 'open');
+    get('mic-setting').classList.toggle('live', mic === 'open');
     const quick = this.#quick;
     const badge = quick.querySelector('span')!;
-    const active = mic === 'open' || mic === 'muted' || mic === 'asking';
-    badge.hidden = !active;
-    text(badge, active ? summary : '');
+    badge.hidden = mic === 'off' || mic === 'unsupported';
+    text(badge, badge.hidden ? '' : summary);
     quick.dataset.mic = mic;
-    quick.title = active ? label : 'Voice';
-    quick.setAttribute('aria-label', active ? label + ', ' + summary : 'Open voice controls');
-    quick.setAttribute('aria-haspopup', active ? 'false' : 'dialog');
+    quick.title = mic === 'denied' ? 'Why there is no microphone' : label;
+    quick.setAttribute('aria-label', mic === 'off' ? label : quick.title + ', ' + summary);
   }
 
-  #people(people: VoiceStatus['people']): void {
-    const present = new Set(people.map(person => person.id));
-    for (const [id, row] of this.#rows) {
-      if (present.has(id)) continue;
-      row.remove();
-      this.#rows.delete(id);
-      this.#speakers.get(id)?.remove();
+  /** Has a mark over each of these, who talk, and over nobody else. */
+  #mark(talking: Set<string>): void {
+    for (const [id, mark] of this.#speakers) {
+      if (talking.has(id)) continue;
+      mark.remove();
       this.#speakers.delete(id);
     }
-    for (const { id, identity, muted, talking, state } of people) {
-      let row = this.#rows.get(id);
-      if (!row) {
-        row = document.createElement('li');
-        const button = document.createElement('button');
-        button.onclick = () => this.world.voice.setMuted(id, button.getAttribute('aria-pressed') !== 'true');
-        row.append(document.createElement('i'), document.createElement('bdi'), document.createElement('small'), button);
-        get('voice-list').append(row);
-        this.#rows.set(id, row);
-      }
-      const key = identity ?? id;
-      const who = key.slice(0, 8);
-      text(row.querySelector('bdi')!, who);
-      row.querySelector('i')!.style.background = '#' + identityTint(key).toString(16).padStart(6, '0');
-      row.classList.toggle('talking', talking);
-      text(row.querySelector('small')!, talking ? 'Talking' : '');
-      const button = row.querySelector('button')!;
-      const label = { failed: 'Unavailable', ready: muted ? 'Unmute' : 'Mute' }[state];
-      button.disabled = state !== 'ready';
-      button.setAttribute('aria-pressed', String(muted));
-      button.setAttribute('aria-label', label + ' ' + who);
-      text(button, label);
-      if (talking && !muted && !this.#speakers.has(id)) {
-        const template = get('speaking') as HTMLTemplateElement;
-        const mark = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
-        this.#speakers.set(id, mark);
-        get('speakers').append(mark);
-      } else if (!talking || muted) {
-        this.#speakers.get(id)?.remove();
-        this.#speakers.delete(id);
-      }
+    for (const id of talking) {
+      if (this.#speakers.has(id)) continue;
+      const mark = (get('speaking') as HTMLTemplateElement).content.firstElementChild!.cloneNode(true) as HTMLElement;
+      this.#speakers.set(id, mark);
+      get('speakers').append(mark);
     }
   }
 
@@ -171,7 +139,7 @@ export class VoicePanel {
 
   destroy(): void {
     this.#unsubscribe();
-    this.#people([]);
+    this.#mark(new Set());
     window.removeEventListener('keydown', this.#mute, true);
   }
 }
