@@ -5,33 +5,11 @@ import './resolve-ts.mjs';
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { handle } from './opened-folders.mjs';
 
 const { OpenedFolder } = await import('../extras/tab/TabFolder.ts');
 
 const text = (bytes) => new TextDecoder().decode(bytes);
-
-/** A folder as a browser hands it over, made of this map: names, or maps for the folders in it. Whatever is written goes into the map. */
-function handle(files, name = 'garden') {
-  const missing = () => { throw new DOMException('not there', 'NotFoundError'); };
-  return {
-    name,
-    async getDirectoryHandle(part) {
-      const inner = files.get(part);
-      if (inner === undefined) missing();
-      if (!(inner instanceof Map)) throw new DOMException('a file', 'TypeMismatchError');
-      return handle(inner, part);
-    },
-    async getFileHandle(part, { create = false } = {}) {
-      if (!files.has(part) && !create) missing();
-      if (files.get(part) instanceof Map) throw new DOMException('a folder', 'TypeMismatchError');
-      if (!files.has(part)) files.set(part, '');
-      return {
-        getFile: async () => new File([files.get(part)], part, { lastModified: 7 }),
-        createWritable: async () => ({ write: async (data) => void files.set(part, typeof data === 'string' ? data : text(data)), close: async () => {} }),
-      };
-    },
-  };
-}
 
 test('an opened folder is read and written, and says why a file cannot be had', async () => {
   const folder = new OpenedFolder(handle(new Map([['main.js', 'hello'], ['parts', new Map([['wall.js', 'brick']])]])));
@@ -44,4 +22,12 @@ test('an opened folder is read and written, and says why a file cannot be had', 
   assert.equal(await folder.look('roof.js'), null);
   await folder.write('roof.js', 'tiles');
   assert.equal(text((await folder.read('roof.js', 10)).bytes), 'tiles');
+  await folder.remove('roof.js');
+  assert.equal(await folder.look('roof.js'), null);
+  // A folder in it is there, or is made.
+  assert.equal(text((await (await folder.folder('parts')).read('wall.js', 10)).bytes), 'brick');
+  const made = await folder.folder('doors');
+  assert.deepEqual([made.label, await made.empty(), await folder.empty()], ['doors', true, false]);
+  await made.write('front.js', 'oak');
+  assert.deepEqual(await folder.look('doors/front.js'), { modified: 7, length: 3 });
 });

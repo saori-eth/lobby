@@ -171,9 +171,7 @@ ${positions}
 `;
 
 export const avatarWorkflow = `Edit avatar.json directly or generate it with a local script. Lobby draws
-the avatar from avatar.json alone. What the player rides is in the same folder,
-in mount.json and ride.js, and MOUNT.md says how to make that. For gestures on the wheel,
-edit emotes.js as described in EMOTES.md. New folders include an optional build.mjs example for Node.js with
+the avatar from avatar.json alone. New folders include an optional build.mjs example for Node.js with
 no dependencies. Inspect the files first. If you use the example, replace its
 demo geometry with the intended design. Older builders may enforce the previous
 500-triangle limit or lack oval support. In that case update the cost checks to
@@ -191,7 +189,9 @@ The owner presses Wear to share the result.`;
 
 export const avatarGuide = `# Make a Lobby avatar
 
-There are two kinds, and the person chooses which:
+This folder is for how the person looks. What they ride and their gestures have folders of their own beside it, each with its AGENTS.md.
+
+There are two kinds of avatar, and the person chooses which:
 
 - **A sculpted one**, avatar.sculpt, is what to make unless they say otherwise. It looks like a character of a game, and takes a while.
 - **A drawing** of simple shapes, avatar.json, is there quickly. A new folder has one to begin from. As soon as there is an avatar.sculpt in the folder, that is the one that counts.

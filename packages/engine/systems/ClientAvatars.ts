@@ -2,18 +2,19 @@
 // or a sculpted one (./ClientSculpts): a file of some twenty thousand bytes, which gets to others by a way of its own
 // (./ClientPersonFiles). Whoever has a file wears that.
 //
-// Only Wear shares a drawing. A bad save leaves the last good preview and the worn avatar alone.
+// What they make with their coding agent is in the folder avatar of the one they opened (./ClientUserFolder). Only Wear
+// shares it. A bad save leaves the last good preview and the worn avatar alone.
 import { base64 } from '@scure/base';
 import { System } from './System';
 import { compileAvatar, DESIGN_BYTES, TRIANGLES, unpackAvatar, type Design } from '../extras/avatar/AvatarDesign';
-import { AVATAR_FILE_LIMIT, avatarBuilder, avatarGuide, starterAvatar } from '../extras/avatar/AvatarKit';
+import { AVATAR_FILE_LIMIT, avatarBuilder, starterAvatar } from '../extras/avatar/AvatarKit';
 import { png } from '../extras/avatar/AvatarPortrait';
 import { SCULPT_BYTES } from '../extras/sculpt/SculptCode';
-import { OpenedFolder } from '../extras/tab/TabFolder';
+import type { OpenedFolder } from '../extras/tab/TabFolder';
 
 /** Where the browser keeps what the person wears: a drawing, or the file of a sculpted avatar. */
 const KEY = 'lobby.avatar', SCULPT_KEY = 'lobby.avatar.sculpt';
-/** What is looked for in a folder. If the first is there, it is what they work on. */
+/** What is looked for in the folder. If the first is there, it is what they work on. */
 const SCULPT = 'avatar.sculpt', FILE = 'avatar.json';
 const STATUS = 'avatar-status.txt';
 const views = ['front', 'side', 'back'];
@@ -30,15 +31,15 @@ export class ClientAvatars extends System<{ changed: [] }> {
   error = '';
   warning = '';
 
-  get folder(): string | undefined { return this.#folder?.label; }
-  /** The folder itself, which ./ClientMounts has its own files in. */
-  get opened(): OpenedFolder | undefined { return this.#folder; }
   get worn(): Design | undefined { return this.#worn; }
   /** Whether the sculpted one that they wore the last time is still on its way. */
   coming = false;
+  /** The first look at the folder that was opened last. */
+  looked: Promise<void> = Promise.resolve();
 
   start(): void {
-    const { network, entities, personFiles } = this.world;
+    const { network, entities, personFiles, userFolder } = this.world;
+    userFolder.on('changed', () => { this.looked = this.#follow(userFolder.opened?.parts.avatar); });
     // About is replaced as a whole, including when the name or avatar is removed.
     network.on('peerAbout', (peer, statement) => {
       let code: unknown;
@@ -114,37 +115,15 @@ export class ClientAvatars extends System<{ changed: [] }> {
     this.#show();
   }
 
-  async open(): Promise<void> {
-    const picker = globalThis as unknown as { showDirectoryPicker(options: object): Promise<FileSystemDirectoryHandle> };
-    const handle = await picker.showDirectoryPicker({ id: 'mv-avatar', mode: 'readwrite' });
-    const folder = new OpenedFolder(handle);
-    // Never replace a project's instructions or previews when the wrong directory is picked.
-    const entries = (handle as FileSystemDirectoryHandle & { keys(): AsyncIterableIterator<string> }).keys();
-    const existing = !(await entries.next()).done;
-    if (existing && !(await folder.look(FILE)) && !(await folder.look(SCULPT))) throw new Error('Choose an empty folder or one containing avatar.json or avatar.sculpt.');
-    if (!existing) {
-      await folder.write(FILE, starterAvatar);
-      await folder.write('build.mjs', avatarBuilder);
-    } else if (!(await folder.look(STATUS))) {
-      for (const view of views) {
-        if (await folder.look(`preview-${view}.png`)) throw new Error('Choose a separate avatar folder so your pictures stay intact.');
-      }
-    }
-    for (const path of ['AGENTS.md', 'CLAUDE.md']) {
-      if (!(await folder.look(path))) await folder.write(path, avatarGuide);
-    }
-    this.disconnect();
-    this.#folder = folder;
-    await this.#check(folder);
-  }
-
-  disconnect(): void {
+  /** Shows what is saved in this folder from now on, or in none. */
+  async #follow(folder?: OpenedFolder): Promise<void> {
     clearTimeout(this.#timer);
-    this.#folder = undefined;
+    this.#folder = folder;
     this.#last = undefined;
     this.draft = this.#worn;
     this.error = this.warning = '';
     this.emit('changed');
+    if (folder) await this.#check(folder);
   }
 
   async importFile(file: File): Promise<void> {
@@ -152,8 +131,9 @@ export class ClientAvatars extends System<{ changed: [] }> {
     const bytes = new Uint8Array(await file.arrayBuffer()), sculpted = !/^\s*[[{]/.test(new TextDecoder().decode(bytes.subarray(0, 64)));
     if (!sculpted && file.size > AVATAR_FILE_LIMIT) throw new Error('avatar.json must be at most 32 KiB.');
     const design = sculpted ? await this.#sculpted(bytes) : compileAvatar(JSON.parse(new TextDecoder().decode(bytes)));
-    this.disconnect();
+    this.world.userFolder.close();
     this.draft = design;
+    this.error = this.warning = '';
     this.emit('changed');
   }
 
@@ -165,6 +145,10 @@ export class ClientAvatars extends System<{ changed: [] }> {
 
   async #check(folder: OpenedFolder): Promise<void> {
     try {
+      if (this.#last === undefined && !(await folder.look(FILE)) && !(await folder.look(SCULPT))) {
+        await folder.write(FILE, starterAvatar);
+        if (!(await folder.look('build.mjs'))) await folder.write('build.mjs', avatarBuilder);
+      }
       const sculpted = await folder.look(SCULPT), read = await folder.read(sculpted ? SCULPT : FILE, sculpted ? SCULPT_BYTES : AVATAR_FILE_LIMIT);
       if (folder !== this.#folder) return;
       const text = 'bytes' in read ? sculpted ? `${sculpted.modified} ${sculpted.length}` : new TextDecoder().decode(read.bytes) : undefined;

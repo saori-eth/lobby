@@ -27,8 +27,8 @@ export class ClientEmotes extends System<{ changed: [] }> {
   }
 
   start(): void {
-    const { network, entities, controls, avatars } = this.world;
-    avatars.on('changed', () => this.library.follow(avatars.opened));
+    const { network, entities, controls, userFolder } = this.world;
+    userFolder.on('changed', () => this.library.follow(userFolder.opened?.parts.emotes));
     network.on('peerEmote', (peer, id, age, bytes) => {
       const avatar = entities.people.get(peer)?.avatar;
       if (!avatar) return;

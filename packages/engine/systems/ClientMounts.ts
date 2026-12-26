@@ -1,6 +1,6 @@
 // What people ride on the street. Everybody walks there, and rides when they ask to (F, or two taps on the jump
-// button): on the aircraft or the motorbike that everybody has, or on a mount of their own, which is two files in the folder of their
-// avatar (./ClientAvatars). One is how it looks (../extras/avatar/MountDesign), and is data. The other is how it goes
+// button): on the aircraft or the motorbike that everybody has, or on a mount of their own, which is two files in the
+// folder mount of the one they opened (./ClientUserFolder). One is how it looks (../extras/avatar/MountDesign), and is data. The other is how it goes
 // (../extras/avatar/MountRides), and is code, which this page alone runs, behind a wall (../extras/world/Riding). A save
 // of either is ridden at once. Blocks are gone into on foot: every side of one stops whoever rides (./ClientPhysics), until
 // they get off. Who is in one all the same, since it was put up around them, is on their feet there, and back on their
@@ -18,7 +18,7 @@ import { Mount } from '../extras/avatar/Mount';
 import { MOUNT_BYTES, MOUNT_TRIANGLES, compileMount, type MountDesign } from '../extras/avatar/MountDesign';
 import { png, portrait } from '../extras/avatar/AvatarPortrait';
 import { MountEffects } from '../extras/avatar/MountEffects';
-import { MOUNT_FILE_LIMIT, mountGuide } from '../extras/avatar/MountGuide';
+import { MOUNT_FILE_LIMIT } from '../extras/avatar/MountGuide';
 import { KIT, USUAL, isKind, mountText, type Kind, type KindName } from '../extras/avatar/MountKit';
 import { MountRiders, type Seen } from '../extras/avatar/MountRiders';
 import { PIXELS } from '../extras/avatar/MountBuild';
@@ -32,7 +32,6 @@ import { Riding, type OpenRide } from '../extras/world/Riding';
 const KEY = 'lobby.mount';
 const LOOK = 'mount.json';
 const CODE = 'ride.js';
-const GUIDE = 'MOUNT.md';
 const STATUS = 'mount-status.txt';
 /** How often the files in the folder are looked at, in milliseconds. */
 const LOOK_MS = 1200;
@@ -131,8 +130,8 @@ export class ClientMounts extends System<{ changed: [] }> {
   }
 
   start(): void {
-    const { network, entities, avatars, personFiles } = this.world;
-    avatars.on('changed', () => this.#follow(avatars.opened));
+    const { network, entities, userFolder, personFiles } = this.world;
+    userFolder.on('changed', () => this.#follow(userFolder.opened?.parts.mount));
     network.on('ready', () => { if (this.riding) this.#tell(); });
     network.on('peerAbout', (peer, statement) => {
       if (!entities.people.has(peer)) return;
@@ -252,7 +251,7 @@ export class ClientMounts extends System<{ changed: [] }> {
     this.write(found);
   }
 
-  /** Follows the files of a mount in the folder of their avatar from now on, or none. */
+  /** Follows the files of a mount in this folder from now on, or none. */
   #follow(folder?: OpenedFolder): void {
     if (folder === this.#folder) return;
     clearTimeout(this.#timer);
@@ -268,7 +267,7 @@ export class ClientMounts extends System<{ changed: [] }> {
   async #furnish(folder: OpenedFolder): Promise<void> {
     const { look, code } = this.#files;
     try {
-      for (const [path, text] of [[LOOK, look], [CODE, code], [GUIDE, mountGuide]]) {
+      for (const [path, text] of [[LOOK, look], [CODE, code]]) {
         if (!(await folder.look(path))) await folder.write(path, text);
       }
     } catch (error) {

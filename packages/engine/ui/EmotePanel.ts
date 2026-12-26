@@ -14,14 +14,14 @@ export class EmotePanel {
   #frame = 0;
 
   constructor(readonly world: World) {
-    const { avatars, emotes } = world;
+    const { avatars, emotes, userFolder } = world;
     const input = get('file') as HTMLInputElement;
     const error = (e: unknown) => {
       if (e instanceof DOMException && e.name === 'AbortError') return;
       get('said').textContent = e instanceof Error ? e.message : String(e);
     };
     get('folder').hidden = !('showDirectoryPicker' in globalThis);
-    get('folder').onclick = () => void avatars.open().catch(error);
+    get('folder').onclick = () => void userFolder.open().catch(error);
     get('import').onclick = () => input.click();
     input.onchange = () => {
       const file = input.files?.[0];
@@ -29,17 +29,17 @@ export class EmotePanel {
       get('said').textContent = '';
       if (file) void emotes.library.importFile(file).catch(error);
     };
-    get('copy').onclick = () => void copyPrompt((avatars.folder
-      ? 'Edit emotes.js in my Lobby avatar folder ' + JSON.stringify(avatars.folder) + '. '
+    get('copy').onclick = () => void copyPrompt((userFolder.folder
+      ? 'Edit emotes.js in the folder "emotes" of my Lobby folder ' + JSON.stringify(userFolder.folder) + '. '
       : 'Create emotes.js for me to import into Lobby. ') + 'Ask what gestures I want if I have not described them.\n\n' + emoteGuide, get);
     this.#choice.onchange = () => emotes.library.choose(this.#index, Number(this.#choice.value));
-    this.#off = [emotes.on('changed', () => this.show()), avatars.on('changed', () => this.show())];
+    this.#off = [emotes.on('changed', () => this.show()), avatars.on('changed', () => this.show()), userFolder.on('misplaced', () => this.show())];
   }
 
   show(): void {
     cancelAnimationFrame(this.#frame);
     if (get('slots').closest('section')!.hidden) return;
-    const { library } = this.world.emotes, { folder } = this.world.avatars;
+    const { library } = this.world.emotes, { folder } = this.world.userFolder;
     const clips = library.clips, selected = clips[this.#index];
     const custom = library.custom.get(this.#index + 1);
     this.#choice.replaceChildren(new Option(custom?.name ?? 'Default', '0'), ...stock.map((clip, i) => new Option(clip.name, String(i + 1))));
@@ -63,9 +63,9 @@ export class EmotePanel {
     get('budget').textContent = (selected.bytes ? selected.bytes.length + ' / ' + MAX_CLIP + ' bytes' : 'Built in') +
       ' · ' + selected.duration + 's' + (selected.loop ? ' · Loop' : '');
     get('folder').textContent = folder ? 'Change folder' : 'Choose folder';
-    get('note').textContent = folder ? 'Watching emotes.js in “' + folder + '”. Each good save updates your wheel.' :
-      'Make custom motions in emotes.js. Import a file or edit it live in your avatar folder. Only played motions are shared.';
-    get('error').textContent = [library.error, library.warning].filter(Boolean).join(' ');
+    get('note').textContent = folder ? 'Watching emotes.js in “' + folder + '/emotes”. Each good save updates your wheel.' :
+      'Make custom motions in emotes.js. Import a file or edit it live in your Lobby folder. Only played motions are shared.';
+    get('error').textContent = [library.error, library.warning, this.world.userFolder.misplaced('emotes')].filter(Boolean).join(' ');
     get('error').hidden = !get('error').textContent;
     const canvas = get('preview') as HTMLCanvasElement;
     const start = performance.now();

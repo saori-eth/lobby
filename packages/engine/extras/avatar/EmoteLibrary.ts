@@ -1,6 +1,6 @@
 import type { OpenedFolder } from '../tab/TabFolder';
 import { loadEmotes, MAX_CLIP, MAX_SOURCE, type Emote } from './EmoteDesign';
-import { starterEmotes, emoteGuide, stock, defaults } from './EmoteKit';
+import { starterEmotes, stock, defaults } from './EmoteKit';
 import { contactSheet } from './EmotePreview';
 import { png } from './AvatarPortrait';
 import type { Design } from './AvatarDesign';
@@ -98,10 +98,7 @@ export class EmoteLibrary {
   async #check(folder: OpenedFolder, previous?: string | null): Promise<void> {
     let last = previous;
     try {
-      if (previous === undefined) {
-        if (!(await folder.look('EMOTES.md'))) await folder.write('EMOTES.md', emoteGuide);
-        if (!(await folder.look(FILE))) await folder.write(FILE, this.#source);
-      }
+      if (previous === undefined && !(await folder.look(FILE))) await folder.write(FILE, this.#source);
       const file = await folder.read(FILE, MAX_SOURCE);
       if (this.#folder !== folder) return;
       if (!('bytes' in file)) {

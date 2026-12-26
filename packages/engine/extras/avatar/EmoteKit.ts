@@ -134,7 +134,7 @@ export const stock: readonly Emote[] = [
 // The eight directions clockwise from twelve. Other motions are available in User → Emotes.
 export const defaults = [stock[0], stock[1], stock[2], stock[8], stock[4], stock[9], stock[6], stock[7]];
 
-export const starterEmotes = `// Read EMOTES.md. Uncomment this example to replace slot 3, then save.
+export const starterEmotes = `// Read AGENTS.md beside this file. Uncomment this example to replace slot 3, then save.
 /*
 emote({
   slot: 3, name: "Wobble", duration: 2, loop: true, fullBody: true,
@@ -151,7 +151,7 @@ emote({
 
 export const emoteGuide = `# Make Lobby emotes
 
-Edit emotes.js in the avatar folder (32 KiB maximum). Lobby watches saves. Check the new time in
+Edit emotes.js in the folder emotes (32 KiB maximum). Lobby watches saves. Check the new time in
 emotes-status.txt and the eight rows of emotes-preview.png. A rejected save keeps the last working wheel.
 Open User → Emotes for playback. Hold G, aim and release to perform. Repeat a loop to stop it.
 

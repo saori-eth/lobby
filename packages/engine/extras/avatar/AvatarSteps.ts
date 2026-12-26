@@ -1,5 +1,5 @@
 // How somebody makes a sculpted avatar (../sculpt) with their coding agent: five prompts, one after the other, that the tablet has them copy, with what they
-// should have after each and what to say if they do not. The same is in the guide of their folder. The tools it speaks of are in tools/avatar.
+// should have after each and what to say if they do not. The same is in the guide of the folder avatar (../tab/UserFolder). The tools it speaks of are in tools/avatar.
 import { SCULPT_BYTES, TRIANGLES } from '../sculpt/SculptCode';
 import { LIMITS } from '../paint/Strokes';
 
@@ -85,15 +85,15 @@ Last give me pictures/paint.png, pictures/move.png, how many bytes avatar.sculpt
 ];
 
 /** Where the tools are, and how one runs a step of them. */
-const tools = `The tools are in tools/avatar of Lobby's repository. If you do not have it yet, fetch it once, beside the avatar's folder and not in it:
+const tools = `The tools are in tools/avatar of Lobby's repository. If you do not have it yet, fetch it once, to somewhere outside of my Lobby folder:
 
     git clone --depth 1 --branch stable https://github.com/saori-eth/lobby.git lobby && cd lobby/apps/web && pnpm install
 
 Run their steps in the avatar's folder: \`node <lobby>/tools/avatar/avatar.mjs sculpt\`, and in the same way cut, creases, paint, move and look. Without a step it says what each does and takes, \`--help sculpt\`, \`--help joints\` and \`--help paint\` say what the files are written with. All that we make is in that folder. The step paint writes avatar.sculpt, which is what Lobby takes.`;
 
-/** What somebody copies for a step. `folder` is what the folder is called that they chose, and `who` how they described themselves. */
+/** What somebody copies for a step. `folder` is what the Lobby folder is called that they chose, and `who` how they described themselves. */
 export function stepPrompt(step: number, folder?: string, who = ''): string {
-  const { title, prompt } = avatarSteps[step], where = folder ? `in the folder ${JSON.stringify(folder)}` : 'in a new folder';
+  const { title, prompt } = avatarSteps[step], where = `in the folder "avatar" of ${folder ? `my Lobby folder ${JSON.stringify(folder)}` : 'a new folder "user"'}`;
   return `We are making my Lobby avatar together in ${avatarSteps.length} steps, ${where}. This is step ${step + 1}: ${title[0].toLowerCase()}${title.slice(1)}. Do this step alone, and then show me what there is.
 
 ${step === 0 ? `My character: ${who.trim() || '(nothing yet: ask me who it is)'}\n\n` : ''}${tools}

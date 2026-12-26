@@ -1,4 +1,4 @@
-// What somebody's coding agent is told of mounts: `MOUNT.md` in their avatar's folder, and what the tablet has them paste.
+// What somebody's coding agent is told of mounts: the guide in the folder mount (../tab/UserFolder), and what the tablet has them paste.
 import { AXES, DRIVERS } from './MountDesign';
 import { MESH_TRIANGLES } from './MountBuild';
 import { JOINTS } from './AvatarSkeleton';
@@ -283,8 +283,8 @@ Nothing goes faster than ${FASTEST} m/s. Blocks are solid to a mount. There is n
 `;
 
 /** How the folder answers what is saved in it. */
-const mountFolder = `Both are in the person's Lobby folder, and begin as those of the aircraft, which flies, or the motorbike they rode: replace them. Keep the sculpt there
-too. Keep Lobby open: each save of the two is ridden at once, and mount-status.txt answers it with a fresh time. REJECTED says which file is wrong and why, also if ride.js
+const mountFolder = `Both are in the folder mount of the person's Lobby folder, and begin as those of the aircraft, which flies, or the motorbike they rode: replace them. Keep
+the sculpt there too. Keep Lobby open: each save of the two is ridden at once, and mount-status.txt answers it with a fresh time. REJECTED says which file is wrong and why, also if ride.js
 fails as they ride; of mount.json the last good one stays in use. On OK look at mount-front.png, mount-side.png and mount-back.png.`;
 
 /** All that a coding agent has to know of mounts: for one that works in the person's folder, and for one whose files they import. */

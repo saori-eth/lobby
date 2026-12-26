@@ -6,10 +6,12 @@
 //
 // Cases:
 //   avatar    A guest edits a private folder, wears the result and is seen by a second page at both levels of detail.
+//   avatarBefore  A folder from before there was one for each thing is sorted, and its avatar and mount are there. What is
+//             saved at the top after that is told of in the tablet.
 //   avatarImport  A browser without live folders can import an avatar once.
 //   avatarSteps   The tablet hands out five prompts, one after the other, with what the person said of themselves in the first. A
 //             sculpted avatar that is saved in the folder shows up in the tablet, is worn, and is there again when the page is.
-//   mount     The same folder has the files of a mount: each save is ridden at once and seen by a second page, a bad one is
+//   mount     The folder beside it has the files of a mount: each save is ridden at once and seen by a second page, a bad one is
 //             explained in the folder and on the tablet, and the mount is there again when the page is.
 //   mountImport   A browser without live folders can import the two files.
 //   draw      Somebody opens the tablet's page, draws a box on the ground with the mouse, makes it higher with the
@@ -288,6 +290,57 @@ async function cancel() {
   await ann.keyboard.up('w');
 }
 
+/** The files of the folder that `page` has open, each by its path in there. */
+const garden = (page) => ({
+  read: (path) => page.evaluate(async (path) => {
+    let folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('garden');
+    const parts = path.split('/');
+    for (const part of parts.slice(0, -1)) folder = await folder.getDirectoryHandle(part);
+    return (await (await folder.getFileHandle(parts.at(-1))).getFile()).text();
+  }, path),
+  /** `text`, or the bytes in it if it is base64. */
+  edit: (path, text, coded = false) => page.evaluate(async ({ path, text, coded }) => {
+    let folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('garden', { create: true });
+    const parts = path.split('/');
+    for (const part of parts.slice(0, -1)) folder = await folder.getDirectoryHandle(part);
+    const out = await (await folder.getFileHandle(parts.at(-1), { create: true })).createWritable();
+    await out.write(coded ? Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0)) : text);
+    await out.close();
+  }, { path, text, coded }),
+});
+
+async function avatarBefore() {
+  const ann = await open(await person(), '32,43'), { read, edit } = garden(ann), gone = (path) => read(path).then(() => false, () => true);
+  const drawing = JSON.stringify([['head', '#ff9922', 'gem', 0, 100, 0, 250, 250, 250]]);
+  for (const [path, text] of Object.entries({
+    'avatar.json': drawing, 'avatar-status.txt': 'OK', 'AGENTS.md': '# Make a Lobby avatar\n', 'MOUNT.md': '# Make a Lobby mount\n', 'sculpt.mjs': '// whose?',
+    'mount.json': JSON.stringify(BOARD), 'ride.js': HOVER,
+  })) await edit(path, text);
+  await ann.click('#tablet');
+  await ann.click('#avatar-tab');
+  await ann.click('#avatar-folder');
+  await until(ann, 'the folder is open', () => document.querySelector('#avatar-said').textContent.includes('ready'));
+  await until(ann, 'the avatar and the mount are found', () => mv.engine.avatars.draft?.triangles === 8 && mv.engine.mounts.kind === 'own' && mv.engine.mounts.design.triangles === 28);
+  check(await read('avatar/avatar.json') === drawing && await read('mount/ride.js') === HOVER && await read('sculpt.mjs') === '// whose?', 'a file was changed');
+  for (const path of ['avatar.json', 'mount.json', 'ride.js', 'MOUNT.md']) check(await gone(path), `${path} is still at the top`);
+  check((await read('AGENTS.md')).includes('(mount/AGENTS.md)'), 'the old guide is still at the top');
+  await shot(ann, 'avatar-before');
+  // An agent that goes on as the old guide said saves at the top, and the tablet tells of it for as long as it lies there.
+  check(await ann.isHidden('#avatar-error'), 'something is wrong before anything is');
+  await edit('avatar.sculpt', 'by an agent of before');
+  await until(ann, 'the tablet tells of the file at the top', () => /avatar\.sculpt at the top of .*garden\/avatar/.test(document.querySelector('#avatar-error').textContent));
+  check(await ann.isVisible('#avatar-wear') && await ann.evaluate(() => mv.engine.avatars.draft.triangles === 8), 'it takes the avatar that is there away');
+  await ann.evaluate(() => document.querySelector('#avatar-error').scrollIntoView({ block: 'center' }));
+  await shot(ann, 'avatar-misplaced');
+  await ann.evaluate(async () => (await (await navigator.storage.getDirectory()).getDirectoryHandle('garden')).removeEntry('avatar.sculpt'));
+  await until(ann, 'the tablet is content again', () => document.querySelector('#avatar-error').hidden);
+  // Somebody who then chooses one of the folders in it is told.
+  await ann.evaluate(() => { const top = window.showDirectoryPicker; window.showDirectoryPicker = async () => (await top()).getDirectoryHandle('avatar'); });
+  await ann.click('#avatar-folder');
+  await until(ann, 'the tablet says which to choose', () => document.querySelector('#avatar-said').textContent.includes('is in'));
+  check(await ann.evaluate(() => mv.engine.userFolder.folder === 'garden'), 'the folder that was open is not any more');
+}
+
 async function avatarImport() {
   const context = await person({ phone: true });
   await context.addInitScript(() => { delete window.showDirectoryPicker; });
@@ -332,11 +385,7 @@ async function avatarSteps() {
   check((await ann.evaluate(() => navigator.clipboard.readText())).includes('…'), 'no gap for what is wrong');
 
   const file = process.env.MV_SCULPT ? readFileSync(process.env.MV_SCULPT) : Buffer.from(await plainFile());
-  await ann.evaluate(async (bytes) => {
-    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('garden'), out = await (await folder.getFileHandle('avatar.sculpt', { create: true })).createWritable();
-    await out.write(Uint8Array.from(atob(bytes), (letter) => letter.charCodeAt(0)));
-    await out.close();
-  }, file.toString('base64'));
+  await garden(ann).edit('avatar/avatar.sculpt', file.toString('base64'), true);
   await until(ann, 'the sculpted one is in the preview', () => mv.engine.avatars.draft?.sculpt && document.querySelector('#avatar-preview.sculpted canvas'));
   check((await ann.textContent('#avatar-state')).includes('sculpted'), 'the tablet does not say what it is');
   await ann.evaluate(() => document.querySelector('#avatar-preview').scrollIntoView());
@@ -373,37 +422,28 @@ async function mount() {
   await ann.click('#mount-folder');
   await until(ann, 'the prompt was copied', () => document.querySelector('#mount-said').textContent.includes('copied'));
   const prompt = await ann.evaluate(() => navigator.clipboard.readText());
-  check(['"garden"', 'MOUNT.md', 'five stages', 'look.mjs', 'mount-status.txt', 'me.velocity'].every((word) => prompt.includes(word)), 'missing prompt');
-  const read = (path) => ann.evaluate(async (path) => {
-    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('garden');
-    return (await (await folder.getFileHandle(path)).getFile()).text();
-  }, path).catch(() => '');
-  const edit = (path, text) => ann.evaluate(async ([path, text]) => {
-    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('garden');
-    const out = await (await folder.getFileHandle(path)).createWritable();
-    await out.write(text);
-    await out.close();
-  }, [path, text]);
+  check(['"garden"', 'AGENTS.md', 'folder "mount"', 'five stages', 'look.mjs', 'mount-status.txt', 'me.velocity'].every((word) => prompt.includes(word)), 'missing prompt');
+  const { edit } = garden(ann), read = (path) => garden(ann).read(path).catch(() => '');
   /** What the folder says of the files, once that has these words in it. */
   const told = async (...words) => {
     let text = '';
     for (let tries = 0; tries < 60; tries += 1) {
-      text = await read('mount-status.txt');
+      text = await read('mount/mount-status.txt');
       if (words.every((word) => text.includes(word))) return text;
       await ann.waitForTimeout(250);
     }
     throw new Error(`the folder does not say ${words.join(' and ')}: ${text}`);
   };
-  for (let tries = 0; tries < 40 && !(await read('MOUNT.md')); tries += 1) await ann.waitForTimeout(250);
-  check((await read('avatar.json')).includes('parts') && (await read('mount.json')).includes('rotor') && (await read('ride.js')).includes('function ride') && (await read('MOUNT.md')).includes('mount-status.txt'), 'the folder lacks a file');
+  for (let tries = 0; tries < 40 && !(await read('mount/ride.js')); tries += 1) await ann.waitForTimeout(250);
+  check((await read('avatar/avatar.json')).includes('parts') && (await read('mount/mount.json')).includes('rotor') && (await read('mount/ride.js')).includes('function ride') && (await read('mount/AGENTS.md')).includes('mount-status.txt'), 'the folder lacks a file');
   await ann.waitForTimeout(1500);
   check(await ann.evaluate(() => mv.engine.mounts.kind === 'aircraft' && !mv.engine.mounts.own), 'opening a folder changed what they ride');
 
-  await edit('mount.json', JSON.stringify(BOARD));
-  await edit('ride.js', HOVER);
+  await edit('mount/mount.json', JSON.stringify(BOARD));
+  await edit('mount/ride.js', HOVER);
   await until(ann, 'the save is what they ride', () => mv.engine.mounts.kind === 'own' && mv.engine.mounts.design.triangles < 100 && mv.engine.mounts.ready);
   await told('OK', ' 28 /', 'ride.js: runs');
-  for (const view of ['front', 'side', 'back']) check((await read(`mount-${view}.png`)).includes('PNG'), `no picture of the ${view}`);
+  for (const view of ['front', 'side', 'back']) check((await read(`mount/mount-${view}.png`)).includes('PNG'), `no picture of the ${view}`);
   check(await ann.getAttribute('#mount-kinds button:nth-child(3)', 'aria-pressed') === 'true', 'the tablet does not say that it is theirs');
   await shot(ann, 'mount');
   await ann.click('#close');
@@ -412,31 +452,31 @@ async function mount() {
   await until(bob, 'somebody else sees it', () => [...mv.entities.people.values()].some(({ avatar }) => avatar?.mount && avatar.mount.design.triangles < 100));
 
   // One that is painted, by each page for itself.
-  await edit('mount.json', JSON.stringify(PAINTED));
+  await edit('mount/mount.json', JSON.stringify(PAINTED));
   await told('OK', '/ 4096 packed bytes');
   await until(bob, 'somebody else has it painted', () => [...mv.entities.people.values()].some(({ avatar }) => avatar?.mount?.design.model?.painted));
   check(await ann.evaluate(() => mv.engine.mounts.design.model.painted), 'their own is not painted');
   await shot(ann, 'mount-painted');
-  await edit('mount.json', JSON.stringify(BOARD));
+  await edit('mount/mount.json', JSON.stringify(BOARD));
 
   // A change while they are on it, a ride that throws, a look that is no good, and the repair of both.
-  await edit('ride.js', HOVER.replace('3 - me', '6 - me'));
+  await edit('mount/ride.js', HOVER.replace('3 - me', '6 - me'));
   await until(ann, 'the new ride goes on', () => mv.player.body.position.y > 5);
-  await edit('ride.js', 'function ride(me) {\n  me.nothing.there = 1;\n}');
+  await edit('mount/ride.js', 'function ride(me) {\n  me.nothing.there = 1;\n}');
   await told('REJECTED', 'ride.js: TypeError', 'line 2');
   await until(ann, 'they are off it', () => !mv.engine.mounts.riding);
-  await edit('mount.json', '{"parts":[["body","#33ddaa","wing"]]}');
+  await edit('mount/mount.json', '{"parts":[["body","#33ddaa","wing"]]}');
   await told('REJECTED', 'mount.json: Part 1: choose a shape');
   await ann.click('#tablet');
   await ann.click('#avatar-tab');
   await ann.click('.pages [aria-controls=mount]');
   await until(ann, 'the tablet says why', () => /mount\.json: Part 1/.test(document.querySelector('#mount-error').textContent));
   check(await ann.evaluate(() => mv.engine.mounts.design.triangles < 100), 'the last good look is gone');
-  await edit('mount.json', JSON.stringify({ ...BOARD, parts: [['body', '#ff5511', 'box', 0, 500, 0, 800, 200, 1200]] }));
-  await edit('ride.js', HOVER);
+  await edit('mount/mount.json', JSON.stringify({ ...BOARD, parts: [['body', '#ff5511', 'box', 0, 500, 0, 800, 200, 1200]] }));
+  await edit('mount/ride.js', HOVER);
   await told('OK', ' 12 /', 'ride.js: runs');
   check(await ann.isHidden('#mount-error'), 'the error stays');
-  check((await read('avatar-status.txt')).startsWith('OK'), 'the avatar in the folder is no longer looked at');
+  check((await read('avatar/avatar-status.txt')).startsWith('OK'), 'the avatar in the folder is no longer looked at');
 
   // Everybody's is there too, and theirs is kept without the folder.
   await ann.click('#mount-kinds button:nth-child(2)');
@@ -482,28 +522,21 @@ async function avatar() {
   const prompt = await ann.evaluate(() => navigator.clipboard.readText());
   check(prompt.includes('"garden"') && prompt.includes('avatar.json') && prompt.includes('AGENTS.md') && prompt.includes('legless') && prompt.includes('quadruped'), 'missing prompt');
   await ann.click('#avatar-turn');
-  const read = path => ann.evaluate(async path => {
-    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('garden');
-    return (await (await folder.getFileHandle(path)).getFile()).text();
-  }, path);
-  const edit = (text, path = 'avatar.json') => ann.evaluate(async ({ text, path }) => {
-    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('garden');
-    const out = await (await folder.getFileHandle(path)).createWritable();
-    await out.write(text);
-    await out.close();
-  }, { text, path });
-  const starter = await read('avatar.json');
-  const guide = await read('AGENTS.md');
-  check(guide === await read('CLAUDE.md') && guide.includes('5000 triangles') && guide.includes('tools/avatar/avatar.mjs') && guide.includes('oval') && guide.includes('cross-sections'), 'missing modeling guide');
-  check(prompt.includes('node build.mjs --write') && (await read('build.mjs')).includes('function loft('), 'missing builder');
-  await edit('// player edits', 'build.mjs');
-  await edit('# player instructions', 'AGENTS.md');
+  const { read } = garden(ann), edit = (text, path = 'avatar/avatar.json') => garden(ann).edit(path, text);
+  const starter = await read('avatar/avatar.json');
+  const guide = await read('avatar/AGENTS.md');
+  const root = await read('AGENTS.md');
+  check(['avatar', 'mount', 'emotes', 'apartment'].every((part) => root.includes(`(${part}/AGENTS.md)`)) && (await read('CLAUDE.md')).includes('@AGENTS.md'), 'the guide at the top does not lead to the folders');
+  check((await read('avatar/CLAUDE.md')).includes('@AGENTS.md') && guide.includes('5000 triangles') && guide.includes('tools/avatar/avatar.mjs') && guide.includes('oval') && guide.includes('cross-sections'), 'missing modeling guide');
+  check(prompt.includes('node build.mjs --write') && (await read('avatar/build.mjs')).includes('function loft('), 'missing builder');
+  await edit('// player edits', 'avatar/build.mjs');
+  await edit('# player instructions', 'avatar/AGENTS.md');
   await ann.click('#avatar-folder');
   await until(ann, 'the reopened folder is ready', () => document.querySelector('#avatar-said').textContent.includes('ready'));
-  check((await read('build.mjs')) === '// player edits' && (await read('AGENTS.md')) === '# player instructions' &&
-    (await read('avatar.json')) === starter, 'reopening replaced avatar files');
-  for (const angle of ['front', 'side', 'back']) check((await read('preview-' + angle + '.png')).includes('PNG'), 'missing preview');
-  check((await read('avatar-status.txt')).startsWith('OK'), 'missing status');
+  check((await read('avatar/build.mjs')) === '// player edits' && (await read('avatar/AGENTS.md')) === '# player instructions' &&
+    (await read('avatar/avatar.json')) === starter, 'reopening replaced avatar files');
+  for (const angle of ['front', 'side', 'back']) check((await read('avatar/preview-' + angle + '.png')).includes('PNG'), 'missing preview');
+  check((await read('avatar/avatar-status.txt')).startsWith('OK'), 'missing status');
   await ann.click('#avatar-turn');
   await ann.click('#avatar-turn');
   await ann.click('#avatar-turn');
@@ -542,10 +575,10 @@ async function avatar() {
   check(await bob.evaluate(code => [...mv.entities.people.values()][0].avatar.design.code === code, original), 'a bad edit replaced the skin');
   // A file handle read while the browser replaces the old report can go stale.
   for (let tries = 0; tries < 60; tries++) {
-    if ((await read('avatar-status.txt').catch(() => '')).includes('5001')) break;
+    if ((await read('avatar/avatar-status.txt').catch(() => '')).includes('5001')) break;
     await ann.waitForTimeout(250);
   }
-  check((await read('avatar-status.txt')).includes('5001'), 'the agent did not get the triangle error');
+  check((await read('avatar/avatar-status.txt')).includes('5001'), 'the agent did not get the triangle error');
   await edit(JSON.stringify(full));
   await until(ann, 'the page takes a repair', () => !document.querySelector('#avatar-wear').hidden &&
     document.querySelector('#avatar-state').textContent.includes('5000 / 5000'));
@@ -766,7 +799,7 @@ async function first() {
   check(await ann.evaluate(() => mv.engine.ownBlock.saved.length) === 0, 'the forgotten block came back');
 }
 
-const cases = { avatar, avatarImport, avatarSteps, mount, mountImport, draw, touch, cancel, online, saved, first };
+const cases = { avatar, avatarBefore, avatarImport, avatarSteps, mount, mountImport, draw, touch, cancel, online, saved, first };
 const asked = process.argv.slice(2);
 for (const name of asked) check(cases[name], `no case is called ${name}`);
 check(existsSync(nodeBin), `node not found at ${nodeBin}; run: cargo build -p mv-node`);

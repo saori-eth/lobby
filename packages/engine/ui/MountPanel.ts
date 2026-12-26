@@ -11,7 +11,7 @@ const ask = 'Ask me what I want to ride and how it should feel if I haven\u2019t
   'Go through the five stages of the guide below in order. First sculpt it in high detail, show me the pictures, and wait until I say that it looks right. ' +
   'Only then reduce it to shapes, paint those, and mend them until they look like the sculpt. Show me the two beside each other at the end.';
 
-/** What the person rides, in the tablet: one that everybody has, or their own from the folder of their avatar. */
+/** What the person rides, in the tablet: one that everybody has, or their own from the folder they opened. */
 export class MountPanel {
   readonly #off: (() => void)[];
   readonly #live = 'showDirectoryPicker' in globalThis;
@@ -19,7 +19,7 @@ export class MountPanel {
   #drawn?: MountDesign;
 
   constructor(readonly world: World) {
-    const { mounts, avatars } = world;
+    const { mounts, userFolder } = world;
     this.#buttons = Object.entries(NAMES).map(([kind, name]) => {
       const button = document.createElement('button');
       button.textContent = name;
@@ -35,7 +35,7 @@ export class MountPanel {
       get('said').textContent = '';
       if (!this.#live) return input.click();
       try {
-        await avatars.open();
+        await userFolder.open();
         await this.#copy();
       } catch (error) {
         if (!(error instanceof DOMException && error.name === 'AbortError')) this.#error(error);
@@ -48,7 +48,7 @@ export class MountPanel {
       if (files.length) await mounts.take(files).catch(error => this.#error(error));
     };
     get('copy').onclick = () => void this.#copy();
-    this.#off = [mounts.on('changed', () => this.#draw()), avatars.on('changed', () => this.#draw())];
+    this.#off = [mounts.on('changed', () => this.#draw()), userFolder.on('changed', () => this.#draw()), userFolder.on('misplaced', () => this.#draw())];
     this.#draw();
   }
 
@@ -57,9 +57,8 @@ export class MountPanel {
   }
 
   #copy(): Promise<void> {
-    const { folder } = this.world.avatars;
-    // The guide goes with it, for the MOUNT.md in there may be from an earlier Lobby.
-    return copyPrompt(folder ? 'Make my Lobby mount in my avatar folder ' + JSON.stringify(folder) + '. ' + ask + ' The MOUNT.md in that folder is this guide, or an older one: you need not read it.\n\n' + mountGuide
+    const { folder } = this.world.userFolder;
+    return copyPrompt(folder ? 'Make my Lobby mount in the folder "mount" of my Lobby folder ' + JSON.stringify(folder) + '. ' + ask + ' The AGENTS.md in there is this guide: you need not read it.\n\n' + mountGuide
       : 'Make my Lobby mount: a mount.json and a ride.js for me to import. ' + ask + '\n\n' + mountGuideAlone, get);
   }
 
@@ -73,7 +72,7 @@ export class MountPanel {
 
   #draw(): void {
     const { kind, own, design, lookError, codeError, warning, ready } = this.world.mounts;
-    const { folder } = this.world.avatars;
+    const { folder } = this.world.userFolder;
     for (const [name, button] of this.#buttons) {
       button.hidden = name === 'own' && !own;
       button.setAttribute('aria-pressed', String(name === kind));
@@ -83,10 +82,10 @@ export class MountPanel {
     get('folder').textContent = this.#live ? folder ? 'Change folder' : 'Choose folder' : 'Import files';
     get('copy').hidden = this.#live && !folder;
     get('note').textContent = folder
-      ? 'mount.json and ride.js are in \u201c' + folder + '\u201d, beside your avatar. You ride each save at once.'
-      : this.#live ? 'Your own mount lives in your avatar\u2019s folder. Choose that, or an empty one. Lobby adds mount.json and ride.js and copies a prompt for your coding agent.'
+      ? 'mount.json and ride.js are in \u201c' + folder + '/mount\u201d. You ride each save at once.'
+      : this.#live ? 'Choose the folder you have for Lobby, or an empty one. Lobby puts mount.json and ride.js in \u201cmount\u201d there and copies a prompt for your coding agent.'
         : 'Copy the prompt to your coding agent, then import the mount.json and ride.js it makes. Live folders need a browser with directory access.';
-    const wrong = [lookError && 'mount.json: ' + lookError, codeError && 'ride.js: ' + codeError, warning].filter(Boolean).join('\n');
+    const wrong = [lookError && 'mount.json: ' + lookError, codeError && 'ride.js: ' + codeError, warning, this.world.userFolder.misplaced('mount')].filter(Boolean).join('\n');
     get('error').textContent = wrong;
     get('error').hidden = !wrong;
     get('state').hidden = kind !== 'own';

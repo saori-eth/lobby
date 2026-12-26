@@ -10,13 +10,31 @@ Try it at **https://lobby.ws**.
 - **Host a block**, a place of your own that others can visit: [docs/build.md](docs/build.md), written so that your coding agent can work through it with you.
 - **Run a node**, which introduces people to each other: [docs/node.md](docs/node.md), written the same way.
 
+## Your folder
+
+Your avatar, mount and emotes live in one folder on your computer, made with your coding agent.
+Make an empty one, called `user` or whatever you like, and pick it with **Choose folder** on any
+page of **Tab → User**. Lobby puts a folder in it for each thing:
+
+| Folder | What it is |
+| --- | --- |
+| `avatar/` | how you look |
+| `mount/` | what you ride on the street |
+| `emotes/` | your gestures on the wheel |
+| `apartment/` | kept for apartments, which are not there yet |
+
+Open the whole folder in your coding agent and say what you want. The `AGENTS.md` at the top
+only tells it which folder that is in, and the `AGENTS.md` in there how it is made. Lobby keeps
+these guides up to date, so put notes of your own in a `NOTES.md`. A folder from release 1.63 or
+before, with everything at the top, is sorted into these when you pick it.
+
 ## Make an avatar
 
 Your coding agent sculpts one in full detail, cuts it down to 5,000 triangles and paints it.
 The file comes to 15 to 25 KB, and every browser paints the picture itself.
 
-Open **Tab → User → Avatar → Choose folder** and pick an empty folder. Open that folder in
-your coding agent. The panel then takes you through five prompts, one at a time: settle who
+Open **Tab → User → Avatar**, choose [your folder](#your-folder) and open it in your coding
+agent. The panel then takes you through five prompts, one at a time: settle who
 it is, sculpt, cut down, paint, and see it move. Under each it says what you should have by
 then, and **Copy a fix** gives you the words for when you do not. Take your time over the
 sculpt. Nothing later makes up for a poor one.
@@ -24,8 +42,8 @@ sculpt. Nothing later makes up for a poor one.
 The tools are in [`tools/avatar`](tools/avatar) of this repository, which your agent clones.
 They need Node, the packages of `apps/web` and a Chromium for the pictures. `node
 tools/avatar/avatar.mjs` lists the steps and [HELP.md](tools/avatar/HELP.md) has every shape
-and stroke. Leave Lobby open while the agent works: each new `avatar.sculpt` shows up in the
-panel. Browsers without live folder access can import the file instead.
+and stroke. Leave Lobby open while the agent works: each new `avatar/avatar.sculpt` shows up in
+the panel. Browsers without live folder access can import the file instead.
 
 **Wear** saves your choice in this browser. Press **V** to see yourself, and **Use default**
 for the original look. Nearby players see it, even if you are a guest: each of them gets the
@@ -34,7 +52,7 @@ file from your page as you meet, once.
 ### A quick drawing
 
 **Rather a quick, simple drawing?** copies one prompt for an avatar made of plain parts in
-`avatar.json`, on a humanoid or quadruped rig. The page checks each save and writes three
+`avatar/avatar.json`, on a humanoid or quadruped rig. The page checks each save and writes three
 previews and `avatar-status.txt` beside it. `node build.mjs` estimates costs and `node build.mjs
 --write` replaces `avatar.json`. A drawing has at most 5,000 triangles and 900 packed bytes.
 Nearby players see it, even if you are a guest. Older viewers show a ghost when a drawing
@@ -43,10 +61,10 @@ distant sprite locally. People seen only through a node's anonymous crowd stay g
 
 ## Make a mount
 
-Outside, **F** gets you on and off a motorbike. A mount of your own lives in the same
-folder as your avatar: `mount.json` is how it looks and `ride.js` is how it goes. Open
-**Tab → User → Mount → Choose folder**, pick that folder or an empty one, and paste the
-copied prompt into your coding agent. `MOUNT.md` in the folder has the instructions.
+Outside, **F** gets you on and off a motorbike. A mount of your own is two files in
+`mount/` of [your folder](#your-folder): `mount.json` is how it looks and `ride.js` is how it
+goes. Open **Tab → User → Mount**, choose the folder, and paste the copied prompt into your
+coding agent. `mount/AGENTS.md` has the instructions.
 
 You ride each save at once. `mount-status.txt` and three pictures beside the files say what
 came of it. Nearby players get the look, up to 320 packed bytes and 2,000 triangles. The code
@@ -59,8 +77,8 @@ Release in the centre to cancel. Choose a loop again to stop it. **Sit**, **Lay*
 also stop when you move.
 
 In **Tab → User → Emotes**, select a slot to preview it or assign a built-in motion.
-Choose your avatar folder to get `emotes.js` and `EMOTES.md`, then use **Copy for your agent**
-or edit the example yourself. Each save updates the wheel, `emotes-status.txt` and a sheet
+Choose [your folder](#your-folder) to get `emotes/emotes.js` with its guide, then use **Copy for
+your agent** or edit the example yourself. Each save updates the wheel, `emotes-status.txt` and a sheet
 of poses in `emotes-preview.png`. A rejected save leaves the last working motions in place.
 You can also import `emotes.js` directly.
 

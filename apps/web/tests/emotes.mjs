@@ -46,9 +46,10 @@ try {
     if (process.env.MV_EMOTE_SHOTS) await first.screenshot({ path: join(process.env.MV_EMOTE_SHOTS, name + '.png') });
   };
   await first.evaluate(() => {
-    window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('avatar', { create: true });
+    window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('user', { create: true });
+    window.emotes = async () => (await showDirectoryPicker()).getDirectoryHandle('emotes');
     window.read = async path => {
-      const handle = await (await showDirectoryPicker()).getFileHandle(path).catch(() => null);
+      const handle = await emotes().then(folder => folder.getFileHandle(path)).catch(() => null);
       return handle ? (await handle.getFile()).text() : '';
     };
   });
@@ -94,10 +95,10 @@ try {
     throw Error(await first.evaluate(async () => [await read('emotes-status.txt'), document.getElementById('emote-said').textContent, mv.engine.emotes.library.warning].join(' ')));
   }
   await report('OK');
-  assert.match(await first.evaluate(() => read('EMOTES.md')), /pose.set/);
+  assert.match(await first.evaluate(() => read('AGENTS.md')), /pose.set/);
   assert.ok(await first.evaluate(async () => (await read('emotes-preview.png')).length > 500));
   await first.evaluate(async () => {
-    const handle = await (await showDirectoryPicker()).getFileHandle('emotes.js');
+    const handle = await (await emotes()).getFileHandle('emotes.js');
     const writer = await handle.createWritable();
     await writer.write((await read('emotes.js')).replace('Wobble', 'Sway'));
     await writer.close();
@@ -107,7 +108,7 @@ try {
   await first.waitForFunction(() => !mv.player.grip);
   // An invalid live save should leave the last accepted file active and persisted.
   await first.evaluate(async () => {
-    const handle = await (await showDirectoryPicker()).getFileHandle('emotes.js');
+    const handle = await (await emotes()).getFileHandle('emotes.js');
     const writer = await handle.createWritable();
     await writer.write('emote({slot: 9})');
     await writer.close();

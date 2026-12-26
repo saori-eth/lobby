@@ -1,6 +1,6 @@
 // A folder of the person's computer that they opened for the page, for what they build with an agent and the page
-// shows at once: their avatar and its mount (../../systems/ClientAvatars, ../../systems/ClientMounts). The agent writes
-// files there, and the page looks at them, and writes down there what became of them.
+// shows at once: their avatar, mount and emotes (./UserFolder says what is where). The agent writes files there, and the
+// page looks at them, and writes down there what became of them.
 
 /** What a look at a file says without reading it, or null if there is none. */
 type Look = { modified: number; length: number } | null;
@@ -52,6 +52,22 @@ export class OpenedFolder {
     } catch (error) {
       return { look, unusable: unusable(error) };
     }
+  }
+
+  /** Whether nothing is in it. */
+  async empty(): Promise<boolean> {
+    const entries = (this.handle as FileSystemDirectoryHandle & { keys(): AsyncIterableIterator<string> }).keys();
+    return !!(await entries.next()).done;
+  }
+
+  /** A folder in this one, which is made if there is none. */
+  async folder(name: string): Promise<OpenedFolder> {
+    return new OpenedFolder(await this.handle.getDirectoryHandle(name, { create: true }));
+  }
+
+  /** Takes a file away from the top of the folder. */
+  async remove(path: string): Promise<void> {
+    await this.handle.removeEntry(path);
   }
 
   /** Writes a file at the top of the folder. It fails if the browser or the person refuses. */

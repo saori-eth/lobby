@@ -39,6 +39,7 @@ import { ClientPresence } from './systems/ClientPresence';
 import { ClientRooms } from './systems/ClientRooms';
 import { ClientSculpts } from './systems/ClientSculpts';
 import { ClientStage } from './systems/ClientStage';
+import { ClientUserFolder } from './systems/ClientUserFolder';
 import { ClientVoice } from './systems/ClientVoice';
 
 /**
@@ -90,6 +91,7 @@ import { ClientVoice } from './systems/ClientVoice';
  *     for somebody's file as they hear the same statement;
  *   * `sculpts` is after `entities` and before `interiors`, so that within `postLateUpdate` it knows where everybody is
  *     that the picture has, and before `avatars`, which has it load one when it starts;
+ *   * `userFolder` is before `avatars`, `mounts` and `emotes`, which follow what is in it. It has no work in a tick;
  *   * `mounts` is after `entities`, whose person asks it what they ride, and takes them off it once they have
  *     moved if they are in a block, before `interiors` asks whether they ride;
  *   * `paint` is after `sculpts` and `mounts`, which tell it who is around in their `postLateUpdate`, and before `interiors`,
@@ -132,6 +134,7 @@ export function createClientWorld(): World {
   world.register('account', ClientAccount);
   world.register('personFiles', ClientPersonFiles);
   world.register('sculpts', ClientSculpts);
+  world.register('userFolder', ClientUserFolder);
   world.register('avatars', ClientAvatars);
   world.register('mounts', ClientMounts);
   world.register('paint', ClientPaint);
