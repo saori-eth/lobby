@@ -200,7 +200,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 
 /**
  * Serves the files of a directory, `dir` of what this gives, which a case may change, with the headers above,
- * and passes every WebSocket upgrade and every request for an avatar file on to the node. `asked` is every request for a file, as `200 /sw.js`.
+ * and passes every WebSocket upgrade and every request for an avatar file, an exterior or an index of blocks on to the node. `asked` is every request for a file, as `200 /sw.js`.
  */
 async function startWeb(dir, nodePort) {
   const web = { dir, asked: [] };
@@ -208,7 +208,7 @@ async function startWeb(dir, nodePort) {
     // A local tool probes loopback ports with a plain GET and publishes those that answer. Its probes get no answer.
     if (request.headers['user-agent'] === 'devhub') return request.socket.destroy();
     const { pathname } = new URL(request.url, 'http://127.0.0.1');
-    if (pathname.startsWith('/blobs/')) {
+    if (pathname.startsWith('/blobs/') || pathname.startsWith('/blocks/')) {
       get(`http://127.0.0.1:${nodePort}${pathname}`, (answer) => {
         web.asked.push(`${answer.statusCode} ${pathname}`);
         answer.pipe(response.writeHead(answer.statusCode, answer.headers));
@@ -608,16 +608,17 @@ async function avatars() {
   const site = await startWeb(page, behind);
   started.push(site.close);
 
-  // The cache asks the node each time, which is all the same to the page, and alters a byte if it is told to.
+  // The cache asks the node each time, which is all the same to the page, and alters a byte of an avatar file if it is told to. It has the indexes of blocks too, which are not counted here.
   const cache = { asked: [], altered: false };
   const key = newKey();
   const day = 24 * 60 * 60 * 1000;
   const server = createSecureServer({ key: key.export({ type: 'pkcs8', format: 'pem' }), cert: certificateFor('127.0.0.1', key, key, Date.now() - day, Date.now() + 6 * day) }, async (request, response) => {
-    if (!request.url.startsWith('/blobs/')) return request.socket.destroy();
+    const file = request.url.startsWith('/blobs/');
+    if (!file && !request.url.startsWith('/blocks/')) return request.socket.destroy();
     const answer = await fetch(`http://127.0.0.1:${behind}${request.url}`);
     const body = Buffer.from(await answer.arrayBuffer());
-    if (cache.altered) body[0] ^= 1;
-    cache.asked.push({ line: `${answer.status} ${request.url}`, control: request.headers['cache-control'], origin: request.headers.origin, referer: request.headers.referer });
+    if (file && cache.altered) body[0] ^= 1;
+    if (file) cache.asked.push({ line: `${answer.status} ${request.url}`, control: request.headers['cache-control'], origin: request.headers.origin, referer: request.headers.referer });
     response.writeHead(answer.status, Object.fromEntries(answer.headers)).end(body);
   });
   await new Promise((done) => server.listen(port, '127.0.0.1', done));
